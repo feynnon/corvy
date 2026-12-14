@@ -25,15 +25,20 @@ servers).
 - [ ] End to end: an agent reads a real LinkedIn message (needs the LinkedIn login).
 
 ### 2. The app
-- [ ] Four design directions, one picked.
-- [ ] Tauri app on the same index: chat list, chat view, search, account
-      logins (LinkedIn via an in-app login window, WhatsApp via QR).
-- [ ] Sending replies (the app only; MCP stays read-only).
+- [x] Four design directions drawn; A (three panes) recommended. Waiting for Robin's pick.
+- [x] Tauri app (`app/`) in direction A on the same index: views (all, needs
+      reply, unread, official mail), networks, chat list, chat view, search
+      with highlighted hits, live updates from the indexer, connect buttons.
+- [x] Replies and read markers (the app only; MCP stays read-only).
+- [x] "Agents may read" per chat and per network (`agent-access.json`); the MCP
+      server leaves those chats out of every answer.
+- [ ] Images and files inline (authenticated media through a custom protocol).
+- [ ] Restyle to the picked direction.
 
 ### 3. Official mail
 - [ ] BA (Bundesagentur für Arbeit): Postfach via login with a stored TOTP secret.
 - [ ] ELSTER: ElsterDatenabholung via ERiC (macOS build of ERiC).
-- [ ] TK: check whether "Meine TK" offers TOTP first.
+- [ ] TK: no TOTP (SMS code per login, research 2026-12-14). First version: TK's "new letter" emails via the Gmail connector, PDF on demand.
 - [ ] Gmail (one private account), read via the Gmail API with a local OAuth client.
 - [ ] Signal, Telegram, Messenger/Instagram bridges.
 

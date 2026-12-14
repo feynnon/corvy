@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Inbox</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app">
+  <nav class="side" aria-label="Views">
+    <div class="brand">Inbox</div>
+    <div id="views"></div>
+    <div class="label">Networks</div>
+    <div id="networks"></div>
+    <div class="foot" id="foot"></div>
+  </nav>
+  <section class="list" aria-label="Chats">
+    <div class="search">
+      <label for="q" class="sr">Search all chats</label>
+      <input id="q" type="search" placeholder="Search all chats" autocomplete="off">
+    </div>
+    <div id="chats" class="chats"></div>
+  </section>
+  <main class="chat" id="chat">
+    <div class="empty">Pick a chat.</div>
+  </main>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

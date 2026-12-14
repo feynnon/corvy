@@ -46,7 +46,7 @@ fn run() -> Result<()> {
             let owner = Owner::load()?;
             inbox::ensure_fresh(&owner);
             let store = Store::open_read(&config::index_path())?;
-            let r = Reader { store: &store, owner: owner.user_id.clone() };
+            let r = Reader { store: &store, owner: owner.user_id.clone(), blocked: Default::default() };
             match cmd {
                 "status" => {
                     let mut s = r.stats()?;

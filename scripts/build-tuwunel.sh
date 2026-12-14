@@ -35,3 +35,7 @@ CARGO_TARGET_DIR="$target" cargo build --release --locked \
 mkdir -p "$bin_dir"
 install -m 755 "$target/release/tuwunel" "$bin_dir/tuwunel"
 echo "tuwunel $tag -> $bin_dir/tuwunel"
+
+# The build folder is ~3 GB; sccache keeps the compiled dependencies, so the
+# next build is quick without it. LOCAL_INBOX_KEEP_TARGET=1 keeps it.
+[[ "${LOCAL_INBOX_KEEP_TARGET:-0}" == 1 ]] || rm -rf "$target"

@@ -1,0 +1,250 @@
+// The inbox window. Everything shown here is other people's text: it only
+// ever goes into the page through textContent, never as HTML.
+'use strict';
+
+const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args);
+const listen = (ev, f) => window.__TAURI__.event.listen(ev, f);
+
+const NETWORKS = {
+  linkedin: ['LinkedIn', '#2457c5'],
+  whatsapp: ['WhatsApp', '#1f8a4c'],
+  signal: ['Signal', '#5b5bd6'],
+  telegram: ['Telegram', '#2a8bb8'],
+  instagram: ['Instagram', '#b8327a'],
+  facebook: ['Messenger', '#3b5bd6'],
+  elster: ['ELSTER', '#b45309'],
+  ba: ['Arbeitsagentur', '#b45309'],
+  tk: ['TK', '#b45309'],
+  gmail: ['Gmail', '#b91c1c'],
+};
+const VIEWS = [['all', 'All chats'], ['reply', 'Needs reply'], ['unread', 'Unread'], ['official', 'Official mail']];
+const TINTS = ['#3d5a80', '#2f6f4f', '#6b4fa0', '#8a5a1c', '#7a3b52', '#3b6b75'];
+
+const state = { view: 'all', network: null, chat: null, query: '', status: null, oldest: null };
+const $ = (id) => document.getElementById(id);
+
+function el(tag, props = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === 'class') e.className = v;
+    else if (k === 'text') e.textContent = v;
+    else if (k === 'style') Object.assign(e.style, v);
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (v !== null && v !== undefined && v !== false) e.setAttribute(k, v === true ? '' : v);
+  }
+  for (const kid of kids.flat()) if (kid !== null && kid !== undefined) e.append(kid);
+  return e;
+}
+
+const netName = (n) => (NETWORKS[n] || [n || 'Other'])[0];
+const netColor = (n) => (NETWORKS[n] || [0, '#777'])[1];
+function initials(s) {
+  const w = (s || '?').replace(/\(.*?\)/g, '').trim().split(/\s+/).filter(Boolean);
+  return ((w[0] || '?')[0] + (w[1] ? w[1][0] : '')).toUpperCase();
+}
+function tint(s) {
+  let h = 0;
+  for (const c of s || '') h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return TINTS[h % TINTS.length];
+}
+function when(iso) {
+  if (!iso) return '';
+  const d = new Date(iso), now = new Date();
+  if (d.toDateString() === now.toDateString()) return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  if (now - d < 6 * 864e5) return d.toLocaleDateString([], { weekday: 'short' });
+  return d.toLocaleDateString([], { day: 'numeric', month: 'short' });
+}
+
+// --- sidebar --------------------------------------------------------------
+
+function renderSide() {
+  const s = state.status || { networks: [], accounts: {} };
+  const unread = s.networks.reduce((a, n) => a + n.unread, 0);
+  const chats = s.networks.reduce((a, n) => a + n.chats, 0);
+  $('views').replaceChildren(...VIEWS.map(([id, label]) => {
+    const n = id === 'all' ? el('span', { class: 'count', text: chats || '' })
+      : id === 'unread' && unread ? el('span', { class: 'badge', text: unread }) : null;
+    return el('button', { 'aria-current': state.view === id && !state.network, onclick: () => { state.view = id; state.network = null; refresh(); } },
+      el('span', { text: label }), n);
+  }));
+  const blocked = new Set((s.agent_access || {}).networks || []);
+  const nets = [...new Set([...s.networks.map((n) => n.network), ...Object.keys(s.accounts || {})])];
+  $('networks').replaceChildren(...nets.map((n) => {
+    const acc = (s.accounts || {})[n];
+    const row = s.networks.find((x) => x.network === n);
+    return el('button', { 'aria-current': state.network === n, title: blocked.has(n) ? 'Hidden from agents' : '', onclick: () => { state.network = n; state.view = 'all'; refresh(); } },
+      el('span', { class: 'net' }, el('span', { class: 'dot', style: { background: netColor(n) } }), el('span', { text: netName(n) })),
+      acc && !acc.connected
+        ? el('span', { class: 'count', text: 'connect', onclick: (e) => { e.stopPropagation(); invoke('connect', { bridge: n }); } })
+        : el('span', { class: 'count', text: row ? row.chats : '' }));
+  }));
+  const loading = s.networks.reduce((a, n) => a + n.chats_still_loading_history, 0);
+  $('foot').replaceChildren(...[
+    el('div', { text: 'All on this Mac' + (s.last_sync ? ' · synced ' + when(s.last_sync) : '') }),
+    loading ? el('div', { text: `Loading history of ${loading} chats…` }) : null,
+  ].filter(Boolean));
+}
+
+// --- chat list --------------------------------------------------------------
+
+function chatRow(c) {
+  const last = c.last_message || {};
+  const text = last.text ? (last.from === 'me' ? 'You: ' : '') + last.text : '';
+  return el('button', {
+    class: 'row' + (c.unread ? ' unread' : ''), 'aria-current': state.chat === c.chat_id, 'data-id': c.chat_id,
+    onclick: () => openChat(c.chat_id),
+  },
+  el('div', { class: 'avatar', style: { background: tint(c.title) }, text: initials(c.title), 'aria-hidden': 'true' }),
+  el('div', { class: 'body' },
+    el('div', { class: 'top' }, el('span', { class: 'name', text: c.title }), el('span', { class: 'time', text: when(c.last_activity) })),
+    el('div', { class: 'prev' }, el('span', { class: 'dot', style: { background: netColor(c.network), width: '6px', height: '6px' }, title: netName(c.network) }), el('span', { text })),
+  ));
+}
+
+// «…» marks a search hit in the snippet; built as text nodes and <mark>s.
+function snippet(text) {
+  const out = el('span', { class: 'hit' });
+  text.split(/(«[^»]*»)/).forEach((part) => {
+    out.append(part.startsWith('«') ? el('mark', { text: part.slice(1, -1) }) : document.createTextNode(part));
+  });
+  return out;
+}
+
+function hitRow(h) {
+  return el('button', { class: 'row', onclick: () => openChat(h.chat_id, h.message_id) },
+    el('div', { class: 'avatar', style: { background: tint(h.chat) }, text: initials(h.chat), 'aria-hidden': 'true' }),
+    el('div', { class: 'body' },
+      el('div', { class: 'top' }, el('span', { class: 'name', text: h.chat }), el('span', { class: 'time', text: when(h.at) })),
+      el('div', { class: 'prev' }, el('span', { class: 'dot', style: { background: netColor(h.network), width: '6px', height: '6px' } }),
+        el('span', {}, document.createTextNode((h.from === 'me' ? 'You' : h.from) + ': '), snippet(h.text)))));
+}
+
+async function renderList() {
+  try {
+    if (state.query) {
+      const hits = await invoke('search', { query: state.query });
+      $('chats').replaceChildren(...(hits.length ? hits.map(hitRow) : [el('div', { class: 'empty', style: { padding: '24px' }, text: 'Nothing found.' })]));
+    } else {
+      const chats = await invoke('list_chats', { view: state.view, network: state.network, query: null });
+      $('chats').replaceChildren(...(chats.length ? chats.map(chatRow) : [el('div', { class: 'empty', style: { padding: '24px' }, text: state.status && state.status.networks.length ? 'No chats here.' : 'No chats yet. Connect an account on the left.' })]));
+    }
+  } catch (e) {
+    $('chats').replaceChildren(el('div', { class: 'error', text: String(e) }));
+  }
+}
+
+// --- one chat -------------------------------------------------------------
+
+function bubble(m) {
+  const me = m.from === 'me';
+  const b = el('div', { class: 'msg ' + (me ? 'me' : 'them'), id: 'm-' + m.id });
+  if (!me && state.isGroup) b.append(el('div', { class: 'who', text: m.from }));
+  if (m.reply_to) b.append(el('div', { class: 'quote', text: (m.reply_to.from || '') + (m.reply_to.text ? ': ' + m.reply_to.text : '') }));
+  if (m.deleted) b.append(el('span', { class: 'att', text: 'Message deleted' }));
+  if (m.attachment) b.append(el('div', { class: 'att', text: `[${m.kind || 'file'}: ${m.attachment.name}]` }));
+  if (m.text) b.append(document.createTextNode(m.text));
+  if (m.reactions) b.append(el('div', { class: 'reacts', text: m.reactions.map((r) => r.emoji).join(' ') }));
+  b.append(el('div', { class: 'meta', text: new Date(m.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + (m.edited ? ' · edited' : '') }));
+  return b;
+}
+
+function withDays(msgs) {
+  const out = [];
+  let day = '';
+  for (const m of msgs) {
+    const d = new Date(m.at).toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
+    if (d !== day) { out.push(el('div', { class: 'day', text: d })); day = d; }
+    out.push(bubble(m));
+  }
+  return out;
+}
+
+async function openChat(id, focus) {
+  state.chat = id;
+  let data;
+  try {
+    data = await invoke('read_chat', { chatId: id, before: null });
+  } catch (e) {
+    $('chat').replaceChildren(el('div', { class: 'error', text: String(e) }));
+    return;
+  }
+  const c = data.chat;
+  state.isGroup = c.kind === 'group';
+  const access = (state.status && state.status.agent_access) || { chats: [], networks: [] };
+  const shared = !access.chats.includes(id) && !access.networks.includes(c.network);
+  const msgs = el('div', { class: 'msgs', id: 'msgs' });
+  if (data.more_before) msgs.append(el('div', { class: 'more' }, el('button', { text: 'Older messages', onclick: () => loadOlder(data.messages) })));
+  msgs.append(...withDays(data.messages));
+  const box = el('textarea', { id: 'reply', placeholder: 'Reply on ' + netName(c.network), 'aria-label': 'Reply' });
+  const form = el('form', { class: 'compose', onsubmit: async (e) => {
+    e.preventDefault();
+    const text = box.value;
+    if (!text.trim()) return;
+    box.disabled = true;
+    try { await invoke('send', { chatId: id, text }); box.value = ''; } catch (err) { form.before(el('div', { class: 'error', text: String(err) })); }
+    box.disabled = false; box.focus();
+  } }, box, el('button', { type: 'submit', text: 'Send' }));
+  box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); } });
+  $('chat').replaceChildren(
+    el('header', {},
+      el('div', {}, el('div', { class: 'title', text: c.title }),
+        el('div', { class: 'sub', text: netName(c.network) + (c.kind === 'group' && c.members.length ? ` · ${c.members.length + 1} people` : '') })),
+      el('label', {}, el('input', { type: 'checkbox', checked: shared, onchange: async (e) => {
+        await invoke('set_agent_access', { chatId: id, network: null, allowed: e.target.checked });
+        state.status = await invoke('status');
+      } }), 'Agents may read')),
+    msgs, form);
+  const target = focus && document.getElementById('m-' + focus);
+  if (target) { target.scrollIntoView({ block: 'center' }); target.style.outline = '2px solid var(--accent)'; }
+  else msgs.scrollTop = msgs.scrollHeight;
+  const last = data.messages[data.messages.length - 1];
+  if (last && c.unread) invoke('mark_read', { chatId: id, eventId: last.id }).catch(() => {});
+  for (const r of document.querySelectorAll('.row')) r.setAttribute('aria-current', String(r.dataset.id === id));
+}
+
+// New messages while a chat is open: redraw the messages only, so a reply
+// being typed stays where it is.
+async function refreshMessages() {
+  const msgs = $('msgs');
+  if (!msgs || !state.chat) return;
+  const atBottom = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 40;
+  if (!atBottom) return;
+  const data = await invoke('read_chat', { chatId: state.chat, before: null }).catch(() => null);
+  if (!data) return;
+  msgs.replaceChildren(...(data.more_before ? [el('div', { class: 'more' }, el('button', { text: 'Older messages', onclick: () => loadOlder(data.messages) }))] : []), ...withDays(data.messages));
+  msgs.scrollTop = msgs.scrollHeight;
+  const last = data.messages[data.messages.length - 1];
+  if (last && last.from !== 'me' && document.hasFocus()) invoke('mark_read', { chatId: state.chat, eventId: last.id }).catch(() => {});
+}
+
+async function loadOlder(current) {
+  const first = current[0];
+  if (!first) return;
+  const data = await invoke('read_chat', { chatId: state.chat, before: new Date(first.at).getTime() });
+  const all = data.messages.concat(current);
+  const msgs = $('msgs');
+  const h = msgs.scrollHeight;
+  msgs.replaceChildren(...(data.more_before ? [el('div', { class: 'more' }, el('button', { text: 'Older messages', onclick: () => loadOlder(all) }))] : []), ...withDays(all));
+  msgs.scrollTop = msgs.scrollHeight - h;
+}
+
+// --- wiring ----------------------------------------------------------------
+
+async function refresh() {
+  try { state.status = await invoke('status'); } catch (e) { state.status = null; }
+  renderSide();
+  await renderList();
+}
+
+let timer;
+$('q').addEventListener('input', (e) => {
+  clearTimeout(timer);
+  timer = setTimeout(() => { state.query = e.target.value.trim(); renderList(); }, 200);
+});
+
+listen('index-changed', async () => {
+  await refresh();
+  await refreshMessages();
+});
+
+refresh();

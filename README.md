@@ -19,6 +19,16 @@ It is a thin layer on top of well-maintained open-source parts, run unchanged:
 | **Ours:** app | the inbox window | `app/` (Rust/Tauri) |
 | **Ours:** connectors | ELSTER, BA, TK, Gmail as bridges | `connectors/` (Go, mautrix-go `bridgev2`) |
 
+## The app
+
+`app/` is a small Tauri window over the same index: chats from every network
+in one list, a "needs reply" view, search, replies, and a switch per chat or
+network that decides whether agents may read it.
+
+```sh
+cd app/src-tauri && bunx @tauri-apps/cli@2 build --bundles app
+```
+
 ## Logging in
 
 `inbox login` talks to the bridge's own login API on 127.0.0.1 and opens one

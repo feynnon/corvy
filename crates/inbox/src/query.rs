@@ -1,5 +1,5 @@
 //! Reading the index: chats, messages, search. Used by the MCP server, the
-//! CLI and (later) the app. Returns JSON shaped for agents.
+//! CLI and the app. Returns JSON shaped for agents.
 
 use anyhow::{bail, Result};
 use chrono::{Local, TimeZone};
@@ -41,6 +41,8 @@ pub fn parse_time(s: &str) -> Result<i64> {
 pub struct Reader<'a> {
     pub store: &'a Store,
     pub owner: String,
+    /// What agents may not see (empty for the app and the CLI).
+    pub blocked: crate::config::AgentAccess,
 }
 
 /// A chat's title: its name, else the other people in it.
@@ -56,6 +58,10 @@ const BODY_SQL: &str = "COALESCE((SELECT x.body FROM events x WHERE x.replaces =
 #[derive(Default)]
 pub struct ChatFilter {
     pub network: Option<String>,
+    /// Any of these networks (the app's "official mail" view).
+    pub networks: Vec<String>,
+    /// Only chats whose last message isn't the owner's.
+    pub needs_reply: bool,
     pub query: Option<String>,
     pub unread_only: bool,
     pub limit: i64,
@@ -98,6 +104,24 @@ impl<'a> Reader<'a> {
         }
         if f.unread_only {
             sql.push_str(" AND r.unread > 0");
+        }
+        if !f.networks.is_empty() {
+            sql.push_str(&format!(" AND r.network IN ({})", vec!["?"; f.networks.len()].join(",")));
+            args.extend(f.networks.iter().map(|n| Sql::Text(n.to_lowercase())));
+        }
+        if f.needs_reply {
+            sql.push_str(
+                " AND (SELECT e.sender FROM events e WHERE e.room_id = r.room_id AND e.replaces IS NULL
+                   ORDER BY e.ts DESC LIMIT 1) != ?1",
+            );
+        }
+        for n in &self.blocked.networks {
+            sql.push_str(" AND r.network != ?");
+            args.push(Sql::Text(n.clone()));
+        }
+        for c in &self.blocked.chats {
+            sql.push_str(" AND r.room_id != ?");
+            args.push(Sql::Text(c.clone()));
         }
         if let Some(q) = &f.query {
             sql.push_str(&format!(" AND {TITLE_SQL} LIKE ?"));
@@ -172,6 +196,9 @@ impl<'a> Reader<'a> {
         let Some((title, network, is_dm, unread, complete, topic)) = row else {
             bail!("no chat {room:?}; list_chats gives the ids");
         };
+        if self.blocked.hides(room, network.as_deref()) {
+            bail!("the user hasn't shared this chat with agents");
+        }
         let names = self.names(room)?;
         let mut members: Vec<String> = names
             .iter()
@@ -364,6 +391,14 @@ impl<'a> Reader<'a> {
             sql.push_str(" AND e.room_id = ?");
             args.push(Sql::Text(r.into()));
         }
+        for n in &self.blocked.networks {
+            sql.push_str(" AND r.network != ?");
+            args.push(Sql::Text(n.clone()));
+        }
+        for c in &self.blocked.chats {
+            sql.push_str(" AND e.room_id != ?");
+            args.push(Sql::Text(c.clone()));
+        }
         if let Some(a) = after {
             sql.push_str(" AND e.ts >= ?");
             args.push(Sql::Integer(a));
@@ -480,6 +515,41 @@ pub fn preview(s: &str, n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn filled() -> (tempfile::TempDir, Store) {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let st = Store::open(&dir.path().join("i.sqlite")).unwrap();
+        let ix = crate::sync::Indexer { store: &st, owner: "@owner:x".into() };
+        let room = |net: &str, sender: &str, body: &str, ts: i64| json!({
+            "state": {"events": [{"type":"m.bridge","state_key":"b","content":{"protocol":{"id":net}}}]},
+            "timeline": {"events": [{"type":"m.room.message","event_id":format!("${net}"),"sender":sender,
+                "origin_server_ts":ts,"content":{"msgtype":"m.text","body":body}}]}
+        });
+        ix.apply_sync(&json!({"next_batch":"s","rooms":{"join":{
+            "!li:x": room("linkedin", "@linkedin_a:x", "Termin am Donnerstag?", 2),
+            "!wa:x": room("whatsapp", "@owner:x", "Donnerstag passt", 1),
+        }}})).unwrap();
+        (dir, st)
+    }
+
+    #[test]
+    fn agents_do_not_see_what_the_user_keeps_back() {
+        let (_d, st) = filled();
+        let mut r = Reader { store: &st, owner: "@owner:x".into(), blocked: Default::default() };
+        let all = r.list_chats(&ChatFilter { limit: 10, ..Default::default() }).unwrap();
+        assert_eq!(all.as_array().unwrap().len(), 2);
+        let reply = r.list_chats(&ChatFilter { limit: 10, needs_reply: true, ..Default::default() }).unwrap();
+        assert_eq!(reply[0]["chat_id"], "!li:x");
+        assert_eq!(reply.as_array().unwrap().len(), 1);
+        r.blocked.networks = vec!["linkedin".into()];
+        r.blocked.chats = vec!["!wa:x".into()];
+        assert_eq!(r.list_chats(&ChatFilter { limit: 10, ..Default::default() }).unwrap(), serde_json::json!([]));
+        assert_eq!(r.search("donnerstag", None, None, None, None, 10).unwrap(), serde_json::json!([]));
+        assert!(r.read_chat("!li:x", 10, None, None, None).is_err());
+        r.blocked = Default::default();
+        assert_eq!(r.search("donnerstag", None, None, None, None, 10).unwrap().as_array().unwrap().len(), 2);
+    }
 
     #[test]
     fn placeholders_after_the_owner() {

@@ -58,3 +58,39 @@ pub const BRIDGES: [(&str, u16); 5] = [
     ("telegram", 29304),
     ("meta", 29305),
 ];
+
+/// Which networks and chats agents may not read. The app writes it; the MCP
+/// server reads it on every call. Kept next to the index, not a secret.
+#[derive(Debug, Clone, Default, serde::Serialize, Deserialize)]
+pub struct AgentAccess {
+    #[serde(default)]
+    pub networks: Vec<String>,
+    #[serde(default)]
+    pub chats: Vec<String>,
+}
+
+impl AgentAccess {
+    pub fn path() -> PathBuf {
+        data_dir().join("agent-access.json")
+    }
+
+    pub fn load() -> AgentAccess {
+        std::fs::read_to_string(Self::path())
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self) -> Result<()> {
+        let path = Self::path();
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
+        std::fs::rename(tmp, path)?;
+        Ok(())
+    }
+
+    pub fn hides(&self, chat: &str, network: Option<&str>) -> bool {
+        self.chats.iter().any(|c| c == chat)
+            || network.is_some_and(|n| self.networks.iter().any(|x| x == n))
+    }
+}

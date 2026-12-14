@@ -84,6 +84,30 @@ impl Client {
     }
 }
 
+impl Client {
+    /// Sends a plain-text message as the owner (the app only; the MCP server
+    /// never calls this). The bridge forwards it to the network.
+    pub fn send_text(&self, room: &str, text: &str, txn: &str) -> Result<Value> {
+        let req = self.agent.put(&format!(
+            "{}/_matrix/client/v3/rooms/{}/send/m.room.message/{}",
+            self.hs,
+            encode(room),
+            encode(txn)
+        ));
+        self.call(req, Some(serde_json::json!({ "msgtype": "m.text", "body": text })))
+    }
+
+    /// Marks a room read up to `event`; the bridges pass this on to the network.
+    pub fn mark_read(&self, room: &str, event: &str) -> Result<Value> {
+        let req = self.agent.post(&format!(
+            "{}/_matrix/client/v3/rooms/{}/read_markers",
+            self.hs,
+            encode(room)
+        ));
+        self.call(req, Some(serde_json::json!({ "m.fully_read": event, "m.read": event })))
+    }
+}
+
 /// Asks a bridge's provisioning API which remote accounts the owner has.
 pub fn bridge_whoami(port: u16, secret: &str, owner: &str) -> Result<Value> {
     let agent = ureq::AgentBuilder::new()
