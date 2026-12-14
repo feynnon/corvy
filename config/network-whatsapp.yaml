@@ -1,0 +1,5 @@
+network:
+    os_name: local-inbox
+    history_sync:
+        max_initial_conversations: -1
+        request_full_sync: true

@@ -1,0 +1,53 @@
+# Settings local-inbox sets for every mautrix bridge. On first start the bridge
+# merges this with its own defaults and writes the full file back.
+homeserver:
+    address: http://127.0.0.1:29300
+    domain: inbox.localhost
+    software: standard
+appservice:
+    address: http://127.0.0.1:@PORT@
+    hostname: 127.0.0.1
+    port: @PORT@
+    id: @NAME@
+database:
+    type: sqlite3-fk-wal
+    uri: file:@DATA@/bridges/@NAME@/bridge.db?_txlock=immediate
+bridge:
+    permissions:
+        "@owner:inbox.localhost": admin
+    personal_filtering_spaces: true
+    private_chat_portal_meta: true
+    bridge_notices: false
+    cleanup_on_logout:
+        enabled: false
+matrix:
+    federate_rooms: false
+    sync_direct_chat_list: true
+    message_status_events: false
+    delivery_receipts: false
+analytics:
+    token: null
+    user_id: null
+provisioning:
+    shared_secret: @PROVISIONING_SECRET@
+    allow_matrix_auth: true
+backfill:
+    enabled: true
+    max_initial_messages: @BACKFILL@
+    max_catchup_messages: 1000
+    unread_hours_threshold: -1
+double_puppet:
+    secrets:
+        inbox.localhost: as_token:@DOUBLEPUPPET_TOKEN@
+encryption:
+    allow: false
+    default: false
+    require: false
+logging:
+    min_level: info
+    writers:
+        - type: file
+          format: json
+          filename: @LOGS@/@NAME@.log
+          max_size: 20
+          max_backups: 3

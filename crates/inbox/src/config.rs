@@ -1,0 +1,60 @@
+//! Where things live. Same defaults as `scripts/lib.sh`; each can be moved
+//! with an environment variable (tests use that).
+
+use anyhow::{Context, Result};
+use serde::Deserialize;
+use std::path::PathBuf;
+
+fn home() -> PathBuf {
+    PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+}
+
+pub fn data_dir() -> PathBuf {
+    std::env::var_os("LOCAL_INBOX_DATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join("Library/Application Support/local-inbox"))
+}
+
+pub fn secrets_dir() -> PathBuf {
+    std::env::var_os("LOCAL_INBOX_SECRETS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".config/local-inbox"))
+}
+
+pub fn index_path() -> PathBuf {
+    data_dir().join("index.sqlite")
+}
+
+/// The owner's Matrix login, written by `scripts/install.sh`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Owner {
+    pub homeserver: String,
+    pub user_id: String,
+    pub access_token: String,
+}
+
+impl Owner {
+    pub fn load() -> Result<Owner> {
+        let path = secrets_dir().join("owner.json");
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("no owner login at {} (run scripts/install.sh)", path.display()))?;
+        serde_json::from_str(&text).context("owner.json is not valid")
+    }
+}
+
+/// A bridge's provisioning secret, for asking it which accounts are logged in.
+pub fn provisioning_secret(bridge: &str) -> Option<String> {
+    std::fs::read_to_string(secrets_dir().join(format!("provisioning-{bridge}")))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// The bridges local-inbox knows and the port each listens on.
+pub const BRIDGES: [(&str, u16); 5] = [
+    ("linkedin", 29301),
+    ("whatsapp", 29302),
+    ("signal", 29303),
+    ("telegram", 29304),
+    ("meta", 29305),
+];

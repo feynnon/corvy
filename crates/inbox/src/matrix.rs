@@ -1,0 +1,102 @@
+//! The few Matrix client-server calls the indexer needs, as the owner.
+
+use anyhow::{anyhow, Result};
+use serde_json::Value;
+use std::time::Duration;
+
+pub struct Client {
+    hs: String,
+    token: String,
+    agent: ureq::Agent,
+}
+
+/// Percent-encodes a path segment (room ids hold `!` and `:`).
+pub fn encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() * 3);
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+impl Client {
+    pub fn new(homeserver: &str, token: &str) -> Client {
+        Client {
+            hs: homeserver.trim_end_matches('/').to_string(),
+            token: token.to_string(),
+            agent: ureq::AgentBuilder::new()
+                .timeout_connect(Duration::from_secs(5))
+                .timeout_read(Duration::from_secs(90))
+                .build(),
+        }
+    }
+
+    fn call(&self, req: ureq::Request, body: Option<Value>) -> Result<Value> {
+        let req = req.set("Authorization", &format!("Bearer {}", self.token));
+        let res = match body {
+            Some(b) => req.send_json(b),
+            None => req.call(),
+        };
+        match res {
+            Ok(r) => Ok(r.into_json()?),
+            Err(ureq::Error::Status(code, r)) => {
+                let text = r.into_string().unwrap_or_default();
+                Err(anyhow!("Matrix server answered {code}: {}", text.chars().take(300).collect::<String>()))
+            }
+            Err(e) => Err(anyhow!("Matrix server not reachable: {e}")),
+        }
+    }
+
+    pub fn sync(&self, since: Option<&str>, timeout_ms: u64, filter: &str) -> Result<Value> {
+        let mut req = self
+            .agent
+            .get(&format!("{}/_matrix/client/v3/sync", self.hs))
+            .query("timeout", &timeout_ms.to_string())
+            .query("filter", filter);
+        if let Some(s) = since {
+            req = req.query("since", s);
+        }
+        self.call(req, None)
+    }
+
+    /// One page of a room's history, newest first, starting at `from`.
+    pub fn messages(&self, room: &str, from: &str, limit: u32) -> Result<Value> {
+        let req = self
+            .agent
+            .get(&format!("{}/_matrix/client/v3/rooms/{}/messages", self.hs, encode(room)))
+            .query("dir", "b")
+            .query("from", from)
+            .query("limit", &limit.to_string());
+        self.call(req, None)
+    }
+
+    /// Accepts an invite. The bridges invite the owner to each new chat.
+    pub fn join(&self, room: &str) -> Result<Value> {
+        let req = self
+            .agent
+            .post(&format!("{}/_matrix/client/v3/join/{}", self.hs, encode(room)));
+        self.call(req, Some(serde_json::json!({})))
+    }
+}
+
+/// Asks a bridge's provisioning API which remote accounts the owner has.
+pub fn bridge_whoami(port: u16, secret: &str, owner: &str) -> Result<Value> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(3))
+        .build();
+    let r = agent
+        .get(&format!("http://127.0.0.1:{port}/_matrix/provision/v3/whoami"))
+        .query("user_id", owner)
+        .set("Authorization", &format!("Bearer {secret}"))
+        .call();
+    match r {
+        Ok(r) => Ok(r.into_json()?),
+        Err(ureq::Error::Status(code, _)) => Err(anyhow!("bridge answered {code}")),
+        Err(_) => Err(anyhow!("bridge not running")),
+    }
+}

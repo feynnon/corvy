@@ -1,0 +1,12 @@
+# Lets the bridges act as the owner, so messages sent from the phone show up
+# as the owner's own instead of as a bridge ghost.
+id: doublepuppet
+url:
+as_token: @DOUBLEPUPPET_TOKEN@
+hs_token: @DOUBLEPUPPET_HS_TOKEN@
+sender_localpart: @DOUBLEPUPPET_LOCALPART@
+rate_limited: false
+namespaces:
+    users:
+        - regex: '@.*:inbox\.localhost'
+          exclusive: false

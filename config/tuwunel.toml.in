@@ -1,0 +1,34 @@
+# Tuwunel for local-inbox. Written by scripts/install.sh; @VARS@ are filled in.
+# Only what differs from Tuwunel's defaults (see tuwunel-example.toml upstream).
+
+[global]
+# Never resolves outside this machine. Cannot change without a database wipe.
+server_name = "inbox.localhost"
+database_path = "@DATA@/tuwunel/db"
+# The bridges' registration files.
+appservice_dir = "@DATA@/appservices"
+
+[global.http.listen]
+address = ["127.0.0.1"]
+port = 29300
+
+# A single-user server that talks to nobody else.
+[global.federation]
+enable = false
+
+[global.federation.keys]
+trusted_servers = []
+
+[global.admin.room]
+federate = false
+
+# Registration needs the token from ~/.config/local-inbox; install.sh uses it
+# once to create the owner account.
+[global.registration]
+enable = true
+token_file = "@SECRETS@/registration-token"
+displayname_suffix = ""
+
+[global.logging]
+filter = "warn"
+colors = false

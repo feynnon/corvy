@@ -1,0 +1,4 @@
+network:
+    sync:
+        # Chats to create at login (newest first). Upstream default is 10.
+        create_limit: 100
