@@ -38,6 +38,8 @@ servers).
 - [x] Pictures inline (the app's own `media://` protocol); other files are saved
       to Downloads, marked as downloaded, and shown in the Finder.
 - [x] The app says how a login ended.
+- [x] The window draws at once and doesn't wait for the bridges (before, slow
+      bridges left it empty). Test in the real window: `app/tests/window.sh`.
 - [ ] Restyle to the picked direction.
 
 ### 3. More chats

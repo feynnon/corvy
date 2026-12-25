@@ -34,6 +34,9 @@ arm64 binaries; otherwise build from source.
   user (`@owner`) is made admin. Federation off, `trusted_servers = []`.
 - **Memory at idle** (RSS, no accounts connected): tuwunel 26 MB,
   mautrix-whatsapp 25 MB, mautrix-linkedin 12 MB, inbox index 8 MB.
+- **launchd class (2026-12-26):** with `ProcessType` Background, the bridges took
+  0.02 to 10.8 s to answer `whoami` on a Mac at load 96, though they logged 0 ms
+  of work: they were waiting for the processor. The agents now run as Standard.
 - **Backfill:** standard Matrix servers can't insert older history later
   (the bridges' backfill queue needs Beeper's server). Only
   `backfill.max_initial_messages` at chat creation brings history in, so we

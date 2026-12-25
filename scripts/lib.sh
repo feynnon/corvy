@@ -58,7 +58,8 @@ fill() {
 plist_path() { echo "$HOME/Library/LaunchAgents/$LABEL_PREFIX.$1.plist"; }
 
 # agent NAME PROGRAM ARGS…: write a launchd agent that keeps PROGRAM running
-# (from the current directory) and (re)load it.
+# (from the current directory) and (re)load it. Not in launchd's Background
+# class: on a busy Mac that let the bridges wait 10 s for the processor.
 agent() {
   local name="$1"; shift
   local label="$LABEL_PREFIX.$name" plist args=""
@@ -78,8 +79,7 @@ $args  </array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>10</integer>
-  <key>ProcessType</key><string>Background</string>
-  <key>LowPriorityIO</key><true/>
+  <key>ProcessType</key><string>Standard</string>
   <key>StandardOutPath</key><string>$LOGS/$name.out.log</string>
   <key>StandardErrorPath</key><string>$LOGS/$name.out.log</string>
 </dict>

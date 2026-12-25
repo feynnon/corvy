@@ -39,34 +39,47 @@ pub fn ensure_fresh(owner: &Owner) {
     let _ = ix.round(&client, 0);
 }
 
-/// The accounts each running bridge has, from its provisioning API.
+/// The accounts each installed bridge has, from its provisioning API. All
+/// bridges are asked at once, so a slow one costs its own timeout only.
 pub fn accounts(owner: &Owner) -> Value {
-    let mut out = serde_json::Map::new();
-    for (bridge, port) in config::BRIDGES {
-        let Some(secret) = config::provisioning_secret(bridge) else { continue };
-        let v = match matrix::bridge_whoami(port, &secret, &owner.user_id) {
-            Ok(w) => {
-                let logins: Vec<Value> = w["logins"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|l| {
-                        json!({
-                            "name": l["name"],
-                            "state": l["state"]["state_event"],
-                            "error": l["state"]["error"],
-                        })
-                    })
-                    .collect();
-                if logins.is_empty() {
-                    json!({ "connected": false, "note": "bridge running, no account logged in" })
-                } else {
-                    json!({ "connected": true, "logins": logins })
-                }
-            }
-            Err(e) => json!({ "connected": false, "note": e.to_string() }),
-        };
-        out.insert(bridge.to_string(), v);
+    let installed: Vec<(&str, u16, String)> = config::BRIDGES
+        .iter()
+        .filter_map(|(b, port)| Some((*b, *port, config::provisioning_secret(b)?)))
+        .collect();
+    let answers = std::thread::scope(|s| {
+        let asked: Vec<_> = installed
+            .iter()
+            .map(|(b, port, secret)| (*b, s.spawn(move || account(*port, secret, &owner.user_id))))
+            .collect();
+        asked
+            .into_iter()
+            .map(|(b, t)| (b.to_string(), t.join().unwrap_or(Value::Null)))
+            .collect::<serde_json::Map<_, _>>()
+    });
+    Value::Object(answers)
+}
+
+fn account(port: u16, secret: &str, owner: &str) -> Value {
+    let w = match matrix::bridge_whoami(port, secret, owner) {
+        Ok(w) => w,
+        // Not the same as logged out: it may be starting, or the Mac busy.
+        Err(e) => return json!({ "connected": null, "note": e.to_string() }),
+    };
+    let logins: Vec<Value> = w["logins"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|l| {
+            json!({
+                "name": l["name"],
+                "state": l["state"]["state_event"],
+                "error": l["state"]["error"],
+            })
+        })
+        .collect();
+    if logins.is_empty() {
+        json!({ "connected": false, "note": "bridge running, no account logged in" })
+    } else {
+        json!({ "connected": true, "logins": logins })
     }
-    Value::Object(out)
 }

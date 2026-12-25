@@ -145,7 +145,7 @@ impl Client {
 /// Asks a bridge's provisioning API which remote accounts the owner has.
 pub fn bridge_whoami(port: u16, secret: &str, owner: &str) -> Result<Value> {
     let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(3))
+        .timeout(Duration::from_secs(8))
         .build();
     let r = agent
         .get(&format!("http://127.0.0.1:{port}/_matrix/provision/v3/whoami"))
@@ -155,6 +155,6 @@ pub fn bridge_whoami(port: u16, secret: &str, owner: &str) -> Result<Value> {
     match r {
         Ok(r) => Ok(r.into_json()?),
         Err(ureq::Error::Status(code, _)) => Err(anyhow!("bridge answered {code}")),
-        Err(_) => Err(anyhow!("bridge not running")),
+        Err(_) => Err(anyhow!("bridge not answering")),
     }
 }

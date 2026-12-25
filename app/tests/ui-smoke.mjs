@@ -37,9 +37,10 @@ function made(cmd, args) {
   switch (cmd) {
     case 'status': return {
       networks: CHATS.map((c) => ({ network: c.network, chats: 1, unread: c.unread, chats_still_loading_history: 0 })),
-      accounts: { linkedin: { connected: true }, whatsapp: { connected: true }, signal: { connected: true }, telegram: { connected: false } },
       last_sync: ago(0), agent_access: { networks: [], chats: [] },
     };
+    // Slower than anything else, as when the bridges have just started.
+    case 'accounts': return new Promise((r) => setTimeout(r, 1500, { linkedin: { connected: true }, whatsapp: { connected: true }, signal: { connected: null }, instagram: { connected: null }, telegram: { connected: false } }));
     case 'list_chats': return CHATS.filter((c) => !args.network || c.network === args.network);
     case 'read_chat': return { chat: { ...CHATS.find((c) => c.chat_id === args.chatId), members: ['Jonas Weber'] }, messages: MESSAGES, more_before: false };
     case 'search': return [{ chat_id: '!jonas:x', message_id: '$3', chat: 'Jonas Weber', network: 'linkedin', from: 'Jonas Weber', at: ago(5), text: 'an invite for «Thursday» 15:00' }];
@@ -55,6 +56,7 @@ function answer(cmd, args) {
   calls.push(cmd);
   if (!REAL) return made(cmd, args);
   switch (cmd) {
+    case 'accounts': return cli('status').accounts;
     case 'status': return { ...cli('status'), agent_access: { networks: [], chats: [] } };
     case 'list_chats': return cli('chats', ...(args.network ? [args.network] : []));
     case 'read_chat': return cli('read', args.chatId, '80');
@@ -74,7 +76,7 @@ const server = createServer(async (req, res) => {
     let body = '';
     for await (const c of req) body += c;
     const { cmd, args } = JSON.parse(body);
-    try { res.end(JSON.stringify(answer(cmd, args))); } catch (e) { res.statusCode = 500; res.end(JSON.stringify({ error: String(e) })); }
+    try { res.end(JSON.stringify(await answer(cmd, args))); } catch (e) { res.statusCode = 500; res.end(JSON.stringify({ error: String(e) })); }
     return;
   }
   if (req.url.startsWith('/media/')) {
@@ -112,6 +114,7 @@ await page.addInitScript(() => {
 });
 await page.goto(url);
 await page.waitForSelector('.row', { timeout: 10000 });
+check(!(await page.locator('#networks').innerText()).includes('Telegram'), 'chats show before the bridges have answered');
 const rows = await page.locator('.row').count();
 check(rows > 0, `chat list shows ${rows} chats`);
 await page.screenshot({ path: join(out, '1-list.png') });
@@ -130,6 +133,8 @@ if (!REAL) {
 }
 await page.screenshot({ path: join(out, '2-chat.png') });
 if (!REAL) {
+  const side = async (n) => (await page.locator('#networks button', { hasText: n }).innerText()).replace(n, '').trim();
+  check((await side('Signal')) === '1' && (await side('Instagram')) === '…', 'a bridge that does not answer is not offered as "connect"');
   await page.locator('#networks button', { hasText: 'Telegram' }).getByText('connect').click();
   await page.waitForSelector('.notice.bad');
   check((await page.locator('.notice.bad').innerText()).includes('closed before'), 'a failed login says why');

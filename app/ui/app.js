@@ -21,7 +21,7 @@ const PICTURES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/h
 const VIEWS = [['all', 'All chats'], ['reply', 'Needs reply'], ['unread', 'Unread'], ['official', 'Official mail']];
 const TINTS = ['#3d5a80', '#2f6f4f', '#6b4fa0', '#8a5a1c', '#7a3b52', '#3b6b75'];
 
-const state = { view: 'all', network: null, chat: null, query: '', status: null, oldest: null };
+const state = { view: 'all', network: null, chat: null, query: '', status: null, accounts: {} };
 const $ = (id) => document.getElementById(id);
 
 function el(tag, props = {}, ...kids) {
@@ -59,7 +59,7 @@ function when(iso) {
 // --- sidebar --------------------------------------------------------------
 
 function renderSide() {
-  const s = state.status || { networks: [], accounts: {} };
+  const s = state.status || { networks: [] };
   const unread = s.networks.reduce((a, n) => a + n.unread, 0);
   const chats = s.networks.reduce((a, n) => a + n.chats, 0);
   $('views').replaceChildren(...VIEWS.map(([id, label]) => {
@@ -69,13 +69,15 @@ function renderSide() {
       el('span', { text: label }), n);
   }));
   const blocked = new Set((s.agent_access || {}).networks || []);
-  const nets = [...new Set([...s.networks.map((n) => n.network), ...Object.keys(s.accounts || {})])];
+  const nets = [...new Set([...s.networks.map((n) => n.network), ...Object.keys(state.accounts)])];
   $('networks').replaceChildren(...nets.map((n) => {
-    const acc = (s.accounts || {})[n];
+    const acc = state.accounts[n];
     const row = s.networks.find((x) => x.network === n);
     return el('button', { 'aria-current': state.network === n, title: blocked.has(n) ? 'Hidden from agents' : '', onclick: () => { state.network = n; state.view = 'all'; refresh(); } },
       el('span', { class: 'net' }, el('span', { class: 'dot', style: { background: netColor(n) } }), el('span', { text: netName(n) })),
-      acc && !acc.connected
+      acc && acc.connected === null && !row
+        ? el('span', { class: 'count', text: '…', title: 'Not answering yet' })
+        : acc && acc.connected === false
         ? el('span', { class: 'count', text: 'connect', onclick: (e) => { e.stopPropagation(); connect(n); } })
         : el('span', { class: 'count', text: row ? row.chats : '' }));
   }));
@@ -92,6 +94,7 @@ async function connect(n) {
     const r = await invoke('connect', { bridge: n });
     notice(r.ok ? `${netName(n)} is connected. Chats arrive over the next minutes.` : `${netName(n)}: ${r.message}`, !r.ok);
   } catch (e) { notice(String(e), true); }
+  refreshAccounts();
   refresh();
 }
 
@@ -141,7 +144,7 @@ async function renderList() {
       $('chats').replaceChildren(...(hits.length ? hits.map(hitRow) : [el('div', { class: 'empty', style: { padding: '24px' }, text: 'Nothing found.' })]));
     } else {
       const chats = await invoke('list_chats', { view: state.view, network: state.network, query: null });
-      $('chats').replaceChildren(...(chats.length ? chats.map(chatRow) : [el('div', { class: 'empty', style: { padding: '24px' }, text: state.status && state.status.networks.length ? 'No chats here.' : 'No chats yet. Connect an account on the left.' })]));
+      $('chats').replaceChildren(...(chats.length ? chats.map(chatRow) : [el('div', { class: 'empty', style: { padding: '24px' }, text: state.network || state.view !== 'all' ? 'No chats here.' : 'No chats yet. Connect an account on the left.' })]));
     }
   } catch (e) {
     $('chats').replaceChildren(el('div', { class: 'error', text: String(e) }));
@@ -264,10 +267,24 @@ async function loadOlder(current) {
 
 // --- wiring ----------------------------------------------------------------
 
+// Draw what is known at once; nothing waits for a slow part. The bridges can
+// take seconds to answer while they start.
 async function refresh() {
-  try { state.status = await invoke('status'); } catch (e) { state.status = null; }
   renderSide();
-  await renderList();
+  await Promise.all([
+    renderList(),
+    invoke('status').then((s) => { state.status = s; }, () => { state.status = null; }).then(renderSide),
+  ]);
+}
+
+async function refreshAccounts() {
+  try {
+    const now = await invoke('accounts');
+    // A bridge that doesn't answer keeps what was last known about it.
+    for (const [n, a] of Object.entries(now)) if (a.connected === null && state.accounts[n]) now[n] = state.accounts[n];
+    state.accounts = now;
+    renderSide();
+  } catch (e) { /* asked again below */ }
 }
 
 let timer;
@@ -287,5 +304,7 @@ async function changed() {
   setTimeout(() => { busy = false; if (again) { again = false; changed(); } }, 2000);
 }
 listen('index-changed', changed);
+setInterval(refreshAccounts, 30000);
+refreshAccounts();
 
 refresh();

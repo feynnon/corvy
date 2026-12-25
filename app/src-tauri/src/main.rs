@@ -56,11 +56,16 @@ fn search(query: String) -> Res {
 
 #[tauri::command(async)]
 fn status() -> Res {
-    let owner = Owner::load().map_err(err)?;
     let mut s = with_reader(|r| r.stats())?;
-    s["accounts"] = inbox::accounts(&owner);
     s["agent_access"] = serde_json::to_value(AgentAccess::load()).map_err(err)?;
     Ok(s)
+}
+
+/// Which networks are connected. On its own, because it asks the bridges and
+/// may take seconds while they start.
+#[tauri::command(async)]
+fn accounts() -> Res {
+    Ok(inbox::accounts(&Owner::load().map_err(err)?))
 }
 
 #[tauri::command(async)]
@@ -265,27 +270,48 @@ fn watch(app: tauri::AppHandle) {
     });
 }
 
-/// Tests: LOCAL_INBOX_SELFTEST=FILE writes what the real window shows after a
-/// few seconds to FILE and quits.
+/// Tests: LOCAL_INBOX_SELFTEST=FILE writes what the real window shows, and
+/// how long after the start it first showed it, to FILE and quits.
 fn self_check(app: tauri::AppHandle) {
     let Some(file) = std::env::var_os("LOCAL_INBOX_SELFTEST") else { return };
+    let js = "JSON.stringify({ views: document.querySelectorAll('#views button').length, \
+              networks: [...document.querySelectorAll('#networks button')].map((b) => b.innerText.trim()), \
+              rows: document.querySelectorAll('.row').length, list: document.getElementById('chats').innerText.slice(0, 200), \
+              foot: document.getElementById('foot').innerText, styled: getComputedStyle(document.querySelector('.app')).display, \
+              size: [innerWidth, innerHeight], visible: document.visibilityState })";
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(6));
-        let js = "JSON.stringify({ views: document.querySelectorAll('#views button').length, \
-                  networks: [...document.querySelectorAll('#networks button')].map((b) => b.innerText), \
-                  rows: document.querySelectorAll('.row').length, list: document.getElementById('chats').innerText.slice(0, 200), \
-                  foot: document.getElementById('foot').innerText, styled: getComputedStyle(document.querySelector('.app')).display, \
-                  size: [innerWidth, innerHeight], visible: document.visibilityState })";
-        let quit = app.clone();
-        let wrote = app.get_webview_window("main").map(|w| {
-            w.eval_with_callback(js, move |r| {
-                let _ = std::fs::write(&file, r);
-                quit.exit(0);
-            })
-        });
-        std::thread::sleep(Duration::from_secs(10));
-        eprintln!("the window did not answer: {wrote:?}");
-        app.exit(1);
+        let start = std::time::Instant::now();
+        let mut shown = json!({});
+        let mut last = Value::Null;
+        while start.elapsed() < Duration::from_secs(8) {
+            let (tx, rx) = std::sync::mpsc::channel();
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.eval_with_callback(js, move |r| {
+                    let _ = tx.send(r);
+                });
+            }
+            // The answer is a JSON string that holds JSON.
+            let page: Value = rx
+                .recv_timeout(Duration::from_secs(2))
+                .ok()
+                .and_then(|r| serde_json::from_str::<String>(&r).ok())
+                .and_then(|r| serde_json::from_str(&r).ok())
+                .unwrap_or_default();
+            let ms = start.elapsed().as_millis() as u64;
+            for (what, there) in [
+                ("views", page["views"].as_u64() > Some(0)),
+                ("list", page["list"].as_str().is_some_and(|t| !t.is_empty())),
+                ("networks", page["networks"].as_array().is_some_and(|n| !n.is_empty())),
+            ] {
+                if there && shown[what].is_null() {
+                    shown[what] = json!(ms);
+                }
+            }
+            last = page;
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let _ = std::fs::write(&file, json!({ "ms_until_shown": shown, "page": last }).to_string());
+        app.exit(0);
     });
 }
 
@@ -296,6 +322,7 @@ fn main() {
             read_chat,
             search,
             status,
+            accounts,
             send,
             mark_read,
             set_agent_access,
