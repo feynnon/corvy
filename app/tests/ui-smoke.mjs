@@ -1,6 +1,7 @@
 // UI smoke test without a window: the app's HTML/JS in headless WebKit, with
-// a stand-in for Tauri's invoke() that answers from the real index through
-// the `inbox` CLI. Writes screenshots to $OUT (default: a temp folder).
+// a stand-in for Tauri's invoke() that answers with made-up chats. REAL=1
+// answers from the real index through the `inbox` CLI instead. Writes
+// screenshots to $OUT (default: a temp folder).
 //
 //   node tests/ui-smoke.mjs
 import { createServer } from 'node:http';
@@ -16,9 +17,43 @@ const inbox = process.env.INBOX_BIN || join(homedir(), 'Library/Application Supp
 const out = process.env.OUT || (await mkdtemp(join(tmpdir(), 'inbox-ui-')));
 const calls = [];
 
+const ago = (min) => new Date(Date.now() - min * 60e3).toISOString();
+const chat = (id, title, network, kind, unread, min, text, from) => ({ chat_id: id, title, network, kind, unread, last_activity: ago(min), last_message: { from: from || title, text } });
+const CHATS = [
+  chat('!jonas:x', 'Jonas Weber', 'linkedin', 'direct', 1, 5, "Perfect, I'll send an invite for Thursday 15:00."),
+  chat('!fam:x', 'Family', 'whatsapp', 'group', 2, 180, 'Sunday 1 pm at ours?', 'Mum'),
+  chat('!lea:x', 'Lea Krause', 'signal', 'direct', 0, 3000, 'see you there', 'me'),
+];
+const MESSAGES = [
+  { id: '$1', from: 'Jonas Weber', at: ago(60), text: 'Do you have 20 minutes next week? Tuesday or Thursday? <b>not bold</b>' },
+  { id: '$2', from: 'me', at: ago(40), text: 'Sounds good. Thursday 15:00?', reply_to: { id: '$1', from: 'Jonas Weber', text: 'Do you have 20 minutes…' } },
+  { id: '$pic', from: 'Jonas Weber', at: ago(20), kind: 'image', attachment: { name: 'office.png', type: 'image/png' } },
+  { id: '$gone', from: 'Jonas Weber', at: ago(19), kind: 'image', attachment: { name: 'lost.png', type: 'image/png' } },
+  { id: '$svg', from: 'Jonas Weber', at: ago(18), kind: 'image', attachment: { name: 'logo.svg', type: 'image/svg+xml' } },
+  { id: '$pdf', from: 'Jonas Weber', at: ago(15), kind: 'file', attachment: { name: 'agenda.pdf', type: 'application/pdf' } },
+  { id: '$3', from: 'Jonas Weber', at: ago(5), text: "Perfect, I'll send an invite for Thursday 15:00.", reactions: [{ emoji: '👍', from: 'me' }] },
+];
+function made(cmd, args) {
+  switch (cmd) {
+    case 'status': return {
+      networks: CHATS.map((c) => ({ network: c.network, chats: 1, unread: c.unread, chats_still_loading_history: 0 })),
+      accounts: { linkedin: { connected: true }, whatsapp: { connected: true }, signal: { connected: true }, telegram: { connected: false } },
+      last_sync: ago(0), agent_access: { networks: [], chats: [] },
+    };
+    case 'list_chats': return CHATS.filter((c) => !args.network || c.network === args.network);
+    case 'read_chat': return { chat: { ...CHATS.find((c) => c.chat_id === args.chatId), members: ['Jonas Weber'] }, messages: MESSAGES, more_before: false };
+    case 'search': return [{ chat_id: '!jonas:x', message_id: '$3', chat: 'Jonas Weber', network: 'linkedin', from: 'Jonas Weber', at: ago(5), text: 'an invite for «Thursday» 15:00' }];
+    case 'connect': return { network: args.bridge, ok: false, message: 'login window closed before the login finished' };
+    default: return {};
+  }
+}
+const REAL = process.env.REAL === '1';
+const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+
 const cli = (...a) => JSON.parse(execFileSync(inbox, a, { encoding: 'utf8' }));
 function answer(cmd, args) {
   calls.push(cmd);
+  if (!REAL) return made(cmd, args);
   switch (cmd) {
     case 'status': return { ...cli('status'), agent_access: { networks: [], chats: [] } };
     case 'list_chats': return cli('chats', ...(args.network ? [args.network] : []));
@@ -42,6 +77,11 @@ const server = createServer(async (req, res) => {
     try { res.end(JSON.stringify(answer(cmd, args))); } catch (e) { res.statusCode = 500; res.end(JSON.stringify({ error: String(e) })); }
     return;
   }
+  if (req.url.startsWith('/media/')) {
+    if (!req.url.endsWith(encodeURIComponent('$pic'))) { res.statusCode = 404; return res.end(); }
+    res.setHeader('content-type', 'image/png');
+    return res.end(PIXEL);
+  }
   const file = req.url === '/' ? 'index.html' : req.url.slice(1);
   if (file === '__stub.js') { res.setHeader('content-type', 'text/javascript'); return res.end(stub); }
   try {
@@ -61,6 +101,15 @@ page.on('pageerror', (e) => errors.push(String(e)));
 let failed = false;
 const check = (ok, what) => { console.log((ok ? 'ok   ' : 'FAIL ') + what); if (!ok) failed = true; };
 
+// Stands in for the app's media:// protocol: one picture exists, one doesn't.
+await page.addInitScript(() => {
+  const set = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src').set;
+  const attr = Element.prototype.setAttribute;
+  Element.prototype.setAttribute = function (n, v) {
+    if (this instanceof HTMLImageElement && n === 'src') return set.call(this, String(v).replace('media://localhost', '/media'));
+    return attr.call(this, n, v);
+  };
+});
 await page.goto(url);
 await page.waitForSelector('.row', { timeout: 10000 });
 const rows = await page.locator('.row').count();
@@ -71,7 +120,22 @@ await page.locator('.row').first().click();
 await page.waitForSelector('.msg');
 check((await page.locator('.msg').count()) > 0, 'opening a chat shows its messages');
 check((await page.locator('.msgs b').count()) === 0, 'message text is never parsed as HTML');
+if (!REAL) {
+  await page.waitForTimeout(300);
+  check((await page.locator('img.pic').count()) === 1, 'a picture shows inline; a missing one turns into a file');
+  check((await page.locator('.file').count()) === 3, 'SVGs and files are only offered for saving');
+  await page.locator('.file', { hasText: 'agenda.pdf' }).click();
+  await page.waitForTimeout(200);
+  check(calls.includes('save_attachment'), 'clicking a file saves it');
+}
 await page.screenshot({ path: join(out, '2-chat.png') });
+if (!REAL) {
+  await page.locator('#networks button', { hasText: 'Telegram' }).getByText('connect').click();
+  await page.waitForSelector('.notice.bad');
+  check((await page.locator('.notice.bad').innerText()).includes('closed before'), 'a failed login says why');
+  await page.screenshot({ path: join(out, '4-login-failed.png') });
+  await page.locator('.notice button').click();
+}
 
 await page.fill('#q', process.env.QUERY || 'thursday');
 await page.waitForSelector('.hit mark', { timeout: 5000 }).catch(() => {});

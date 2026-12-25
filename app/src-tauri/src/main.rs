@@ -5,6 +5,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
+use std::io::Write;
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{Emitter, Manager};
 
@@ -13,6 +17,8 @@ use inbox::matrix::Client;
 use inbox::query::{ChatFilter, Reader};
 use inbox::store::Store;
 
+// Commands are `async` so they run off the main thread: a slow bridge or a
+// busy disk must not freeze the window.
 type Res = Result<Value, String>;
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -26,7 +32,7 @@ fn with_reader<T>(f: impl FnOnce(&Reader) -> anyhow::Result<T>) -> Result<T, Str
     f(&r).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn list_chats(view: String, network: Option<String>, query: Option<String>) -> Res {
     let mut f = ChatFilter { limit: 200, network, query, ..Default::default() };
     match view.as_str() {
@@ -38,17 +44,17 @@ fn list_chats(view: String, network: Option<String>, query: Option<String>) -> R
     with_reader(|r| r.list_chats(&f))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn read_chat(chat_id: String, before: Option<i64>) -> Res {
     with_reader(|r| r.read_chat(&chat_id, 80, before, None, None))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn search(query: String) -> Res {
     with_reader(|r| r.search(&query, None, None, None, None, 50))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn status() -> Res {
     let owner = Owner::load().map_err(err)?;
     let mut s = with_reader(|r| r.stats())?;
@@ -57,7 +63,7 @@ fn status() -> Res {
     Ok(s)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn send(chat_id: String, text: String) -> Res {
     let text = text.trim();
     if text.is_empty() {
@@ -69,7 +75,7 @@ fn send(chat_id: String, text: String) -> Res {
     client.send_text(&chat_id, text, &txn).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn mark_read(chat_id: String, event_id: String) -> Res {
     let owner = Owner::load().map_err(err)?;
     let client = Client::new(&owner.homeserver, &owner.access_token);
@@ -77,7 +83,7 @@ fn mark_read(chat_id: String, event_id: String) -> Res {
 }
 
 /// Shares (or stops sharing) a chat or a whole network with agents.
-#[tauri::command]
+#[tauri::command(async)]
 fn set_agent_access(chat_id: Option<String>, network: Option<String>, allowed: bool) -> Res {
     let mut a = AgentAccess::load();
     let (list, key) = match (chat_id, network) {
@@ -93,18 +99,145 @@ fn set_agent_access(chat_id: Option<String>, network: Option<String>, allowed: b
     serde_json::to_value(&a).map_err(err)
 }
 
-/// Opens the login window for a network (the `inbox login` helper).
+/// Opens the login window for a network (the `inbox login` helper) and
+/// reports how it ended as a `login-finished` event.
 #[tauri::command]
-fn connect(bridge: String) -> Res {
+async fn connect(app: tauri::AppHandle, bridge: String) -> Res {
+    // Waits for the person, so not on a thread the other commands need.
+    tauri::async_runtime::spawn_blocking(move || log_in(app, bridge)).await.map_err(err)?
+}
+
+fn log_in(app: tauri::AppHandle, bridge: String) -> Res {
+    static OPEN: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
     if !config::BRIDGES.iter().any(|(b, _)| *b == bridge) {
         return Err(format!("unknown network {bridge}"));
     }
-    let bin = config::data_dir().join("bin/inbox");
-    std::process::Command::new(bin)
-        .args(["login", &bridge])
-        .spawn()
-        .map_err(err)?;
-    Ok(json!({ "started": true }))
+    if !OPEN.lock().map_err(err)?.insert(bridge.clone()) {
+        return Err("the login window is already open".into());
+    }
+    let run = || -> anyhow::Result<std::process::Output> {
+        Ok(Command::new(config::data_dir().join("bin/inbox"))
+            .args(["login", &bridge])
+            .stdin(Stdio::null())
+            .output()?)
+    };
+    let done = run();
+    if let Ok(mut open) = OPEN.lock() {
+        open.remove(&bridge);
+    }
+    let (ok, message) = match done {
+        Ok(o) if o.status.success() => (true, String::from_utf8_lossy(&o.stdout).trim().to_string()),
+        Ok(o) => {
+            let log = String::from_utf8_lossy(&o.stderr);
+            let last = log.lines().last().unwrap_or("the login did not finish");
+            (false, last.trim_start_matches("inbox: ").to_string())
+        }
+        Err(e) => (false, e.to_string()),
+    };
+    let out = json!({ "network": bridge, "ok": ok, "message": message });
+    let _ = app.emit("login-finished", &out);
+    Ok(out)
+}
+
+struct Media {
+    url: String,
+    mime: String,
+    name: String,
+}
+
+fn media_of(message_id: &str) -> anyhow::Result<Media> {
+    let store = Store::open_read(&config::index_path())?;
+    Ok(store.db.query_row(
+        "SELECT media_url, coalesce(mimetype, ''), coalesce(file_name, '') FROM events
+         WHERE event_id = ?1 AND media_url IS NOT NULL",
+        [message_id],
+        |r| Ok(Media { url: r.get(0)?, mime: r.get(1)?, name: r.get(2)? }),
+    )?)
+}
+
+fn download(m: &Media) -> anyhow::Result<Vec<u8>> {
+    let owner = Owner::load()?;
+    Client::new(&owner.homeserver, &owner.access_token).download(&m.url)
+}
+
+/// Picture types the window shows inline. Everything else is a file.
+const PICTURES: [&str; 5] = ["image/jpeg", "image/png", "image/gif", "image/webp", "image/heic"];
+
+/// `media://localhost/<message id>`: a message's picture, for `<img>`.
+fn picture(path: &str) -> tauri::http::Response<Vec<u8>> {
+    let id = percent_decode(path.trim_start_matches('/'));
+    let found = media_of(&id).ok().filter(|m| PICTURES.contains(&m.mime.as_str()));
+    let reply = tauri::http::Response::builder();
+    match found.and_then(|m| Some((download(&m).ok()?, m.mime))) {
+        Some((bytes, mime)) => reply
+            .header("Content-Type", mime)
+            .header("X-Content-Type-Options", "nosniff")
+            .header("Cache-Control", "private, max-age=86400")
+            .body(bytes),
+        None => reply.status(404).body(Vec::new()),
+    }
+    .unwrap_or_default()
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = (b[i] == b'%').then(|| s.get(i + 1..i + 3)).flatten();
+        match hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+            Some(v) => {
+                out.push(v);
+                i += 3;
+            }
+            None => {
+                out.push(b[i]);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// A file name from someone else's message, made safe to write.
+fn safe_name(name: &str) -> String {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or("");
+    let clean: String = last.chars().filter(|c| !c.is_control() && *c != ':').take(120).collect();
+    let clean = clean.trim().trim_start_matches('.').to_string();
+    if clean.is_empty() { "attachment".into() } else { clean }
+}
+
+/// Saves an attachment to Downloads and shows it in the Finder. It is marked
+/// as downloaded, so macOS checks it before anything in it can run, and it is
+/// never opened from here.
+#[tauri::command(async)]
+fn save_attachment(message_id: String) -> Res {
+    let m = media_of(&message_id).map_err(err)?;
+    let bytes = download(&m).map_err(err)?;
+    let dir = std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Downloads");
+    let name = safe_name(&m.name);
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s.to_string(), format!(".{e}")),
+        _ => (name.clone(), String::new()),
+    };
+    let mut n = 1;
+    let path = loop {
+        let file = if n == 1 { name.clone() } else { format!("{stem} {n}{ext}") };
+        let p = dir.join(file);
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&p) {
+            Ok(mut f) => {
+                // Mark first: the file is never there without the mark.
+                let stamp = format!("0081;{:x};local-inbox;", chrono::Utc::now().timestamp());
+                let _ = Command::new("/usr/bin/xattr").args(["-w", "com.apple.quarantine", &stamp]).arg(&p).status();
+                f.write_all(&bytes).map_err(err)?;
+                break p;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 1000 => n += 1,
+            Err(e) => return Err(err(e)),
+        }
+    };
+    let _ = Command::new("/usr/bin/open").arg("-R").arg(&path).status();
+    Ok(json!({ "saved": path }))
 }
 
 /// Tells the window when the indexer has written something new.
@@ -132,6 +265,30 @@ fn watch(app: tauri::AppHandle) {
     });
 }
 
+/// Tests: LOCAL_INBOX_SELFTEST=FILE writes what the real window shows after a
+/// few seconds to FILE and quits.
+fn self_check(app: tauri::AppHandle) {
+    let Some(file) = std::env::var_os("LOCAL_INBOX_SELFTEST") else { return };
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(6));
+        let js = "JSON.stringify({ views: document.querySelectorAll('#views button').length, \
+                  networks: [...document.querySelectorAll('#networks button')].map((b) => b.innerText), \
+                  rows: document.querySelectorAll('.row').length, list: document.getElementById('chats').innerText.slice(0, 200), \
+                  foot: document.getElementById('foot').innerText, styled: getComputedStyle(document.querySelector('.app')).display, \
+                  size: [innerWidth, innerHeight], visible: document.visibilityState })";
+        let quit = app.clone();
+        let wrote = app.get_webview_window("main").map(|w| {
+            w.eval_with_callback(js, move |r| {
+                let _ = std::fs::write(&file, r);
+                quit.exit(0);
+            })
+        });
+        std::thread::sleep(Duration::from_secs(10));
+        eprintln!("the window did not answer: {wrote:?}");
+        app.exit(1);
+    });
+}
+
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
@@ -142,8 +299,13 @@ fn main() {
             send,
             mark_read,
             set_agent_access,
-            connect
+            connect,
+            save_attachment
         ])
+        .register_asynchronous_uri_scheme_protocol("media", |_ctx, req, responder| {
+            let path = req.uri().path().to_string();
+            std::thread::spawn(move || responder.respond(picture(&path)));
+        })
         .setup(|app| {
             watch(app.handle().clone());
             if let Some(w) = app.get_webview_window("main") {
@@ -161,8 +323,28 @@ fn main() {
                     let _ = w.set_focus();
                 }
             }
+            self_check(app.handle().clone());
             Ok(())
         })
         .run(tauri::generate_context!())
         .expect("the inbox window failed to start");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_names_from_messages_stay_in_the_folder() {
+        assert_eq!(safe_name("../../.zshrc"), "zshrc");
+        assert_eq!(safe_name("a\\b\\..\\Bescheid 2025.pdf"), "Bescheid 2025.pdf");
+        assert_eq!(safe_name("..."), "attachment");
+        assert_eq!(safe_name("x\n:y.pdf"), "xy.pdf");
+    }
+
+    #[test]
+    fn message_ids_survive_the_address() {
+        assert_eq!(percent_decode("%24abc%3Ax"), "$abc:x");
+        assert_eq!(percent_decode("100%"), "100%");
+    }
 }

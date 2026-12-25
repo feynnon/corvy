@@ -12,10 +12,14 @@ export PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:/opt/homebrew/bin:$PA
 port_for() {
   case "$1" in
     linkedin) echo 29301 ;; whatsapp) echo 29302 ;; signal) echo 29303 ;;
-    telegram) echo 29304 ;; meta) echo 29305 ;;
+    telegram) echo 29304 ;; facebook) echo 29305 ;; instagram) echo 29306 ;;
     *) echo "no port for $1" >&2; return 1 ;;
   esac
 }
+
+# Bridges are named after their network. Two of them share a repository.
+repo_for() { case "$1" in facebook|instagram) echo meta ;; *) echo "$1" ;; esac; }
+version_for() { local v="MAUTRIX_$(repo_for "$1" | tr a-z A-Z)_VERSION"; echo "${!v}"; }
 
 # Messages to copy into a chat when the bridge first creates it. Standard
 # Matrix servers can't insert older history later, so this is the only chance.
@@ -45,6 +49,7 @@ fill() {
   sed -e "s|@DATA@|$DATA|g" -e "s|@SECRETS@|$SECRETS|g" -e "s|@LOGS@|$LOGS|g" \
       -e "s|@PORT@|${PORT:-}|g" -e "s|@NAME@|${NAME:-}|g" -e "s|@BACKFILL@|${BACKFILL:-}|g" \
       -e "s|@PROVISIONING_SECRET@|${PROVISIONING_SECRET:-}|g" \
+      -e "s|@TELEGRAM_API_ID@|${TELEGRAM_API_ID:-}|g" -e "s|@TELEGRAM_API_HASH@|${TELEGRAM_API_HASH:-}|g" \
       -e "s|@DOUBLEPUPPET_TOKEN@|$DOUBLEPUPPET_TOKEN|g" \
       -e "s|@DOUBLEPUPPET_HS_TOKEN@|$DOUBLEPUPPET_HS_TOKEN|g" \
       -e "s|@DOUBLEPUPPET_LOCALPART@|$DOUBLEPUPPET_LOCALPART|g" "$1"

@@ -83,10 +83,20 @@ impl Drop for QrWindow {
 
 fn default_flow(bridge: &str) -> &'static str {
     match bridge {
-        "linkedin" | "meta" | "instagram" => "cookies",
+        "linkedin" => "cookies",
+        "facebook" => "facebook",
+        "instagram" => "instagram",
         "whatsapp" | "signal" | "telegram" => "qr",
         _ => "",
     }
+}
+
+/// A page to try when the one after the login doesn't send every request
+/// header the bridge needs. LinkedIn's feed sends them only from a hidden
+/// frame; the groups page sends them itself and, unlike the messaging page,
+/// opens no conversation (which would mark it as read).
+fn fallback_url(bridge: &str) -> Option<&'static str> {
+    (bridge == "linkedin").then_some("https://www.linkedin.com/groups/")
 }
 
 pub fn run(bridge: &str, flow: Option<&str>) -> Result<()> {
@@ -119,14 +129,18 @@ pub fn run(bridge: &str, flow: Option<&str>) -> Result<()> {
         bail!("{bridge} offers the login flows {ids:?}; pick one with --flow");
     }
     let mut step = p.call("POST", &format!("/login/start/{flow}"), Some(json!({})))?;
-    let login_id = step["login_id"].as_str().context("no login_id")?.to_string();
+    let mut login_id = step["login_id"].as_str().context("no login_id")?.to_string();
     let mut qr: Option<QrWindow> = None;
     loop {
         let step_id = step["step_id"].as_str().unwrap_or("").to_string();
-        let path = |kind: &str| format!("/login/step/{login_id}/{step_id}/{kind}");
+        let path = |login: &str, kind: &str| format!("/login/step/{login}/{step_id}/{kind}");
         match step["type"].as_str().unwrap_or("") {
             "cookies" => {
                 eprintln!("A login window is open: log in to {bridge} there.");
+                let mut params = step["cookies"].clone();
+                if let Some(u) = fallback_url(bridge) {
+                    params["fallback_url"] = json!(u);
+                }
                 let mut child = Command::new(helper()?)
                     .arg("cookies")
                     .stdin(Stdio::piped())
@@ -136,7 +150,7 @@ pub fn run(bridge: &str, flow: Option<&str>) -> Result<()> {
                     .stdin
                     .take()
                     .context("no stdin")?
-                    .write_all(step["cookies"].to_string().as_bytes())?;
+                    .write_all(params.to_string().as_bytes())?;
                 let mut line = String::new();
                 BufReader::new(child.stdout.take().context("no stdout")?).read_line(&mut line)?;
                 let status = child.wait()?;
@@ -145,7 +159,17 @@ pub fn run(bridge: &str, flow: Option<&str>) -> Result<()> {
                     bail!("login window closed before the login finished");
                 }
                 let fields: Value = serde_json::from_str(line.trim())?;
-                step = p.call("POST", &path("cookies"), Some(fields))?;
+                step = match p.call("POST", &path(&login_id, "cookies"), Some(fields.clone())) {
+                    // Bridges forget a login after 30 minutes. The person has
+                    // just logged in, so start a new one and hand it over.
+                    Err(e) if e.to_string().starts_with("bridge said 404") => {
+                        eprintln!("the bridge had given up waiting; starting the login again");
+                        let fresh = p.call("POST", &format!("/login/start/{flow}"), Some(json!({})))?;
+                        login_id = fresh["login_id"].as_str().context("no login_id")?.to_string();
+                        p.call("POST", &path(&login_id, "cookies"), Some(fields))?
+                    }
+                    other => other?,
+                };
             }
             "display_and_wait" => {
                 let d = &step["display_and_wait"];
@@ -165,7 +189,7 @@ pub fn run(bridge: &str, flow: Option<&str>) -> Result<()> {
                     ),
                     _ => eprintln!("{}", step["instructions"].as_str().unwrap_or("waiting…")),
                 }
-                step = p.call("POST", &path("display_and_wait"), Some(json!({})))?;
+                step = p.call("POST", &path(&login_id, "display_and_wait"), Some(json!({})))?;
             }
             "user_input" => {
                 let mut answers = serde_json::Map::new();
@@ -176,7 +200,7 @@ pub fn run(bridge: &str, flow: Option<&str>) -> Result<()> {
                     std::io::stdin().read_line(&mut v)?;
                     answers.insert(f["id"].as_str().unwrap_or("").to_string(), json!(v.trim()));
                 }
-                step = p.call("POST", &path("user_input"), Some(Value::Object(answers)))?;
+                step = p.call("POST", &path(&login_id, "user_input"), Some(Value::Object(answers)))?;
             }
             "complete" => {
                 drop(qr.take());

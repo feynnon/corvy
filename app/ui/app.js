@@ -17,6 +17,7 @@ const NETWORKS = {
   tk: ['TK', '#b45309'],
   gmail: ['Gmail', '#b91c1c'],
 };
+const PICTURES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/heic'];
 const VIEWS = [['all', 'All chats'], ['reply', 'Needs reply'], ['unread', 'Unread'], ['official', 'Official mail']];
 const TINTS = ['#3d5a80', '#2f6f4f', '#6b4fa0', '#8a5a1c', '#7a3b52', '#3b6b75'];
 
@@ -75,7 +76,7 @@ function renderSide() {
     return el('button', { 'aria-current': state.network === n, title: blocked.has(n) ? 'Hidden from agents' : '', onclick: () => { state.network = n; state.view = 'all'; refresh(); } },
       el('span', { class: 'net' }, el('span', { class: 'dot', style: { background: netColor(n) } }), el('span', { text: netName(n) })),
       acc && !acc.connected
-        ? el('span', { class: 'count', text: 'connect', onclick: (e) => { e.stopPropagation(); invoke('connect', { bridge: n }); } })
+        ? el('span', { class: 'count', text: 'connect', onclick: (e) => { e.stopPropagation(); connect(n); } })
         : el('span', { class: 'count', text: row ? row.chats : '' }));
   }));
   const loading = s.networks.reduce((a, n) => a + n.chats_still_loading_history, 0);
@@ -83,6 +84,20 @@ function renderSide() {
     el('div', { text: 'All on this Mac' + (s.last_sync ? ' · synced ' + when(s.last_sync) : '') }),
     loading ? el('div', { text: `Loading history of ${loading} chats…` }) : null,
   ].filter(Boolean));
+}
+
+async function connect(n) {
+  notice(`Log in to ${netName(n)} in the window that just opened.`);
+  try {
+    const r = await invoke('connect', { bridge: n });
+    notice(r.ok ? `${netName(n)} is connected. Chats arrive over the next minutes.` : `${netName(n)}: ${r.message}`, !r.ok);
+  } catch (e) { notice(String(e), true); }
+  refresh();
+}
+
+function notice(text, bad) {
+  $('notice').replaceChildren(el('div', { class: bad ? 'notice bad' : 'notice', role: 'status' }, el('span', { text }),
+    el('button', { 'aria-label': 'Dismiss', text: '×', onclick: () => $('notice').replaceChildren() })));
 }
 
 // --- chat list --------------------------------------------------------------
@@ -135,13 +150,30 @@ async function renderList() {
 
 // --- one chat -------------------------------------------------------------
 
+// Pictures show in the chat; anything else is saved to Downloads and shown in
+// the Finder, never opened from here.
+function attachment(m) {
+  const file = () => el('button', { class: 'file', title: 'Save to Downloads and show in the Finder', onclick: async (e) => {
+    const b = e.currentTarget;
+    b.disabled = true;
+    try { await invoke('save_attachment', { messageId: m.id }); } catch (err) { b.after(el('div', { class: 'att', text: String(err) })); }
+    b.disabled = false;
+  } }, `${m.kind || 'file'} · ${m.attachment.name || 'attachment'}`);
+  if (!PICTURES.includes(m.attachment.type)) return file();
+  const img = el('img', { class: 'pic', src: 'media://localhost/' + encodeURIComponent(m.id), alt: m.attachment.name || 'picture', onclick: () => img.classList.toggle('big') });
+  img.addEventListener('error', () => img.replaceWith(file()));
+  // The chat stays at the bottom while its pictures load.
+  img.addEventListener('load', () => { const box = $('msgs'); if (box && state.stick) box.scrollTop = box.scrollHeight; });
+  return img;
+}
+
 function bubble(m) {
   const me = m.from === 'me';
   const b = el('div', { class: 'msg ' + (me ? 'me' : 'them'), id: 'm-' + m.id });
   if (!me && state.isGroup) b.append(el('div', { class: 'who', text: m.from }));
   if (m.reply_to) b.append(el('div', { class: 'quote', text: (m.reply_to.from || '') + (m.reply_to.text ? ': ' + m.reply_to.text : '') }));
   if (m.deleted) b.append(el('span', { class: 'att', text: 'Message deleted' }));
-  if (m.attachment) b.append(el('div', { class: 'att', text: `[${m.kind || 'file'}: ${m.attachment.name}]` }));
+  if (m.attachment) b.append(attachment(m));
   if (m.text) b.append(document.createTextNode(m.text));
   if (m.reactions) b.append(el('div', { class: 'reacts', text: m.reactions.map((r) => r.emoji).join(' ') }));
   b.append(el('div', { class: 'meta', text: new Date(m.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + (m.edited ? ' · edited' : '') }));
@@ -197,6 +229,8 @@ async function openChat(id, focus) {
   const target = focus && document.getElementById('m-' + focus);
   if (target) { target.scrollIntoView({ block: 'center' }); target.style.outline = '2px solid var(--accent)'; }
   else msgs.scrollTop = msgs.scrollHeight;
+  state.stick = !target;
+  msgs.addEventListener('scroll', () => { state.stick = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 40; });
   const last = data.messages[data.messages.length - 1];
   if (last && c.unread) invoke('mark_read', { chatId: id, eventId: last.id }).catch(() => {});
   for (const r of document.querySelectorAll('.row')) r.setAttribute('aria-current', String(r.dataset.id === id));
@@ -242,9 +276,16 @@ $('q').addEventListener('input', (e) => {
   timer = setTimeout(() => { state.query = e.target.value.trim(); renderList(); }, 200);
 });
 
-listen('index-changed', async () => {
+// While history loads, the index changes every second: redraw at most every
+// two seconds, and never twice at once.
+let busy = false, again = false;
+async function changed() {
+  if (busy) { again = true; return; }
+  busy = true;
   await refresh();
   await refreshMessages();
-});
+  setTimeout(() => { busy = false; if (again) { again = false; changed(); } }, 2000);
+}
+listen('index-changed', changed);
 
 refresh();

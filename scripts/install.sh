@@ -12,6 +12,15 @@ source "$here/scripts/lib.sh"
 bridges=("$@")
 [[ ${#bridges[@]} -eq 0 ]] && bridges=(linkedin whatsapp)
 
+for b in "${bridges[@]}"; do
+  port_for "$b" >/dev/null
+  if [[ "$b" == telegram && ! ( -s "$SECRETS/telegram-api-id" && -s "$SECRETS/telegram-api-hash" ) ]]; then
+    echo "Telegram needs your own API key: create one at https://my.telegram.org/apps, then put" >&2
+    echo "it in $SECRETS/telegram-api-id and $SECRETS/telegram-api-hash (mode 600)." >&2
+    exit 1
+  fi
+done
+
 mkdir -p "$BIN" "$DATA/tuwunel/db" "$DATA/appservices" "$LOGS"
 mkdir -p -m 700 "$SECRETS"
 chmod 700 "$SECRETS"
@@ -55,7 +64,12 @@ for b in "${bridges[@]}"; do
   if [[ ! -f "$dir/config.yaml" ]]; then
     secret "provisioning-$b" >/dev/null
     {
-      cat "$here/config/network-$b.yaml"
+      if [[ "$b" == telegram ]]; then
+        TELEGRAM_API_ID="$(cat "$SECRETS/telegram-api-id")" TELEGRAM_API_HASH="$(cat "$SECRETS/telegram-api-hash")" \
+          fill "$here/config/network-telegram.yaml"
+      else
+        cat "$here/config/network-$b.yaml"
+      fi
       BACKFILL="$(backfill_for "$b")" PORT="$(port_for "$b")" NAME="$b" \
         PROVISIONING_SECRET="$(secret "provisioning-$b")" fill "$here/config/bridge-common.yaml.in"
     } > "$dir/config.yaml"
@@ -75,4 +89,4 @@ done
 agent index "$BIN/inbox" index
 
 echo
-echo "local-inbox is running. Connect an account: \"$BIN/inbox\" login linkedin|whatsapp"
+echo "local-inbox is running. Connect an account: \"$BIN/inbox\" login ${bridges[0]}"

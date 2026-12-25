@@ -1,0 +1,11 @@
+network:
+    # Your own key from https://my.telegram.org/apps.
+    api_id: @TELEGRAM_API_ID@
+    api_hash: @TELEGRAM_API_HASH@
+    device_info:
+        device_model: local-inbox
+    sync:
+        # Chats to create at login (newest first). Upstream default is 15.
+        update_limit: 200
+        create_limit: 100
+        login_sync_limit: 100

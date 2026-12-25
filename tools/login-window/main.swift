@@ -39,6 +39,32 @@ func bringForward(_ w: NSWindow) {
     NSApp.activate(ignoringOtherApps: true)
 }
 
+/// Progress for the login log. Names and page paths only, never values.
+func note(_ msg: String) {
+    FileHandle.standardError.write(("login window: " + msg + "\n").data(using: .utf8)!)
+}
+
+/// Without a menu bar ⌘V, ⌘C and ⌘A do nothing, and nobody types a password
+/// from a password manager by hand.
+func installMenu() {
+    let bar = NSMenu()
+    func add(_ title: String, _ items: [(String, Selector, String)]) {
+        let item = NSMenuItem()
+        let menu = NSMenu(title: title)
+        for (name, action, key) in items { menu.addItem(withTitle: name, action: action, keyEquivalent: key) }
+        item.submenu = menu
+        bar.addItem(item)
+    }
+    add("local-inbox", [("Quit", #selector(NSApplication.terminate(_:)), "q")])
+    add("Edit", [
+        ("Undo", Selector(("undo:")), "z"), ("Redo", Selector(("redo:")), "Z"),
+        ("Cut", #selector(NSText.cut(_:)), "x"), ("Copy", #selector(NSText.copy(_:)), "c"),
+        ("Paste", #selector(NSText.paste(_:)), "v"), ("Select All", #selector(NSText.selectAll(_:)), "a"),
+    ])
+    add("Window", [("Close", #selector(NSWindow.performClose(_:)), "w")])
+    NSApp.mainMenu = bar
+}
+
 final class Closer: NSObject, NSWindowDelegate {
     func windowWillClose(_ n: Notification) { exit(1) }
 }
@@ -74,7 +100,21 @@ struct Field {
     let sources: [[String: Any]]
 }
 
-final class CookieLogin: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
+/// A page's popup, for example "Continue with Google".
+final class Popup: NSObject, NSWindowDelegate {
+    let window: NSWindow
+    let web: WKWebView
+    init(_ web: WKWebView) {
+        self.web = web
+        window = makeWindow(title: "local-inbox: log in", size: NSSize(width: 480, height: 640))
+        window.isReleasedWhenClosed = false
+        window.contentView = web
+        super.init()
+        bringForward(window)
+    }
+}
+
+final class CookieLogin: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate {
     let params: [String: Any]
     let fields: [Field]
     let waitFor: NSRegularExpression?
@@ -84,6 +124,12 @@ final class CookieLogin: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
     let window: NSWindow
     var timer: Timer?
     let closer = Closer()
+    let status = NSTextField(labelWithString: "Log in here. This window closes by itself once you're connected.")
+    var popups: [Popup] = []
+    /// When the page that means "logged in" first showed.
+    var reachedAt: Date?
+    var triedFallback = false
+    var lastMissing = ""
 
     init(params: [String: Any]) {
         self.params = params
@@ -106,7 +152,27 @@ final class CookieLogin: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
         config.userContentController.addUserScript(
             WKUserScript(source: hookJS, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         web.navigationDelegate = self
-        window.contentView = web
+        web.uiDelegate = self
+        config.preferences.javaScriptCanOpenWindowsAutomatically = true
+        status.alignment = .center
+        status.textColor = .secondaryLabelColor
+        status.lineBreakMode = .byTruncatingTail
+        let box = NSView()
+        for v in [web, status] as [NSView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            box.addSubview(v)
+        }
+        NSLayoutConstraint.activate([
+            web.topAnchor.constraint(equalTo: box.topAnchor),
+            web.leadingAnchor.constraint(equalTo: box.leadingAnchor),
+            web.trailingAnchor.constraint(equalTo: box.trailingAnchor),
+            status.topAnchor.constraint(equalTo: web.bottomAnchor, constant: 8),
+            status.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -8),
+            status.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 12),
+            status.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -12),
+        ])
+        window.contentView = box
+        window.setContentSize(NSSize(width: 520, height: 780))
         window.delegate = closer
     }
 
@@ -139,6 +205,26 @@ final class CookieLogin: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
         if headers.count > 2000 { headers.removeFirst(500) }
     }
 
+    func webView(_ w: WKWebView, createWebViewWith c: WKWebViewConfiguration, for a: WKNavigationAction,
+                 windowFeatures f: WKWindowFeatures) -> WKWebView? {
+        let child = WKWebView(frame: .zero, configuration: c)
+        child.customUserAgent = web.customUserAgent
+        child.uiDelegate = self
+        popups.append(Popup(child))
+        note("popup opened")
+        return child
+    }
+
+    func webViewDidClose(_ w: WKWebView) {
+        popups.filter { $0.web === w }.forEach { $0.window.close() }
+        popups.removeAll { $0.web === w }
+    }
+
+    func webView(_ w: WKWebView, didFailProvisionalNavigation n: WKNavigation!, withError e: Error) {
+        note("page did not load: \((e as NSError).domain) \((e as NSError).code)")
+        if reachedAt == nil { status.stringValue = "The page didn't load. Check your connection, then close this window and try again." }
+    }
+
     func matches(_ re: NSRegularExpression?, _ s: String) -> Bool {
         guard let re = re else { return true }
         return re.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
@@ -146,7 +232,14 @@ final class CookieLogin: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
 
     func check() {
         let current = web.url?.absoluteString ?? ""
-        if waitFor != nil && !matches(waitFor, current) { return }
+        if reachedAt == nil {
+            if waitFor != nil && !matches(waitFor, current) { return }
+            reachedAt = Date()
+            if waitFor != nil {
+                note("logged in, collecting")
+                status.stringValue = "Logged in. Connecting…"
+            }
+        }
         let js = params["extract_js"] as? String
         let finish: ([HTTPCookie]) -> Void = { cookies in
             var out: [String: String] = [:]
@@ -159,7 +252,7 @@ final class CookieLogin: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
                 }
             }
             let missing = self.fields.filter { $0.required && out[$0.id] == nil }
-            if !missing.isEmpty { return }
+            if !missing.isEmpty { self.stillMissing(missing.map { $0.id }); return }
             self.timer?.invalidate()
             let data = try! JSONSerialization.data(withJSONObject: out)
             FileHandle.standardOutput.write(data)
@@ -178,6 +271,26 @@ final class CookieLogin: NSObject, WKScriptMessageHandler, WKNavigationDelegate 
             }
         } else {
             collect()
+        }
+    }
+
+    /// Logged in, but the page hasn't sent every header the bridge needs:
+    /// go once to a page that does (`fallback_url`), and say so if even that
+    /// doesn't help.
+    func stillMissing(_ ids: [String]) {
+        let list = ids.sorted().joined(separator: ", ")
+        if list != lastMissing {
+            lastMissing = list
+            note("still missing: \(list)")
+        }
+        guard waitFor != nil, let since = reachedAt else { return }
+        let waited = Date().timeIntervalSince(since)
+        if !triedFallback, waited > 12, let s = params["fallback_url"] as? String, let u = URL(string: s) {
+            triedFallback = true
+            note("loading the second page")
+            web.load(URLRequest(url: u))
+        } else if waited > 60 {
+            status.stringValue = "You're logged in, but the site didn't send what the bridge needs. Please close this window."
         }
     }
 
@@ -268,7 +381,10 @@ final class QRWindow {
 // MARK: main
 
 let app = NSApplication.shared
-app.setActivationPolicy(.accessory)
+// A Dock icon, so the window can be found again after a look at the password
+// manager or the phone.
+app.setActivationPolicy(hidden ? .accessory : .regular)
+installMenu()
 let args = CommandLine.arguments
 var keep: AnyObject?
 

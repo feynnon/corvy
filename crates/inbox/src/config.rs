@@ -50,13 +50,15 @@ pub fn provisioning_secret(bridge: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// The bridges local-inbox knows and the port each listens on.
-pub const BRIDGES: [(&str, u16); 5] = [
+/// The bridges local-inbox knows, named after their network, and the port
+/// each listens on. Same list as `port_for` in `scripts/lib.sh`.
+pub const BRIDGES: [(&str, u16); 6] = [
     ("linkedin", 29301),
     ("whatsapp", 29302),
     ("signal", 29303),
     ("telegram", 29304),
-    ("meta", 29305),
+    ("facebook", 29305),
+    ("instagram", 29306),
 ];
 
 /// Which networks and chats agents may not read. The app writes it; the MCP

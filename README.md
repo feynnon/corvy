@@ -3,7 +3,7 @@
 *Working name.* All your messages in one place, **on your own Mac**, readable by
 you and by your AI agents. Nothing passes through anyone else's cloud.
 
-- **Chats:** LinkedIn, WhatsApp, then Signal, Telegram, Messenger/Instagram.
+- **Chats:** LinkedIn, WhatsApp, Signal, Telegram, Messenger, Instagram.
 - **Official mail** (German authorities and providers): ELSTER, Bundesagentur
   für Arbeit, Techniker Krankenkasse, and Gmail, each shown as a chat.
 - **For you:** a native Mac app (Rust/Tauri).
@@ -73,6 +73,12 @@ inbox=~/Library/Application\ Support/local-inbox/bin/inbox
 "$inbox" login linkedin    # a login window opens; log in there
 "$inbox" login whatsapp    # a QR code opens; scan it in WhatsApp → Linked devices
 "$inbox" status
+
+# More networks: signal (QR code), facebook, instagram (login window).
+brew install cmake protobuf             # only Signal needs these
+scripts/install.sh signal instagram && "$inbox" login signal
+# telegram also needs your own API key, see scripts/install.sh
+
 claude mcp add -s user local-inbox -- "$HOME/Library/Application Support/local-inbox/bin/inbox" mcp
 ```
 

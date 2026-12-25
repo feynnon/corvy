@@ -2,6 +2,7 @@
 
 use anyhow::{anyhow, Result};
 use serde_json::Value;
+use std::io::Read;
 use std::time::Duration;
 
 pub struct Client {
@@ -105,6 +106,39 @@ impl Client {
             encode(room)
         ));
         self.call(req, Some(serde_json::json!({ "m.fully_read": event, "m.read": event })))
+    }
+}
+
+/// Attachments larger than this are not loaded.
+const MAX_MEDIA: u64 = 200 << 20;
+
+impl Client {
+    /// Fetches an attachment (`mxc://server/id`) from the local server.
+    pub fn download(&self, mxc: &str) -> Result<Vec<u8>> {
+        let (server, id) = mxc
+            .strip_prefix("mxc://")
+            .and_then(|r| r.split_once('/'))
+            .ok_or_else(|| anyhow!("not a media address"))?;
+        let r = self
+            .agent
+            .get(&format!(
+                "{}/_matrix/client/v1/media/download/{}/{}",
+                self.hs,
+                encode(server),
+                encode(id)
+            ))
+            .set("Authorization", &format!("Bearer {}", self.token))
+            .call()
+            .map_err(|e| match e {
+                ureq::Error::Status(code, _) => anyhow!("the file isn't on this Mac ({code})"),
+                e => anyhow!("Matrix server not reachable: {e}"),
+            })?;
+        let mut out = Vec::new();
+        r.into_reader().take(MAX_MEDIA + 1).read_to_end(&mut out)?;
+        if out.len() as u64 > MAX_MEDIA {
+            return Err(anyhow!("the file is larger than {} MB", MAX_MEDIA >> 20));
+        }
+        Ok(out)
     }
 }
 

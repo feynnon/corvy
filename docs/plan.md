@@ -12,15 +12,18 @@ servers).
 ## Phases
 
 ### 1. Core: server, first two bridges, MCP
-- [x] Tuwunel built from the `v2.1.0` tag (no macOS binaries upstream), with the
+- [x] Tuwunel built from its release tag (no macOS binaries upstream), with the
       Linux-only and third-party features left out.
-- [x] mautrix-linkedin and mautrix-whatsapp built from their `v0.2611.0` tags
+- [x] mautrix-linkedin and mautrix-whatsapp built from their release tags
       with pure-Go Olm (`goolm`), because the upstream macOS binaries need
       libolm, which Homebrew dropped.
 - [x] launchd agents, localhost only, one owner account, double puppeting.
 - [x] `inbox index`: syncs the owner's rooms into a local SQLite index (FTS5).
 - [x] `inbox mcp`: read-only MCP server (list chats, read a chat, search).
 - [x] `inbox login`: native login window (LinkedIn web login, WhatsApp QR) over the bridges' provisioning API.
+- [x] Login window hardened (2026-12-25): paste works (Edit menu), popups open,
+      a login the bridge has forgotten (30 minutes) is started again, a second
+      page when the first one doesn't send every header. Test: `tests/login-window.py`.
 - [x] Smoke test: message → Tuwunel → index → MCP `search`.
 - [ ] End to end: an agent reads a real LinkedIn message (needs the LinkedIn login).
 
@@ -32,15 +35,20 @@ servers).
 - [x] Replies and read markers (the app only; MCP stays read-only).
 - [x] "Agents may read" per chat and per network (`agent-access.json`); the MCP
       server leaves those chats out of every answer.
-- [ ] Images and files inline (authenticated media through a custom protocol).
+- [x] Pictures inline (the app's own `media://` protocol); other files are saved
+      to Downloads, marked as downloaded, and shown in the Finder.
+- [x] The app says how a login ended.
 - [ ] Restyle to the picked direction.
 
-### 3. Official mail
+### 3. More chats
+- [ ] Signal, Messenger, Instagram: configs and build ready, each needs a login.
+- [ ] Telegram: also needs your own API key (https://my.telegram.org/apps).
+
+### 4. Official mail
 - [ ] BA (Bundesagentur für Arbeit): Postfach via login with a stored TOTP secret.
 - [ ] ELSTER: ElsterDatenabholung via ERiC (macOS build of ERiC).
 - [ ] TK: no TOTP (SMS code per login, research 2026-12-14). First version: TK's "new letter" emails via the Gmail connector, PDF on demand.
 - [ ] Gmail (one private account), read via the Gmail API with a local OAuth client.
-- [ ] Signal, Telegram, Messenger/Instagram bridges.
 
 Each connector is a small Go bridge on mautrix-go `bridgev2`, so it shows up as
 chats in the same inbox and the same MCP.

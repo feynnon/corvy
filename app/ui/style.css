@@ -67,3 +67,10 @@ form.compose { display: flex; gap: 10px; padding: 14px 24px; border-top: 1px sol
 form.compose textarea { flex: 1; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; font: inherit; resize: none; height: 40px; background: var(--bg); color: var(--text); }
 form.compose button { padding: 10px 18px; border: 0; border-radius: 8px; background: var(--me); color: #fff; font: inherit; font-weight: 600; }
 .error { color: var(--alert); padding: 8px 24px; }
+.pic { display: block; max-width: 100%; max-height: 260px; border-radius: 8px; }
+.pic.big { max-height: none; }
+.file { all: unset; text-decoration: underline; text-underline-offset: 3px; cursor: default; overflow-wrap: anywhere; }
+.file:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.notice { display: flex; gap: 10px; justify-content: space-between; margin: 0 16px 12px; padding: 10px 12px; border-radius: 8px; background: var(--active); }
+.notice.bad { color: var(--alert); }
+.notice button { all: unset; padding: 0 4px; }
