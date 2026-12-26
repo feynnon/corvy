@@ -91,7 +91,18 @@ EOF
   fi
   mv "$plist.tmp" "$plist"
   launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
-  launchctl bootstrap "gui/$(id -u)" "$plist"
+  # bootout returns before the old process is gone; loading too early fails
+  # with "Input/output error".
+  local try
+  for try in $(seq 1 60); do
+    launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1 || break
+    sleep 0.5
+  done
+  for try in 1 2 3 4 5; do
+    launchctl bootstrap "gui/$(id -u)" "$plist" 2>/dev/null && break
+    [[ $try == 5 ]] && { echo "could not start $label" >&2; return 1; }
+    sleep 1
+  done
   echo "started $label"
 }
 
