@@ -274,7 +274,11 @@ fn watch(app: tauri::AppHandle) {
 /// how long after the start it first showed it, to FILE and quits.
 fn self_check(app: tauri::AppHandle) {
     let Some(file) = std::env::var_os("LOCAL_INBOX_SELFTEST") else { return };
-    let js = "JSON.stringify({ views: document.querySelectorAll('#views button').length, \
+    // Opens the first chat, so its messages and pictures are checked too.
+    let js = "document.querySelector('.msg') || document.querySelector('.row')?.click(); \
+              JSON.stringify({ messages: document.querySelectorAll('.msg').length, \
+              pictures: [...document.querySelectorAll('img.pic')].map((i) => i.naturalWidth), \
+              files: [...document.querySelectorAll('.file')].map((f) => f.innerText), views: document.querySelectorAll('#views button').length, \
               networks: [...document.querySelectorAll('#networks button')].map((b) => b.innerText.trim()), \
               rows: document.querySelectorAll('.row').length, list: document.getElementById('chats').innerText.slice(0, 200), \
               foot: document.getElementById('foot').innerText, styled: getComputedStyle(document.querySelector('.app')).display, \
