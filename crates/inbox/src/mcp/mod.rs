@@ -79,7 +79,7 @@ impl Tools {
     fn reader_store(&self) -> Result<Store, String> {
         let path = config::index_path();
         if !path.exists() {
-            return Err("The index does not exist yet; is Corvy installed? (scripts/install.sh)".into());
+            return Err("The index does not exist yet; the user has to open Corvy and set it up first.".into());
         }
         // Sync once if the indexer isn't running, so answers are fresh.
         crate::ensure_fresh(&self.owner);

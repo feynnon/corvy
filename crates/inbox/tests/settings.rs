@@ -92,7 +92,7 @@ fn each_setting_is_listed_read_and_changed() {
     let run = |args: &[&str]| shell(dir.path(), args);
     let all: Value = serde_json::from_str(&run(&["settings", "--json"]).unwrap()).unwrap();
     let names: Vec<&str> = all["settings"].as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["voice-text", "voice-check", "picture-text", "sort-chats", "maps", "agents.signal", "agents.whatsapp"]);
+    assert_eq!(names, ["voice-text", "voice-check", "picture-text", "sort-chats", "maps", "updates", "agents.signal", "agents.whatsapp"]);
     let text = run(&["settings"]).unwrap();
     for s in all["settings"].as_array().unwrap() {
         assert!(["name", "title", "about"].iter().all(|k| text.contains(s[k].as_str().unwrap())), "{text}");
@@ -278,11 +278,11 @@ fn a_broken_file_takes_only_its_own_settings_away() {
         (all["settings"].as_array().unwrap().iter().filter(|s| s["network"].is_null()).count(), all["settings"].as_array().unwrap().len(), trouble)
     };
     let (access, set) = (dir.path().join("agent-access.json"), dir.path().join("settings.json"));
-    assert_eq!(names(), (5, 7, String::new()));
+    assert_eq!(names(), (6, 8, String::new()));
 
     std::fs::write(&access, "{ broken").unwrap();
     let (switches, all, why) = names();
-    assert!((switches, all) == (5, 5) && why.contains("agent-access.json"), "{why}");
+    assert!((switches, all) == (6, 6) && why.contains("agent-access.json"), "{why}");
     assert!(run(&["settings"]).unwrap().contains(&format!("Some are missing here: {why}")));
     run(&["settings", "voice-check", "on"]).unwrap();
     run(&["settings", "voice-check", "off"]).unwrap();
@@ -300,14 +300,14 @@ fn a_broken_file_takes_only_its_own_settings_away() {
     assert!(run(&["settings", "voice-check"]).unwrap_err().contains("settings.json"), "it isn't said that it is off");
     // Nobody knows what the user turned off, so none of it is done.
     let s = in_window(dir.path(), Settings::load);
-    assert!(!(s.voice_text || s.ask_claude || s.picture_text || s.sort_chats));
+    assert!(!(s.voice_text || s.ask_claude || s.picture_text || s.sort_chats || s.look_for_updates));
 }
 
 #[test]
 fn changes_at_the_same_moment_are_all_kept() {
     let dir = tempfile::tempdir().unwrap();
     let store = installed(dir.path());
-    let all = ["voice-text", "voice-check", "picture-text", "sort-chats", "agents.signal", "agents.whatsapp", "agents.slack"];
+    let all = ["voice-text", "voice-check", "picture-text", "sort-chats", "updates", "agents.signal", "agents.whatsapp", "agents.slack"];
     let folder = dir.path();
     let before = all.map(|name| on(dir.path(), name));
     for round in 0..4 {

@@ -1,4 +1,4 @@
-# Tuwunel for Corvy. Written by scripts/install.sh; @VARS@ are filled in.
+# Tuwunel for Corvy. Written by `inbox setup`; @VARS@ are filled in.
 # Only what differs from Tuwunel's defaults (see tuwunel-example.toml upstream).
 
 [global]
@@ -15,7 +15,7 @@ max_request_size = "200 MiB"
 
 [global.http.listen]
 address = ["127.0.0.1"]
-port = 29300
+port = @SERVER_PORT@
 
 # A single-user server that talks to nobody else.
 [global.federation]
@@ -27,8 +27,8 @@ trusted_servers = []
 [global.admin.room]
 federate = false
 
-# Registration needs the token from ~/.config/local-inbox; install.sh uses it
-# once to create the owner account.
+# Registration needs the token from ~/.config/local-inbox; `inbox setup` uses
+# it once to create the owner account.
 [global.registration]
 enable = true
 token_file = "@SECRETS@/registration-token"

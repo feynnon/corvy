@@ -15,7 +15,7 @@ pub const MARK: &str = "🤖";
 
 /// The chat, opened if it isn't there yet.
 fn open(owner: &Owner) -> Result<String> {
-    let port = config::BRIDGES.iter().find(|(b, _)| *b == BRIDGE).map(|(_, p)| *p).unwrap_or_default();
+    let port = config::bridge_port(BRIDGE).unwrap_or_default();
     let secret = config::provisioning_secret(BRIDGE).context("Signal isn't set up here")?;
     let who = matrix::bridge_whoami(port, &secret, &owner.user_id)?;
     let me = connected(&who).context("Signal isn't connected")?;

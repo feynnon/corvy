@@ -40,6 +40,8 @@ const COMMANDS = {
   agents: { menu: 'Keep from Agents', can: () => !!chat() && !access().networks.includes(chat().network), run: () => setKept(chat(), !kept(chat())) },
   next: { key: '⌃⇥', menu: 'Next Chat', run: () => step(1) },
   previous: { key: '⌃⇧⇥', menu: 'Previous Chat', run: () => step(-1) },
+  updates: { menu: 'Check for Updates…', run: () => lookForUpdate(true) },
+  uninstall: { menu: 'Delete Everything from This Mac…', run: () => askToUninstall() },
   // Only where its button is.
   confirm: { key: '⌘↩', can: () => !!document.querySelector('.checkhead .btn'), run: () => document.querySelector('.checkhead .btn').click() },
 };
@@ -135,6 +137,7 @@ async function menuBar() {
   const M = window.__TAURI__.menu;
   if (!M) return; // the test without a window
   const native = (key) => key.replace('⌃', 'Ctrl+').replace('⌥', 'Alt+').replace('⇧', 'Shift+').replace('⌘', 'Cmd+').replace('⇥', 'Tab').replace('↑', 'Up').replace('↓', 'Down');
+  const updates = await invoke('updates').catch(() => null);
   const part = async (p) => {
     if (!COMMANDS[p]) return M.PredefinedMenuItem.new({ item: p });
     // A single & would mark a letter, as on Windows, and be gone.
@@ -143,7 +146,7 @@ async function menuBar() {
   const sub = async (text, ...parts) => M.Submenu.new({ text, items: await Promise.all(parts.map(part)) });
   const windows = await sub('Window', 'Minimize', 'Maximize');
   const bar = await M.Menu.new({ items: await Promise.all([
-    sub('Corvy', { About: null }, 'Separator', 'settings', 'Separator', 'Services', 'Separator', 'Hide', 'HideOthers', 'ShowAll', 'Separator', 'Quit'),
+    sub('Corvy', { About: null }, ...(updates?.can ? ['updates'] : []), 'Separator', 'settings', 'Separator', 'uninstall', 'Separator', 'Services', 'Separator', 'Hide', 'HideOthers', 'ShowAll', 'Separator', 'Quit'),
     sub('File', 'CloseWindow'),
     sub('Edit', 'Undo', 'Redo', 'Separator', 'Cut', 'Copy', 'Paste', 'SelectAll', 'Separator', 'search'),
     sub('View', 'all', 'toreply', 'unread', 'official', 'filter', 'Separator', 'space-all', ...spaces().slice(0, 8).map((_, i) => `space-${i + 1}`), 'Separator', 'sidebar', 'Fullscreen'),

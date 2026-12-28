@@ -7,3 +7,4 @@
 /app/node_modules
 /app/src-tauri/gen
 __pycache__/
+/build

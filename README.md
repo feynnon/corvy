@@ -265,6 +265,7 @@ corvy settings --json               # for programs
 | `picture-text` | Read the text in pictures | on |
 | `sort-chats` | Sort new chats into Work and Private | on |
 | `maps` | Show places on a map; OpenFreeMap then learns their area | off |
+| `updates` | Look for a new version every day | on |
 | `agents.NETWORK` | Agents may read this network, for example `agents.signal` | on |
 
 `voice-check`, `maps` and `agents.NETWORK` protect you while they are off. An agent is told to turn

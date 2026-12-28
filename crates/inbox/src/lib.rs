@@ -21,6 +21,7 @@ pub mod query;
 pub mod react;
 mod renew;
 pub mod settings;
+pub mod setup;
 pub mod sokki;
 pub mod sorter;
 pub mod store;
@@ -58,17 +59,21 @@ pub fn ensure_fresh(owner: &Owner) {
     let _ = ix.round(&client, 0);
 }
 
-/// The accounts each installed bridge has, from its provisioning API. All
-/// bridges are asked at once, so a slow one costs its own timeout only.
+/// The accounts each bridge has, from its provisioning API. All bridges are
+/// asked at once, so a slow one costs its own timeout only. One that comes
+/// with the app but has never been needed isn't running.
 pub fn accounts(owner: &Owner) -> Value {
-    let installed: Vec<(&str, u16, String)> = config::BRIDGES
-        .iter()
-        .filter_map(|(b, port)| Some((*b, *port, config::provisioning_secret(b)?)))
-        .collect();
+    let ready = setup::ready_bridges();
     let answers = std::thread::scope(|s| {
-        let asked: Vec<_> = installed
-            .iter()
-            .map(|(b, port, secret)| (*b, s.spawn(move || account(*port, secret, &owner.user_id))))
+        let asked: Vec<_> = ready
+            .into_iter()
+            .map(|(b, runs)| {
+                let ask = move || match (runs, config::bridge_port(b), config::provisioning_secret(b)) {
+                    (true, Some(port), Some(secret)) => account(port, &secret, &owner.user_id),
+                    _ => json!({ "connected": false, "note": "never connected" }),
+                };
+                (b, s.spawn(ask))
+            })
             .collect();
         asked
             .into_iter()
@@ -149,8 +154,7 @@ pub fn watch_logins() {
 /// A message that can't be sent gets a notice from the bridge. A reaction
 /// doesn't when nobody is logged in: the bridge drops it without a word.
 pub fn can_send(network: &str, owner: &Owner) -> anyhow::Result<()> {
-    let Some(port) = config::BRIDGES.iter().find(|(b, _)| *b == network).map(|(_, port)| *port) else { return Ok(()) };
-    let Some(secret) = config::provisioning_secret(network) else { return Ok(()) };
+    let (Some(port), Some(secret)) = (config::bridge_port(network), config::provisioning_secret(network)) else { return Ok(()) };
     let why = match matrix::bridge_whoami(port, &secret, &owner.user_id) {
         Ok(whoami) => cannot_send(&whoami),
         Err(_) => Some("isn’t running right now. Try again in a moment"),

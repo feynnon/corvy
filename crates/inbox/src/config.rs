@@ -1,17 +1,17 @@
 //! Where things live. Same defaults as `scripts/lib.sh`; each can be moved
-//! with an environment variable (tests use that).
+//! with an environment variable (tests use that, see `MOVABLE`).
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// The variables that move a whole installation somewhere else. The services
+/// get the ones that are set, so they look in the same places.
+pub const MOVABLE: [&str; 5] =
+    ["LOCAL_INBOX_DATA", "LOCAL_INBOX_SECRETS", "LOCAL_INBOX_LOGS", "LOCAL_INBOX_AGENTS", "LOCAL_INBOX_LABELS"];
 
 pub(crate) fn home() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
-}
-
-/// Where `inbox`, the server and the bridges are.
-pub fn programs_dir() -> PathBuf {
-    data_dir().join("bin")
 }
 
 /// The folder this variable names. Set but empty is like not set, as in
@@ -20,21 +20,62 @@ pub fn moved(var: &str) -> Option<PathBuf> {
     std::env::var_os(var).filter(|dir| !dir.is_empty()).map(PathBuf::from)
 }
 
+fn place(var: &str, usual: &str) -> PathBuf {
+    moved(var).unwrap_or_else(|| home().join(usual))
+}
+
 pub fn data_dir() -> PathBuf {
-    moved("LOCAL_INBOX_DATA")
-        .unwrap_or_else(|| home().join("Library/Application Support/local-inbox"))
+    place("LOCAL_INBOX_DATA", "Library/Application Support/local-inbox")
 }
 
 pub fn secrets_dir() -> PathBuf {
-    moved("LOCAL_INBOX_SECRETS")
-        .unwrap_or_else(|| home().join(".config/local-inbox"))
+    place("LOCAL_INBOX_SECRETS", ".config/local-inbox")
+}
+
+pub fn logs_dir() -> PathBuf {
+    place("LOCAL_INBOX_LOGS", "Library/Logs/local-inbox")
+}
+
+/// Where launchd looks for the services at login.
+pub fn agents_dir() -> PathBuf {
+    place("LOCAL_INBOX_AGENTS", "Library/LaunchAgents")
+}
+
+/// What launchd calls a service.
+pub fn label(service: &str) -> String {
+    let prefix = std::env::var("LOCAL_INBOX_LABELS").unwrap_or_else(|_| "org.local-inbox".into());
+    format!("{prefix}.{service}")
 }
 
 pub fn index_path() -> PathBuf {
     data_dir().join("index.sqlite")
 }
 
-/// The owner's Matrix login, written by `scripts/install.sh`.
+/// The app this program is part of (`Corvy.app`), if it is: then the server
+/// and the bridges are in it too, under `Contents/Helpers`.
+pub fn app_bundle() -> Option<PathBuf> {
+    bundle_of(&std::env::current_exe().ok()?.canonicalize().ok()?)
+}
+
+pub(crate) fn bundle_of(program: &Path) -> Option<PathBuf> {
+    let contents = program.parent()?.parent()?;
+    let app = contents.parent()?;
+    let whole = contents.ends_with("Contents")
+        && app.extension().is_some_and(|e| e == "app")
+        && contents.join("Helpers/tuwunel").exists();
+    whole.then(|| app.to_path_buf())
+}
+
+/// The folder with the server, the bridges and `inbox`: in the app, or where
+/// `scripts/install.sh` put the ones it built.
+pub fn programs_dir() -> PathBuf {
+    match app_bundle() {
+        Some(app) => app.join("Contents/Helpers"),
+        None => data_dir().join("bin"),
+    }
+}
+
+/// The owner's Matrix login, written by `setup`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Owner {
     pub homeserver: String,
@@ -46,7 +87,7 @@ impl Owner {
     pub fn load() -> Result<Owner> {
         let path = secrets_dir().join("owner.json");
         let text = std::fs::read_to_string(&path)
-            .with_context(|| format!("no owner login at {} (run scripts/install.sh)", path.display()))?;
+            .with_context(|| format!("no owner login at {}: Corvy isn't set up yet", path.display()))?;
         serde_json::from_str(&text).context("owner.json is not valid")
     }
 }
@@ -59,17 +100,24 @@ pub fn provisioning_secret(bridge: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// The bridges Corvy knows, named after their network, and the port
-/// each listens on. Same list as `port_for` in `scripts/lib.sh`.
-pub const BRIDGES: [(&str, u16); 7] = [
-    ("linkedin", 29301),
-    ("whatsapp", 29302),
-    ("signal", 29303),
-    ("telegram", 29304),
-    ("facebook", 29305),
-    ("instagram", 29306),
-    ("slack", 29307),
-];
+/// The bridges Corvy knows, named after their network.
+pub const BRIDGES: [&str; 7] = ["linkedin", "whatsapp", "signal", "telegram", "facebook", "instagram", "slack"];
+
+/// The port of the Matrix server. The bridges have the ones after it, in the
+/// order of `BRIDGES`. Same list as `port_for` in `scripts/lib.sh`.
+pub const USUAL_PORT: u16 = 29300;
+
+/// `setup` picks other ports if the usual ones are taken (another user of
+/// this Mac may run Corvy too) and notes them in `port`.
+pub fn server_port() -> u16 {
+    let noted = std::fs::read_to_string(data_dir().join("port")).ok();
+    noted.and_then(|p| p.trim().parse().ok()).unwrap_or(USUAL_PORT)
+}
+
+pub fn bridge_port(bridge: &str) -> Option<u16> {
+    let nth = BRIDGES.iter().position(|b| *b == bridge)?;
+    Some(server_port() + 1 + nth as u16)
+}
 
 /// Which networks and chats agents may not read. The app writes it; the MCP
 /// server reads it on every call. Kept next to the index, not a secret.
@@ -99,11 +147,13 @@ pub struct Settings {
     /// Shows places on a map. OpenFreeMap then learns their area (map.rs), so
     /// it is off unless the user turns it on.
     pub maps: bool,
+    /// Asks GitHub once a day whether there is a new version.
+    pub look_for_updates: bool,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { voice_text: true, ask_claude: false, picture_text: true, sort_chats: true, maps: false }
+        Settings { voice_text: true, ask_claude: false, picture_text: true, sort_chats: true, maps: false, look_for_updates: true }
     }
 }
 
@@ -115,7 +165,7 @@ impl Settings {
     /// What is set. If the file can't be read, all of it is off: nobody knows
     /// then what the user turned off, so that waits until it can be.
     pub fn load() -> Settings {
-        let off = Settings { voice_text: false, ask_claude: false, picture_text: false, sort_chats: false, maps: false };
+        let off = Settings { voice_text: false, ask_claude: false, picture_text: false, sort_chats: false, maps: false, look_for_updates: false };
         Self::load_strictly().unwrap_or(off)
     }
 

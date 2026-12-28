@@ -1,5 +1,5 @@
-//! The command `corvy` in a Terminal: a link in `~/.local/bin` to `inbox` in the
-//! data folder. No password is needed for that, unlike for `/usr/local/bin`. If
+//! The command `corvy` in a Terminal: a link in `~/.local/bin` to `inbox` in
+//! the app or the data folder. No password is needed for that, unlike for `/usr/local/bin`. If
 //! new Terminal windows don't look there yet, one line in the shell's own
 //! file adds it. Nothing is written unless the user presses the button. To see
 //! how things stand, the user's shell is started as in a new Terminal window,
@@ -36,9 +36,12 @@ fn folder(home: &Path) -> PathBuf {
     home.join(".local/bin")
 }
 
-/// Whether `path` leads to a Corvy, or did before that was moved away.
+/// Whether `path` leads to a Corvy, or did before that was moved away: the one
+/// in the app, or built from source.
 fn ours(path: &Path) -> bool {
-    path.canonicalize().or_else(|_| path.read_link()).is_ok_and(|to| to.ends_with("local-inbox/bin/inbox"))
+    path.canonicalize().or_else(|_| path.read_link()).is_ok_and(|to| {
+        to.ends_with("local-inbox/bin/inbox") || to.ends_with("Corvy.app/Contents/Helpers/inbox")
+    })
 }
 
 fn runs(path: &Path) -> bool {
@@ -232,6 +235,15 @@ mod tests {
         std::os::unix::fs::symlink(dir.path().join("old/local-inbox/bin/inbox"), bin.join(NAME)).unwrap();
         assert_eq!(look(&home, &bin.display().to_string(), Path::new("/bin/zsh")), Is::Missing);
         link(&home, &mine).unwrap();
+        assert_eq!(look(&home, &bin.display().to_string(), Path::new("/bin/zsh")), Is::Ready);
+        // The one in the app is ours too, also through the data folder.
+        let helpers = dir.path().join("Corvy.app/Contents/Helpers");
+        std::fs::create_dir_all(&helpers).unwrap();
+        program(&helpers.join("inbox"));
+        std::fs::remove_file(&mine).unwrap();
+        std::os::unix::fs::symlink(helpers.join("inbox"), &mine).unwrap();
+        assert_eq!(look(&home, &bin.display().to_string(), Path::new("/bin/zsh")), Is::Ready);
+        link(&home, &helpers.join("inbox")).unwrap();
         assert_eq!(look(&home, &bin.display().to_string(), Path::new("/bin/zsh")), Is::Ready);
         // One of another program stays, also if that is on a disk that isn't there now.
         std::fs::remove_file(bin.join(NAME)).unwrap();

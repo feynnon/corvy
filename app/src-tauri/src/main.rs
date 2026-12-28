@@ -16,12 +16,14 @@ use std::time::Duration;
 use tauri::{Emitter, Manager};
 
 mod settings;
+mod updates;
 
 use inbox::config::{self, AgentAccess, Owner};
 use inbox::kinds;
 use inbox::matrix::Client;
 use inbox::query::{ChatFilter, Reader, SearchFilter};
 use inbox::react::Reacting;
+use inbox::setup;
 use inbox::sokki;
 use inbox::store::{Before, Label, Put, Store};
 
@@ -315,14 +317,14 @@ async fn connect(app: tauri::AppHandle, bridge: String) -> Res {
 
 fn log_in(app: tauri::AppHandle, bridge: String) -> Res {
     static OPEN: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-    if !config::BRIDGES.iter().any(|(b, _)| *b == bridge) {
+    if !config::BRIDGES.contains(&bridge.as_str()) {
         return Err(format!("unknown network {bridge}"));
     }
     if !OPEN.lock().map_err(err)?.insert(bridge.clone()) {
         return Err("the login window is already open".into());
     }
     let run = || -> anyhow::Result<std::process::Output> {
-        Ok(Command::new(config::data_dir().join("bin/inbox"))
+        Ok(Command::new(config::programs_dir().join("inbox"))
             .args(["login", &bridge])
             .stdin(Stdio::null())
             .output()?)
@@ -343,6 +345,70 @@ fn log_in(app: tauri::AppHandle, bridge: String) -> Res {
     let out = json!({ "network": bridge, "ok": ok, "message": message });
     let _ = app.emit("login-finished", &out);
     Ok(out)
+}
+
+/// Whether Corvy is set up on this Mac, for the first screen (setup.js).
+#[tauri::command(async)]
+fn setup_state() -> Res {
+    serde_json::to_value(setup::state()).map_err(err)
+}
+
+/// Sets it up. Tells the window each step as `setup-step`.
+#[tauri::command]
+async fn set_up(app: tauri::AppHandle) -> Res {
+    let work = move || {
+        setup::run(&[], &|step| {
+            let _ = app.emit("setup-step", step);
+        })
+    };
+    match tauri::async_runtime::spawn_blocking(work).await.map_err(err)? {
+        Ok(()) => Ok(json!({ "ok": true })),
+        Err(e) => {
+            Ok(json!({ "ok": false, "message": format!("{e:#}"), "not_allowed": e.is::<setup::NotAllowed>() }))
+        }
+    }
+}
+
+/// What went wrong with the services when the app was opened. Said once as
+/// `services-trouble`, and kept here in case the window wasn't there yet.
+#[derive(Default)]
+struct Trouble(Mutex<Option<String>>);
+
+#[tauri::command(async)]
+fn services_trouble(app: tauri::AppHandle) -> Res {
+    Ok(json!(app.state::<Trouble>().0.lock().map_err(err)?.take()))
+}
+
+#[tauri::command(async)]
+fn open_login_items() -> Res {
+    let pane = "x-apple.systempreferences:com.apple.LoginItems-Settings.extension";
+    Command::new("/usr/bin/open").arg(pane).status().map_err(err)?;
+    Ok(Value::Null)
+}
+
+/// Opened from the disk image: moves to the Applications folder and goes on there.
+#[tauri::command]
+async fn move_app(app: tauri::AppHandle) -> Res {
+    tauri::async_runtime::spawn_blocking(setup::move_app).await.map_err(err)?.map_err(|e| format!("{e:#}"))?;
+    app.exit(0);
+    Ok(Value::Null)
+}
+
+/// Logs out, stops the services and moves everything to the Trash. The window
+/// has asked before.
+#[tauri::command]
+async fn uninstall() -> Res {
+    tauri::async_runtime::spawn_blocking(setup::uninstall).await.map_err(err)?.map_err(|e| format!("{e:#}"))?;
+    Ok(Value::Null)
+}
+
+#[tauri::command(async)]
+fn show_app_and_quit(app: tauri::AppHandle) -> Res {
+    if let Some(bundle) = config::app_bundle() {
+        Command::new("/usr/bin/open").arg("-R").arg(bundle).status().map_err(err)?;
+    }
+    app.exit(0);
+    Ok(Value::Null)
 }
 
 struct Media {
@@ -637,6 +703,7 @@ fn self_check(app: tauri::AppHandle) {
               foot: document.getElementById('loading').innerText, styled: getComputedStyle(document.querySelector('.app')).display, \
               settings: Object.fromEntries([...document.querySelectorAll('.srow')].map((r) => [r.dataset.id, r.querySelector('.switch')?.ariaChecked ?? r.querySelector('.btn')?.innerText])), \
               command: document.querySelector('.say')?.innerText, changed: document.querySelectorAll('.changed').length, told: document.querySelectorAll('.told').length, \
+              start: document.getElementById('start')?.innerText, update: document.getElementById('update')?.innerText, \
               size: [innerWidth, innerHeight], visible: document.visibilityState, dictate: document.getElementById('dictate')?.innerText, \
               maps: [...document.querySelectorAll('.map')].map((m) => m.classList.contains('there')) }) }"
         .replace("OPEN", &open.to_string());
@@ -657,11 +724,20 @@ fn self_check(app: tauri::AppHandle) {
     } else {
         js
     };
+    // LOCAL_INBOX_PRESS=SELECTOR presses that button once, as soon as it is there.
+    let js = match std::env::var("LOCAL_INBOX_PRESS") {
+        Ok(button) => format!(
+            "{{ const b = document.querySelector({}); if (b && !window.pressed) {{ window.pressed = true; b.click(); }} }} {js}",
+            json!(button)
+        ),
+        Err(_) => js,
+    };
+    let seconds = std::env::var("LOCAL_INBOX_SELFTEST_FOR").ok().and_then(|s| s.parse().ok()).unwrap_or(8);
     std::thread::spawn(move || {
         let start = std::time::Instant::now();
         let mut shown = json!({});
         let mut last = Value::Null;
-        while start.elapsed() < Duration::from_secs(8) {
+        while start.elapsed() < Duration::from_secs(seconds) {
             let (tx, rx) = std::sync::mpsc::channel();
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.eval_with_callback(js.as_str(), move |r| {
@@ -703,6 +779,7 @@ fn main() {
         });
     }
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             list_chats,
             read_chat,
@@ -735,6 +812,16 @@ fn main() {
             reactions,
             set_agent_access,
             connect,
+            setup_state,
+            set_up,
+            services_trouble,
+            open_login_items,
+            move_app,
+            uninstall,
+            show_app_and_quit,
+            updates::updates,
+            updates::newest_version,
+            updates::update,
             save_attachment,
             attach::attach,
             attach::make_ready,
@@ -757,6 +844,20 @@ fn main() {
                 let _ = Store::open(&config::index_path());
             }
             attach::sweep();
+            // After Corvy was moved, or deleted and installed again, its services
+            // have to be started from where it is now.
+            // The services built from source move to the app the same way.
+            app.manage(Trouble::default());
+            let window = app.handle().clone();
+            std::thread::spawn(move || {
+                if let Err(e) = setup::resume() {
+                    eprintln!("the services could not be started: {e:#}");
+                    if let Ok(mut t) = window.state::<Trouble>().0.lock() {
+                        *t = Some(format!("{e:#}"));
+                    }
+                    let _ = window.emit("services-trouble", ());
+                }
+            });
             watch(app.handle().clone());
             follow_dictation(app.handle().clone());
             if let Some(w) = app.get_webview_window("main") {

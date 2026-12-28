@@ -5,7 +5,7 @@
 //
 //   node tests/ui-smoke.mjs
 import { createServer } from 'node:http';
-import { readFile, mkdtemp } from 'node:fs/promises';
+import { readFile, readdir, mkdtemp } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { tmpdir, homedir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -60,6 +60,8 @@ const FIXES = [
 const slowly = new Map(); // chat → an answer that comes later
 let loading = 0, lastLook = null;
 const accounts = { linkedin: { connected: true }, whatsapp: { connected: true }, signal: { connected: null }, instagram: { connected: null }, telegram: { connected: false } };
+// What the first screen gets to hear; the test changes it.
+const first = { state: 'ready', setUp: async () => ({ ok: true }), connect: () => ({ ok: false, message: 'login window closed before the login finished' }), moved: false, newest: undefined };
 const MESSAGES = [
   { id: '$1', from: 'Jonas Weber', at: ago(60), text: 'Do you have 20 minutes next week? Tuesday or Thursday? <b>not bold</b>' },
   { id: '$2', from: 'me', at: ago(40), text: 'Sounds good. Thursday 15:00?', reply_to: { id: '$1', from: 'Jonas Weber', text: 'Do you have 20 minutes…' } },
@@ -103,7 +105,13 @@ function made(cmd, args) {
     }
     case 'set_agent_access': kept[args.allowed ? 'delete' : 'add'](args.chatId); return null;
     case 'heard': return 'um hi just calling about Thursday';
-    case 'connect': return { network: args.bridge, ok: false, message: 'login window closed before the login finished' };
+    case 'setup_state': return first.state;
+    case 'services_trouble': { const t = first.trouble; first.trouble = null; return t ?? null; }
+    case 'set_up': return first.setUp();
+    case 'move_app': first.moved = true; return null;
+    case 'updates': return { can: first.newest !== undefined, automatic: true };
+    case 'newest_version': return { version: first.newest, this: '0.1.0' };
+    case 'connect': return first.connect(args.bridge);
     case 'react': case 'reactions': return reactor(cmd, args, GROUP);
     default: return setting(cmd, args) ?? locating(cmd, args) ?? dictating(cmd, args) ?? attaching(cmd, args) ?? drafting(cmd, args) ?? space(cmd, args, CHATS) ?? {};
   }
@@ -146,7 +154,7 @@ SOUND.writeUInt16LE(1, 32); SOUND.writeUInt16LE(8, 34); SOUND.write('data', 36);
 // Each call has to fit its command in the app: the name, no argument it doesn't
 // know, none missing. Tauri says so only when the button is pressed.
 const src = join(ui, '..', 'src-tauri', 'src');
-const rust = (await Promise.all(['main.rs', 'settings.rs', 'attach.rs', 'drafts.rs'].map((f) => readFile(join(src, f), 'utf8')))).join('\n');
+const rust = (await Promise.all(['main.rs', 'settings.rs', 'attach.rs', 'drafts.rs', 'updates.rs'].map((f) => readFile(join(src, f), 'utf8')))).join('\n');
 const listed = rust.slice(rust.indexOf('generate_handler!['), rust.indexOf('])', rust.indexOf('generate_handler![')));
 const COMMANDS = Object.fromEntries([...rust.matchAll(/#\[tauri::command[^\]]*\]\s*(?:pub )?(?:async )?fn (\w+)\(([^)]*)\)/g)]
   .filter(([, name]) => new RegExp(`\\b${name}\\b`).test(listed))
@@ -857,7 +865,107 @@ if (!REAL) {
   await restarting({ page, check, sent, open: opens });
   await reloading({ page, check, open: opens });
 }
-check(!wrong.size && Object.keys(COMMANDS).length > 15, `what the window asks for fits the app's ${Object.keys(COMMANDS).length} commands` + (wrong.size ? ': ' + [...wrong].join(', ') : ''));
+// The files share one space for names: a second `leave` or `tell` silently
+// replaces the first.
+const names = {};
+for (const f of (await readdir(ui)).filter((x) => x.endsWith('.js'))) {
+  for (const [, n] of (await readFile(join(ui, f), 'utf8')).split('\n{\n')[0].matchAll(/^(?:async )?(?:function|const|let) (\w+)/gm)) (names[n] ??= []).push(f);
+}
+const double = Object.entries(names).filter(([, files]) => files.length > 1).map(([n, files]) => `${n} in ${files.join(' and ')}`);
+check(!double.length, 'no name is used by two files of the window' + (double.length ? ': ' + double.join(', ') : ''));
+
+if (!REAL) {
+  // The first screen, on a Mac where nothing is set up.
+  check((await page.locator('#start').count()) === 0, 'once an account is connected, there is no first screen');
+  first.state = 'new';
+  let done;
+  first.setUp = () => new Promise((r) => { done = r; });
+  await page.reload();
+  const start = page.locator('#start'), line = (n) => start.locator('li', { hasText: n }), blue = start.locator('.btn.fill');
+  await start.waitFor();
+  check((await start.locator('li').count()) === 5 && (await blue.count()) === 1 && (await blue.getAttribute('aria-label')) === 'Connect WhatsApp', 'the first screen offers five networks and one blue button');
+  check(!/corvy|bridge|matrix/i.test(await start.innerText()) && (await start.locator('.network').first().evaluate((e) => getComputedStyle(e).backgroundImage)).includes('whatsapp.svg'), 'it shows their logos, and no name or word from the inside');
+  await page.screenshot({ path: join(out, '9-start.png') });
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Meta+k');
+  check(await start.isVisible() && !(await page.evaluate(() => document.activeElement.id === 'q')), 'esc and shortcuts do not reach the window behind it');
+  await page.keyboard.press('Enter');
+  await line('WhatsApp').locator('progress').waitFor();
+  await page.evaluate(() => window.__heard['setup-step']({ payload: 'server' }));
+  check((await line('WhatsApp').innerText()).includes('Starting the store for your chats…'), '↩ sets this Mac up and says what it is doing');
+  await page.screenshot({ path: join(out, '9b-start-setup.png') });
+  done({ ok: false, message: 'Turn on Corvy under Login Items.', not_allowed: true });
+  await start.locator('.trouble').getByRole('button', { name: 'Open System Settings' }).waitFor();
+  check((await line('WhatsApp').innerText()).includes('Try again'), 'when macOS does not allow it, it says where to turn it on');
+  await page.screenshot({ path: join(out, '9c-start-not-allowed.png') });
+  first.setUp = () => ({ ok: true });
+  await line('Signal').getByRole('button').click();
+  await line('Signal').getByText('The window was closed before you were logged in.').waitFor();
+  check((await start.locator('.trouble').count()) === 0, 'a closed login window can be tried again, and the old trouble is gone');
+  let login;
+  first.connect = () => new Promise((r) => { login = r; });
+  await line('WhatsApp').getByRole('button').click();
+  await line('WhatsApp').getByText('Linked devices → Link a device').waitFor();
+  await page.screenshot({ path: join(out, '9d-start-login.png') });
+  login({ ok: true });
+  await line('WhatsApp').getByText('Connected', { exact: true }).waitFor();
+  check((await blue.count()) === 1 && (await blue.innerText()).includes('Show my chats'), 'after the login the blue button leads to the chats');
+  await page.screenshot({ path: join(out, '9e-start-connected.png') });
+  await page.keyboard.press('Enter');
+  check((await start.count()) === 0 && (await page.locator('.row').count()) > 0, 'and there they are');
+
+  // A new version: asked for once a day, and from the menu.
+  const asks = () => calls.filter((c) => c === 'newest_version').length, bar = page.locator('#update');
+  check(asks() === 0, 'without a key for updates it never asks for them');
+  first.state = 'ready';
+  first.newest = '0.2.0';
+  await page.reload();
+  await bar.getByText('Version 0.2.0 is out.').waitFor();
+  await page.screenshot({ path: join(out, '10-update.png') });
+  await bar.getByRole('button', { name: 'Later' }).click();
+  check((await bar.innerText()) === '' && asks() === 1, 'a new version is offered, and can wait');
+  await page.reload();
+  await page.waitForSelector('.row');
+  check(asks() === 1, 'it asks once a day, not at every start');
+  first.newest = null;
+  await page.evaluate(() => run('updates'));
+  await bar.getByText('0.1.0 is the newest version.').waitFor();
+  check(asks() === 2, 'the menu asks at once and always answers');
+
+  // The app could not take over the services that ran before it.
+  first.trouble = 'The app could not take over what runs on this Mac: Signal did not start. Everything goes on as before.';
+  first.setUp = () => ({ ok: false, message: 'Again: Signal did not start.' });
+  await page.evaluate(() => window.__heard['services-trouble']({}));
+  await bar.getByText('Signal did not start').waitFor();
+  await page.screenshot({ path: join(out, '10b-trouble.png') });
+  await bar.getByRole('button', { name: 'Try again' }).click();
+  await bar.getByText('Again: Signal did not start.').waitFor();
+  first.setUp = () => ({ ok: true });
+  await bar.getByRole('button', { name: 'Try again' }).click();
+  await bar.getByText('Everything runs from the app now.').waitFor();
+  check(true, 'when the app could not take over what ran before, it says so and can try again');
+
+  // Deleting everything: only after a question, and Cancel has the keyboard.
+  const ask = page.locator('dialog.sure'), gone = () => calls.filter((c) => c === 'uninstall').length;
+  await page.evaluate(() => run('uninstall'));
+  await ask.waitFor();
+  check(/logged out[^]*whole history on this Mac/.test(await ask.innerText()), 'deleting everything says what is lost');
+  await page.screenshot({ path: join(out, '11-uninstall.png') });
+  await page.keyboard.press('Enter');
+  check((await ask.count()) === 0 && gone() === 0, 'deleting everything asks first, and ↩ is Cancel');
+  await page.evaluate(() => run('uninstall'));
+  await ask.getByRole('button', { name: 'Delete everything' }).click();
+  await ask.getByRole('button', { name: 'Show the app' }).waitFor();
+  check(gone() === 1, 'then it does, and says what is left to do');
+
+  first.state = 'move_app';
+  await page.reload();
+  await start.getByRole('button', { name: 'Move and open again' }).click();
+  await page.waitForTimeout(100);
+  check(first.moved, 'opened from the disk image, it offers to move to Applications');
+  await page.screenshot({ path: join(out, '9f-start-move.png') });
+}
+check(!wrong.size && Object.keys(COMMANDS).length > 25, `what the window asks for fits the app's ${Object.keys(COMMANDS).length} commands` + (wrong.size ? ': ' + [...wrong].join(', ') : ''));
 check(errors.length === 0, 'no page errors' + (errors.length ? ': ' + errors.join('; ') : ''));
 
 await browser.close();

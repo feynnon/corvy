@@ -46,9 +46,10 @@ struct Guard {
 const MESSAGES: &str = "Voice messages and pictures";
 const CHATS: &str = "Chats";
 const ACCOUNTS: &str = "Accounts";
+const APP: &str = "This app";
 
 /// What applies to all of Corvy. `agents.NETWORK` comes on top, for each network.
-pub const SWITCHES: [Switch; 5] = [
+pub const SWITCHES: [Switch; 6] = [
     Switch {
         name: "voice-text",
         part: MESSAGES,
@@ -96,6 +97,14 @@ pub const SWITCHES: [Switch; 5] = [
             then: "Places were shown on a map",
             means: "OpenFreeMap learns their area and your internet address.",
         }),
+    },
+    Switch {
+        name: "updates",
+        part: APP,
+        title: "Look for a new version every day",
+        about: "Asks GitHub which one is the newest. Nothing about you goes along.",
+        field: |s| &mut s.look_for_updates,
+        guard: None,
     },
 ];
 
@@ -413,7 +422,7 @@ fn networks(r: &Reader, access: &AgentAccess) -> Result<Vec<String>> {
     let all = Reader { store: r.store, owner: r.owner.clone(), blocked: Default::default(), pictures: false };
     let mut found: BTreeSet<String> = all.networks()?.into_iter().collect();
     found.extend(access.networks.iter().cloned());
-    found.extend(config::BRIDGES.iter().map(|(b, _)| b.to_string()).filter(|b| config::provisioning_secret(b).is_some()));
+    found.extend(config::BRIDGES.iter().map(|b| b.to_string()).filter(|b| config::provisioning_secret(b).is_some()));
     Ok(found.into_iter().collect())
 }
 
@@ -478,7 +487,7 @@ pub fn named(typed: &str, r: &Reader) -> Result<What> {
     }
     let there = networks(r, &AgentAccess::load()?)?;
     if let Some(n) = typed.strip_prefix(AGENTS)
-        && (config::BRIDGES.iter().any(|(b, _)| *b == n) || there.iter().any(|t| t == n))
+        && (config::BRIDGES.contains(&n) || there.iter().any(|t| t == n))
     {
         return Ok(What::Network(n.into()));
     }

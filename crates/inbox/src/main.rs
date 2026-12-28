@@ -23,6 +23,12 @@ Write to yourself:
   inbox note [--html FILE]     Write stdin into your own Note to Self on Signal
 
 Set up and keep running:
+  inbox setup [BRIDGE…]        Write the settings and start the services (the
+                               app does this when it is first opened)
+  inbox setup --undo           Go back from the app to the services the scripts
+                               had installed before
+  inbox uninstall --everything Log out, stop the services and move the data to
+                               the Trash (--services: only stop them)
   inbox login BRIDGE [--flow F] Connect an account (whatsapp, signal, …)
   inbox mcp                    MCP server on stdio (agents start this)
   inbox index                  Keep the index in sync (launchd runs this)
@@ -60,6 +66,25 @@ fn run() -> Result<()> {
             let flow = args.iter().position(|a| a == "--flow").and_then(|i| args.get(i + 1));
             inbox::login::run(bridge, flow.map(String::as_str))
         }
+        "setup" if args.get(1).is_some_and(|a| a == "--undo") => {
+            inbox::setup::undo()?;
+            println!("Everything runs again as it did before the app.");
+            Ok(())
+        }
+        "setup" => {
+            let start: Vec<&str> = args[1..].iter().map(String::as_str).collect();
+            if let Some(b) = start.iter().find(|b| !config::BRIDGES.contains(b)) {
+                bail!("unknown bridge {b:?}");
+            }
+            inbox::setup::run(&start, &|step| eprintln!("{step:?}"))?;
+            println!("Corvy is running. Connect an account: inbox login {}", start.first().unwrap_or(&"whatsapp"));
+            Ok(())
+        }
+        "uninstall" => match args.get(1).map(String::as_str) {
+            Some("--everything") => inbox::setup::uninstall(),
+            Some("--services") => inbox::setup::remove_services(),
+            _ => bail!("inbox uninstall --everything (moves your chats to the Trash) or --services"),
+        },
         "index" => index(args.iter().any(|a| a == "--once")),
         "note" => {
             let html = match args.iter().position(|a| a == "--html") {
@@ -106,17 +131,19 @@ fn run() -> Result<()> {
 }
 
 fn index(once: bool) -> Result<()> {
+    inbox::setup::private_folders()?;
     let store = Store::open(&config::index_path())?;
     if !once {
         std::thread::spawn(inbox::watch_logins);
         std::thread::spawn(inbox::write_down_voice_messages);
         std::thread::spawn(inbox::read_pictures);
         std::thread::spawn(inbox::sort_new_chats);
+        std::thread::spawn(inbox::setup::watch_app);
     }
     let mut backoff = 1;
     let mut more = true;
     loop {
-        // The owner login appears once install.sh has run.
+        // The owner login appears once `setup` has run.
         let owner = match Owner::load() {
             Ok(o) => o,
             Err(e) if !once => {

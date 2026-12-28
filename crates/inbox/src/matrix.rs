@@ -338,6 +338,11 @@ pub fn bridge_open_dm(port: u16, secret: &str, owner: &str, them: &str) -> Resul
     bridge(port, secret, owner, "POST", &format!("create_dm/{}", encode(them)))
 }
 
+/// Ends all logins of a bridge: the phone no longer lists this Mac.
+pub fn bridge_logout(port: u16, secret: &str, owner: &str) -> Result<Value> {
+    bridge(port, secret, owner, "POST", "logout/all")
+}
+
 fn bridge(port: u16, secret: &str, owner: &str, method: &str, path: &str) -> Result<Value> {
     let agent = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(8))

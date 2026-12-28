@@ -17,6 +17,8 @@ tauri-build = { version = "2", features = [] }
 inbox = { path = "../../crates/inbox" }
 tauri = { version = "2.11", features = [] }
 serde = { version = "1", features = ["derive"] }
+# With the TLS that is part of macOS.
+tauri-plugin-updater = { version = "2.14", default-features = false, features = ["native-tls", "zip"] }
 serde_json = "1"
 anyhow = "1"
 jiff = "1.1"

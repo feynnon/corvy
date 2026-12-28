@@ -43,7 +43,8 @@ impl Prov {
 }
 
 fn helper() -> Result<std::path::PathBuf> {
-    let exe = std::env::current_exe()?;
+    // The program may have been started through a link.
+    let exe = std::env::current_exe()?.canonicalize()?;
     let dir = exe.parent().context("no directory")?;
     for p in [dir.join("inbox-login-window"), dir.join("../tools/inbox-login-window")] {
         if p.exists() {
@@ -102,13 +103,11 @@ fn fallback_url(bridge: &str) -> Option<&'static str> {
 
 pub fn run(bridge: &str, flow: Option<&str>) -> Result<()> {
     let owner = Owner::load()?;
-    let port = config::BRIDGES
-        .iter()
-        .find(|(b, _)| *b == bridge)
-        .map(|(_, p)| *p)
-        .with_context(|| format!("unknown bridge {bridge:?}"))?;
-    let secret = config::provisioning_secret(bridge)
-        .with_context(|| format!("{bridge} is not installed (scripts/install.sh {bridge})"))?;
+    let port = config::bridge_port(bridge).with_context(|| format!("unknown bridge {bridge:?}"))?;
+    // Until the end, nobody restarts the bridge.
+    let _connecting = crate::setup::connecting()?;
+    crate::setup::start_bridge(bridge)?;
+    let secret = config::provisioning_secret(bridge).with_context(|| format!("{bridge} is not installed"))?;
     let p = Prov {
         base: format!("http://127.0.0.1:{port}/_matrix/provision/v3"),
         secret,

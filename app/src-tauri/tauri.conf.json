@@ -17,6 +17,13 @@
     "active": true,
     "targets": ["app"],
     "category": "SocialNetworking",
-    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.png"]
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.png"],
+    "macOS": { "minimumSystemVersion": "15.0" }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEIwMkQ1MDExMUYxODkwMDIKUldRQ2tCZ2ZFVkF0c0J2a0hnaldZbndLRHJiUEhvaCtZdkFWdVUvVDlENEpWNDZkWTJqV0VuUXMK",
+      "endpoints": ["https://github.com/feynnon/corvy/releases/latest/download/latest.json"]
+    }
   }
 }

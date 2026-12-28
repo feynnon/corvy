@@ -75,7 +75,7 @@ export async function settingUp({ page, check, out, calls, latest, accounts, kep
     const inPart = box.getByRole('region', { name: s.part }).locator(`[data-id="${s.name}"]`);
     check((await inPart.innerText()).includes(s.title) && (await on(s.name)) === s.usually, `${s.name} is there, under ${s.part}`);
   }
-  check((await box.locator('h2').allInnerTexts()).join() === 'Accounts,Voice messages and pictures,Chats', 'the headings are in the order of the list');
+  check((await box.locator('h2').allInnerTexts()).join() === 'Accounts,Voice messages and pictures,Chats,This app', 'the headings are in the order of the list');
   check((await bar.evaluate((b) => { b.style.transition = 'none'; return getComputedStyle(b).backgroundColor; })) === (await page.evaluate(() => { const p = document.body.appendChild(el('div', { style: { background: 'var(--active)' } })), c = getComputedStyle(p).backgroundColor; p.remove(); return c; })), 'the bar shows that it is open');
   check((await row('voice-check').innerText()).includes('Leaves this Mac') && !(await on('voice-check')), 'nothing goes to Claude unless the user turns it on, and it says what leaves the Mac');
   await page.screenshot({ path: join(out, '4-settings.png') });
