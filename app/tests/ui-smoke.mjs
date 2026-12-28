@@ -69,6 +69,14 @@ function made(cmd, args) {
     case 'set_workspace': { const c = CHATS.find((x) => x.chat_id === args.chatId); c.workspace = args.workspace; delete c.sorted_by_agent; return null; }
     case 'confirm_workspaces': args.chatIds.forEach((id) => { delete CHATS.find((x) => x.chat_id === id).sorted_by_agent; }); return null;
     case 'list_chats': return CHATS.filter((c) => (args.view !== 'review' || c.sorted_by_agent) && (!args.workspace || c.workspace === args.workspace) && (!args.network || c.network === args.network) && (!args.query || c.title.toLowerCase().includes(args.query.toLowerCase())));
+    case 'chat': return { ...CHATS.find((c) => c.chat_id === args.chatId), members: ['Jonas Weber'] };
+    case 'put': return args.chatIds.map((id) => {
+      const c = CHATS.find((x) => x.chat_id === id), { state, snoozed_until } = c;
+      c.state = { settle: 'settled', snooze: 'snoozed', mute: 'muted', pin: 'pinned' }[args.how.do] || 'active';
+      c.snoozed_until = args.how.until && new Date(args.how.until).toISOString();
+      return { chat_id: id, was: { state, snoozed_until } };
+    });
+    case 'put_back': args.before.forEach((b) => { const c = CHATS.find((x) => x.chat_id === b.chat_id); c.state = b.was.state; c.snoozed_until = b.was.snoozed_until; }); return null;
     case 'read_chat': return { chat: { ...CHATS.find((c) => c.chat_id === args.chatId), members: ['Jonas Weber'] }, messages: args.chatId === '!fam:x' ? GROUP : MESSAGES, more_before: false };
     case 'search': return [{ chat_id: '!jonas:x', message_id: '$3', chat: 'Jonas Weber', network: 'linkedin', from: 'Jonas Weber', at: ago(5), text: 'an invite for «Thursday» 15:00' },
       { chat_id: '!jonas:x', message_id: '$note', chat: 'Jonas Weber', network: 'linkedin', from: 'Jonas Weber', at: ago(19), text: 'open until «Thursday»', in_picture: true }];
@@ -279,7 +287,7 @@ if (!REAL) {
   await page.screenshot({ path: join(out, '6-fixes.png') });
   await voice.getByText('Undo').click();
   await voice.getByText('Use', { exact: true }).click();
-  await page.waitForFunction(() => document.getElementById('m-$voice').innerText.includes('Thirsty'));
+  await page.waitForFunction(() => document.getElementById('m-$voice').innerText.match(/Thirsty[^]*addenda/));
   check((await voice.locator('mark').allInnerTexts()).join() === 'addenda', 'one is taken back, the other one taken');
   check(await page.locator('#ask-claude').isChecked() === false, 'nothing goes to Claude unless the user turns it on');
   await page.locator('#ask-claude').click();
@@ -360,6 +368,80 @@ if (!REAL && before !== to) {
 await page.press('#reply', 'Enter');
 for (let i = 0; i < 30 && !calls.includes('send'); i++) await page.waitForTimeout(100);
 check(calls.includes('send'), 'Enter sends the reply');
+
+if (!REAL) {
+  // Settle, snooze, mute, pin.
+  for (const [i, name] of ['Mira Sommer', 'Book club', 'Tom Berger', 'Yoga on Mondays', 'Nadia Vogt'].entries()) CHATS.push(chat(`!more${i}:x`, name, i % 2 ? 'whatsapp' : 'signal', 'direct', 0, 5000 + i, 'See you then!'));
+  CHATS[1].state = 'pinned';
+  const refreshed = () => page.evaluate(() => refresh());
+  await refreshed();
+  const row = (n) => page.locator('#chats .row', { hasText: n });
+  const group = (id) => page.locator(`.group[data-group=${id}]`);
+  const press = async (n, what) => { await row(n).hover(); await row(n).locator(`[data-do=${what}]`).click(); };
+  check((await page.locator('.row .name').first().innerText()).includes('Family'), 'a pinned chat is on top');
+  check((await page.locator('.part').allInnerTexts()).join().toLowerCase() === 'pinned,active', 'pinned and active chats have headings');
+  await press('Mira Sommer', 'settle');
+  await page.waitForFunction(() => document.querySelector('.group')?.textContent.includes('Settled1'));
+  check((await row('Mira Sommer').count()) === 0, 'a settled chat goes into its folded group');
+  await page.keyboard.press('Meta+z');
+  await row('Mira Sommer').waitFor();
+  check((await page.locator('.group').count()) === 0 && (await page.locator('.toast').count()) === 0, '⌘Z takes it back');
+
+  // From Mira's Settle button down to Tom.
+  await row('Mira Sommer').hover();
+  const from = await row('Mira Sommer').locator('[data-do=settle]').boundingBox();
+  const to = await row('Tom Berger').boundingBox();
+  await page.mouse.move(from.x + 10, from.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(from.x + 10, to.y + to.height / 2, { steps: 6 });
+  check((await page.locator('.row.picked').count()) === 3, 'dragging from Settle picks the chats on the way');
+  await page.screenshot({ path: join(out, '5-range.png') });
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  await page.waitForTimeout(200);
+  check((await page.locator('.group').count()) === 0, 'Esc leaves them alone');
+  await row('Mira Sommer').hover();
+  await page.mouse.move(from.x + 10, from.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(from.x + 10, to.y + to.height / 2, { steps: 6 });
+  await page.mouse.up();
+  await group('settled').waitFor();
+  check((await group('settled').innerText()).includes('3') && (await page.locator('.toast').innerText()).startsWith('3 chats'), 'letting go settles them all');
+
+  await press('Yoga', 'mute');
+  await group('muted').waitFor();
+  CHATS.find((c) => c.title.startsWith('Yoga')).unread = 4;
+  await refreshed();
+  check((await group('muted').innerText()).includes('1 unread') && (await row('Yoga').count()) === 0, 'a muted chat stays in its group when something arrives');
+
+  await row('Nadia Vogt').click({ button: 'right' });
+  await page.screenshot({ path: join(out, '6-menu.png') });
+  await page.getByRole('menuitem', { name: 'Snooze' }).click();
+  check((await page.getByRole('menuitem').count()) >= 5, 'snooze offers times');
+  await page.screenshot({ path: join(out, '7-snooze.png') });
+  await page.getByRole('menuitem', { name: 'Pick a time' }).click();
+  await page.fill('.menu input', '2031-05-04T10:30');
+  await page.locator('.menu').getByRole('button', { name: 'Snooze' }).click();
+  await group('snoozed').waitFor();
+  check(new Date(CHATS.find((c) => c.title === 'Nadia Vogt').snoozed_until).getTime() === new Date('2031-05-04T10:30').getTime(), 'a chat can be snoozed until a time of your own');
+  await group('snoozed').click();
+  await group('muted').click();
+  await row('Nadia Vogt').waitFor();
+  await row('Nadia Vogt').locator('.main').click();
+  await page.waitForFunction(() => document.getElementById('sub')?.textContent.includes('Snoozed until'));
+  check((await page.locator('#sub').innerText()).includes('2031'), 'with the year, when it is not this one');
+  check((await page.locator('#acts [data-do=front]').getAttribute('aria-label')) === 'Wake now', 'the open chat says it is snoozed and can be woken');
+  await page.screenshot({ path: join(out, '8-groups.png') });
+  await page.keyboard.press('Meta+e');
+  await page.waitForFunction(() => !document.querySelector('.group[data-group=snoozed]'));
+  check((await page.locator('#acts [data-do=settle]').count()) === 1, '⌘E brings it back');
+  await page.fill('#q', 'mira');
+  await page.waitForFunction(() => document.querySelector('.part')?.textContent === 'Chats');
+  check((await row('Mira').first().locator('.top [data-kind=settle]').count()) === 1, 'a search shows where a chat is');
+  await page.reload();
+  await page.waitForSelector('.group');
+  check((await group('muted').getAttribute('aria-expanded')) === 'true' && (await group('settled').getAttribute('aria-expanded')) === 'false', 'open groups stay open after a restart');
+}
 check(errors.length === 0, 'no page errors' + (errors.length ? ': ' + errors.join('; ') : ''));
 
 await browser.close();

@@ -1,5 +1,6 @@
 //! The local index: one SQLite file (WAL). The indexer writes the messages.
-//! The app and the MCP server read, and write only into `workspaces`.
+//! The app and the MCP server read; they write only into `workspaces`, and the
+//! app into `places` and a transcript's fixes.
 
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -22,6 +23,8 @@ CREATE TABLE IF NOT EXISTS rooms (
   membership TEXT NOT NULL DEFAULT 'join',
   last_ts INTEGER,
   unread INTEGER NOT NULL DEFAULT 0,
+  -- Muted on the network, on the phone for example.
+  muted INTEGER NOT NULL DEFAULT 0,
   -- Where paging back through history continues; NULL once at the start.
   history_token TEXT,
   history_complete INTEGER NOT NULL DEFAULT 0
@@ -119,6 +122,22 @@ CREATE TABLE IF NOT EXISTS workspaces (
   -- You have seen an agent's choice and left it.
   reviewed INTEGER NOT NULL DEFAULT 0,
   at INTEGER NOT NULL
+);
+
+-- Where you put a chat in the list. It stays on this Mac: the networks don't
+-- hear of it, and they can't give it back either.
+CREATE TABLE IF NOT EXISTS places (
+  room_id TEXT PRIMARY KEY,
+  -- NULL: as on the network.
+  muted INTEGER,
+  pinned INTEGER NOT NULL DEFAULT 0,
+  place TEXT NOT NULL DEFAULT 'active' CHECK (place IN ('active', 'snoozed', 'settled')),
+  -- When a snoozed chat comes back (ms).
+  until INTEGER,
+  at INTEGER NOT NULL,
+  -- The chat's newest message then. A later one from someone else brings a
+  -- snoozed or settled chat back.
+  seen INTEGER NOT NULL
 );
 
 CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
@@ -226,7 +245,7 @@ fn add_missing_columns(db: &Connection) -> Result<()> {
         )
     };
     let has = |db: &Connection, column: &str| has_in(db, "transcripts", column);
-    if has(db, "raw")? && has(db, "shown")? && has_in(db, "members", "avatar")? {
+    if has(db, "raw")? && has(db, "shown")? && has_in(db, "members", "avatar")? && has_in(db, "rooms", "muted")? {
         return Ok(());
     }
     let tx = rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
@@ -248,6 +267,9 @@ fn add_missing_columns(db: &Connection) -> Result<()> {
     }
     if !has_in(&tx, "members", "avatar")? {
         tx.execute_batch("ALTER TABLE members ADD COLUMN avatar TEXT;")?;
+    }
+    if !has_in(&tx, "rooms", "muted")? {
+        tx.execute_batch("ALTER TABLE rooms ADD COLUMN muted INTEGER NOT NULL DEFAULT 0;")?;
     }
     tx.commit()?;
     Ok(())
@@ -665,6 +687,82 @@ impl Store {
         )? > 0)
     }
 
+    /// Which chats are muted on their network: these and no others.
+    pub fn set_muted_rooms(&self, rooms: &[&str]) -> Result<()> {
+        self.db.execute("UPDATE rooms SET muted = 0 WHERE muted = 1", [])?;
+        for room in rooms {
+            self.db.execute("UPDATE rooms SET muted = 1 WHERE room_id = ?1", [room])?;
+        }
+        Ok(())
+    }
+
+    fn place(&self, room: &str) -> Result<Option<Place>> {
+        Ok(self
+            .db
+            .query_row("SELECT muted, pinned, place, until, at, seen FROM places WHERE room_id = ?1", [room], |r| {
+                Ok(Place { muted: r.get(0)?, pinned: r.get(1)?, place: r.get(2)?, until: r.get(3)?, at: r.get(4)?, seen: r.get(5)? })
+            })
+            .optional()?)
+    }
+
+    fn set_place(&self, room: &str, p: Option<&Place>) -> Result<()> {
+        let Some(p) = p else {
+            self.db.execute("DELETE FROM places WHERE room_id = ?1", [room])?;
+            return Ok(());
+        };
+        self.db.execute(
+            "INSERT OR REPLACE INTO places (room_id, muted, pinned, place, until, at, seen)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![room, p.muted, p.pinned, p.place, p.until, p.at, p.seen],
+        )?;
+        Ok(())
+    }
+
+    /// Puts chats somewhere in the list. Returns where they were, for
+    /// `put_back`. `now` in ms.
+    pub fn put(&self, rooms: &[String], how: Put, now: i64) -> Result<Vec<Before>> {
+        let tx = self.db.unchecked_transaction()?;
+        let mut before = Vec::new();
+        for room in rooms {
+            let last: Option<i64> =
+                tx.query_row("SELECT last_ts FROM rooms WHERE room_id = ?1", [room], |r| r.get(0))?;
+            let was = self.place(room)?;
+            let mut p = was.clone().unwrap_or_else(|| Place { place: "active".into(), ..Default::default() });
+            match how {
+                Put::Mute => p.muted = Some(true),
+                Put::Unmute => p.muted = Some(false),
+                Put::Pin => p.pinned = true,
+                Put::Unpin => p.pinned = false,
+                _ => {}
+            }
+            let place = match how {
+                Put::Settle => Some(("settled", None)),
+                Put::Snooze { until } => Some(("snoozed", Some(until))),
+                Put::Front | Put::Pin => Some(("active", None)),
+                _ => None,
+            };
+            if let Some((place, until)) = place {
+                p.place = place.into();
+                p.until = until;
+                p.seen = last.unwrap_or(0);
+            }
+            p.at = now;
+            self.set_place(room, Some(&p))?;
+            before.push(Before { chat_id: room.clone(), was });
+        }
+        tx.commit()?;
+        Ok(before)
+    }
+
+    pub fn put_back(&self, before: &[Before]) -> Result<()> {
+        let tx = self.db.unchecked_transaction()?;
+        for b in before {
+            self.set_place(&b.chat_id, b.was.as_ref())?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// The user has looked at these chats and agrees.
     pub fn confirm_workspaces(&self, rooms: &[String]) -> Result<()> {
         let tx = self.db.unchecked_transaction()?;
@@ -674,6 +772,41 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+}
+
+/// What the user does with a chat in the list.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "lowercase", tag = "do")]
+pub enum Put {
+    /// Done for now; the next message brings it back.
+    Settle,
+    /// Away until a time (ms), or until the next message.
+    Snooze { until: i64 },
+    /// Back among the active chats.
+    Front,
+    /// New messages come in, but the chat stays out of the way.
+    Mute,
+    Unmute,
+    Pin,
+    Unpin,
+}
+
+/// A row of `places`.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Place {
+    muted: Option<bool>,
+    pinned: bool,
+    place: String,
+    until: Option<i64>,
+    at: i64,
+    seen: i64,
+}
+
+/// Where a chat was before it was put somewhere else.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Before {
+    chat_id: String,
+    was: Option<Place>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -1,4 +1,4 @@
-<img src="app/ui/corvy.svg" width="128" alt="">
+<img src="app/icon.svg" width="128" alt="">
 
 # Corvy
 
@@ -14,6 +14,8 @@ readable by you and by your AI agents. Nothing passes through anyone else's clou
   agents find it.
 - **Two workspaces, Work and Private.** Chats are sorted for you, on this Mac;
   you correct what is wrong with one click.
+- **A list that empties.** Settle what is done, snooze what can wait, mute what
+  shouldn't bother you, pin what matters.
 - **For you:** a native Mac app (Rust/Tauri).
 - **For agents:** an [MCP](https://modelcontextprotocol.io) server. Agents read
   and sort; they can't write to anyone but you.
@@ -41,6 +43,28 @@ cd app/src-tauri && bunx @tauri-apps/cli@2 build --bundles app
 The pictures of chats and people are the ones their app shows you. They come
 from the local server; initials stand in for chats that have none and for people
 who don't show theirs.
+
+## Settle, snooze, mute, pin
+
+Point at a chat for the buttons, right-click it for all of them, or use the keys
+on the open chat.
+
+| | What happens | Key |
+|---|---|---|
+| **Settle** | Done for now. The next message brings the chat back. After a week in which nothing happened, a chat you have read settles by itself. | ⌘E |
+| **Snooze** | Away for an hour, until tomorrow, until any time you pick, or until you wake it. The next message wakes it early. | ⌘S |
+| **Mute** | New messages arrive, but the chat stays in its group and doesn't count as unread. | ⇧⌘M |
+| **Pin** | On top of the list. | ⇧⌘P |
+
+Snoozed, muted and settled chats have groups of their own below the list. ⌘Z or
+**Undo** takes the last step back for five seconds. To settle several at once,
+press the button on one chat and drag over the others.
+
+Chats that are muted on the network are muted here too, until you say otherwise.
+Nothing you do here reaches the network: nobody's phone changes, not even yours.
+
+The idea and most of the rules come from the threads in
+[T3 Code](https://github.com/pingdotgg/t3code) (MIT).
 
 ## Voice messages
 
@@ -110,6 +134,8 @@ or a QR code for WhatsApp. No copying cookies out of browser devtools.
 | `set_workspace` | put a chat into work or private; the only tool that changes anything |
 
 `list_chats` and `search` take `workspace` to see only work or only private.
+Each chat has a `state` (pinned, active, snoozed, muted, settled); `in_front`
+leaves out what you put away.
 
 ### Agents that write to you
 

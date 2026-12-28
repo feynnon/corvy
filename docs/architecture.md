@@ -38,7 +38,7 @@
 | `~/Library/Application Support/local-inbox/tuwunel/` | server config and database |
 | `~/Library/Application Support/local-inbox/bridges/<name>/` | bridge config, registration, bridge database |
 | `~/Library/Application Support/local-inbox/appservices/` | registrations Tuwunel loads (`appservice_dir`) |
-| `~/Library/Application Support/local-inbox/index.sqlite` | the search index (WAL), and which chats are work (the `workspaces` table: the one part a new sync can't bring back) |
+| `~/Library/Application Support/local-inbox/index.sqlite` | the search index (WAL), and what only you can say: which chats are work (`workspaces`) and which are settled, snoozed, muted or pinned (`places`). A new sync can't bring those two tables back |
 | `~/.config/local-inbox/` (700) | owner password and access token, registration token, double-puppet token; `work.md`: what counts as work for you |
 | `~/Library/Logs/local-inbox/` | logs |
 
@@ -59,14 +59,23 @@
 
 `inbox index` long-polls `/sync` as the owner and writes rooms, members and
 messages into SQLite, then pages back through each room's history with
-`/messages` until it reaches the start. Agents and the app read the index; the
-only thing they write is a chat's workspace. If the indexer is not running,
+`/messages` until it reaches the start. Agents and the app read the index. Agents
+write only a chat's workspace; the app also writes where you put a chat and the
+corrections you take back in a voice message. If the indexer is not running,
 `inbox mcp` runs one sync pass itself before answering.
 
 Pictures stay on the Matrix server. The index holds their addresses (`mxc://…`):
 a chat's in `rooms.avatar`, a person's in `members.avatar`. The app asks the
 server for a 96-pixel version (`media://localhost/picture/<address>`) and keeps
 those in memory. Agents don't get the addresses.
+
+Where a chat stands (`state`) is worked out when it is asked for, never stored:
+`places` has what you did and the time of the newest message then. A later
+message from someone else means news, and a snoozed or settled chat with news is
+active again. Notices, edits, reactions and your own messages are no news. A
+chat you have read settles by itself after seven days without a message. The
+bridges pass a chat muted on the phone on as a Matrix push rule; the indexer
+keeps that in `rooms.muted`, and `places.muted` overrides it.
 
 `inbox note` asks the Signal bridge for the chat with the user's own id
 (`create_dm`), remembers it in `state.note_room` and sends there as the owner. It

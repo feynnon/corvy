@@ -89,6 +89,14 @@ const DRAWINGS = {
   sticker: 'M3.6 2.4h8.8a1.2 1.2 0 0 1 1.2 1.2v5.6l-4.4 4.4H3.6a1.2 1.2 0 0 1-1.2-1.2V3.6a1.2 1.2 0 0 1 1.2-1.2zM13.6 9.2h-3.2a1.2 1.2 0 0 0-1.2 1.2v3.2',
   location: 'M8 14.2s4.4-4.2 4.4-7.8a4.4 4.4 0 0 0-8.8 0c0 3.6 4.4 7.8 4.4 7.8zM8 4.8a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2z',
   file: 'M4 1.8h5L12.2 5v9.2H4zM9 1.8V5h3.2',
+  // What can be done with a chat, see places.js.
+  settle: 'M8 1.8a6.2 6.2 0 1 0 0 12.4A6.2 6.2 0 0 0 8 1.8zM5.3 8.2l1.9 1.9 3.6-4',
+  front: 'M5.6 3L2.6 6l3 3M2.6 6h6.8a3.8 3.8 0 0 1 0 7.6H6.6',
+  snooze: 'M8 1.8a6.2 6.2 0 1 0 0 12.4A6.2 6.2 0 0 0 8 1.8zM8 4.6V8l2.4 1.5',
+  mute: 'M4.3 6.2a3.7 3.7 0 0 1 7.4 0c0 3.5 1.5 4.6 1.5 4.6H2.8s1.5-1.1 1.5-4.6M6.8 13.2a1.4 1.4 0 0 0 2.4 0M2.4 2l11.2 12',
+  unmute: 'M4.3 6.2a3.7 3.7 0 0 1 7.4 0c0 3.5 1.5 4.6 1.5 4.6H2.8s1.5-1.1 1.5-4.6M6.8 13.2a1.4 1.4 0 0 0 2.4 0',
+  pin: 'M5.7 1.8h4.6l-.6 4.3 2.5 2.7H3.8l2.5-2.7zM8 8.8v5.4',
+  unpin: 'M5.7 1.8h4.6l-.6 4.3 2.5 2.7H3.8l2.5-2.7zM8 8.8v5.4M2.4 2l11.2 12',
 };
 function drawing(kind) {
   if (!DRAWINGS[kind]) return null;
@@ -187,23 +195,25 @@ function notice(text, bad) {
 
 // --- chat list --------------------------------------------------------------
 
-function chatRow(c) {
+// `anywhere`: outside the groups (a search), a row says where its chat is.
+function chatRow(c, anywhere) {
   const last = c.last_message || {};
   const text = last.deleted ? 'Message deleted' : last.text || '';
   // In a group, who wrote it; the notices of a bridge have no author.
   const from = last.kind === 'notice' || !text ? '' : last.from === 'me' ? 'You: ' : c.kind === 'group' && last.from ? firstName(last.from) + ': ' : '';
-  return el('button', {
-    class: 'row' + (c.unread ? ' unread' : ''), 'aria-current': state.chat === c.chat_id, 'data-id': c.chat_id,
-    onclick: () => openChat(c.chat_id),
-  },
-  face('row ' + c.chat_id, c.title, c.picture),
-  el('div', { class: 'body' },
-    el('div', { class: 'top' }, el('span', { class: 'name', text: c.title }),
-      !state.space && c.workspace === 'work' ? el('span', { class: 'tag', text: 'Work' }) : null,
-      el('span', { class: 'time', text: when(c.last_activity) })),
-    el('div', { class: 'prev' }, el('span', { class: 'dot', style: { background: netColor(c.network), width: '6px', height: '6px' }, title: netName(c.network) }),
-      from ? el('span', { class: 'from', text: from }) : null, drawing(last.kind), el('span', { class: 'text', text })),
-  ));
+  const away = anywhere && { snoozed: 'snooze', muted: 'mute', settled: 'settle' }[c.state];
+  return el('div', { class: 'row' + (c.unread ? ' unread' : ''), 'aria-current': state.chat === c.chat_id, 'data-id': c.chat_id, 'data-state': c.state || 'active', oncontextmenu: (e) => chatMenu(c, e) },
+    el('button', { class: 'main', type: 'button', onclick: () => openChat(c.chat_id) },
+      face('row ' + c.chat_id, c.title, c.picture),
+      el('div', { class: 'body' },
+        el('div', { class: 'top' }, el('span', { class: 'name', text: c.title }),
+          c.woke_at ? el('span', { class: 'tag', text: 'Snooze over' }) : null,
+          !state.space && c.workspace === 'work' ? el('span', { class: 'tag', text: 'Work' }) : null,
+          away ? drawing(away) : null,
+          el('span', { class: 'time', text: c.snoozed_until ? until(c.snoozed_until, true) : when(c.woke_at || c.last_activity) })),
+        el('div', { class: 'prev' }, el('span', { class: 'dot', style: { background: netColor(c.network), width: '6px', height: '6px' }, title: netName(c.network) }),
+          from ? el('span', { class: 'from', text: from }) : null, drawing(last.kind), el('span', { class: 'text', text })))),
+    rowActs(c));
 }
 
 // --- workspaces -------------------------------------------------------------
@@ -253,12 +263,12 @@ function snippet(text) {
 }
 
 function hitRow(h) {
-  return el('button', { class: 'row', onclick: () => openChat(h.chat_id, h.message_id) },
+  return el('div', { class: 'row' }, el('button', { class: 'main', type: 'button', onclick: () => openChat(h.chat_id, h.message_id) },
     face('hit ' + h.message_id, h.chat, h.picture),
     el('div', { class: 'body' },
       el('div', { class: 'top' }, el('span', { class: 'name', text: h.chat }), el('span', { class: 'time', text: when(h.at) })),
       el('div', { class: 'prev' }, el('span', { class: 'dot', style: { background: netColor(h.network), width: '6px', height: '6px' } }),
-        el('span', { class: 'text' }, document.createTextNode((h.from === 'me' ? 'You' : h.from) + ': '), h.in_picture ? drawing('image') : null, snippet(h.text)))));
+        el('span', { class: 'text' }, document.createTextNode((h.from === 'me' ? 'You' : h.from) + ': '), h.in_picture ? drawing('image') : null, snippet(h.text))))));
 }
 
 async function renderList() {
@@ -270,9 +280,9 @@ async function renderList() {
         invoke('list_chats', { view: 'all', network: null, query, workspace: state.space }),
         invoke('search', { query, workspace: state.space }).catch(() => []),
       ]);
-      if (state.query !== query) return;
+      if (state.query !== query || state.dragging) return;
       const part = (title, rows) => rows.length ? [el('div', { class: 'part', text: title }), ...rows] : [];
-      const all = [...part('Chats', chats.map(chatRow)), ...part('Messages', hits.map(hitRow))];
+      const all = [...part('Chats', chats.map((c) => chatRow(c, true))), ...part('Messages', hits.map(hitRow))];
       $('chats').replaceChildren(...(all.length ? all : [el('div', { class: 'empty', style: { padding: '24px' }, text: 'Nothing found.' })]));
     } else if (state.view === 'review') {
       const chats = await invoke('list_chats', { view: 'review', network: null, query: null, workspace: null });
@@ -284,8 +294,8 @@ async function renderList() {
     } else {
       const asked = [state.view, state.network, state.space].join();
       const chats = await invoke('list_chats', { view: state.view, network: state.network, query: null, workspace: state.space });
-      if (state.query || asked !== [state.view, state.network, state.space].join()) return;
-      $('chats').replaceChildren(...(chats.length ? chats.map(chatRow) : [el('div', { class: 'empty', style: { padding: '24px' }, text: state.network || state.space || state.view !== 'all' ? 'No chats here.' : 'No chats yet. Connect an account on the left.' })]));
+      if (state.query || asked !== [state.view, state.network, state.space].join() || state.dragging) return;
+      $('chats').replaceChildren(...(chats.length ? grouped(chats) : [el('div', { class: 'empty', style: { padding: '24px' }, text: state.network || state.space || state.view !== 'all' ? 'No chats here.' : 'No chats yet. Connect an account on the left.' })]));
     }
   } catch (e) {
     $('chats').replaceChildren(el('div', { class: 'error', text: String(e) }));
@@ -571,7 +581,8 @@ async function openChat(id, focus) {
     el('header', {},
       el('div', { class: 'whom' }, face('head ' + id, c.title, c.picture),
         el('div', {}, el('div', { class: 'title', text: c.title }),
-          el('div', { class: 'sub', text: netName(c.network) + (c.kind === 'group' && c.members.length ? ` · ${c.members.length + 1} people` : '') }))),
+          el('div', { class: 'sub', id: 'sub' }))),
+      el('div', { class: 'acts', id: 'acts' }),
       el('div', { class: 'opts' }, segments('Workspace', SPACES, c.workspace, async (w) => {
         if (w === c.workspace || !(await setSpace(id, w))) return;
         const checked = state.review.get(id);
@@ -583,6 +594,7 @@ async function openChat(id, focus) {
         state.status = await invoke('status', { workspace: state.space });
       } }), 'Agents may read'))),
     msgs, form);
+  drawHead(c);
   const target = focus && document.getElementById('m-' + focus);
   if (target) { target.scrollIntoView({ block: 'center' }); target.style.outline = '2px solid var(--accent)'; }
   else msgs.scrollTop = msgs.scrollHeight;
@@ -659,7 +671,7 @@ async function changed() {
   if (busy) { again = true; return; }
   busy = true;
   await refresh();
-  await refreshMessages();
+  await Promise.all([refreshHead(), refreshMessages()]);
   setTimeout(() => { busy = false; if (again) { again = false; changed(); } }, 2000);
 }
 listen('index-changed', changed);

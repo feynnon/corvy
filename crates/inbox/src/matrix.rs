@@ -84,6 +84,11 @@ impl Client {
         self.call(req, None)
     }
 
+    /// The owner's rules for notifications; muted chats are in there.
+    pub fn push_rules(&self) -> Result<Value> {
+        self.call(self.agent.get(&format!("{}/_matrix/client/v3/pushrules/", self.hs)), None)
+    }
+
     /// Accepts an invite. The bridges invite the owner to each new chat.
     pub fn join(&self, room: &str) -> Result<Value> {
         let req = self

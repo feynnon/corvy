@@ -117,6 +117,17 @@ fn is_feed(channel: &str) -> bool {
     ["@newsletter", "@broadcast", "@bot"].iter().any(|end| channel.ends_with(end))
 }
 
+/// The rooms with a rule of their own that doesn't notify: that is how a
+/// bridge says a chat is muted on the network.
+fn muted_in(push_rules: &Value) -> Vec<&str> {
+    let rules = push_rules["global"]["room"].as_array().into_iter().flatten();
+    rules
+        .filter(|r| r["enabled"] != false)
+        .filter(|r| !r["actions"].as_array().is_some_and(|a| a.iter().any(|x| x == "notify")))
+        .filter_map(|r| s(&r["rule_id"]))
+        .collect()
+}
+
 impl<'a> Indexer<'a> {
     /// Applies a state event (from `state` or the timeline).
     fn apply_state(&self, room: &str, ev: &Value) -> Result<()> {
@@ -191,7 +202,11 @@ impl<'a> Indexer<'a> {
         let tx = self.store.db.unchecked_transaction()?;
         let mut dms: HashSet<String> = HashSet::new();
         let mut have_direct = false;
+        let mut push_rules = None;
         for ev in resp["account_data"]["events"].as_array().into_iter().flatten() {
+            if s(&ev["type"]) == Some("m.push_rules") {
+                push_rules = Some(&ev["content"]);
+            }
             if s(&ev["type"]) == Some("m.direct") {
                 have_direct = true;
                 for rooms in ev["content"].as_object().into_iter().flat_map(|o| o.values()) {
@@ -242,6 +257,9 @@ impl<'a> Indexer<'a> {
         }
         for room in dms {
             self.store.set_room_flag(&room, "is_dm", 1)?;
+        }
+        if let Some(rules) = push_rules {
+            self.store.set_muted_rooms(&muted_in(rules))?;
         }
 
         let mut invites = Vec::new();
@@ -359,6 +377,19 @@ impl<'a> Indexer<'a> {
         self.store.set_state("member_pictures", "1")
     }
 
+    /// Which chats are muted, once: after that only changes are sent.
+    fn fill_mutes(&self, client: &Client) -> Result<()> {
+        if self.store.get_state("network_mutes")?.is_some() {
+            return Ok(());
+        }
+        let rules = client.push_rules()?;
+        let tx = self.store.db.unchecked_transaction()?;
+        self.store.set_muted_rooms(&muted_in(&rules))?;
+        self.store.set_state("network_mutes", "1")?;
+        tx.commit()?;
+        Ok(())
+    }
+
     fn apply_joined_members(&self, room: &str, resp: &Value) -> Result<()> {
         let tx = self.store.db.unchecked_transaction()?;
         for (user, m) in resp["joined"].as_object().into_iter().flatten() {
@@ -382,6 +413,7 @@ impl<'a> Indexer<'a> {
             }
         }
         self.fill_pictures(client)?;
+        self.fill_mutes(client)?;
         let more = self.backfill(client, 10)?;
         self.store
             .set_state("synced_at", &chrono::Utc::now().timestamp().to_string())?;
@@ -466,6 +498,30 @@ mod tests {
         assert_eq!(picture(), None, "a picture taken down is gone here too");
         ix.apply_joined_members("!r:x", &json!({"joined":{"@a:x":{"display_name":"Ada","avatar_url":"mxc://x/2"}}})).unwrap();
         assert_eq!(picture().as_deref(), Some("mxc://x/2"));
+    }
+
+    #[test]
+    fn chats_muted_on_the_network_are_known() {
+        let (_d, st) = store();
+        let ix = Indexer { store: &st, owner: "@owner:x".into() };
+        for room in ["!a:x", "!b:x", "!c:x"] {
+            st.ensure_room(room, "join").unwrap();
+        }
+        let muted = || {
+            let mut q = st.db.prepare("SELECT room_id FROM rooms WHERE muted ORDER BY room_id").unwrap();
+            let rows = q.query_map([], |r| r.get::<_, String>(0)).unwrap();
+            rows.collect::<Result<Vec<_>, _>>().unwrap()
+        };
+        let rule = |id: &str, actions: Value| json!({"rule_id": id, "enabled": true, "actions": actions});
+        let sync = |rules: Value| {
+            ix.apply_sync(&json!({"account_data":{"events":[{"type":"m.push_rules","content":{"global":{"room":rules}}}]}})).unwrap();
+        };
+        sync(json!([rule("!a:x", json!(["dont_notify"])), rule("!b:x", json!([])), rule("!c:x", json!(["notify"]))]));
+        assert_eq!(muted(), ["!a:x", "!b:x"]);
+        ix.apply_sync(&json!({})).unwrap();
+        assert_eq!(muted().len(), 2, "a sync without rules changes nothing");
+        sync(json!([rule("!b:x", json!([]))]));
+        assert_eq!(muted(), ["!b:x"]);
     }
 
     #[test]

@@ -91,6 +91,36 @@ const WORKSPACE_SQL: &str = "COALESCE(w.workspace, CASE r.network WHEN 'slack' T
 /// Work, and whatever it wasn't sure about.
 const TO_REVIEW_SQL: &str = "(w.by = 'agent' AND w.reviewed = 0 AND (w.workspace = 'work' OR w.sure = 0))";
 
+/// Where a chat stands in the list: pinned, active, snoozed, muted or settled.
+/// The rules follow T3 Code's threads (MIT): any new message from someone else
+/// brings a snoozed or settled chat back, and a chat settles by itself after a
+/// week in which nothing happened. A muted one stays muted whatever comes.
+/// Needs `places p` joined to `rooms r`, and the owner as ?1.
+fn state_sql(now: i64) -> String {
+    const NEWS: &str = "EXISTS (SELECT 1 FROM events n WHERE n.room_id = r.room_id AND n.ts > p.seen
+        AND n.sender != ?1 AND n.sender != COALESCE(r.bridge_bot, '') AND n.kind != 'notice'
+        AND n.replaces IS NULL AND n.redacted = 0)";
+    let week_ago = now - 7 * 86_400_000;
+    format!(
+        "CASE WHEN COALESCE(p.muted, r.muted) THEN 'muted'
+           WHEN p.place = 'snoozed' AND p.until > {now} AND NOT {NEWS} THEN 'snoozed'
+           WHEN p.place = 'settled' AND NOT {NEWS} THEN 'settled'
+           WHEN p.pinned THEN 'pinned'
+           WHEN r.unread = 0 AND max(COALESCE({}, 0), COALESCE(p.at, 0)) < {week_ago} THEN 'settled'
+           ELSE 'active' END",
+        activity_sql(now)
+    )
+}
+
+/// When something last happened in a chat: a message, or its snooze ended.
+fn activity_sql(now: i64) -> String {
+    format!("CASE WHEN p.place = 'snoozed' AND p.until <= {now} THEN max(COALESCE(r.last_ts, 0), p.until) ELSE r.last_ts END")
+}
+
+fn now() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
 #[derive(Default)]
 pub struct ChatFilter {
     pub network: Option<String>,
@@ -106,6 +136,8 @@ pub struct ChatFilter {
     /// Only chats nobody has sorted, on networks that hold both kinds, and
     /// those sorted when they had hardly any messages.
     pub unsorted: bool,
+    /// Only pinned and active chats.
+    pub in_front: bool,
     pub limit: i64,
     pub offset: i64,
 }
@@ -144,11 +176,13 @@ impl<'a> Reader<'a> {
     }
 
     pub fn list_chats(&self, f: &ChatFilter) -> Result<Value> {
+        let now = now();
+        let state = state_sql(now);
         let mut sql = format!(
             "SELECT r.room_id, {TITLE_SQL}, r.network, r.is_dm, r.unread, r.last_ts,
                (SELECT count(*) FROM members m WHERE m.room_id = r.room_id AND m.membership = 'join'),
-               {WORKSPACE_SQL}, CASE WHEN {TO_REVIEW_SQL} THEN COALESCE(w.reason, '') END, r.avatar
-             FROM rooms r LEFT JOIN workspaces w ON w.room_id = r.room_id
+               {WORKSPACE_SQL}, CASE WHEN {TO_REVIEW_SQL} THEN COALESCE(w.reason, '') END, r.avatar, {state}, p.until
+             FROM rooms r LEFT JOIN workspaces w ON w.room_id = r.room_id LEFT JOIN places p ON p.room_id = r.room_id
              WHERE r.membership = 'join' AND r.is_space = 0 AND r.network IS NOT NULL"
         );
         let mut args: Vec<Sql> = vec![Sql::Text(self.owner.clone())];
@@ -166,6 +200,9 @@ impl<'a> Reader<'a> {
         if let Some(w) = f.workspace {
             sql.push_str(&format!(" AND {WORKSPACE_SQL} = ?"));
             args.push(Sql::Text(w.as_str().into()));
+        }
+        if f.in_front {
+            sql.push_str(&format!(" AND {state} IN ('pinned', 'active')"));
         }
         if f.to_review {
             sql.push_str(&format!(" AND {TO_REVIEW_SQL}"));
@@ -196,41 +233,38 @@ impl<'a> Reader<'a> {
             sql.push_str(&format!(" AND {TITLE_SQL} LIKE ?"));
             args.push(Sql::Text(format!("%{q}%")));
         }
-        sql.push_str(" ORDER BY r.last_ts IS NULL, r.last_ts DESC LIMIT ? OFFSET ?");
+        let activity = activity_sql(now);
+        sql.push_str(&format!(" ORDER BY {activity} IS NULL, {activity} DESC LIMIT ? OFFSET ?"));
         args.push(Sql::Integer(f.limit.clamp(1, 5000)));
         args.push(Sql::Integer(f.offset.max(0)));
         // ?1 is the owner; the rest are positional after it.
         let sql = number_params(&sql);
         let mut st = self.store.db.prepare(&sql)?;
-        let rows: Vec<(String, String, String, i64, i64, Option<i64>, i64, String, Option<String>, Option<String>)> = st
+        let mut chats: Vec<Value> = st
             .query_map(params_from_iter(args.iter()), |r| {
-                Ok((
-                    r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?,
-                    r.get(9)?,
-                ))
+                let last_ts: Option<i64> = r.get(5)?;
+                let mut chat = json!({
+                    "chat_id": r.get::<_, String>(0)?,
+                    "title": r.get::<_, String>(1)?,
+                    "network": r.get::<_, String>(2)?,
+                    "workspace": r.get::<_, String>(7)?,
+                    "kind": if r.get(3)? { "direct" } else { "group" },
+                    "members": r.get::<_, i64>(6)?,
+                    "unread": r.get::<_, i64>(4)?,
+                    "last_activity": last_ts.map(time),
+                });
+                add_state(&mut chat, r.get(10)?, r.get(11)?, last_ts, now);
+                if let Some(reason) = r.get::<_, Option<String>>(8)? {
+                    chat["sorted_by_agent"] = json!({ "reason": reason, "reviewed": false });
+                }
+                if let (true, Some(p)) = (self.pictures, r.get::<_, Option<String>>(9)?) {
+                    chat["picture"] = json!(p);
+                }
+                Ok(chat)
             })?
             .collect::<Result<_, _>>()?;
-        let mut chats = Vec::new();
-        for (id, title, network, is_dm, unread, last_ts, members, workspace, review, picture) in rows {
-            let last = self.last_message(&id)?;
-            let mut chat = json!({
-                "chat_id": id,
-                "title": title,
-                "network": network,
-                "workspace": workspace,
-                "kind": if is_dm == 1 { "direct" } else { "group" },
-                "members": members,
-                "unread": unread,
-                "last_activity": last_ts.map(time),
-                "last_message": last,
-            });
-            if let Some(reason) = review {
-                chat["sorted_by_agent"] = json!({ "reason": reason, "reviewed": false });
-            }
-            if let (true, Some(p)) = (self.pictures, picture) {
-                chat["picture"] = json!(p);
-            }
-            chats.push(chat);
+        for chat in &mut chats {
+            chat["last_message"] = self.last_message(chat["chat_id"].as_str().unwrap_or(""))?;
         }
         Ok(json!(chats))
     }
@@ -267,19 +301,40 @@ impl<'a> Reader<'a> {
     }
 
     pub fn chat_info(&self, room: &str) -> Result<Value> {
-        let row: Option<(String, Option<String>, i64, i64, i64, Option<String>, String, Option<String>)> = self
+        let now = now();
+        let row: Option<(Value, Option<String>)> = self
             .store
             .db
             .query_row(
-                &number_params(&format!(
-                    "SELECT {TITLE_SQL}, r.network, r.is_dm, r.unread, r.history_complete, r.topic, {WORKSPACE_SQL}, r.avatar
-                     FROM rooms r LEFT JOIN workspaces w ON w.room_id = r.room_id WHERE r.room_id = ?"
-                )),
+                &format!(
+                    "SELECT {TITLE_SQL}, r.network, r.is_dm, r.unread, r.history_complete, r.topic, {WORKSPACE_SQL},
+                       r.avatar, {}, p.until, r.last_ts
+                     FROM rooms r LEFT JOIN workspaces w ON w.room_id = r.room_id LEFT JOIN places p ON p.room_id = r.room_id
+                     WHERE r.room_id = ?2",
+                    state_sql(now)
+                ),
                 params![self.owner, room],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)),
+                |r| {
+                    let network: Option<String> = r.get(1)?;
+                    let mut info = json!({
+                        "chat_id": room,
+                        "title": r.get::<_, String>(0)?,
+                        "network": network,
+                        "workspace": r.get::<_, String>(6)?,
+                        "kind": if r.get(2)? { "direct" } else { "group" },
+                        "topic": r.get::<_, Option<String>>(5)?,
+                        "unread": r.get::<_, i64>(3)?,
+                        "history_complete": r.get::<_, bool>(4)?,
+                    });
+                    add_state(&mut info, r.get(8)?, r.get(9)?, r.get(10)?, now);
+                    if let (true, Some(p)) = (self.pictures, r.get::<_, Option<String>>(7)?) {
+                        info["picture"] = json!(p);
+                    }
+                    Ok((info, network))
+                },
             )
             .optional()?;
-        let Some((title, network, is_dm, unread, complete, topic, workspace, picture)) = row else {
+        let Some((mut info, network)) = row else {
             bail!("no chat {room:?}; list_chats gives the ids");
         };
         if self.blocked.hides(room, network.as_deref()) {
@@ -293,20 +348,7 @@ impl<'a> Reader<'a> {
             .collect();
         members.sort();
         members.truncate(50);
-        let mut info = json!({
-            "chat_id": room,
-            "title": title,
-            "network": network,
-            "workspace": workspace,
-            "kind": if is_dm == 1 { "direct" } else { "group" },
-            "topic": topic,
-            "unread": unread,
-            "history_complete": complete == 1,
-            "members": members,
-        });
-        if let (true, Some(p)) = (self.pictures, picture) {
-            info["picture"] = json!(p);
-        }
+        info["members"] = json!(members);
         Ok(info)
     }
 
@@ -596,19 +638,21 @@ impl<'a> Reader<'a> {
         Ok(json!(hits))
     }
 
-    /// Counts per network, all together or for one workspace.
+    /// Counts per network, all together or for one workspace. `unread` leaves
+    /// out muted, snoozed and settled chats.
     pub fn stats(&self, workspace: Option<Workspace>) -> Result<Value> {
         let mut st = self.store.db.prepare(&format!(
             "SELECT r.network, count(*),
                sum((SELECT count(*) FROM events e WHERE e.room_id = r.room_id AND e.replaces IS NULL)),
-               sum(r.history_complete = 0), sum(r.unread)
-             FROM rooms r LEFT JOIN workspaces w ON w.room_id = r.room_id
+               sum(r.history_complete = 0), sum(CASE WHEN {} IN ('pinned', 'active') THEN r.unread ELSE 0 END)
+             FROM rooms r LEFT JOIN workspaces w ON w.room_id = r.room_id LEFT JOIN places p ON p.room_id = r.room_id
              WHERE r.membership = 'join' AND r.is_space = 0 AND r.network IS NOT NULL
-               AND (?1 IS NULL OR {WORKSPACE_SQL} = ?1)
-             GROUP BY r.network ORDER BY r.network"
+               AND (?2 IS NULL OR {WORKSPACE_SQL} = ?2)
+             GROUP BY r.network ORDER BY r.network",
+            state_sql(now())
         ))?;
         let rows: Vec<Value> = st
-            .query_map([workspace.map(Workspace::as_str)], |r| {
+            .query_map(params![self.owner, workspace.map(Workspace::as_str)], |r| {
                 Ok(json!({
                     "network": r.get::<_, String>(0)?,
                     "chats": r.get::<_, i64>(1)?,
@@ -638,6 +682,20 @@ impl<'a> Reader<'a> {
             "last_sync": synced.map(|s| time(s * 1000)),
         }))
     }
+}
+
+/// Writes where a chat stands into its JSON.
+fn add_state(chat: &mut Value, state: String, until: Option<i64>, last_ts: Option<i64>, now: i64) {
+    if state == "snoozed" {
+        chat["snoozed_until"] = json!(until.map(time));
+    }
+    // Shown for a day, unless someone wrote since.
+    if let ("active" | "pinned", Some(u)) = (state.as_str(), until) {
+        if u <= now && u > now - 86_400_000 && u > last_ts.unwrap_or(0) {
+            chat["woke_at"] = json!(time(u));
+        }
+    }
+    chat["state"] = json!(state);
 }
 
 /// Rewrites bare `?` placeholders to numbered ones after `?1`, so one
@@ -760,6 +818,72 @@ mod tests {
         assert_eq!(work(), ["!sl:x"]);
         assert!(review().is_empty());
         assert_eq!(r.chat_info("!wa:x").unwrap()["workspace"], "private");
+    }
+
+    #[test]
+    fn chats_can_be_put_away_and_come_back_with_news() {
+        use crate::store::Put;
+        let (_d, st) = filled();
+        let r = Reader { store: &st, owner: "@owner:x".into(), blocked: Default::default(), pictures: false };
+        let now = now();
+        let room = || vec!["!wa:x".to_string()];
+        let state = || {
+            let info = r.chat_info("!wa:x").unwrap();
+            let chats = r.list_chats(&ChatFilter { limit: 10, ..Default::default() }).unwrap();
+            let listed = chats.as_array().unwrap().iter().find(|c| c["chat_id"] == "!wa:x").unwrap().clone();
+            assert_eq!(info["state"], listed["state"]);
+            listed["state"].as_str().unwrap().to_string()
+        };
+        let mut n = 0;
+        let mut write = |sender: &str, kind: &str, ts: i64| {
+            n += 1;
+            let e = crate::store::Event { event_id: format!("$new{n}"), room_id: "!wa:x".into(), sender: sender.into(), kind: kind.into(), ts, ..Default::default() };
+            st.insert_event(&e).unwrap();
+        };
+        assert_eq!(state(), "settled", "nothing happened for a week");
+        st.put(&room(), Put::Front, now).unwrap();
+        assert_eq!(state(), "active", "brought back, although it is old");
+        write("@a:x", "text", now - 5000);
+        assert_eq!(state(), "active");
+
+        let before = st.put(&room(), Put::Settle, now).unwrap();
+        assert_eq!(state(), "settled");
+        st.put_back(&before).unwrap();
+        assert_eq!(state(), "active", "undone");
+        st.put(&room(), Put::Settle, now).unwrap();
+        write("@owner:x", "text", now - 4000);
+        write("@a:x", "notice", now - 4000);
+        write("@a:x", "text", now - 9000);
+        assert_eq!(state(), "settled", "your own words, notices and old messages that turn up now are no news");
+        write("@a:x", "text", now - 3000);
+        assert_eq!(state(), "active");
+
+        st.put(&room(), Put::Snooze { until: now + 60_000 }, now).unwrap();
+        assert_eq!(state(), "snoozed");
+        assert!(r.chat_info("!wa:x").unwrap()["snoozed_until"].is_string());
+        let front = r.list_chats(&ChatFilter { in_front: true, limit: 10, ..Default::default() }).unwrap();
+        assert!(front.as_array().unwrap().iter().all(|c| c["chat_id"] != "!wa:x"));
+        write("@a:x", "text", now - 2000);
+        assert_eq!(state(), "active", "news wakes it early");
+        st.put(&room(), Put::Snooze { until: now - 1000 }, now).unwrap();
+        assert_eq!(state(), "active", "its time has come");
+        assert!(r.chat_info("!wa:x").unwrap()["woke_at"].is_string());
+
+        st.set_room_flag("!wa:x", "unread", 3).unwrap();
+        let unread = || r.stats(None).unwrap()["networks"].as_array().unwrap().iter().map(|n| n["unread"].as_i64().unwrap()).sum::<i64>();
+        st.put(&room(), Put::Pin, now).unwrap();
+        assert_eq!((state().as_str(), unread()), ("pinned", 3));
+        st.put(&room(), Put::Mute, now).unwrap();
+        write("@a:x", "text", now - 1000);
+        assert_eq!((state().as_str(), unread()), ("muted", 0), "news leaves a muted chat where it is");
+        st.put(&room(), Put::Unmute, now).unwrap();
+        assert_eq!(state(), "pinned");
+
+        st.set_muted_rooms(&["!li:x", "!wa:x"]).unwrap();
+        assert_eq!(state(), "pinned", "what you said here counts more than the network");
+        assert_eq!(r.chat_info("!li:x").unwrap()["state"], "muted");
+        st.set_muted_rooms(&[]).unwrap();
+        assert_eq!(r.chat_info("!li:x").unwrap()["state"], "settled");
     }
 
     #[test]

@@ -15,7 +15,7 @@ use tauri::{Emitter, Manager};
 use inbox::config::{self, AgentAccess, Owner};
 use inbox::matrix::Client;
 use inbox::query::{ChatFilter, Reader, SearchFilter};
-use inbox::store::{Label, Store, Workspace};
+use inbox::store::{Before, Label, Put, Store, Workspace};
 
 // Commands are `async` so they run off the main thread: a slow bridge or a
 // busy disk must not freeze the window.
@@ -67,6 +67,28 @@ fn set_workspace(chat_id: String, workspace: String) -> Res {
     let label = Label { workspace: workspace.parse().map_err(err)?, by_you: true, reason: None, sure: true, seen: None };
     let store = Store::open(&config::index_path()).map_err(err)?;
     store.set_workspace(&chat_id, &label).map_err(err)?;
+    Ok(Value::Null)
+}
+
+/// What is known about one chat, without its messages.
+#[tauri::command(async)]
+fn chat(chat_id: String) -> Res {
+    with_reader(|r| r.chat_info(&chat_id))
+}
+
+/// Settles, snoozes, mutes or pins chats, or takes that back. Returns where
+/// they were, for `put_back`.
+#[tauri::command(async)]
+fn put(chat_ids: Vec<String>, how: Put) -> Res {
+    let store = Store::open(&config::index_path()).map_err(err)?;
+    let before = store.put(&chat_ids, how, chrono::Utc::now().timestamp_millis()).map_err(err)?;
+    serde_json::to_value(before).map_err(err)
+}
+
+#[tauri::command(async)]
+fn put_back(before: Vec<Before>) -> Res {
+    let store = Store::open(&config::index_path()).map_err(err)?;
+    store.put_back(&before).map_err(err)?;
     Ok(Value::Null)
 }
 
@@ -401,7 +423,7 @@ fn self_check(app: tauri::AppHandle) {
     // messages, pictures and sounds are checked too. Sounds play muted. Only counts come back,
     // never what a chat says. In a block, because it runs many times over.
     let open = json!(std::env::var("LOCAL_INBOX_OPEN").ok());
-    let js = "{ if (!document.querySelector('.msg')) { const c = OPEN; c ? openChat(c) : document.querySelector('.row')?.click(); } \
+    let js = "{ if (!document.querySelector('.msg')) { const c = OPEN; c ? openChat(c) : document.querySelector('.row .main')?.click(); } \
               for (const a of document.querySelectorAll('audio')) if (a.paused && !a.currentTime) { a.muted = true; a.play().catch(() => {}); } \
               document.querySelector('.small[aria-pressed=false]')?.click(); \
               if (!viewer.box.open) document.querySelector('.enlarge')?.click(); \
@@ -415,16 +437,22 @@ fn self_check(app: tauri::AppHandle) {
               files: document.querySelectorAll('.file').length, views: document.querySelectorAll('#views button').length, \
               networks: [...document.querySelectorAll('#networks button')].map((b) => b.innerText.trim()), \
               faces: ((all) => ({ rows: all.filter((i) => i.closest('.row')).length, shown: all.filter((i) => i.naturalWidth).length, chat: all.filter((i) => i.closest('#chat') && i.naturalWidth).length }))([...document.querySelectorAll('.avatar img')]), \
+              groups: [...document.querySelectorAll('.group')].map((g) => g.innerText.replace(/\\s+/g, ' ')), buttons: document.querySelectorAll('#acts button').length, \
               rows: document.querySelectorAll('.row').length, errors: document.querySelectorAll('.error').length, list: document.getElementById('chats').innerText.length, \
               foot: document.getElementById('foot').innerText, styled: getComputedStyle(document.querySelector('.app')).display, \
               size: [innerWidth, innerHeight], visible: document.visibilityState }) }"
         .replace("OPEN", &open.to_string());
-    // On a copy of the index it may also change something: it corrects the
-    // first chat in the review, then confirms the rest.
+    // On a copy of the index it may also change something: it snoozes a chat,
+    // settles another and takes that back; then it corrects the first chat in
+    // the review and confirms the rest.
     let js = if std::env::var_os("LOCAL_INBOX_DATA").is_some() {
         format!(
             "{{ const b = (s, t) => [...document.querySelectorAll(s)].find((x) => x.textContent.startsWith(t)); \
-             if (!document.querySelector('.checkhead')) b('#views button', 'Check sorting')?.click(); \
+             const ids = [...document.querySelectorAll('.row[data-state=active]')].map((r) => r.dataset.id); \
+             if (!window.tried) {{ if (ids.length > 1) {{ window.tried = 1; \
+               put([ids[0]], {{ do: 'snooze', until: FOREVER }}).then(() => put([ids[1]], {{ do: 'settle' }})).then(() => undo.run()).then(() => {{ window.tried = 2; }}); }} }} \
+             else if (window.tried === 1) ; \
+             else if (!document.querySelector('.checkhead')) b('#views button', 'Check sorting')?.click(); \
              else if (!document.querySelector('.decided')) document.querySelector('.row.check button[aria-pressed=false]')?.click(); \
              else document.querySelector('.checkhead .btn')?.click(); }} {js}"
         )
@@ -474,6 +502,9 @@ fn main() {
             read_chat,
             search,
             set_workspace,
+            chat,
+            put,
+            put_back,
             heard,
             set_fix,
             set_ask_claude,

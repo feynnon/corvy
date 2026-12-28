@@ -6,8 +6,9 @@
 #   app/tests/window.sh [--slow-bridges | --review COPY] [X,Y]
 #
 # --slow-bridges pauses the bridges meanwhile: chats must show all the same.
-# --review uses a folder with a copy of index.sqlite, corrects one sorted chat
-# there and confirms the rest, through the real window.
+# --review uses a folder with a copy of index.sqlite. There it snoozes a chat,
+# settles another and takes that back, corrects one sorted chat and confirms the
+# rest, all through the real window.
 # X,Y places the window, for example on a hidden display.
 # OPEN=CHAT_ID opens that chat instead of the first; its sounds play muted.
 set -euo pipefail
@@ -24,7 +25,8 @@ open -g -n -W ${1:+--env "LOCAL_INBOX_WINDOW_AT=$1"} ${copy:+--env "LOCAL_INBOX_
 jq . "$out"
 jq -e '.ms_until_shown | .views < 2000 and .list < 3000' "$out" >/dev/null || { echo "FAIL: the window stayed empty too long" >&2; exit 1; }
 if [[ -n "$copy" ]]; then
-  sqlite3 -readonly "$copy/index.sqlite" "SELECT count(*) || ' corrected by hand' FROM workspaces WHERE by = 'you';
+  sqlite3 "$copy/index.sqlite" "SELECT 'put away: ' || group_concat(place) FROM places;
+    SELECT count(*) || ' corrected by hand' FROM workspaces WHERE by = 'you';
     SELECT sum(reviewed) || ' reviewed, ' || sum(workspace = 'work' AND NOT reviewed) || ' left' FROM workspaces"
 fi
 echo ok

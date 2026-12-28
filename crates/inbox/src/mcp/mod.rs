@@ -22,6 +22,9 @@ pass around=<message_id> to read the context of a search hit.
 found in it.
 - Every chat is in the workspace work or private; pass workspace to see only \
 one. Unsorted chats count as private, Slack as work. set_workspace moves a chat.
+- state is where the user has the chat in their list: pinned, active, snoozed (away \
+until snoozed_until or the next message), muted (new messages don't matter to \
+them) or settled (done, or quiet for a week). For what is open or new, pass in_front.
 - A voice message has what was said as its text, written down and tidied up by \
 a computer (transcript: done). fixes: words that were put right in it; state maybe: \
 the text still has what was heard, meant is a guess. pending: not yet; failed, none: only the sound exists.
@@ -108,6 +111,7 @@ impl Tools {
                     query: str_arg(a, "query").map(String::from),
                     unread_only: a["unread_only"].as_bool().unwrap_or(false),
                     needs_reply: a["needs_reply"].as_bool().unwrap_or(false),
+                    in_front: a["in_front"].as_bool().unwrap_or(false),
                     workspace: workspace_arg(a)?,
                     limit: a["limit"].as_i64().unwrap_or(30).min(200),
                     offset: a["offset"].as_i64().unwrap_or(0),
@@ -174,6 +178,7 @@ impl protocol::Tools for Tools {
                     "query": { "type": "string", "description": "Part of the chat's title or a person's name" },
                     "unread_only": { "type": "boolean" },
                     "needs_reply": { "type": "boolean", "description": "Only chats whose last message is from someone else" },
+                    "in_front": { "type": "boolean", "description": "Only pinned and active chats: none the user muted, snoozed or settled" },
                     "limit": { "type": "integer", "default": 30, "maximum": 200 },
                     "offset": { "type": "integer", "default": 0 },
                 }), &[]),
