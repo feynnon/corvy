@@ -20,3 +20,5 @@ here are made up.
   `looks-day.webp` and `looks-night.webp`. A was chosen and is in the app.
   `looks-boards.py` makes the boards for the canvas.
 - `guide/`: the guide as a page with examples; `build.py` makes it.
+- `setup/`: the first screen in four versions (`build.mjs`); see them in
+  `setup-day.webp` and `setup-night.webp`. C is in the app.

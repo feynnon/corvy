@@ -58,6 +58,16 @@ be installed by hand.
 - [x] Settings on one page, and all of them on the command line, for agents too
       (2026-12-29, `research/2026-12-29-settings.md`).
 
+### 2b. For everyone else's Mac (2026-12-28)
+- [x] One app with everything in it, for Apple silicon and Intel; no compiler, no
+      terminal. First screen: connect a network, the Mac is set up on the way.
+- [x] Built by GitHub, tried there on fresh Macs with macOS 15 and 26: install, set
+      up, login window, upgrade, uninstall without a trace.
+- [x] Updates from within the app, once a day, can be turned off.
+- [ ] First release: Developer ID, notarised, `brew install --cask feynnon/tap/corvy`.
+- [ ] Homebrew's own collection: asks for 75 stars, 225 if the author submits it
+      (`research/2026-12-28-install.md`).
+
 ### 3. More chats
 - [x] WhatsApp connected; people show with the names from your own contacts.
       Channels, status updates and Meta's bot stay out.

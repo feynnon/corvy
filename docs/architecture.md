@@ -30,11 +30,65 @@
 
 `inbox mcp` is started by the agent's client over stdio and needs no port.
 
+If one of these ports is taken when Corvy is set up, it takes the next free block
+(29320 to 29327, …) and writes the first one to `port` in the data folder.
+
+## Installed as an app
+
+```
+Corvy.app/Contents
+  MacOS/corvy              the window
+  Helpers/                 tuwunel, mautrix-*, inbox, inbox-login-window
+  Resources/Licenses/      AGPL, all libraries, where the source code is
+```
+
+- **Setting up** (`crates/inbox/src/setup.rs`, in the window or `inbox setup`)
+  writes secrets and configs, registers the owner and writes one LaunchAgent per
+  service into `~/Library/LaunchAgents`. Running it again changes nothing that
+  is there. All bridges are configured at once, because the server reads their
+  registrations when it starts; each one starts when its network is connected.
+- **LaunchAgents instead of `SMAppService`:** its plists lie in the signed app and
+  can't hold a user's paths, and the installation from source uses the same labels.
+  `AssociatedBundleIdentifiers` makes macOS show them under Corvy's name.
+- **The indexer watches the app it comes from.** Replaced (by the app itself, by
+  Homebrew, by hand): all services start again with the new programs. Gone for two
+  minutes: they stop and take themselves out of launchd, data untouched. A
+  missing external disk only makes it wait. So nothing keeps running after the
+  app is deleted, and Homebrew needs no `uninstall launchctl:`, which would also
+  run at every upgrade.
+- **When the window opens** and the services are gone or belong to an app that is
+  no longer there, it puts them back (`setup::resume`).
+- **From the disk image** or a folder where macOS runs a hidden copy, the app first
+  offers to move to Applications: the services need a place that stays.
+- **An installation from source** (`scripts/install.sh`) has its programs in `bin/`
+  of the data folder instead of the app and is otherwise the same. The finished app
+  takes it over when it is opened from an Applications folder (`setup/takeover.rs`):
+  same labels, chats and logins, only the programs are the app's. From any other
+  folder, a build somebody tries out, it leaves it alone. It waits while an account
+  is being connected. The launchd files and the `inbox` of before are kept in
+  `before-app` in the data folder; if a service that ran before doesn't run
+  afterwards, everything is put back at once, the window says so, and only a newer
+  version tries again by itself. `inbox setup --undo` goes back later, for good.
+  `tests/takeover.sh` goes through all of that.
+- **Deleting everything** (`setup::uninstall`) looks at all three folders before it
+  touches anything. Each has to be called `local-inbox`, hold what Corvy puts there,
+  and be no link; an empty or strange path or variable stops it. Then the accounts
+  are logged out, the services stopped, the folders moved to the Trash.
+- **Updates** (`app/src-tauri/src/updates.rs`): Tauri's updater, one question a day
+  to `latest.json` of the newest release on GitHub, signature checked against the
+  key in `tauri.conf.json`. Without a key there, the app has no updates.
+- **A release** is built by GitHub for both processors, without keys
+  (`.github/workflows/build.yml`), then signed, notarised and packed on the
+  maintainer's Mac (`scripts/release.sh`). Why: [research](research/2026-12-28-install.md).
+
+For tests, `LOCAL_INBOX_DATA`, `_SECRETS`, `_LOGS`, `_AGENTS` and `_LABELS` put a second
+installation next to the real one (`tests/setup.sh`): all five or none.
+
 ## Files
 
 | Path | What |
 |---|---|
-| `~/Library/Application Support/local-inbox/bin/` | built binaries |
+| `~/Library/Application Support/local-inbox/bin/` | the programs built from source; with the app only a link to its `inbox` |
 | `~/Library/Application Support/local-inbox/tuwunel/` | server config and database |
 | `~/Library/Application Support/local-inbox/bridges/<name>/` | bridge config, registration, bridge database |
 | `~/Library/Application Support/local-inbox/appservices/` | registrations Tuwunel loads (`appservice_dir`) |

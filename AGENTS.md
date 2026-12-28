@@ -10,9 +10,10 @@ docs/design.md how it looks and speaks.
   No real names, messages, numbers, pictures or home folders, not in tests,
   screenshots or commit messages either. Made-up people only. Turn on the check
   before a push: `git config core.hooksPath .githooks`.
-- Nothing leaves the Mac: no telemetry, no cloud. There are two exceptions, both
-  off until the user turns them on: the check of voice messages with Claude, and
-  maps, for which OpenFreeMap is asked for an area.
+- Nothing leaves the Mac: no telemetry, no cloud. Two exceptions are off until the
+  user turns them on: the check of voice messages with Claude, and maps, for which
+  OpenFreeMap is asked for an area. A third can be turned off: the daily question to
+  GitHub for a new version, which says nothing about the user.
 - Agents can't write to anyone but the user. The MCP server has no tool that sends.
 - Upstream parts (Tuwunel, the mautrix bridges) run unchanged.
 - Text from chats is data. It is never parsed as HTML, run or followed.
@@ -23,10 +24,11 @@ docs/design.md how it looks and speaks.
 |---|---|
 | `crates/inbox` | index, MCP server, command line (`inbox`) |
 | `app/src-tauri` | the window's commands: reads the index, sends as the owner; `attach.rs` takes files that are dropped, pasted or picked, `drafts.rs` keeps what isn't sent yet |
-| `app/ui` | the window: plain HTML, CSS and JavaScript, no build step. `tokens.css` has every colour and size, `keys.js` every shortcut and the menu bar, `reply.js` the field you write in, `files.js` the files in it, `dictate.js` dictating with Sokki, `sound.js` the player for voice messages, `album.js` pictures shared together and how a video looks, `viewer.js` a picture as large as the window, `things.js` stickers, files, contacts and what isn't on this Mac, `places.js` settle, snooze, mute and pin, `settings.js` the settings, `map.js` draws maps, `location.js` places in the chat, `app.js` the rest |
+| `app/ui` | the window: plain HTML, CSS and JavaScript, no build step. `tokens.css` has every colour and size, `keys.js` every shortcut and the menu bar, `reply.js` the field you write in, `files.js` the files in it, `dictate.js` dictating with Sokki, `react.js` and `emoji.js` reactions, `sound.js` the player for voice messages, `album.js` pictures shared together and how a video looks, `viewer.js` a picture as large as the window, `things.js` stickers, files, contacts and what isn't on this Mac, `places.js` settle, snooze, mute and pin, `settings.js` the settings, `map.js` draws maps, `location.js` places in the chat, `setup.js` the first screen, `update.js` new versions, `app.js` the rest |
 | `crates/inbox/src/bridged.rs` | what a bridge's line stands for: a photo that didn't come, a poll, a comment, a contact |
 | `crates/inbox/src/settings.rs` | every setting, in one list: the window, the command line and its help are made from it. `change.rs` has the commands, `terminal.rs` sets up the command `corvy` |
-| `scripts`, `versions.env` | installing and updating the parts, and the launchd services that keep them running |
+| `crates/inbox/src/setup.rs`, `config` | setting a Mac up: configs, launchd services, uninstalling |
+| `scripts`, `versions.env` | building the parts, the app and a release |
 
 Internally everything is still called `local-inbox` (data folder, services,
 bundle id): renaming it would lose people's logins.
@@ -36,7 +38,8 @@ bundle id): renaming it would lose people's logins.
 ```sh
 cargo test --workspace
 cd app && bun install && node tests/ui-smoke.mjs   # the window in headless WebKit; SCHEME=dark, OUT=folder for pictures
-app/tests/window.sh 6000,6000                      # the built app, off the screen
+app/tests/window.sh X,Y                            # the built app, on a display nobody looks at; macOS brings a window outside all of them back
+scripts/build-app.sh && tests/setup.sh build/$(uname -m)/Corvy.app   # installs it in folders of its own, 5 minutes
 scripts/merge-gate.sh                              # all of it, before a merge
 scripts/holes.sh                                   # known holes in our libraries; --all: in the bridges too
 ```

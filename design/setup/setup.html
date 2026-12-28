@@ -1,0 +1,364 @@
+<!doctype html>
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Corvy: erster Bildschirm, vier Fassungen</title>
+<style>/* Corvy's colours, sizes and times, for the app and for the guide
+   (docs/design.md). Each colour has a day and a night value; the system says
+   which one it is. python3 design/contrast.py checks every pair: run it after
+   each change. */
+:root {
+  color-scheme: light dark;
+
+  /* Grounds, from the back to the front. */
+  --side: light-dark(#eff0f7, #1c1f30);      /* left column */
+  --bg: light-dark(#ffffff, #161827);        /* chat list, menus */
+  --pane: light-dark(#f7f8fc, #121421);      /* behind the messages */
+  --bubble: light-dark(#ffffff, #212439);    /* what others write */
+  --me: #4c59bf;                             /* what you write, the one blue button: the raven's wing */
+  --hover: light-dark(#f1f2f9, #20233a);     /* under the pointer */
+  --active: light-dark(#dfe3fb, #2d3360);    /* the open chat */
+  --chip: light-dark(#e1e4f0, #2c304b);      /* tags, a group of buttons */
+  --chip-on: light-dark(#ffffff, #454b74);   /* the pressed button in a group */
+
+  /* Ink. */
+  --text: light-dark(#171a30, #eceefa);      /* names, messages */
+  --soft: light-dark(#41465f, #c3c7de);      /* the second line, signs */
+  --muted: light-dark(#595e78, #a0a5c2);     /* times, counts, hints */
+  --me-text: #ffffff;                        /* your own messages */
+  --me-soft: #e4e7ff;                        /* times and buttons in them */
+
+  /* Lines. */
+  --line: light-dark(#dfe1ec, #2b2f48);      /* between areas */
+  --edge: light-dark(#7f85a3, #7178a2);      /* around fields and buttons */
+
+  /* Signals: each has one meaning. */
+  --accent: light-dark(#4351b4, #a9b3ff);    /* can be clicked; where the keyboard is */
+  --new: light-dark(#ffcf5c, #ffd257);       /* new for you: the raven's eye */
+  --new-line: light-dark(#a87400, #ffd257);  /* the line above new messages */
+  --new-text: #171a30;                       /* on it, and the ring around it */
+  --alert: light-dark(#b3372a, #ff9c8c);     /* something went wrong */
+  --hit: light-dark(#d5dbff, #414c9c);       /* a word that was found */
+
+  /* Type: the system's own, four sizes, two weights (400 and 600). */
+  --font: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --size-title: 15px;   /* the open chat's name */
+  --size-text: 13px;    /* names and messages */
+  --size-small: 12px;   /* times, hints, group headings */
+  --size-tiny: 11px;    /* inside a message, tags; nothing is smaller */
+
+  /* Corners: a thing inside another has the outer corner minus the space. */
+  --r-tag: 4px;
+  --r-in: 6px;          /* a button inside a button group */
+  --r: 8px;             /* buttons, fields, pictures */
+  --r-float: 12px;      /* menus, the undo bar */
+  --r-bubble: 16px;
+  --shadow: 0 8px 28px rgb(0 0 0 / .22);     /* under what floats */
+
+  /* Times. */
+  --quick: 120ms;       /* a button answers */
+  --leave: 180ms;       /* a row leaves the list */
+  --ease: cubic-bezier(.2, .8, .3, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  :root { --quick: 0ms; --leave: 0ms; }
+}
+/* Follows docs/design.md. Colours, sizes and times come from tokens.css. */
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { font: var(--size-text)/1.4 var(--font); color: var(--text); background: var(--bg); accent-color: var(--me); }
+::placeholder { color: var(--muted); opacity: 1; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sr { position: absolute; left: -9999px; }
+.app { display: flex; height: 100vh; }
+
+/* --- parts used everywhere ------------------------------------------------- */
+.btn { padding: 6px 12px; border: 1px solid var(--edge); border-radius: var(--r); background: var(--bg); color: var(--text); font: inherit; transition: background var(--quick); }
+.btn:hover { background: var(--hover); }
+.seg { display: inline-flex; padding: 2px; gap: 2px; border-radius: var(--r); background: var(--chip); flex-shrink: 0; }
+.seg button { all: unset; position: relative; box-sizing: border-box; flex: 1; text-align: center; padding: 4px 12px; border-radius: var(--r-in); font-size: var(--size-small); color: var(--soft); cursor: default; transition: background var(--quick); }
+.seg button[aria-pressed="true"] { background: var(--chip-on); color: var(--text); font-weight: 600; }
+.seg button:focus-visible { outline: 2px solid var(--accent); }
+.kind { width: 15px; height: 15px; flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linejoin: round; stroke-linecap: round; }
+.act { all: unset; display: grid; place-items: center; flex-shrink: 0; width: 30px; height: 30px; border-radius: var(--r); color: var(--soft); cursor: default; transition: background var(--quick); }
+.act:hover { background: var(--chip); color: var(--text); }
+.act:focus-visible { outline: 2px solid var(--accent); }
+.act:disabled { opacity: .4; }
+.act .kind { width: 17px; height: 17px; }
+.tag { flex-shrink: 0; padding: 0 6px; border-radius: var(--r-tag); background: var(--chip); color: var(--soft); font-size: var(--size-tiny); line-height: 18px; }
+/* The key for a button, on the button (keys.js). */
+kbd { flex-shrink: 0; display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 4px; border-radius: var(--r-tag); background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--soft); font: 500 var(--size-tiny)/1 var(--font); letter-spacing: .04em; white-space: nowrap; }
+kbd.fill { background: rgb(0 0 0 / .22); color: inherit; }
+/* Where there is no room for it, while ⌘ is held down. */
+kbd.hold { display: none; }
+.keys kbd.hold, .keys .row[data-jump]::after { position: absolute; z-index: 1; display: inline-grid; place-items: center; height: 18px; padding: 0 5px; border-radius: var(--r-tag); background: var(--text); color: var(--bg); font: var(--size-tiny)/1 var(--font); letter-spacing: .04em; }
+.keys .seg kbd.hold { left: 50%; bottom: -10px; transform: translateX(-50%); }
+.keys .row[data-jump]::after { content: attr(data-jump); right: 14px; top: 12px; }
+.keys .row[data-jump] .time, .keys .row .acts { visibility: hidden; }
+.btn:has(kbd) { display: inline-flex; align-items: center; gap: 8px; padding-right: 8px; }
+.act:has(kbd) { display: flex; align-items: center; gap: 5px; width: auto; padding: 0 6px; }
+.time, .count, .meta, .news, .hint { font-variant-numeric: tabular-nums; }
+
+/* A face, and the network's logo at its lower right. The ring around the logo
+   has the colour of the ground, which a row sets as --ground. */
+.avatar { position: relative; width: 40px; height: 40px; border-radius: 50%; overflow: hidden; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 600; flex-shrink: 0; user-select: none; }
+.avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.portrait { position: relative; flex-shrink: 0; }
+.portrait .network { position: absolute; right: -4px; bottom: -3px; box-shadow: 0 0 0 2px var(--ground, var(--bg)); }
+.network { flex-shrink: 0; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--chip) center / contain no-repeat; color: var(--soft); font-size: var(--size-tiny); font-weight: 600; line-height: 1; }
+.network[data-network=whatsapp] { background-image: url(data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PGNpcmNsZSBjeD0iMTIiIGN5PSIxMiIgcj0iMTIiIGZpbGw9IiMyNWQzNjYiLz48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgxMiAxMikgc2NhbGUoMC42NikgdHJhbnNsYXRlKC0xMiAtMTIpIj48cGF0aCBmaWxsPSIjZmZmIiBkPSJNMTcuNDcyIDE0LjM4MmMtLjI5Ny0uMTQ5LTEuNzU4LS44NjctMi4wMy0uOTY3LS4yNzMtLjA5OS0uNDcxLS4xNDgtLjY3LjE1LS4xOTcuMjk3LS43NjcuOTY2LS45NCAxLjE2NC0uMTczLjE5OS0uMzQ3LjIyMy0uNjQ0LjA3NS0uMjk3LS4xNS0xLjI1NS0uNDYzLTIuMzktMS40NzUtLjg4My0uNzg4LTEuNDgtMS43NjEtMS42NTMtMi4wNTktLjE3My0uMjk3LS4wMTgtLjQ1OC4xMy0uNjA2LjEzNC0uMTMzLjI5OC0uMzQ3LjQ0Ni0uNTIuMTQ5LS4xNzQuMTk4LS4yOTguMjk4LS40OTcuMDk5LS4xOTguMDUtLjM3MS0uMDI1LS41Mi0uMDc1LS4xNDktLjY2OS0xLjYxMi0uOTE2LTIuMjA3LS4yNDItLjU3OS0uNDg3LS41LS42NjktLjUxLS4xNzMtLjAwOC0uMzcxLS4wMS0uNTctLjAxLS4xOTggMC0uNTIuMDc0LS43OTIuMzcyLS4yNzIuMjk3LTEuMDQgMS4wMTYtMS4wNCAyLjQ3OSAwIDEuNDYyIDEuMDY1IDIuODc1IDEuMjEzIDMuMDc0LjE0OS4xOTggMi4wOTYgMy4yIDUuMDc3IDQuNDg3LjcwOS4zMDYgMS4yNjIuNDg5IDEuNjk0LjYyNS43MTIuMjI3IDEuMzYuMTk1IDEuODcxLjExOC41NzEtLjA4NSAxLjc1OC0uNzE5IDIuMDA2LTEuNDEzLjI0OC0uNjk0LjI0OC0xLjI4OS4xNzMtMS40MTMtLjA3NC0uMTI0LS4yNzItLjE5OC0uNTctLjM0N20tNS40MjEgNy40MDNoLS4wMDRhOS44NyA5Ljg3IDAgMDEtNS4wMzEtMS4zNzhsLS4zNjEtLjIxNC0zLjc0MS45ODIuOTk4LTMuNjQ4LS4yMzUtLjM3NGE5Ljg2IDkuODYgMCAwMS0xLjUxLTUuMjZjLjAwMS01LjQ1IDQuNDM2LTkuODg0IDkuODg4LTkuODg0IDIuNjQgMCA1LjEyMiAxLjAzIDYuOTg4IDIuODk4YTkuODI1IDkuODI1IDAgMDEyLjg5MyA2Ljk5NGMtLjAwMyA1LjQ1LTQuNDM3IDkuODg0LTkuODg1IDkuODg0bTguNDEzLTE4LjI5N0ExMS44MTUgMTEuODE1IDAgMDAxMi4wNSAwQzUuNDk1IDAgLjE2IDUuMzM1LjE1NyAxMS44OTJjMCAyLjA5Ni41NDcgNC4xNDIgMS41ODggNS45NDVMLjA1NyAyNGw2LjMwNS0xLjY1NGExMS44ODIgMTEuODgyIDAgMDA1LjY4MyAxLjQ0OGguMDA1YzYuNTU0IDAgMTEuODktNS4zMzUgMTEuODkzLTExLjg5M2ExMS44MjEgMTEuODIxIDAgMDAtMy40OC04LjQxM1oiLz48L2c+PC9zdmc+Cg==); }
+.network[data-network=signal] { background-image: url(data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PGNpcmNsZSBjeD0iMTIiIGN5PSIxMiIgcj0iMTIiIGZpbGw9IiMzYjQ1ZmQiLz48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgxMiAxMikgc2NhbGUoMC42NikgdHJhbnNsYXRlKC0xMiAtMTIpIj48cGF0aCBmaWxsPSIjZmZmIiBkPSJNMTIgMHEtLjkzNCAwLTEuODMuMTM5bC4xNyAxLjExMWExMSAxMSAwIDAgMSAzLjMyIDBsLjE3Mi0xLjExMUExMiAxMiAwIDAgMCAxMiAwTTkuMTUyLjM0QTEyIDEyIDAgMCAwIDUuNzcgMS43NDJsLjU4NC45NjFhMTAuOCAxMC44IDAgMCAxIDMuMDY2LTEuMjd6bTUuNjk2IDAtLjI2OCAxLjA5NGExMC44IDEwLjggMCAwIDEgMy4wNjYgMS4yN2wuNTg0LS45NjJBMTIgMTIgMCAwIDAgMTQuODQ4LjM0TTEyIDIuMjVhOS43NSA5Ljc1IDAgMCAwLTguNTM5IDE0LjQ1OWMuMDc0LjEzNC4xLjI5Mi4wNjQuNDQxbC0xLjAxMyA0LjMzOCA0LjMzOC0xLjAxM2EuNjIuNjIgMCAwIDEgLjQ0MS4wNjRBOS43IDkuNyAwIDAgMCAxMiAyMS43NWM1LjM4NSAwIDkuNzUtNC4zNjUgOS43NS05Ljc1UzE3LjM4NSAyLjI1IDEyIDIuMjVtLTcuMDkyLjA2OGExMiAxMiAwIDAgMC0yLjU5IDIuNTlsLjkwOS42NjRhMTEgMTEgMCAwIDEgMi4zNDUtMi4zNDV6bTE0LjE4NCAwLS42NjQuOTA5YTExIDExIDAgMCAxIDIuMzQ1IDIuMzQ1bC45MDktLjY2NGExMiAxMiAwIDAgMC0yLjU5LTIuNTlNMS43NDIgNS43N0ExMiAxMiAwIDAgMCAuMzQgOS4xNTJsMS4wOTQuMjY4YTEwLjggMTAuOCAwIDAgMSAxLjI2OS0zLjA2NnptMjAuNTE2IDAtLjk2MS41ODRhMTAuOCAxMC44IDAgMCAxIDEuMjcgMy4wNjZsMS4wOTMtLjI2OGExMiAxMiAwIDAgMC0xLjQwMi0zLjM4M00uMTM4IDEwLjE2OEExMiAxMiAwIDAgMCAwIDEycTAgLjkzNC4xMzkgMS44M2wxLjExMS0uMTdBMTEgMTEgMCAwIDEgMS4xMjUgMTJxMC0uODQ4LjEyNS0xLjY2em0yMy43MjMuMDAyLTEuMTExLjE3cS4xMjUuODEyLjEyNSAxLjY2YzAgLjg0OC0uMDQyIDEuMTItLjEyNSAxLjY2bDEuMTExLjE3MmExMi4xIDEyLjEgMCAwIDAgMC0zLjY2Mk0xLjQzNCAxNC41OGwtMS4wOTQuMjY4YTEyIDEyIDAgMCAwIC45NiAyLjU5MWwtLjI2NSAxLjE0IDEuMDk2LjI1NS4zNi0xLjUzOS0uMTg4LS4zNjVhMTAuOCAxMC44IDAgMCAxLS44Ny0yLjM1bTIxLjEzMyAwYTEwLjggMTAuOCAwIDAgMS0xLjI3IDMuMDY3bC45NjIuNTg0YTEyIDEyIDAgMCAwIDEuNDAyLTMuMzgzem0tMS43OTMgMy44NDhhMTEgMTEgMCAwIDEtMi4zNDUgMi4zNDVsLjY2NC45MDlhMTIgMTIgMCAwIDAgMi41OS0yLjU5em0tMTkuOTU5IDEuMUwuMzU3IDIxLjQ4YTEuOCAxLjggMCAwIDAgMi4xNjIgMi4xNjFsMS45NTQtLjQ1NS0uMjU2LTEuMDk1LTEuOTUzLjQ1NWEuNjc1LjY3NSAwIDAgMS0uODEtLjgxbC40NTQtMS45NTR6bTE2LjgzMiAxLjc2OWExMC44IDEwLjggMCAwIDEtMy4wNjYgMS4yN2wuMjY4IDEuMDkzYTEyIDEyIDAgMCAwIDMuMzgyLTEuNDAyem0tMTAuOTQuMjEzLTEuNTQuMzYuMjU2IDEuMDk1IDEuMTM5LS4yNjZjLjgxNC40MTUgMS42ODMuNzQgMi41OTEuOTYxbC4yNjgtMS4wOTRhMTAuOCAxMC44IDAgMCAxLTIuMzUtLjg2OXptMy42MzQgMS4yNC0uMTcyIDEuMTExYTEyLjEgMTIuMSAwIDAgMCAzLjY2MiAwbC0uMTctMS4xMTFxLS44MTIuMTI1LTEuNjYuMTI1YTExIDExIDAgMCAxLTEuNjYtLjEyNSIvPjwvZz48L3N2Zz4K); }
+.network[data-network=slack] { background-image: url(data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PGNpcmNsZSBjeD0iMTIiIGN5PSIxMiIgcj0iMTIiIGZpbGw9IiNmZmZmZmYiLz48Y2lyY2xlIGN4PSIxMiIgY3k9IjEyIiByPSIxMS40IiBmaWxsPSJub25lIiBzdHJva2U9IiMxNzFhMzAiIHN0cm9rZS1vcGFjaXR5PSIuMTgiIHN0cm9rZS13aWR0aD0iMS4yIi8+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMTIgMTIpIHNjYWxlKDAuNTgpIHRyYW5zbGF0ZSgtMTIgLTEyKSI+PHBhdGggZmlsbD0iI2UwMWU1YSIgZD0iTTUuMDQyIDE1LjE2NWEyLjUyOCAyLjUyOCAwIDAgMS0yLjUyIDIuNTIzQTIuNTI4IDIuNTI4IDAgMCAxIDAgMTUuMTY1YTIuNTI3IDIuNTI3IDAgMCAxIDIuNTIyLTIuNTJoMi41MnYyLjUyeiIvPjxwYXRoIGZpbGw9IiNlMDFlNWEiIGQ9Ik02LjMxMyAxNS4xNjVhMi41MjcgMi41MjcgMCAwIDEgMi41MjEtMi41MiAyLjUyNyAyLjUyNyAwIDAgMSAyLjUyMSAyLjUydjYuMzEzQTIuNTI4IDIuNTI4IDAgMCAxIDguODM0IDI0YTIuNTI4IDIuNTI4IDAgMCAxLTIuNTIxLTIuNTIydi02LjMxM3oiLz48cGF0aCBmaWxsPSIjMzZjNWYwIiBkPSJNOC44MzQgNS4wNDJhMi41MjggMi41MjggMCAwIDEtMi41MjEtMi41MkEyLjUyOCAyLjUyOCAwIDAgMSA4LjgzNCAwYTIuNTI4IDIuNTI4IDAgMCAxIDIuNTIxIDIuNTIydjIuNTJIOC44MzR6Ii8+PHBhdGggZmlsbD0iIzM2YzVmMCIgZD0iTTguODM0IDYuMzEzYTIuNTI4IDIuNTI4IDAgMCAxIDIuNTIxIDIuNTIxIDIuNTI4IDIuNTI4IDAgMCAxLTIuNTIxIDIuNTIxSDIuNTIyQTIuNTI4IDIuNTI4IDAgMCAxIDAgOC44MzRhMi41MjggMi41MjggMCAwIDEgMi41MjItMi41MjFoNi4zMTJ6Ii8+PHBhdGggZmlsbD0iIzJlYjY3ZCIgZD0iTTE4Ljk1NiA4LjgzNGEyLjUyOCAyLjUyOCAwIDAgMSAyLjUyMi0yLjUyMUEyLjUyOCAyLjUyOCAwIDAgMSAyNCA4LjgzNGEyLjUyOCAyLjUyOCAwIDAgMS0yLjUyMiAyLjUyMWgtMi41MjJWOC44MzR6Ii8+PHBhdGggZmlsbD0iIzJlYjY3ZCIgZD0iTTE3LjY4OCA4LjgzNGEyLjUyOCAyLjUyOCAwIDAgMS0yLjUyMyAyLjUyMSAyLjUyNyAyLjUyNyAwIDAgMS0yLjUyLTIuNTIxVjIuNTIyQTIuNTI3IDIuNTI3IDAgMCAxIDE1LjE2NSAwYTIuNTI4IDIuNTI4IDAgMCAxIDIuNTIzIDIuNTIydjYuMzEyeiIvPjxwYXRoIGZpbGw9IiNlY2IyMmUiIGQ9Ik0xNS4xNjUgMTguOTU2YTIuNTI4IDIuNTI4IDAgMCAxIDIuNTIzIDIuNTIyQTIuNTI4IDIuNTI4IDAgMCAxIDE1LjE2NSAyNGEyLjUyNyAyLjUyNyAwIDAgMS0yLjUyLTIuNTIydi0yLjUyMmgyLjUyeiIvPjxwYXRoIGZpbGw9IiNlY2IyMmUiIGQ9Ik0xNS4xNjUgMTcuNjg4YTIuNTI3IDIuNTI3IDAgMCAxLTIuNTItMi41MjMgMi41MjYgMi41MjYgMCAwIDEgMi41Mi0yLjUyaDYuMzEzQTIuNTI3IDIuNTI3IDAgMCAxIDI0IDE1LjE2NWEyLjUyOCAyLjUyOCAwIDAgMS0yLjUyMiAyLjUyM2gtNi4zMTN6Ii8+PC9nPjwvc3ZnPgo=); }
+.network[data-network=facebook] { background-image: url(data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PGNpcmNsZSBjeD0iMTIiIGN5PSIxMiIgcj0iMTIiIGZpbGw9IiMwODY2ZmYiLz48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgxMiAxMikgc2NhbGUoMC42NikgdHJhbnNsYXRlKC0xMiAtMTIpIj48cGF0aCBmaWxsPSIjZmZmIiBkPSJNMTIgMEM1LjI0IDAgMCA0Ljk1MiAwIDExLjY0YzAgMy40OTkgMS40MzQgNi41MjEgMy43NjkgOC42MWEuOTYuOTYgMCAwIDEgLjMyMy42ODNsLjA2NSAyLjEzNWEuOTYuOTYgMCAwIDAgMS4zNDcuODVsMi4zODEtMS4wNTNhLjk2Ljk2IDAgMCAxIC42NDEtLjA0NkExMyAxMyAwIDAgMCAxMiAyMy4yOGM2Ljc2IDAgMTItNC45NTIgMTItMTEuNjRTMTguNzYgMCAxMiAwbTYuODA2IDcuNDRjLjUyMi0uMDMuOTcxLjU2Ny42MyAxLjA5NGwtNC4xNzggNi40NTdhLjcwNy43MDcgMCAwIDEtLjk3Ny4yMDhsLTMuODctMi41MDRhLjQ0LjQ0IDAgMCAwLS40OS4wMDdsLTQuMzYzIDMuMDFjLS42MzcuNDM4LTEuNDE1LS4zMTctLjk5NS0uOTY2bDQuMTc5LTYuNDU3YS43MDYuNzA2IDAgMCAxIC45NzctLjIxbDMuODcgMi41MDVjLjE1LjA5Ny4zNDQuMDk0LjQ5MS0uMDA3bDQuMzYyLTMuMDA4YS43LjcgMCAwIDEgLjM2NC0uMTMiLz48L2c+PC9zdmc+Cg==); }
+.network[data-network=instagram] { background-image: url(data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PGNpcmNsZSBjeD0iMTIiIGN5PSIxMiIgcj0iMTIiIGZpbGw9IiNmZjAwNjkiLz48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgxMiAxMikgc2NhbGUoMC41OCkgdHJhbnNsYXRlKC0xMiAtMTIpIj48cGF0aCBmaWxsPSIjZmZmIiBkPSJNNy4wMzAxLjA4NGMtMS4yNzY4LjA2MDItMi4xNDg3LjI2NC0yLjkxMS41NjM0LS43ODg4LjMwNzUtMS40NTc1LjcyLTIuMTIyOCAxLjM4NzctLjY2NTIuNjY3Ny0xLjA3NSAxLjMzNjgtMS4zODAyIDIuMTI3LS4yOTU0Ljc2MzgtLjQ5NTYgMS42MzY1LS41NTIgMi45MTQtLjA1NjQgMS4yNzc1LS4wNjg5IDEuNjg4Mi0uMDYyNiA0Ljk0Ny4wMDYyIDMuMjU4Ni4wMjA2IDMuNjY3MS4wODI1IDQuOTQ3My4wNjEgMS4yNzY1LjI2NCAyLjE0ODIuNTYzNSAyLjkxMDcuMzA4Ljc4ODkuNzIgMS40NTczIDEuMzg4IDIuMTIyOC42Njc5LjY2NTUgMS4zMzY1IDEuMDc0MyAyLjEyODUgMS4zOC43NjMyLjI5NSAxLjYzNjEuNDk2MSAyLjkxMzQuNTUyIDEuMjc3My4wNTYgMS42ODg0LjA2OSA0Ljk0NjIuMDYyNyAzLjI1NzgtLjAwNjIgMy42NjgtLjAyMDcgNC45NDc4LS4wODE0IDEuMjgtLjA2MDcgMi4xNDctLjI2NTIgMi45MDk4LS41NjMzLjc4ODktLjMwODYgMS40NTc4LS43MiAyLjEyMjgtMS4zODgxLjY2NS0uNjY4MiAxLjA3NDUtMS4zMzc4IDEuMzc5NS0yLjEyODQuMjk1Ny0uNzYzMi40OTY2LTEuNjM2LjU1Mi0yLjkxMjQuMDU2LTEuMjgwOS4wNjkyLTEuNjg5OC4wNjMtNC45NDgtLjAwNjMtMy4yNTgzLS4wMjEtMy42NjY4LS4wODE3LTQuOTQ2NS0uMDYwNy0xLjI3OTctLjI2NC0yLjE0ODctLjU2MzMtMi45MTE3LS4zMDg0LS43ODg5LS43Mi0xLjQ1NjgtMS4zODc2LTIuMTIyOEMyMS4yOTgyIDEuMzMgMjAuNjI4LjkyMDggMTkuODM3OC42MTY1IDE5LjA3NC4zMjEgMTguMjAxNy4xMTk3IDE2LjkyNDQuMDY0NSAxNS42NDcxLjAwOTMgMTUuMjM2LS4wMDUgMTEuOTc3LjAwMTQgOC43MTguMDA3NiA4LjMxLjAyMTUgNy4wMzAxLjA4MzltLjE0MDIgMjEuNjkzMmMtMS4xNy0uMDUwOS0xLjgwNTMtLjI0NTMtMi4yMjg3LS40MDgtLjU2MDYtLjIxNi0uOTYtLjQ3NzEtMS4zODE5LS44OTUtLjQyMi0uNDE3OC0uNjgxMS0uODE4Ni0uOS0xLjM3OC0uMTY0NC0uNDIzNC0uMzYyNC0xLjA1OC0uNDE3MS0yLjIyOC0uMDU5NS0xLjI2NDUtLjA3Mi0xLjY0NDItLjA3OS00Ljg0OC0uMDA3LTMuMjAzNy4wMDUzLTMuNTgzLjA2MDctNC44NDguMDUtMS4xNjkuMjQ1Ni0xLjgwNS40MDgtMi4yMjgyLjIxNi0uNTYxMy40NzYyLS45Ni44OTUtMS4zODE2LjQxODgtLjQyMTcuODE4NC0uNjgxNCAxLjM3ODMtLjkwMDMuNDIzLS4xNjUxIDEuMDU3NS0uMzYxNCAyLjIyNy0uNDE3MSAxLjI2NTUtLjA2IDEuNjQ0Ny0uMDcyIDQuODQ4LS4wNzkgMy4yMDMzLS4wMDcgMy41ODM1LjAwNSA0Ljg0OTUuMDYwOCAxLjE2OS4wNTA4IDEuODA1My4yNDQ1IDIuMjI4LjQwOC41NjA4LjIxNi45Ni40NzU0IDEuMzgxNi44OTUuNDIxNy40MTk0LjY4MTYuODE3Ni45MDA1IDEuMzc4Ny4xNjUzLjQyMTcuMzYxNyAxLjA1Ni40MTY5IDIuMjI2My4wNjAyIDEuMjY1NS4wNzM5IDEuNjQ1LjA3OTYgNC44NDguMDA1OCAzLjIwMy0uMDA1NSAzLjU4MzQtLjA2MSA0Ljg0OC0uMDUxIDEuMTctLjI0NSAxLjgwNTUtLjQwOCAyLjIyOTQtLjIxNi41NjA0LS40NzYzLjk2LS44OTU0IDEuMzgxNC0uNDE5LjQyMTUtLjgxODEuNjgxMS0xLjM3ODMuOS0uNDIyNC4xNjQ5LTEuMDU3Ny4zNjE3LTIuMjI2Mi40MTc0LTEuMjY1Ni4wNTk1LTEuNjQ0OC4wNzItNC44NDkzLjA3OS0zLjIwNDUuMDA3LTMuNTgyNS0uMDA2LTQuODQ4LS4wNjA4TTE2Ljk1MyA1LjU4NjRBMS40NCAxLjQ0IDAgMSAwIDE4LjM5IDQuMTQ0YTEuNDQgMS40NCAwIDAgMC0xLjQzNyAxLjQ0MjRNNS44Mzg1IDEyLjAxMmMuMDA2NyAzLjQwMzIgMi43NzA2IDYuMTU1NyA2LjE3MyA2LjE0OTMgMy40MDI2LS4wMDY1IDYuMTU3LTIuNzcwMSA2LjE1MDYtNi4xNzMzLS4wMDY1LTMuNDAzMi0yLjc3MS02LjE1NjUtNi4xNzQtNi4xNDk4LTMuNDAzLjAwNjctNi4xNTYgMi43NzEtNi4xNDk2IDYuMTczOE04IDEyLjAwNzdhNCA0IDAgMSAxIDQuMDA4IDMuOTkyMUEzLjk5OTYgMy45OTk2IDAgMCAxIDggMTIuMDA3NyIvPjwvZz48L3N2Zz4K); }
+
+/* --- left column ------------------------------------------------------------ */
+.side { width: 232px; flex-shrink: 0; background: var(--side); border-right: 1px solid var(--line); padding: 16px 12px; display: flex; flex-direction: column; overflow-y: auto; }
+.label { font-size: var(--size-small); font-weight: 600; color: var(--muted); padding: 24px 12px 8px; }
+.side button { all: unset; box-sizing: border-box; width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; border-radius: var(--r); cursor: default; transition: background var(--quick); }
+.side button:hover { background: var(--hover); }
+.side button[aria-current="true"] { background: var(--chip); font-weight: 600; }
+.side button:focus-visible { outline: 2px solid var(--accent); }
+.side button .what { margin-right: auto; }
+.side button .n { display: flex; justify-content: flex-end; min-width: 28px; }
+.count { color: var(--muted); }
+.side button[aria-current="true"] .count { color: var(--soft); }
+.badge { background: var(--new); color: var(--new-text); border-radius: 999px; padding: 0 8px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.net { display: flex; align-items: center; gap: 12px; }
+#spaces { padding: 0 12px 16px; }
+#spaces .seg { display: flex; }
+.side .seg button { position: relative; display: block; flex: 1; width: auto; padding: 4px; text-align: center; }
+.side .seg button:hover { background: none; }
+.side .seg button[aria-pressed="true"] { background: var(--chip-on); }
+.foot { margin-top: auto; padding: 12px 12px 0; border-top: 1px solid var(--line); color: var(--muted); font-size: var(--size-small); }
+.foot .ask { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 12px; color: var(--soft); }
+.foot .ask input { margin: 2px 0 0; flex-shrink: 0; }
+
+.app.narrow .side { display: none; }
+
+/* --- the list ----------------------------------------------------------------- */
+.list { width: 360px; flex-shrink: 0; border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+.search { position: relative; padding: 16px; }
+.search kbd { position: absolute; right: 27px; top: 27px; pointer-events: none; }
+.search input:focus ~ kbd, .search input:not(:placeholder-shown) ~ kbd { display: none; }
+.search input { width: 100%; height: 40px; padding: 0 12px; border: 1px solid var(--edge); border-radius: var(--r); font: inherit; background: var(--bg); color: var(--text); }
+.search input:focus-visible, .menu input:focus-visible { outline-offset: -1px; }
+.chats { overflow-y: auto; overflow-x: hidden; flex: 1; }
+.part { padding: 12px 16px 4px; font-size: var(--size-small); font-weight: 600; color: var(--muted); }
+.row { --ground: var(--bg); position: relative; display: flex; background: var(--ground); }
+.row:hover { --ground: var(--hover); }
+.row[aria-current="true"], .row.picked { --ground: var(--active); }
+.row .main { all: unset; box-sizing: border-box; display: flex; gap: 12px; padding: 12px 16px; width: 100%; min-width: 0; cursor: default; }
+.row .main:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.row .body { flex: 1; min-width: 0; }
+.row .top { display: flex; gap: 8px; }
+.row .top .time { margin-left: auto; }
+.row .top .kind { width: 13px; height: 13px; color: var(--muted); align-self: center; }
+.row .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row.unread .name, .row.unread .text { font-weight: 600; color: var(--text); }
+.row .time { color: var(--muted); font-size: var(--size-small); flex-shrink: 0; }
+.row .prev { display: flex; align-items: center; gap: 4px; margin-top: 3px; color: var(--soft); }
+.row .prev .from { flex-shrink: 0; max-width: 45%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .prev .kind { color: var(--muted); }
+.row .prev .text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .eye { flex-shrink: 0; margin: 0 3px 0 auto; width: 9px; height: 9px; border-radius: 50%; background: var(--new); box-shadow: 0 0 0 2.5px var(--new-text); }
+.row .prev .text + .eye { margin-left: auto; }
+.hit mark { background: var(--hit); color: var(--text); border-radius: var(--r-tag); }
+.row .acts { position: absolute; right: 0; top: 0; bottom: 0; display: flex; align-items: center; gap: 2px; padding: 0 12px 0 28px; background: linear-gradient(to right, transparent, var(--ground) 24px); opacity: 0; pointer-events: none; }
+.row:hover .acts, .row .acts:has(:focus-visible) { opacity: 1; pointer-events: auto; }
+.row.picked .acts { opacity: 1; }
+.chats[data-doing=settle] .act:not([data-do=settle]), .chats[data-doing=front] .act:not([data-do=front]), .chats[data-doing=mute] .act:not([data-do=mute]) { visibility: hidden; }
+.group { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 8px; width: 100%; padding: 12px 16px; border-top: 1px solid var(--line); color: var(--soft); font-weight: 600; cursor: default; }
+.group:hover { background: var(--hover); }
+.group:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.group .count, .group .news { font-weight: 400; color: var(--muted); }
+.group::after { content: ''; width: 6px; height: 6px; margin: 0 4px 3px auto; border: solid var(--muted); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+.group[aria-expanded="true"]::after { margin-bottom: -3px; transform: rotate(-135deg); }
+.notice { display: flex; align-items: center; gap: 8px; justify-content: space-between; margin: 0 16px 12px; padding: 4px 4px 4px 12px; border-radius: var(--r); background: var(--hover); }
+.notice.bad { color: var(--alert); }
+.empty { margin: auto; color: var(--muted); }
+.chats .empty { padding: 24px; }
+
+/* Checking what an agent sorted. */
+.checkhead { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; padding: 4px 16px 16px; color: var(--soft); border-bottom: 1px solid var(--line); }
+.checkhead .btn { font-weight: 600; }
+.row.check { align-items: center; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+.row.check .open { all: unset; flex: 1; min-width: 0; cursor: default; }
+.row.check .open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-tag); }
+.row.check .net { gap: 6px; flex-shrink: 0; }
+.row.check .why { margin-top: 3px; color: var(--soft); font-size: var(--size-small); }
+.row.decided .name, .row.decided .why { color: var(--muted); }
+
+/* --- what floats ---------------------------------------------------------------- */
+.menu { position: fixed; z-index: 5; min-width: 210px; padding: 4px; border: 1px solid var(--line); border-radius: var(--r-float); background: var(--bg); box-shadow: var(--shadow); }
+.menu button[role] { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 12px; border-radius: var(--r); cursor: default; }
+.menu button[role]:hover, .menu button[role]:focus-visible { background: var(--chip); }
+.menu .hint { margin-left: auto; padding-left: 24px; color: var(--soft); font-size: var(--size-small); }
+.menu kbd { margin-left: auto; padding: 0 0 0 24px; background: none; color: var(--soft); font-size: var(--size-small); letter-spacing: .08em; }
+.menu .hint + kbd { margin-left: 0; padding-left: 12px; }
+.menu .kind { color: var(--soft); }
+.menu hr { height: 1px; margin: 4px 12px; border: 0; background: var(--line); }
+.menu form { display: flex; gap: 8px; padding: 4px; }
+.menu input { padding: 4px 8px; border: 1px solid var(--edge); border-radius: var(--r); font: inherit; background: var(--bg); color: var(--text); }
+.menu form .btn { border-color: transparent; background: var(--me); color: var(--me-text); font-weight: 600; }
+.menu form .btn kbd { margin: 0; padding: 0 4px; background: rgb(0 0 0 / .22); color: inherit; font-size: var(--size-tiny); }
+.toast { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 12px; padding: 12px 16px; border-radius: var(--r-float); background: var(--text); color: var(--bg); }
+.toast button { all: unset; display: flex; align-items: center; gap: 8px; font-weight: 600; cursor: default; }
+.toast button span { text-decoration: underline; text-underline-offset: 3px; }
+.toast kbd { color: inherit; background: color-mix(in srgb, currentColor 18%, transparent); }
+.toast button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+
+/* --- the open chat ---------------------------------------------------------------- */
+.chat { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
+.chat header { display: flex; align-items: center; justify-content: space-between; padding: 12px 24px; border-bottom: 1px solid var(--line); gap: 12px 16px; flex-wrap: wrap; }
+.chat header .whom { flex: 1 1 200px; display: flex; align-items: center; gap: 12px; min-width: 0; }
+.chat header .whom > :last-child { min-width: 0; }
+.chat header .title, .chat header .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chat header .title { font-weight: 600; font-size: var(--size-title); }
+.chat header .sub { color: var(--muted); font-size: var(--size-small); }
+.chat header .acts { display: flex; gap: 2px; margin-left: auto; }
+.msgs { flex: 1; overflow-y: auto; padding: 24px; display: flex; flex-direction: column; gap: 4px; background: var(--pane); }
+.more { align-self: center; }
+/* Above the first message you haven't seen. */
+.new { display: flex; align-items: center; gap: 12px; margin-top: 16px; scroll-margin-top: 16px; }
+.new::before, .new::after { content: ''; flex: 1; height: 1px; background: var(--new-line); }
+.new span { padding: 0 8px; border-radius: 999px; background: var(--new); color: var(--new-text); font-size: var(--size-small); font-weight: 600; line-height: 20px; }
+.day { align-self: center; color: var(--muted); font-size: var(--size-small); margin: 12px 0 4px; }
+
+/* --- a message ---------------------------------------------------------------------- */
+.msg { --quiet: var(--muted); position: relative; max-width: 70%; margin-top: 8px; padding: 8px 12px; border-radius: var(--r-bubble); background: var(--bubble); border: 1px solid var(--line); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.msg.again, .day + .msg, .day + .new { margin-top: 0; }
+.msg.me { --quiet: var(--me-soft); align-self: flex-end; background: var(--me); color: var(--me-text); border-color: transparent; }
+.msg.them { align-self: flex-start; }
+.msg.faced { margin-left: 38px; }
+.msg .avatar { position: absolute; left: -39px; top: 0; width: 30px; height: 30px; font-size: var(--size-tiny); white-space: normal; }
+.msg .who { font-size: var(--size-small); font-weight: 600; color: var(--muted); }
+.msg .meta { font-size: var(--size-tiny); color: var(--quiet); }
+.msg .quote { all: unset; box-sizing: border-box; display: block; max-width: 100%; font-size: var(--size-small); color: var(--quiet); border-left: 2px solid currentColor; padding-left: 8px; margin: 2px 0 4px; cursor: default; }
+.msg .quote:hover { color: inherit; }
+/* Beside the message under the pointer. The one being answered has a frame. */
+.msg .answer { all: unset; position: absolute; left: 100%; top: 0; bottom: 0; display: grid; align-items: center; padding: 0 4px; white-space: normal; opacity: 0; transition: opacity var(--quick); }
+.msg.me .answer { left: auto; right: 100%; }
+.msg:hover .answer, .msg .answer:focus-visible { opacity: 1; }
+.msg .answer .act:hover { background: var(--chip); }
+.msg.quoted, .msg.found { outline: 2px solid var(--accent); outline-offset: 2px; }
+.msg .quote .kind, .file .kind { width: 13px; height: 13px; vertical-align: -2px; margin-right: 4px; }
+.msg .att { color: var(--quiet); }
+.msg audio { display: block; width: 300px; max-width: 100%; height: 40px; margin: 4px 0 8px; }
+.msg .under { display: flex; gap: 12px; margin-top: 4px; user-select: none; }
+.msg .small { all: unset; font-size: var(--size-tiny); color: var(--quiet); text-decoration: underline; text-underline-offset: 2px; cursor: default; }
+.msg .small[aria-pressed="true"] { color: inherit; font-weight: 600; }
+.msg .small:focus-visible, .msg .quote:focus-visible, .file:focus-visible, .enlarge:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.msg .fixes { list-style: none; margin: 8px 0 0; padding: 8px 0 0; border-top: 1px solid var(--line); font-size: var(--size-small); display: grid; gap: 4px; }
+.msg.me .fixes { border-color: var(--me-soft); }
+.msg .fixes[hidden] { display: none; }
+.msg .fixes .was { text-decoration: line-through; color: var(--quiet); }
+.msg .fixes .maybe .was, .msg .fixes .undone .was { text-decoration: none; color: inherit; }
+.msg .fixes .undone span:not(.was) { color: var(--quiet); }
+.msg .fixes .web { margin-left: 8px; font-size: var(--size-tiny); color: var(--quiet); }
+.msg .fixes .small { margin-left: 8px; }
+.msg mark { background: none; color: inherit; text-decoration: underline dotted; text-underline-offset: 3px; cursor: default; }
+.msg mark.maybe { text-decoration: underline wavy var(--alert); }
+.msg.me mark.maybe { text-decoration-color: currentColor; }
+.msg .reacts { font-size: var(--size-small); }
+.pic { display: block; max-width: 100%; max-height: 320px; border-radius: var(--r); }
+.enlarge { all: unset; display: block; width: fit-content; max-width: 100%; margin: 4px 0; border-radius: var(--r); cursor: zoom-in; }
+.msg .read { max-width: 60ch; margin-top: 8px; padding-left: 8px; border-left: 2px solid var(--quiet); font-size: var(--size-small); }
+.msg .read.folded { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden; }
+.file { all: unset; text-decoration: underline; text-underline-offset: 3px; cursor: default; overflow-wrap: anywhere; }
+
+/* --- where you write ------------------------------------------------------------------ */
+/* One frame around the message being answered, the text, which grows upwards, and Send. */
+form.compose { flex-shrink: 0; margin: 12px 24px 16px; border: 1px solid var(--edge); border-radius: var(--r-bubble); background: var(--bg); cursor: text; }
+form.compose:focus-within { border-color: var(--accent); }
+#quoted:not(:empty) { display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 12px; border-bottom: 1px solid var(--line); cursor: default; }
+#quoted .quote { flex: 1; min-width: 0; padding-left: 8px; border-left: 2px solid var(--accent); font-size: var(--size-small); color: var(--soft); }
+#quoted .quote b { display: block; color: var(--text); font-weight: 600; }
+#quoted .quote span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#quoted .kind { width: 13px; height: 13px; vertical-align: -2px; margin-right: 4px; }
+#quoted .act .kind { margin: 0; }
+.write { display: flex; align-items: flex-end; gap: 8px; padding: 6px; }
+.write textarea { flex: 1; min-width: 0; height: 32px; padding: 6px 8px; border: 0; outline: none; font: inherit; line-height: 20px; resize: none; background: none; color: var(--text); }
+.write textarea:focus-visible { outline: none; }
+.write > kbd { align-self: center; }
+.write textarea:focus ~ kbd, .write textarea:not(:placeholder-shown) ~ kbd { display: none; }
+.write button { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px 0 14px; border-radius: 10px; background: var(--me); color: var(--me-text); font-weight: 600; cursor: default; }
+.write button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.error { color: var(--alert); padding: 8px 24px; }
+
+/* --- a picture as large as the window, in the dark at any time of day ------------------- */
+.viewer { color-scheme: dark; width: 100vw; height: 100vh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: var(--pane); color: var(--text); }
+.viewer:focus { outline: none; }
+.viewer[open] { display: flex; flex-direction: column; }
+.viewer .bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 8px 12px 8px 16px; }
+.viewer .about { color: var(--soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.viewer .about b { color: var(--text); font-weight: 600; margin-right: 4px; }
+.viewer .tools { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.viewer .tools .att { max-width: 240px; color: var(--alert); }
+.viewer .stage { flex: 1; margin: 0 12px 12px; min-height: 0; overflow: auto; display: flex; }
+.viewer .stage img { display: block; flex-shrink: 0; margin: auto; cursor: zoom-in; -webkit-user-drag: none; }
+.viewer .stage img.near { cursor: zoom-out; }
+/* The first screen (setup.js) and the bar for a new version (update.js). Follows docs/design.md; colours, sizes and
+   times come from tokens.css. */
+.start { width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: max(60px, 16vh) 24px 24px; border: 0; background: var(--pane); color: var(--text); overflow-y: auto; }
+.start { display: grid; justify-items: center; align-items: start; }
+.start::backdrop { background: none; }
+/* What the window is moved by, once it has no title bar of its own. */
+.start .grip { position: fixed; inset: 0 0 auto; height: 44px; }
+.start .page { width: 100%; max-width: 480px; }
+.start h1 { margin: 0 0 8px; font-size: var(--size-title); font-weight: 600; }
+.start p { margin: 0 0 24px; color: var(--soft); text-wrap: pretty; }
+.start .btn { display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 8px 0 12px; font-size: var(--size-small); flex-shrink: 0; cursor: default; }
+.start .btn:not(:has(kbd)) { padding: 0 12px; }
+.start .btn.fill { border-color: transparent; background: var(--me); color: var(--me-text); }
+.start .btn:disabled { opacity: 1; background: var(--chip); color: var(--soft); }
+.start .networks { list-style: none; margin: 0; padding: 4px; border: 1px solid var(--line); border-radius: var(--r-float); background: var(--bg); }
+.start .networks li { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 8px 12px; }
+.start .what { flex: 1; min-width: 0; }
+.start .hint, .start .fine { color: var(--muted); font-size: var(--size-small); }
+.start [data-state=working] .hint { color: var(--soft); }
+.start [data-state=failed] .hint, .start .trouble { color: var(--alert); }
+.start .trouble { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 16px; }
+.start .trouble:empty { display: none; }
+.start progress { display: block; appearance: none; width: 100%; height: 4px; margin-top: 8px; border: 0; border-radius: 2px; overflow: hidden; background: var(--chip); }
+.start progress::-webkit-progress-bar { background: var(--chip); }
+.start progress::-webkit-progress-value { background: var(--accent); transition: width var(--leave); }
+.start .done { display: inline-flex; align-items: center; gap: 4px; color: var(--soft); font-size: var(--size-small); }
+.start .last { display: flex; align-items: center; justify-content: flex-end; gap: 12px; margin: 16px 0 0; }
+.start .last:empty { display: none; }
+.start .last .hint { margin-right: auto; }
+.start .fine { margin: 16px 0 0; }
+
+.toast .two { display: flex; gap: 16px; flex-shrink: 0; }
+
+/* the page around them */
+html, body { height: auto; }
+body { padding: 32px; background: var(--side); }
+main { max-width: 1400px; margin: 0 auto; }
+main > header { display: flex; justify-content: space-between; align-items: start; gap: 24px; max-width: none; }
+main h1.top { margin: 0 0 4px; font-size: 22px; } .lead { margin: 0; color: var(--soft); max-width: 72ch; }
+section { margin-top: 40px; } section h2 { margin: 0; font-size: 17px; display: flex; gap: 8px; align-items: center; }
+section > p { margin: 4px 0 16px; color: var(--soft); max-width: 90ch; }
+.pick { padding: 0 8px; border-radius: var(--r-tag); background: var(--me); color: var(--me-text); font-size: 12px; line-height: 20px; }
+.boards { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+figure { margin: 0; container-type: inline-size; } figcaption { margin-top: 8px; color: var(--muted); font-size: 12px; }
+.win { position: relative; width: 100%; aspect-ratio: 760 / 560; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--pane); }
+.win > .in { width: 760px; height: 560px; transform-origin: 0 0; transform: scale(calc(100cqw / 760px)); }
+.win button { pointer-events: none; }
+/* what only the versions need */
+.start { height: 100%; padding-top: 40px; overflow: hidden; }
+.one { padding-top: 176px; } .one .page { max-width: 400px; text-align: center; } .one .mid { display: flex; justify-content: center; gap: 8px; } .one .fine { margin-top: 24px; }
+.win h1 { font-size: var(--size-title); font-weight: 600; margin: 0 0 8px; } .win p { color: var(--soft); margin: 0 0 16px; }
+.win .side { width: 200px; } .col { width: 200px; padding: 24px 16px; border-right: 1px solid var(--line); background: var(--bg); color: var(--muted); }
+.app > .right { flex: 1; padding: 176px 40px 0; background: var(--pane); }
+.app .btn.fill { border-color: transparent; background: var(--me); color: var(--me-text); font-size: 12px; height: 28px; padding: 0 8px 0 12px; }
+.app progress { display: block; appearance: none; width: 100%; height: 4px; border-radius: 2px; overflow: hidden; background: var(--chip); }
+progress::-webkit-progress-bar { background: var(--chip); } progress::-webkit-progress-value { background: var(--accent); }
+.two.start { grid-template-columns: 300px 1fr; justify-items: stretch; padding: 0; }
+.two .left { height: 100%; padding: 40px 24px; background: var(--side); border-right: 1px solid var(--line); }
+.two .networks { border: 0; background: none; padding: 0; } .two .networks li { min-height: 40px; border-radius: var(--r); } .two .networks li.on { background: var(--active); }
+.two .right { padding: 160px 64px 0; } .two .fine { margin-top: 24px !important; } .code { display: block; width: 216px; border-radius: var(--r); margin: -88px 0 16px; }
+</style></head><body><main>
+<header><div><h1 class="top">Erster Bildschirm: vier Fassungen</h1><p class="lead">Was jemand sieht, der die App zum ersten Mal öffnet. Farben, Schrift und Teile sind die der App; der Code ist erfunden.</p></div><button class="btn" id="mode">Tag / Nacht</button></header>
+<section id="C"><h2>C · Alles auf einer Seite<span class="pick">Empfehlung</span></h2><p>Ein Klick auf Connect richtet den Mac ein und öffnet gleich die Anmeldung. Kein eigener Einrichtungsschritt, alle Netze und ihr Stand auf einen Blick. So ist es gebaut.</p><div class="boards"><figure><div class="win"><div class="in"><div class="start "><div class="page"><h1>Your chats, on this Mac</h1><p>Connect an app. Its chats are copied here and kept up to date in the background, also while this window is closed. They stay on this Mac.</p><ul class="networks"><li><span class="network" data-network="whatsapp"></span><div class="what"><div class="name">WhatsApp</div><div class="hint">Scan a code with your phone</div></div><button class="btn fill">Connect<kbd class="fill" aria-hidden="true">↩</kbd></button></li><li><span class="network" data-network="signal"></span><div class="what"><div class="name">Signal</div><div class="hint">Scan a code with your phone</div></div><button class="btn">Connect</button></li><li><span class="network" data-network="slack"></span><div class="what"><div class="name">Slack</div><div class="hint">Log in with your account</div></div><button class="btn">Connect</button></li><li><span class="network" data-network="facebook"></span><div class="what"><div class="name">Messenger</div><div class="hint">Log in with your account</div></div><button class="btn">Connect</button></li><li><span class="network" data-network="instagram"></span><div class="what"><div class="name">Instagram</div><div class="hint">Log in with your account</div></div><button class="btn">Connect</button></li></ul><p class="fine">Most networks don’t allow apps like this one and may restrict an account that uses one.</p></div></div></div></div><figcaption>Beim ersten Öffnen</figcaption></figure><figure><div class="win"><div class="in"><div class="start "><div class="page"><h1>Your chats, on this Mac</h1><p>Connect an app. Its chats are copied here and kept up to date in the background, also while this window is closed. They stay on this Mac.</p><ul class="networks"><li><span class="network" data-network="whatsapp"></span><div class="what"><div class="name">WhatsApp</div><div class="hint">Starting the store for your chats…</div><progress max="5" value="2"></progress></div></li><li><span class="network" data-network="signal"></span><div class="what"><div class="name">Signal</div><div class="hint">Scan a code with your phone</div></div><button class="btn">Connect</button></li><li><span class="network" data-network="slack"></span><div class="what"><div class="name">Slack</div><div class="hint">Log in with your account</div></div><button class="btn">Connect</button></li><li><span class="network" data-network="facebook"></span><div class="what"><div class="name">Messenger</div><div class="hint">Log in with your account</div></div><button class="btn">Connect</button></li><li><span class="network" data-network="instagram"></span><div class="what"><div class="name">Instagram</div><div class="hint">Log in with your account</div></div><button class="btn">Connect</button></li></ul><p class="fine">Most networks don’t allow apps like this one and may restrict an account that uses one.</p></div></div></div></div><figcaption>Nach dem Klick</figcaption></figure><figure><div class="win"><div class="in"><div class="start "><div class="page"><h1>Your chats, on this Mac</h1><p>Connect an app. Its chats are copied here and kept up to date in the background, also while this window is closed. They stay on this Mac.</p><ul class="networks"><li><span class="network" data-network="whatsapp"></span><div class="what"><div class="name">WhatsApp</div><div class="hint">Its chats are being copied.</div></div><span class="done"><svg viewBox="0 0 16 16" class="kind"><path d="M3.2 8.6l3 3 6.6-7"/></svg>Connected</span></li><li><span class="network" data-network="signal"></span><div class="what"><div class="name">Signal</div><div class="hint">Scan a code with your phone</div></div><button class="btn">Connect</button></li><li><span class="network" data-network="slack"></span><div class="what"><div class="name">Slack</div><div class="hint">Log in with your account</div></div><button class="btn">Connect</button></li><li><span class="network" data-network="facebook"></span><div class="what"><div class="name">Messenger</div><div class="hint">Log in with your account</div></div><button class="btn">Connect</button></li><li><span class="network" data-network="instagram"></span><div class="what"><div class="name">Instagram</div><div class="hint">Log in with your account</div></div><button class="btn">Connect</button></li></ul><div class="last"><span class="hint">The first chats arrive within minutes.</span><button class="btn fill">Show my chats<kbd class="fill" aria-hidden="true">↩</kbd></button></div><p class="fine">Most networks don’t allow apps like this one and may restrict an account that uses one.</p></div></div></div></div><figcaption>Angemeldet</figcaption></figure></div></section>
+<section id="A"><h2>A · Schritt für Schritt</h2><p>Eine Sache je Seite: erst einrichten, dann anmelden. Am ruhigsten, aber zwei Klicks mehr, und das erste Warten kommt, bevor man etwas davon hat.</p><div class="boards"><figure><div class="win"><div class="in"><div class="start one"><div class="page"><h1>Your chats, on this Mac</h1><p>Messages from WhatsApp, Signal and other apps are copied here and kept up to date in the background. They stay on this Mac.</p><div class="mid"><button class="btn fill">Set up this Mac<kbd class="fill" aria-hidden="true">↩</kbd></button></div></div></div></div></div><figcaption>Beim ersten Öffnen</figcaption></figure><figure><div class="win"><div class="in"><div class="start one"><div class="page"><h1>Setting up this Mac</h1><p>Starting the store for your chats…</p><progress max="5" value="2"></progress></div></div></div></div><figcaption>Nach dem Klick</figcaption></figure><figure><div class="win"><div class="in"><div class="start one"><div class="page"><h1>Connect WhatsApp</h1><p>On your phone: WhatsApp → Settings → Linked devices → Link a device. Then scan the code.</p><div class="mid"><button class="btn">Another app</button><button class="btn fill">Show the code<kbd class="fill" aria-hidden="true">↩</kbd></button></div><p class="fine">Most networks don’t allow apps like this one and may restrict an account that uses one.</p></div></div></div></div><figcaption>Danach</figcaption></figure></div></section>
+<section id="B"><h2>B · Im normalen Fenster</h2><p>Kein eigener Bildschirm: Das Fenster ist leer, die Netze stehen links, rechts steht, was zu tun ist. Man lernt sofort, wo alles ist, sieht aber zuerst viel Leeres.</p><div class="boards"><figure><div class="win"><div class="in"><div class="app" style="height:100%"><nav class="side"><div class="label" style="padding-top:8px">Networks</div><button><span class="what" style="display:flex;gap:8px;align-items:center"><span class="network" data-network="whatsapp"></span>WhatsApp</span><span class="count">connect</span></button><button><span class="what" style="display:flex;gap:8px;align-items:center"><span class="network" data-network="signal"></span>Signal</span><span class="count">connect</span></button><button><span class="what" style="display:flex;gap:8px;align-items:center"><span class="network" data-network="slack"></span>Slack</span><span class="count">connect</span></button><button><span class="what" style="display:flex;gap:8px;align-items:center"><span class="network" data-network="facebook"></span>Messenger</span><span class="count">connect</span></button><button><span class="what" style="display:flex;gap:8px;align-items:center"><span class="network" data-network="instagram"></span>Instagram</span><span class="count">connect</span></button></nav><div class="col">No chats yet.</div><div class="right"><h1>No chats yet</h1><p>Connect an app. Its chats are copied here and kept up to date in the background, also while this window is closed. They stay on this Mac.</p><button class="btn fill">Connect WhatsApp<kbd class="fill" aria-hidden="true">↩</kbd></button></div></div></div></div><figcaption>Beim ersten Öffnen</figcaption></figure><figure><div class="win"><div class="in"><div class="app" style="height:100%"><nav class="side"><div class="label" style="padding-top:8px">Networks</div><button><span class="what" style="display:flex;gap:8px;align-items:center"><span class="network" data-network="whatsapp"></span>WhatsApp</span><span class="count">…</span></button><button><span class="what" style="display:flex;gap:8px;align-items:center"><span class="network" data-network="signal"></span>Signal</span><span class="count">connect</span></button><button><span class="what" style="display:flex;gap:8px;align-items:center"><span class="network" data-network="slack"></span>Slack</span><span class="count">connect</span></button><button><span class="what" style="display:flex;gap:8px;align-items:center"><span class="network" data-network="facebook"></span>Messenger</span><span class="count">connect</span></button><button><span class="what" style="display:flex;gap:8px;align-items:center"><span class="network" data-network="instagram"></span>Instagram</span><span class="count">connect</span></button></nav><div class="col">No chats yet.</div><div class="right"><h1>Getting this Mac ready</h1><p>Starting the store for your chats…</p><progress max="5" value="2"></progress></div></div></div></div><figcaption>Nach dem Klick</figcaption></figure><figure><div class="win"><div class="in"><div class="app" style="height:100%"><nav class="side"><div class="label" style="padding-top:8px">Networks</div><button><span class="what" style="display:flex;gap:8px;align-items:center"><span class="network" data-network="whatsapp"></span>WhatsApp</span><span class="count">0</span></button><button><span class="what" style="display:flex;gap:8px;align-items:center"><span class="network" data-network="signal"></span>Signal</span><span class="count">connect</span></button><button><span class="what" style="display:flex;gap:8px;align-items:center"><span class="network" data-network="slack"></span>Slack</span><span class="count">connect</span></button><button><span class="what" style="display:flex;gap:8px;align-items:center"><span class="network" data-network="facebook"></span>Messenger</span><span class="count">connect</span></button><button><span class="what" style="display:flex;gap:8px;align-items:center"><span class="network" data-network="instagram"></span>Instagram</span><span class="count">connect</span></button></nav><div class="col">No chats yet.</div><div class="right"><h1>WhatsApp is connected</h1><p>The first chats arrive within minutes. Connect the next app on the left.</p></div></div></div></div><figcaption>Angemeldet</figcaption></figure></div></section>
+<section id="D"><h2>D · Zwei Spalten, Code im Fenster</h2><p>Links die Netze, rechts der Code und wo man ihn scannt: kein zweites Fenster. Am schönsten für WhatsApp und Signal; Slack, Messenger und Instagram brauchen trotzdem ihr Anmeldefenster, und die Anmeldung müsste umgebaut werden.</p><div class="boards"><figure><div class="win"><div class="in"><div class="start two"><div class="left"><h1>Your chats, on this Mac</h1><p>Copied here, kept up to date, sent nowhere.</p><ul class="networks"><li class="on"><span class="network" data-network="whatsapp"></span><div class="what"><div class="name">WhatsApp</div></div></li><li class=""><span class="network" data-network="signal"></span><div class="what"><div class="name">Signal</div></div></li><li class=""><span class="network" data-network="slack"></span><div class="what"><div class="name">Slack</div></div></li><li class=""><span class="network" data-network="facebook"></span><div class="what"><div class="name">Messenger</div></div></li><li class=""><span class="network" data-network="instagram"></span><div class="what"><div class="name">Instagram</div></div></li></ul></div><div class="right"><h1>WhatsApp</h1><p>Scan a code with your phone.</p><button class="btn fill">Connect<kbd class="fill" aria-hidden="true">↩</kbd></button><p class="fine">Most networks don’t allow apps like this one and may restrict an account that uses one.</p></div></div></div></div><figcaption>Beim ersten Öffnen</figcaption></figure><figure><div class="win"><div class="in"><div class="start two"><div class="left"><h1>Your chats, on this Mac</h1><p>Copied here, kept up to date, sent nowhere.</p><ul class="networks"><li class="on"><span class="network" data-network="whatsapp"></span><div class="what"><div class="name">WhatsApp</div></div></li><li class=""><span class="network" data-network="signal"></span><div class="what"><div class="name">Signal</div></div></li><li class=""><span class="network" data-network="slack"></span><div class="what"><div class="name">Slack</div></div></li><li class=""><span class="network" data-network="facebook"></span><div class="what"><div class="name">Messenger</div></div></li><li class=""><span class="network" data-network="instagram"></span><div class="what"><div class="name">Instagram</div></div></li></ul></div><div class="right"><svg class="code" viewBox="-2 -2 29 29"><path fill="#fff" d="M-2-2h29v29h-29z"/><path d="M0 0h1v1h-1zM1 0h1v1h-1zM2 0h1v1h-1zM3 0h1v1h-1zM4 0h1v1h-1zM5 0h1v1h-1zM6 0h1v1h-1zM8 0h1v1h-1zM10 0h1v1h-1zM11 0h1v1h-1zM12 0h1v1h-1zM18 0h1v1h-1zM19 0h1v1h-1zM20 0h1v1h-1zM21 0h1v1h-1zM22 0h1v1h-1zM23 0h1v1h-1zM24 0h1v1h-1zM0 1h1v1h-1zM6 1h1v1h-1zM9 1h1v1h-1zM10 1h1v1h-1zM11 1h1v1h-1zM15 1h1v1h-1zM18 1h1v1h-1zM24 1h1v1h-1zM0 2h1v1h-1zM2 2h1v1h-1zM3 2h1v1h-1zM4 2h1v1h-1zM6 2h1v1h-1zM12 2h1v1h-1zM14 2h1v1h-1zM18 2h1v1h-1zM20 2h1v1h-1zM21 2h1v1h-1zM22 2h1v1h-1zM24 2h1v1h-1zM0 3h1v1h-1zM2 3h1v1h-1zM3 3h1v1h-1zM4 3h1v1h-1zM6 3h1v1h-1zM8 3h1v1h-1zM9 3h1v1h-1zM11 3h1v1h-1zM12 3h1v1h-1zM13 3h1v1h-1zM16 3h1v1h-1zM18 3h1v1h-1zM20 3h1v1h-1zM21 3h1v1h-1zM22 3h1v1h-1zM24 3h1v1h-1zM0 4h1v1h-1zM2 4h1v1h-1zM3 4h1v1h-1zM4 4h1v1h-1zM6 4h1v1h-1zM8 4h1v1h-1zM9 4h1v1h-1zM10 4h1v1h-1zM12 4h1v1h-1zM15 4h1v1h-1zM16 4h1v1h-1zM18 4h1v1h-1zM20 4h1v1h-1zM21 4h1v1h-1zM22 4h1v1h-1zM24 4h1v1h-1zM0 5h1v1h-1zM6 5h1v1h-1zM8 5h1v1h-1zM10 5h1v1h-1zM12 5h1v1h-1zM13 5h1v1h-1zM14 5h1v1h-1zM15 5h1v1h-1zM18 5h1v1h-1zM24 5h1v1h-1zM0 6h1v1h-1zM1 6h1v1h-1zM2 6h1v1h-1zM3 6h1v1h-1zM4 6h1v1h-1zM5 6h1v1h-1zM6 6h1v1h-1zM9 6h1v1h-1zM10 6h1v1h-1zM12 6h1v1h-1zM14 6h1v1h-1zM18 6h1v1h-1zM19 6h1v1h-1zM20 6h1v1h-1zM21 6h1v1h-1zM22 6h1v1h-1zM23 6h1v1h-1zM24 6h1v1h-1zM9 7h1v1h-1zM11 7h1v1h-1zM12 7h1v1h-1zM14 7h1v1h-1zM15 7h1v1h-1zM1 8h1v1h-1zM2 8h1v1h-1zM3 8h1v1h-1zM6 8h1v1h-1zM7 8h1v1h-1zM8 8h1v1h-1zM14 8h1v1h-1zM16 8h1v1h-1zM17 8h1v1h-1zM18 8h1v1h-1zM19 8h1v1h-1zM20 8h1v1h-1zM23 8h1v1h-1zM24 8h1v1h-1zM0 9h1v1h-1zM1 9h1v1h-1zM7 9h1v1h-1zM8 9h1v1h-1zM11 9h1v1h-1zM15 9h1v1h-1zM16 9h1v1h-1zM1 10h1v1h-1zM2 10h1v1h-1zM10 10h1v1h-1zM11 10h1v1h-1zM16 10h1v1h-1zM21 10h1v1h-1zM22 10h1v1h-1zM24 10h1v1h-1zM0 11h1v1h-1zM1 11h1v1h-1zM8 11h1v1h-1zM10 11h1v1h-1zM11 11h1v1h-1zM13 11h1v1h-1zM14 11h1v1h-1zM22 11h1v1h-1zM23 11h1v1h-1zM1 12h1v1h-1zM2 12h1v1h-1zM3 12h1v1h-1zM5 12h1v1h-1zM6 12h1v1h-1zM7 12h1v1h-1zM10 12h1v1h-1zM11 12h1v1h-1zM20 12h1v1h-1zM21 12h1v1h-1zM22 12h1v1h-1zM23 12h1v1h-1zM24 12h1v1h-1zM0 13h1v1h-1zM2 13h1v1h-1zM3 13h1v1h-1zM4 13h1v1h-1zM6 13h1v1h-1zM7 13h1v1h-1zM8 13h1v1h-1zM10 13h1v1h-1zM11 13h1v1h-1zM12 13h1v1h-1zM13 13h1v1h-1zM15 13h1v1h-1zM17 13h1v1h-1zM24 13h1v1h-1zM1 14h1v1h-1zM3 14h1v1h-1zM5 14h1v1h-1zM6 14h1v1h-1zM8 14h1v1h-1zM9 14h1v1h-1zM10 14h1v1h-1zM13 14h1v1h-1zM14 14h1v1h-1zM17 14h1v1h-1zM18 14h1v1h-1zM21 14h1v1h-1zM23 14h1v1h-1zM24 14h1v1h-1zM0 15h1v1h-1zM1 15h1v1h-1zM3 15h1v1h-1zM5 15h1v1h-1zM6 15h1v1h-1zM7 15h1v1h-1zM13 15h1v1h-1zM14 15h1v1h-1zM17 15h1v1h-1zM20 15h1v1h-1zM21 15h1v1h-1zM23 15h1v1h-1zM0 16h1v1h-1zM1 16h1v1h-1zM4 16h1v1h-1zM7 16h1v1h-1zM8 16h1v1h-1zM9 16h1v1h-1zM10 16h1v1h-1zM11 16h1v1h-1zM12 16h1v1h-1zM13 16h1v1h-1zM15 16h1v1h-1zM16 16h1v1h-1zM18 16h1v1h-1zM22 16h1v1h-1zM23 16h1v1h-1zM24 16h1v1h-1zM9 17h1v1h-1zM10 17h1v1h-1zM11 17h1v1h-1zM12 17h1v1h-1zM13 17h1v1h-1zM15 17h1v1h-1zM17 17h1v1h-1zM18 17h1v1h-1zM19 17h1v1h-1zM21 17h1v1h-1zM22 17h1v1h-1zM24 17h1v1h-1zM0 18h1v1h-1zM1 18h1v1h-1zM2 18h1v1h-1zM3 18h1v1h-1zM4 18h1v1h-1zM5 18h1v1h-1zM6 18h1v1h-1zM9 18h1v1h-1zM11 18h1v1h-1zM15 18h1v1h-1zM16 18h1v1h-1zM18 18h1v1h-1zM19 18h1v1h-1zM22 18h1v1h-1zM0 19h1v1h-1zM6 19h1v1h-1zM9 19h1v1h-1zM11 19h1v1h-1zM15 19h1v1h-1zM19 19h1v1h-1zM23 19h1v1h-1zM24 19h1v1h-1zM0 20h1v1h-1zM2 20h1v1h-1zM3 20h1v1h-1zM4 20h1v1h-1zM6 20h1v1h-1zM8 20h1v1h-1zM10 20h1v1h-1zM13 20h1v1h-1zM15 20h1v1h-1zM16 20h1v1h-1zM17 20h1v1h-1zM20 20h1v1h-1zM21 20h1v1h-1zM22 20h1v1h-1zM23 20h1v1h-1zM0 21h1v1h-1zM2 21h1v1h-1zM3 21h1v1h-1zM4 21h1v1h-1zM6 21h1v1h-1zM8 21h1v1h-1zM10 21h1v1h-1zM12 21h1v1h-1zM15 21h1v1h-1zM19 21h1v1h-1zM20 21h1v1h-1zM22 21h1v1h-1zM24 21h1v1h-1zM0 22h1v1h-1zM2 22h1v1h-1zM3 22h1v1h-1zM4 22h1v1h-1zM6 22h1v1h-1zM10 22h1v1h-1zM11 22h1v1h-1zM12 22h1v1h-1zM14 22h1v1h-1zM17 22h1v1h-1zM18 22h1v1h-1zM21 22h1v1h-1zM23 22h1v1h-1zM24 22h1v1h-1zM0 23h1v1h-1zM6 23h1v1h-1zM9 23h1v1h-1zM11 23h1v1h-1zM12 23h1v1h-1zM21 23h1v1h-1zM22 23h1v1h-1zM24 23h1v1h-1zM0 24h1v1h-1zM1 24h1v1h-1zM2 24h1v1h-1zM3 24h1v1h-1zM4 24h1v1h-1zM5 24h1v1h-1zM6 24h1v1h-1zM8 24h1v1h-1zM12 24h1v1h-1zM13 24h1v1h-1zM14 24h1v1h-1zM15 24h1v1h-1zM17 24h1v1h-1zM18 24h1v1h-1zM19 24h1v1h-1zM22 24h1v1h-1zM23 24h1v1h-1z"/></svg><p>On your phone: WhatsApp → Settings → Linked devices → Link a device.</p></div></div></div></div><figcaption>Nach dem Klick</figcaption></figure><figure><div class="win"><div class="in"><div class="start two"><div class="left"><h1>Your chats, on this Mac</h1><p>Copied here, kept up to date, sent nowhere.</p><ul class="networks"><li class="on"><span class="network" data-network="whatsapp"></span><div class="what"><div class="name">WhatsApp</div></div><span class="done"><svg viewBox="0 0 16 16" class="kind"><path d="M3.2 8.6l3 3 6.6-7"/></svg>Connected</span></li><li class=""><span class="network" data-network="signal"></span><div class="what"><div class="name">Signal</div></div></li><li class=""><span class="network" data-network="slack"></span><div class="what"><div class="name">Slack</div></div></li><li class=""><span class="network" data-network="facebook"></span><div class="what"><div class="name">Messenger</div></div></li><li class=""><span class="network" data-network="instagram"></span><div class="what"><div class="name">Instagram</div></div></li></ul></div><div class="right"><h1>WhatsApp is connected</h1><p>The first chats arrive within minutes.</p><button class="btn fill">Show my chats<kbd class="fill" aria-hidden="true">↩</kbd></button></div></div></div></div><figcaption>Angemeldet</figcaption></figure></div></section>
+</main><script>document.getElementById('mode').onclick = () => { const r = document.documentElement; const dark = r.style.colorScheme ? r.style.colorScheme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches; r.style.colorScheme = dark ? 'light' : 'dark'; };</script></body></html>

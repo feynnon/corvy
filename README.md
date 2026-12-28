@@ -5,19 +5,35 @@
 *Dark wings, your words.* All your messages in one place, **on your own Mac**,
 readable by you and by your AI agents. Nothing passes through anyone else's cloud.
 
+## Install
+
+1. `brew install --cask feynnon/tap/corvy`, or download it for [Apple silicon](https://github.com/feynnon/corvy/releases/latest/download/Corvy-Apple-silicon.dmg) or [Intel](https://github.com/feynnon/corvy/releases/latest/download/Corvy-Intel.dmg) and drag it to Applications.
+2. Open Corvy and press **Connect** next to WhatsApp or Signal.
+3. Scan the code with your phone (Settings → Linked devices). The first chats arrive within minutes.
+
+For macOS 15 or later. Everything it needs is in the app; [more on installing](#installing-updating-uninstalling).
+
+**Better with [Sokki](https://sokki.org), but it works without.** Four things need
+that app beside Corvy: dictating (⌘D), voice messages as text, tidying that text up,
+and sorting new chats into Work and Private. Without Sokki you play voice messages
+and sort chats yourself. Everything else is the same.
+
+## What it does
+
 - **Chats:** WhatsApp, Signal, Slack, Messenger, Instagram. LinkedIn and Telegram work
   too, but are not installed by default ([why](docs/research/2026-12-28-telegram.md)).
 - **Official mail** (planned): ELSTER, Bundesagentur für Arbeit and Gmail, each
   shown as a chat.
-- **Voice messages as readable text**, written down on this Mac, and playable.
+- **Voice messages** play in the chat; with Sokki they are also readable text,
+  written down on this Mac.
 - **Send pictures, videos and files:** drag them in, paste them, or pick them. The
   place a photo was taken doesn't go with it.
-- **Dictate instead of typing**, with [Sokki](https://sokki.org).
+- **Dictate instead of typing**, with Sokki.
 - **Text in pictures**, typed out by your Mac below the picture, so you and your
   agents find it.
 - **Spaces for your chats.** Work and Private are there from the start, and you add
-  your own: a club, a client, the family. What is work is sorted for you, on this
-  Mac; you correct what is wrong with one click.
+  your own: a club, a client, the family. With Sokki, what is work is sorted for you,
+  on this Mac; you correct what is wrong with one click.
 - **A list that empties.** Settle what is done, snooze what can wait, mute what
   shouldn't bother you, pin what matters.
 - **For you:** a native Mac app (Rust/Tauri).
@@ -39,10 +55,6 @@ It is a thin layer on top of well-maintained open-source parts, run unchanged:
 `app/` is a small Tauri window over the same index: chats from every network
 in one list, a "needs reply" view, search, replies, and for each chat whether
 agents may read it.
-
-```sh
-cd app/src-tauri && bunx @tauri-apps/cli@2 build --bundles app
-```
 
 The pictures of chats and people are the ones their app shows you. They come
 from the local server; initials stand in for chats that have none and for people
@@ -290,7 +302,7 @@ An agent is told to rename or delete a space, or to bring back one you deleted, 
 you ask for it. If a command deletes one, the window says so below the list, with
 **Undo**.
 
-To get the command `corvy`, press **Set up** at the top of the settings. That puts a
+If the command `corvy` isn't there, press **Set up** at the top of the settings. That puts a
 link into `~/.local/bin` and needs no password.
 
 ## Logging in
@@ -362,7 +374,8 @@ Signal doesn't ring for notes to yourself: they come from your own account
 ## Principles
 
 - **Local only.** Every process binds to `127.0.0.1`. Federation is off. No
-  telemetry, no URL previews, no crash reporting. Reach it from elsewhere only
+  telemetry, no URL previews, no crash reporting. The daily look for a new version
+  is all that Corvy itself asks the internet, and you can turn it off. Reach it from elsewhere only
   through your own Tailscale, if you want to.
 - **Upstream unchanged.** Tuwunel and the bridges are pinned to release tags in
   [`versions.env`](versions.env) and built from those tags as they are.
@@ -378,16 +391,50 @@ Signal doesn't ring for notes to yourself: they come from your own account
 Early. See [docs/plan.md](docs/plan.md) for what works and what is next, and
 [docs/architecture.md](docs/architecture.md) for how it fits together.
 
-## Quick start (macOS, Apple Silicon)
+## Installing, updating, uninstalling
+
+**What runs.** The first **Connect** creates a server, a bridge for the network
+and an indexer as background services of your own user account, and starts them
+at every login. macOS says so once ("Background Items Added"); if you turn them
+off under System Settings → General → Login Items & Extensions, no messages
+arrive. Nothing needs your password.
+
+**Where it is.** Data in `~/Library/Application Support/local-inbox/`, secrets in
+`~/.config/local-inbox/` (mode 600), logs in `~/Library/Logs/local-inbox/`. The
+folders, the services and the MCP server are called `local-inbox`, as the project
+was before it became Corvy.
+
+**Agents.** The command `corvy` comes with Homebrew; without it, the
+[settings](#settings) set it up. This gives Claude Code the chats:
 
 ```sh
-brew install go            # bridges and connectors
-# Rust via rustup (https://rustup.rs)
-brew install cmake protobuf             # for Signal
-scripts/install.sh         # build Tuwunel + WhatsApp and Signal, write configs, start launchd agents
+claude mcp add -s user local-inbox -- corvy mcp
+# without the command
+claude mcp add -s user local-inbox -- /Applications/Corvy.app/Contents/Helpers/inbox mcp
+```
+
+**Updates.** Corvy asks GitHub once a day which version is the newest and offers
+it to you. GitHub sees that request like any other visit; nothing about you or
+your chats is in it. You can turn it off in the [settings](#settings). An update is
+only installed if it carries Corvy's signature. `brew upgrade --greedy corvy` works
+too.
+
+**Uninstalling.** If you delete the app or run `brew uninstall corvy`, the
+services stop after about two minutes. Your chats stay, in case you come back. To delete
+them as well:
+
+- **Corvy → Delete Everything from This Mac…**, then delete the app. This also
+  logs the accounts out.
+- Or `brew uninstall --zap corvy`. Then remove the linked device on your phone
+  yourself.
+
+## Building it yourself
+
+```sh
+brew install go cmake protobuf bun     # and Rust from https://rustup.rs
+scripts/install.sh         # builds the server, WhatsApp and Signal, sets them up and starts them
 inbox=~/Library/Application\ Support/local-inbox/bin/inbox
 "$inbox" login whatsapp    # a QR code opens; scan it in WhatsApp → Linked devices
-"$inbox" login signal      # the same in Signal → Linked devices
 "$inbox" status
 
 # More networks: slack, facebook, instagram, linkedin (login window), telegram (QR code,
@@ -395,14 +442,14 @@ inbox=~/Library/Application\ Support/local-inbox/bin/inbox
 scripts/install.sh instagram && "$inbox" login instagram
 scripts/remove-bridge.sh instagram      # and off again
 
-claude mcp add -s user local-inbox -- "$HOME/Library/Application Support/local-inbox/bin/inbox" mcp
+scripts/build-app.sh       # the whole app, as in a release: build/<arch>/Corvy.app
+tests/setup.sh build/arm64/Corvy.app    # installs it next to yours, tries everything, removes it
+WINDOW_AT=40,40 tests/takeover.sh build/arm64/Corvy.app   # moving from the scripts to the app, and back; 15 minutes, with windows
 ```
 
-The folders, the background services and the MCP server are called `local-inbox`,
-as the project was before it became Corvy.
-
-Data lives in `~/Library/Application Support/local-inbox/`, secrets in
-`~/.config/local-inbox/` (mode 600), logs in `~/Library/Logs/local-inbox/`.
+Releases are built by [GitHub](.github/workflows/build.yml) from this repository,
+then signed and notarised (`scripts/release.sh`). Each comes with the complete
+source code of every part.
 
 ## A word on terms of service
 
