@@ -72,6 +72,37 @@ pub struct AgentAccess {
     pub chats: Vec<String>,
 }
 
+/// What the user turned on in the app. Kept next to the index.
+#[derive(Debug, Clone, Default, serde::Serialize, Deserialize)]
+pub struct Settings {
+    /// The user's Claude Code checks voice messages for misheard words and
+    /// looks names up on the web. Their text then leaves this Mac, so it is
+    /// off unless the user turns it on.
+    #[serde(default)]
+    pub ask_claude: bool,
+}
+
+impl Settings {
+    fn path() -> PathBuf {
+        data_dir().join("settings.json")
+    }
+
+    pub fn load() -> Settings {
+        std::fs::read_to_string(Self::path())
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self) -> Result<()> {
+        let path = Self::path();
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
+        std::fs::rename(tmp, path)?;
+        Ok(())
+    }
+}
+
 impl AgentAccess {
     pub fn path() -> PathBuf {
         data_dir().join("agent-access.json")

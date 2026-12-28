@@ -28,6 +28,11 @@ const CHATS = [
 Object.assign(CHATS[0], { workspace: 'work', sorted_by_agent: { reason: 'Setting up a call about a contract', reviewed: false } });
 Object.assign(CHATS[2], { sorted_by_agent: { reason: 'Says too little to tell', reviewed: false } });
 const reviewing = () => CHATS.filter((c) => c.sorted_by_agent);
+const FIXES = [
+  { heard: 'Thirsty', meant: 'Thursday', searched: false, state: 'done' },
+  { heard: 'agenda', meant: 'addenda', searched: true, state: 'maybe' },
+];
+let asks = false;
 const MESSAGES = [
   { id: '$1', from: 'Jonas Weber', at: ago(60), text: 'Do you have 20 minutes next week? Tuesday or Thursday? <b>not bold</b>' },
   { id: '$2', from: 'me', at: ago(40), text: 'Sounds good. Thursday 15:00?', reply_to: { id: '$1', from: 'Jonas Weber', text: 'Do you have 20 minutes…' } },
@@ -35,7 +40,7 @@ const MESSAGES = [
   { id: '$gone', from: 'Jonas Weber', at: ago(19), kind: 'image', attachment: { name: 'lost.png', type: 'image/png' } },
   { id: '$svg', from: 'Jonas Weber', at: ago(18), kind: 'image', attachment: { name: 'logo.svg', type: 'image/svg+xml' } },
   { id: '$pdf', from: 'Jonas Weber', at: ago(15), kind: 'file', attachment: { name: 'agenda.pdf', type: 'application/pdf' } },
-  { id: '$voice', from: 'Jonas Weber', at: ago(12), kind: 'audio', attachment: { name: 'Voice message.ogg', type: 'audio/ogg; codecs=opus' }, transcript: 'done', text: 'Hi, just calling about Thursday. I still need:\n\n- the agenda\n- the room', tidied: true },
+  { id: '$voice', from: 'Jonas Weber', at: ago(12), kind: 'audio', attachment: { name: 'Voice message.ogg', type: 'audio/ogg; codecs=opus' }, transcript: 'done', text: 'Hi, just calling about Thursday. I still need:\n\n- the agenda\n- the room', tidied: true, fixes: FIXES },
   { id: '$new', from: 'Jonas Weber', at: ago(11), kind: 'audio', attachment: { name: 'Voice message.ogg', type: 'audio/ogg; codecs=opus' }, transcript: 'pending' },
   { id: '$3', from: 'Jonas Weber', at: ago(5), text: "Perfect, I'll send an invite for Thursday 15:00.", reactions: [{ emoji: '👍', from: 'me' }] },
 ];
@@ -44,7 +49,7 @@ function made(cmd, args) {
     case 'status': return {
       networks: CHATS.filter((c) => !args.workspace || c.workspace === args.workspace).map((c) => ({ network: c.network, chats: 1, unread: c.unread, chats_still_loading_history: 0 })),
       workspaces: { work: 1, private: 2, to_review: reviewing().length },
-      last_sync: ago(0), agent_access: { networks: [], chats: [] },
+      ask_claude: asks, last_sync: ago(0), agent_access: { networks: [], chats: [] },
     };
     // Slower than anything else, as when the bridges have just started.
     case 'accounts': return new Promise((r) => setTimeout(r, 1500, { linkedin: { connected: true }, whatsapp: { connected: true }, signal: { connected: null }, instagram: { connected: null }, telegram: { connected: false } }));
@@ -53,6 +58,12 @@ function made(cmd, args) {
     case 'list_chats': return CHATS.filter((c) => (args.view !== 'review' || c.sorted_by_agent) && (!args.workspace || c.workspace === args.workspace) && (!args.network || c.network === args.network) && (!args.query || c.title.toLowerCase().includes(args.query.toLowerCase())));
     case 'read_chat': return { chat: { ...CHATS.find((c) => c.chat_id === args.chatId), members: ['Jonas Weber'] }, messages: MESSAGES, more_before: false };
     case 'search': return [{ chat_id: '!jonas:x', message_id: '$3', chat: 'Jonas Weber', network: 'linkedin', from: 'Jonas Weber', at: ago(5), text: 'an invite for «Thursday» 15:00' }];
+    case 'set_fix': {
+      FIXES[args.index].state = args.on ? 'done' : 'undone';
+      const said = (f) => (f.state === 'done' ? f.meant : f.heard);
+      return { text: `Hi, just calling about ${said(FIXES[0])}. I still need:\n\n- the ${said(FIXES[1])}\n- the room`, fixes: FIXES };
+    }
+    case 'set_ask_claude': asks = args.on; return null;
     case 'heard': return 'um hi just calling about Thursday';
     case 'connect': return { network: args.bridge, ok: false, message: 'login window closed before the login finished' };
     default: return {};
@@ -166,6 +177,17 @@ if (!REAL) {
   check(!(await voice.innerText()).includes('the agenda'), 'a tidied voice message can show the words as heard');
   await voice.getByText('Original').click();
   check((await voice.innerText()).includes('- the agenda\n- the room'), 'and goes back to the tidied text with its list');
+  check((await voice.locator('mark.done').innerText()) === 'Thursday' && (await voice.locator('mark.maybe').innerText()) === 'agenda', 'words put right and unsure ones are marked');
+  await voice.getByText('1 put right, 1 unsure').click();
+  await page.screenshot({ path: join(out, '6-fixes.png') });
+  await voice.getByText('Undo').click();
+  await voice.getByText('Use', { exact: true }).click();
+  await page.waitForFunction(() => document.getElementById('m-$voice').innerText.includes('Thirsty'));
+  check((await voice.locator('mark').allInnerTexts()).join() === 'addenda', 'one is taken back, the other one taken');
+  check(await page.locator('#ask-claude').isChecked() === false, 'nothing goes to Claude unless the user turns it on');
+  await page.locator('#ask-claude').click();
+  await page.waitForFunction(() => document.getElementById('foot').innerText.includes('also with Claude'));
+  check(calls.includes('set_ask_claude'), 'and the window says so when it does');
   check((await page.locator('#m-\\$new').innerText()).includes('Transcribing'), 'a new voice message says it is being transcribed');
   await page.locator('.file', { hasText: 'agenda.pdf' }).click();
   await page.waitForTimeout(200);

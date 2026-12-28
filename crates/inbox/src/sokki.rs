@@ -4,12 +4,14 @@
 //!
 //! LOCAL_INBOX_TRANSCRIBER: another program, called as `PROGRAM transcribe
 //! FILE`, that prints the text. If its `help` names `cleanup`, transcripts
-//! also go through `PROGRAM cleanup --local` (stdin to stdout).
+//! also go through `PROGRAM cleanup --json --local` (stdin to stdout).
 //! LOCAL_INBOX_LLAMA_SERVER and LOCAL_INBOX_MODEL: another llama-server and
 //! GGUF model.
 
+use crate::store::{Fix, FixState};
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -76,39 +78,63 @@ pub fn transcribe(program: &Path, file: &Path) -> Result<String> {
     Ok(text)
 }
 
-/// Whether `program` can tidy a transcript. Sokki can since `sokki cleanup`.
-/// Asked once per version of the program: the worker looks every 5 seconds.
-pub fn can_tidy(program: &Path) -> bool {
-    static KNOWN: Mutex<Option<(PathBuf, SystemTime, bool)>> = Mutex::new(None);
+/// The program that tidies transcripts: the first `sokki` that has `cleanup`.
+/// The last place is for one put there by hand while the installed Sokki
+/// doesn't have it yet; an update of Sokki then takes over by itself.
+pub fn tidier() -> Option<PathBuf> {
+    transcriber()
+        .into_iter()
+        .chain([home().join(".local/bin/sokki"), crate::config::data_dir().join("bin/sokki")])
+        .find(|p| can_tidy(p))
+}
+
+/// Whether `program` can tidy a transcript. Asked once per version of the
+/// program: the worker looks every 5 seconds.
+fn can_tidy(program: &Path) -> bool {
+    static KNOWN: Mutex<BTreeMap<PathBuf, (SystemTime, bool)>> = Mutex::new(BTreeMap::new());
     let Ok(at) = std::fs::metadata(program).and_then(|m| m.modified()) else { return false };
     let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((p, t, can)) = &*known {
-        if p == program && *t == at {
-            return *can;
+    match known.get(program) {
+        Some((t, can)) if *t == at => *can,
+        _ => {
+            let can = run(Command::new(program).arg("help"), "").is_ok_and(|help| help.contains(" cleanup "));
+            known.insert(program.to_path_buf(), (at, can));
+            can
         }
     }
-    let can = run(Command::new(program).arg("help"), "").is_ok_and(|help| help.contains(" cleanup "));
-    *known = Some((program.to_path_buf(), at, can));
-    can
 }
 
 /// Fewer words than this read well as they are; no need to load a model.
 const SHORT: usize = 25;
 
 /// A transcript made readable: fillers and false starts out, paragraphs and
-/// lists in. `--local`: these are other people's words, so only the model on
-/// this Mac may see them, whatever Sokki uses for dictations.
-pub fn tidy(program: &Path, raw: &str) -> Result<String> {
+/// lists in. `people`: who is in the chat, for names that were misheard.
+/// `ask_claude`: the user's Claude Code also finds misheard words and looks
+/// names up on the web. Without it, only the model on this Mac sees the text,
+/// whatever Sokki uses for dictations: these are other people's words.
+pub fn tidy(program: &Path, raw: &str, people: &[String], ask_claude: bool) -> Result<(String, Vec<Fix>)> {
     let words = |s: &str| s.split_whitespace().count();
-    if words(raw) < SHORT {
-        return Ok(raw.to_string());
+    if words(raw) < SHORT && !ask_claude {
+        return Ok((raw.to_string(), Vec::new()));
     }
-    let text = run(Command::new(program).args(["cleanup", "--local"]), raw)?;
+    let mut command = Command::new(program);
+    command.args(["cleanup", "--json", if ask_claude { "--web" } else { "--local" }]);
+    if !people.is_empty() {
+        command.args(["--names", &people.join(", ")]);
+    }
+    let answer: Value = serde_json::from_str(&run(&mut command, raw)?).context("the answer is no JSON")?;
+    let text = answer["text"].as_str().context("the answer has no text")?.trim().to_string();
     // It takes words out, but not half of them: then something was lost.
     if words(&text) * 2 < words(raw) {
         bail!("the tidied text is much shorter than what was said");
     }
-    Ok(text)
+    let list = |key: &str, state: FixState| -> Vec<Fix> {
+        let items = answer[key].as_array().cloned().unwrap_or_default();
+        items.into_iter().filter_map(|f| serde_json::from_value(f).ok()).map(|f| Fix { state, ..f }).collect()
+    };
+    let mut fixes = list("fixes", FixState::Done);
+    fixes.extend(list("maybe", FixState::Maybe));
+    Ok((text, fixes))
 }
 
 /// Runs a program with `input` on stdin and returns what it prints.
@@ -265,11 +291,20 @@ mod tests {
         let long = "ähm wort ".repeat(40);
         let old = script(dir.path(), "echo '  sokki transcribe FILE'");
         assert!(!can_tidy(&old));
-        let good = script(dir.path(), "[ $1 = help ] && echo ' sokki cleanup [--local]' && exit; [ \"$2\" = --local ] && sed 's/ähm //g'");
+        let good = script(
+            dir.path(),
+            r#"[ $1 = help ] && echo ' sokki cleanup [--local]' && exit
+               [ "$*" = "cleanup --json --local --names Lea, Jonas" ] || exit 1
+               printf '{"text": "%s", "fixes": [{"heard": "Lehr", "meant": "wort"}], "maybe": [{"heard": "wort", "meant": "Ort", "searched": true}]}' "$(sed 's/ähm //g')""#,
+        );
         assert!(can_tidy(&good));
-        assert_eq!(tidy(&good, &long).unwrap(), "wort ".repeat(40).trim());
-        let lossy = script(dir.path(), "cat >/dev/null; echo 'only this'");
-        assert!(tidy(&lossy, &long).is_err());
-        assert_eq!(tidy(&lossy, "bis gleich").unwrap(), "bis gleich", "short ones stay as they are");
+        let people = ["Lea".to_string(), "Jonas".to_string()];
+        let (text, fixes) = tidy(&good, &long, &people, false).unwrap();
+        assert_eq!(text, "wort ".repeat(40).trim());
+        assert_eq!((fixes[0].state, fixes[1].state), (FixState::Done, FixState::Maybe));
+        assert!(tidy(&good, &long, &people, true).is_err(), "Claude is asked only with --web");
+        let lossy = script(dir.path(), "cat >/dev/null; echo '{\"text\": \"only this\"}'");
+        assert!(tidy(&lossy, &long, &[], false).is_err());
+        assert_eq!(tidy(&lossy, "bis gleich", &[], false).unwrap().0, "bis gleich", "short ones stay as they are");
     }
 }

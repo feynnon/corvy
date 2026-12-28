@@ -69,9 +69,13 @@ The indexer has three more threads:
 - **Voice messages**: fetches the sound from the local server into a file only
   the user can read, has it transcribed, deletes the file and stores the text
   as the message's text (`events.body`), so search finds it. Failed ones are
-  tried five times. Then `sokki cleanup --local` makes the text readable, if
-  this Sokki has it; the words as heard stay in `transcripts.raw`. A result with
-  fewer than half the words is not taken. Deleting a message deletes both.
+  tried five times. Then `sokki cleanup --json --local` makes the text readable,
+  if this Sokki has it, with the names of the people in the chat as a hint; the
+  words as heard stay in `transcripts.raw`, the words put right in
+  `transcripts.fixes`. A result with fewer than half the words is not taken.
+  With `ask_claude` in `settings.json` (the switch in the app), it is `--web`
+  instead: the user's Claude Code checks the text. Where that fails, the message
+  is tidied here and checked later. Deleting a message deletes all of it.
 - **Sorting** (hourly, only if there are new chats, no meeting is being recorded
   and a third of the memory is free): starts llama-server on a random local port
   for some seconds and asks it, for each unsorted chat, work or private. It sees

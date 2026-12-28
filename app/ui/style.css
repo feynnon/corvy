@@ -73,6 +73,17 @@ body { font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Inter", system-ui, san
 .msg .under { display: flex; gap: 12px; margin-top: 4px; user-select: none; }
 .msg .small { all: unset; font-size: 11px; opacity: .7; text-decoration: underline; text-underline-offset: 2px; cursor: default; }
 .msg .small[aria-pressed="true"] { opacity: 1; font-weight: 600; }
+.msg .fixes { list-style: none; margin: 6px 0 0; padding: 6px 0 0; border-top: 1px solid var(--line); font-size: 12px; display: grid; gap: 4px; }
+.msg .fixes[hidden] { display: none; }
+.msg .fixes .was { text-decoration: line-through; opacity: .7; }
+.msg .fixes .maybe .was, .msg .fixes .undone .was { text-decoration: none; opacity: 1; }
+.msg .fixes .undone span:not(.was) { opacity: .6; }
+.msg .fixes .web { margin-left: 6px; font-size: 11px; opacity: .7; }
+.msg .fixes .small { margin-left: 8px; }
+.msg mark { background: none; color: inherit; text-decoration: underline dotted; text-underline-offset: 3px; cursor: default; }
+.msg mark.maybe { text-decoration: underline wavy var(--alert); }
+.foot .ask { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 10px; color: var(--soft); }
+.foot .ask input { margin: 2px 0 0; flex-shrink: 0; }
 .msg .small:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 .msg .reacts { font-size: 12px; margin-top: 2px; }
 .more { align-self: center; }

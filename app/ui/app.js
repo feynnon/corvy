@@ -110,7 +110,13 @@ function renderSide() {
   }));
   const loading = s.networks.reduce((a, n) => a + n.chats_still_loading_history, 0);
   $('foot').replaceChildren(...[
-    el('div', { text: 'All on this Mac' + (s.last_sync ? ' · synced ' + when(s.last_sync) : '') }),
+    el('label', { class: 'ask', title: 'Your Claude Code finds misheard words in voice messages and looks names up on the web. The text of voice messages and the names in the chat then go to Anthropic.' },
+      el('input', { type: 'checkbox', id: 'ask-claude', checked: !!s.ask_claude, onchange: async (e) => {
+        const on = e.target.checked;
+        try { await invoke('set_ask_claude', { on }); } catch (err) { notice(String(err), true); }
+        refresh();
+      } }), el('span', { text: 'Claude checks voice messages for misheard words' + (s.ask_claude && s.can_tidy === false ? ' (starts when Sokki is up to date)' : '') })),
+    el('div', { text: (s.ask_claude ? 'On this Mac, voice messages also with Claude' : 'All on this Mac') + (s.last_sync ? ' · synced ' + when(s.last_sync) : '') }),
     loading ? el('div', { text: `Loading history of ${loading} chats…` }) : null,
   ].filter(Boolean));
 }
@@ -275,16 +281,71 @@ function attachment(m) {
   return img;
 }
 
-// A tidied transcript can be switched to the words as they were heard.
-function original(m, text) {
-  let heard;
-  const b = el('button', { class: 'small', text: 'Original', 'aria-pressed': 'false', title: 'The words as they were heard', onclick: async () => {
-    const on = b.getAttribute('aria-pressed') !== 'true';
-    try { if (on) heard ??= await invoke('heard', { messageId: m.id }); } catch (e) { b.after(el('div', { class: 'att', text: String(e) })); return; }
-    text.textContent = on && heard ? heard : m.text;
-    b.setAttribute('aria-pressed', String(on));
-  } });
-  return b;
+// Transcripts: the text with the words that were put right marked in it, a
+// list of them to take back, and the words as they were heard.
+function transcript(m) {
+  const fixes = m.fixes || [];
+  const text = el('div');
+  const list = el('ul', { class: 'fixes', hidden: true });
+  const under = el('div', { class: 'under' });
+  let heard, asHeard = false;
+
+  const toggle = (label, on, props) => el('button', { class: 'small', type: 'button', 'aria-pressed': String(on), text: label, ...props });
+  const open = (on) => { list.hidden = !on; draw(); };
+
+  async function change(i, on) {
+    try {
+      const now = await invoke('set_fix', { messageId: m.id, index: i, on });
+      m.text = now.text;
+      fixes.splice(0, fixes.length, ...now.fixes);
+    } catch (e) { list.after(el('div', { class: 'att', text: String(e) })); }
+    draw();
+  }
+
+  function draw() {
+    text.replaceChildren(...(asHeard ? [heard] : marked(m.text, fixes, () => open(true))));
+    const done = fixes.filter((f) => f.state === 'done').length;
+    const maybe = fixes.filter((f) => f.state === 'maybe').length;
+    const count = [done && `${done} put right`, maybe && `${maybe} unsure`].filter(Boolean).join(', ') || 'Corrections';
+    under.replaceChildren(...[
+      fixes.length && toggle(count, !list.hidden, { onclick: () => open(list.hidden), 'aria-expanded': String(!list.hidden) }),
+      m.tidied && toggle('Original', asHeard, { title: 'The words as they were heard', onclick: async () => {
+        try { heard ??= await invoke('heard', { messageId: m.id }) || m.text; } catch (e) { under.after(el('div', { class: 'att', text: String(e) })); return; }
+        asHeard = !asHeard;
+        draw();
+      } }),
+      playable(m) && saveButton(m, 'small', 'Save'),
+    ].filter(Boolean));
+    list.replaceChildren(...fixes.map((f, i) => el('li', { class: f.state },
+      el('span', { class: 'was', text: f.heard }), ' → ', el('span', { text: f.meant + (f.state === 'maybe' ? '?' : '') }),
+      f.searched ? el('span', { class: 'web', text: 'looked up' }) : null,
+      el('button', { class: 'small', type: 'button', text: { done: 'Undo', maybe: 'Use', undone: 'Redo' }[f.state], onclick: () => change(i, f.state !== 'done') }))));
+  }
+  draw();
+  return [text, list, under];
+}
+
+// `text` as nodes, with each word that was put right (or might be wrong)
+// marked. Whole words only, as in the index.
+function marked(text, fixes, onclick) {
+  const spots = [];
+  for (const f of fixes) {
+    const word = f.state === 'done' ? f.meant : f.state === 'maybe' ? f.heard : null;
+    for (let i = word ? text.indexOf(word) : -1; i >= 0; i = text.indexOf(word, i + word.length)) {
+      const letter = (c) => !!c && /[\p{L}\p{N}]/u.test(c);
+      if (letter(text[i - 1]) || letter(text[i + word.length])) continue;
+      if (!spots.some((s) => i < s.to && i + word.length > s.from)) spots.push({ from: i, to: i + word.length, f });
+    }
+  }
+  spots.sort((a, b) => a.from - b.from);
+  const out = [];
+  let at = 0;
+  for (const s of spots) {
+    out.push(text.slice(at, s.from), el('mark', { class: s.f.state, title: s.f.state === 'done' ? `Heard: ${s.f.heard}` : `Maybe: ${s.f.meant}`, text: text.slice(s.from, s.to), onclick }));
+    at = s.to;
+  }
+  out.push(text.slice(at));
+  return out.filter(Boolean);
 }
 
 function bubble(m) {
@@ -294,9 +355,11 @@ function bubble(m) {
   if (m.reply_to) b.append(el('div', { class: 'quote', text: (m.reply_to.from || '') + (m.reply_to.text ? ': ' + m.reply_to.text : '') }));
   if (m.deleted) b.append(el('span', { class: 'att', text: 'Message deleted' }));
   if (m.attachment) b.append(attachment(m));
-  const text = m.text && (m.attachment ? el('div', { text: m.text }) : document.createTextNode(m.text));
-  if (text) b.append(text);
-  if (m.tidied || playable(m)) b.append(el('div', { class: 'under' }, m.tidied && original(m, text), playable(m) && saveButton(m, 'small', 'Save')));
+  if (m.text && m.transcript) b.append(...transcript(m));
+  else {
+    if (m.text) b.append(m.attachment ? el('div', { text: m.text }) : document.createTextNode(m.text));
+    if (playable(m)) b.append(el('div', { class: 'under' }, saveButton(m, 'small', 'Save')));
+  }
   const unheard = { pending: 'Transcribing…', failed: 'No transcript' }[m.transcript];
   if (unheard) b.append(el('div', { class: 'att', text: unheard }));
   if (m.reactions) b.append(el('div', { class: 'reacts', text: m.reactions.map((r) => r.emoji).join(' ') }));

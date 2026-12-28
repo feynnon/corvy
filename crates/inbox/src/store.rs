@@ -79,8 +79,13 @@ CREATE TABLE IF NOT EXISTS transcripts (
   -- The words as they were heard. events.body has them too until they are
   -- tidied: then it has the readable version.
   raw TEXT,
+  -- 0: as heard, 1: tidied on this Mac, 2: also checked by Claude.
   tidied INTEGER NOT NULL DEFAULT 0,
-  tidy_tries INTEGER NOT NULL DEFAULT 0
+  tidy_tries INTEGER NOT NULL DEFAULT 0,
+  -- The tidied text as it stands in events.body, and the words put right in
+  -- it (JSON, see Fix).
+  shown TEXT,
+  fixes TEXT
 );
 
 -- Which chats are work and which are private, as far as someone has said so.
@@ -138,22 +143,75 @@ pub struct Event {
     pub redacted: bool,
 }
 
+/// A transcript to tidy.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Heard {
+    pub event_id: String,
+    pub room_id: String,
+    pub raw: String,
+    pub tidied: i64,
+}
+
+/// A word in a transcript that was put right, or could be.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Fix {
+    pub heard: String,
+    pub meant: String,
+    /// Looked up on the web.
+    #[serde(default)]
+    pub searched: bool,
+    #[serde(default)]
+    pub state: FixState,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FixState {
+    /// In the text.
+    #[default]
+    Done,
+    /// The model wasn't sure: the text has the word as heard.
+    Maybe,
+    /// Taken back by the user.
+    Undone,
+}
+
+/// Where `word` stands in `text` as a whole word (byte positions).
+fn find_word<'a>(text: &'a str, word: &'a str) -> impl Iterator<Item = usize> + 'a {
+    text.match_indices(word).map(|(i, _)| i).filter(move |&i| {
+        !word.is_empty()
+            && !text[..i].chars().next_back().is_some_and(char::is_alphanumeric)
+            && !text[i + word.len()..].chars().next().is_some_and(char::is_alphanumeric)
+    })
+}
+
 /// Columns that came after the first release of a table.
 fn add_missing_columns(db: &Connection) -> Result<()> {
-    let has_raw = |db: &Connection| -> rusqlite::Result<bool> {
-        db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('transcripts') WHERE name = 'raw')", [], |r| r.get(0))
+    let has = |db: &Connection, column: &str| -> rusqlite::Result<bool> {
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('transcripts') WHERE name = ?1)",
+            [column],
+            |r| r.get(0),
+        )
     };
-    if has_raw(db)? {
+    if has(db, "raw")? && has(db, "shown")? {
         return Ok(());
     }
     let tx = rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
     // Another process may have added them while this one waited.
-    if !has_raw(&tx)? {
+    if !has(&tx, "raw")? {
         tx.execute_batch(
             "ALTER TABLE transcripts ADD COLUMN raw TEXT;
              ALTER TABLE transcripts ADD COLUMN tidied INTEGER NOT NULL DEFAULT 0;
              ALTER TABLE transcripts ADD COLUMN tidy_tries INTEGER NOT NULL DEFAULT 0;
              UPDATE transcripts SET raw = (SELECT body FROM events e WHERE e.event_id = transcripts.event_id) WHERE done = 1;",
+        )?;
+    }
+    if !has(&tx, "shown")? {
+        tx.execute_batch(
+            "ALTER TABLE transcripts ADD COLUMN shown TEXT;
+             ALTER TABLE transcripts ADD COLUMN fixes TEXT;
+             UPDATE transcripts SET shown = (SELECT body FROM events e WHERE e.event_id = transcripts.event_id) WHERE tidied = 1;",
         )?;
     }
     tx.commit()?;
@@ -310,40 +368,109 @@ impl Store {
         Ok(())
     }
 
-    /// The next transcript nobody has tidied: its message and the words as
-    /// heard. Newest first, three tries.
-    pub fn next_untidied(&self, now: i64) -> Result<Option<(String, String)>> {
+    /// The next transcript that isn't as good as it can be: `want` is the
+    /// `tidied` it should have. Newest first, three tries.
+    pub fn next_untidied(&self, want: i64, now: i64) -> Result<Option<Heard>> {
         Ok(self
             .db
             .query_row(
-                "SELECT t.event_id, t.raw FROM transcripts t JOIN events e ON e.event_id = t.event_id
-                 WHERE t.done = 1 AND t.raw IS NOT NULL AND t.tidied = 0 AND e.redacted = 0
+                "SELECT t.event_id, e.room_id, t.raw, t.tidied FROM transcripts t JOIN events e ON e.event_id = t.event_id
+                 WHERE t.done = 1 AND t.raw IS NOT NULL AND t.tidied < ?2 AND e.redacted = 0
                    AND t.tidy_tries < 3 AND (t.tidy_tries = 0 OR t.at < ?1 - 900 * t.tidy_tries)
                  ORDER BY e.ts DESC LIMIT 1",
-                [now],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                [now, want],
+                |r| Ok(Heard { event_id: r.get(0)?, room_id: r.get(1)?, raw: r.get(2)?, tidied: r.get(3)? }),
             )
             .optional()?)
     }
 
-    /// Shows the readable version instead of the words as heard. None: this
-    /// try gave nothing, the words stay as they are.
-    pub fn set_tidied(&self, event_id: &str, text: Option<&str>, now: i64) -> Result<()> {
+    /// Shows the readable version of a transcript, `how` well it was tidied.
+    pub fn set_tidied(&self, event_id: &str, text: &str, fixes: &[Fix], how: i64, now: i64) -> Result<()> {
+        // Only what can be seen: the last step may have left a word out.
+        let fixes: Vec<&Fix> = fixes
+            .iter()
+            .filter(|f| find_word(text, if f.state == FixState::Done { &f.meant } else { &f.heard }).next().is_some())
+            .collect();
         let tx = self.db.unchecked_transaction()?;
-        if let Some(text) = text {
-            // The body may start with a caption; only the transcript changes.
-            tx.execute(
-                "UPDATE events SET body = replace(body, (SELECT raw FROM transcripts WHERE event_id = ?1), ?2)
-                 WHERE event_id = ?1 AND redacted = 0",
-                params![event_id, text],
-            )?;
-        }
+        self.show(event_id, text)?;
         tx.execute(
-            "UPDATE transcripts SET tidied = ?2, tidy_tries = tidy_tries + 1, at = ?3 WHERE event_id = ?1",
-            params![event_id, text.is_some() as i64, now],
+            "UPDATE transcripts SET tidied = ?2, tidy_tries = 0, at = ?3, fixes = ?4 WHERE event_id = ?1",
+            params![event_id, how, now, serde_json::to_string(&fixes)?],
         )?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// This try gave nothing: what is shown stays, and it is tried again later.
+    pub fn tidying_failed(&self, event_id: &str, now: i64) -> Result<()> {
+        self.db
+            .execute("UPDATE transcripts SET tidy_tries = tidy_tries + 1, at = ?2 WHERE event_id = ?1", params![event_id, now])?;
+        Ok(())
+    }
+
+    /// Replaces the transcript in a message. The body may start with a
+    /// caption; that stays.
+    fn show(&self, event_id: &str, text: &str) -> Result<()> {
+        self.db.execute(
+            "UPDATE events SET body = replace(body, (SELECT coalesce(shown, raw) FROM transcripts WHERE event_id = ?1), ?2)
+             WHERE event_id = ?1 AND redacted = 0",
+            params![event_id, text],
+        )?;
+        self.db.execute("UPDATE transcripts SET shown = ?2 WHERE event_id = ?1", params![event_id, text])?;
+        Ok(())
+    }
+
+    /// The words put right in a transcript.
+    pub fn fixes(&self, event_id: &str) -> Result<Vec<Fix>> {
+        let json: Option<String> = self
+            .db
+            .query_row("SELECT fixes FROM transcripts WHERE event_id = ?1", [event_id], |r| r.get(0))
+            .optional()?
+            .flatten();
+        Ok(json.map(|j| serde_json::from_str(&j)).transpose()?.unwrap_or_default())
+    }
+
+    /// The user takes a fix back, or takes one the model wasn't sure of.
+    pub fn set_fix(&self, event_id: &str, index: usize, on: bool) -> Result<()> {
+        let tx = self.db.unchecked_transaction()?;
+        let mut fixes = self.fixes(event_id)?;
+        let Some(f) = fixes.get_mut(index) else { anyhow::bail!("no such fix") };
+        if on == (f.state == FixState::Done) {
+            return Ok(());
+        }
+        let (from, to) = if on { (&f.heard, &f.meant) } else { (&f.meant, &f.heard) };
+        let shown: String =
+            tx.query_row("SELECT coalesce(shown, raw) FROM transcripts WHERE event_id = ?1", [event_id], |r| r.get(0))?;
+        let mut text = String::new();
+        let mut at = 0;
+        for i in find_word(&shown, from) {
+            text.push_str(&shown[at..i]);
+            text.push_str(to);
+            at = i + from.len();
+        }
+        text.push_str(&shown[at..]);
+        f.state = if on { FixState::Done } else { FixState::Undone };
+        self.show(event_id, &text)?;
+        tx.execute("UPDATE transcripts SET fixes = ?2 WHERE event_id = ?1", params![event_id, serde_json::to_string(&fixes)?])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The people who wrote in a chat, latest first, as they are called there.
+    /// Not phone numbers.
+    pub fn people(&self, room_id: &str, owner: &str) -> Result<Vec<String>> {
+        let mut st = self.db.prepare_cached(
+            "SELECT m.display_name FROM members m JOIN events e ON e.room_id = m.room_id AND e.sender = m.user_id
+             WHERE m.room_id = ?1 AND m.user_id != ?2 AND m.display_name IS NOT NULL AND m.user_id NOT LIKE '%bot:%'
+             GROUP BY m.user_id ORDER BY max(e.ts) DESC LIMIT 30",
+        )?;
+        let names = st.query_map([room_id, owner], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+        Ok(names
+            .iter()
+            // "Lea Krause (WA)"
+            .map(|n| n.split(" (").next().unwrap_or("").replace(',', " ").trim().to_string())
+            .filter(|n| !n.is_empty() && !n.chars().any(|c| c.is_ascii_digit()))
+            .collect())
     }
 
     /// The words of a voice message as they were heard, if what is shown is
@@ -351,7 +478,7 @@ impl Store {
     pub fn heard(&self, event_id: &str) -> Result<Option<String>> {
         Ok(self
             .db
-            .query_row("SELECT raw FROM transcripts WHERE event_id = ?1 AND tidied = 1", [event_id], |r| r.get(0))
+            .query_row("SELECT raw FROM transcripts WHERE event_id = ?1 AND tidied > 0", [event_id], |r| r.get(0))
             .optional()?
             .flatten())
     }
@@ -554,25 +681,56 @@ mod tests {
         assert!(st.next_voice_message(90_000).unwrap().is_none());
     }
 
+    fn fix(heard: &str, meant: &str, state: FixState) -> Fix {
+        Fix { heard: heard.into(), meant: meant.into(), searched: false, state }
+    }
+
     #[test]
     fn a_transcript_is_tidied_and_the_words_as_heard_stay() {
         let (_d, st) = store();
         st.insert_event(&event("$v", "audio", "a caption", Some("mxc://x/1"), None)).unwrap();
-        assert!(st.next_untidied(1000).unwrap().is_none());
+        assert!(st.next_untidied(1, 1000).unwrap().is_none());
         st.set_transcript("$v", Ok("ähm also bis Donnerstag"), 1000).unwrap();
-        assert_eq!(st.next_untidied(1000).unwrap().unwrap().1, "ähm also bis Donnerstag");
-        st.set_tidied("$v", None, 1000).unwrap();
-        assert!(st.next_untidied(1100).unwrap().is_none(), "not again at once");
+        assert_eq!(st.next_untidied(1, 1000).unwrap().unwrap().raw, "ähm also bis Donnerstag");
+        st.tidying_failed("$v", 1000).unwrap();
+        assert!(st.next_untidied(1, 1100).unwrap().is_none(), "not again at once");
         assert!(st.heard("$v").unwrap().is_none());
-        assert!(st.next_untidied(2000).unwrap().is_some());
-        st.set_tidied("$v", Some("Bis Donnerstag."), 2000).unwrap();
-        assert!(st.next_untidied(90_000).unwrap().is_none());
-        let body: String = st.db.query_row("SELECT body FROM events WHERE event_id = '$v'", [], |r| r.get(0)).unwrap();
-        assert_eq!(body, "a caption\nBis Donnerstag.");
+        assert!(st.next_untidied(1, 2000).unwrap().is_some());
+        st.set_tidied("$v", "Bis Donnerstag.", &[], 1, 2000).unwrap();
+        assert!(st.next_untidied(1, 90_000).unwrap().is_none());
+        let body = || -> String { st.db.query_row("SELECT body FROM events WHERE event_id = '$v'", [], |r| r.get(0)).unwrap() };
+        assert_eq!(body(), "a caption\nBis Donnerstag.");
         assert_eq!(st.heard("$v").unwrap().as_deref(), Some("ähm also bis Donnerstag"));
         assert_eq!((found(&st, "ähm"), found(&st, "donnerstag")), (0, 1));
+        // The user turns on the check by Claude: once more, from the words as heard.
+        assert_eq!(st.next_untidied(2, 2001).unwrap().unwrap().tidied, 1);
+        st.set_tidied("$v", "Bis Dienstag.", &[], 2, 2001).unwrap();
+        assert_eq!(body(), "a caption\nBis Dienstag.");
+        assert!(st.next_untidied(2, 90_000).unwrap().is_none());
         st.redact("$v").unwrap();
         assert!(st.heard("$v").unwrap().is_none(), "a deleted message takes both along");
+    }
+
+    #[test]
+    fn words_put_right_can_be_taken_back_and_unsure_ones_taken() {
+        let (_d, st) = store();
+        st.insert_event(&event("$v", "audio", "", Some("mxc://x/1"), None)).unwrap();
+        st.set_transcript("$v", Ok("bei de kadron in waldsäckingen"), 1).unwrap();
+        let fixes = [
+            fix("de kadron", "Decathlon", FixState::Done),
+            fix("Waldsäckingen", "Bad Säckingen", FixState::Maybe),
+            fix("weg", "Gone", FixState::Done),
+        ];
+        st.set_tidied("$v", "Bei Decathlon in Waldsäckingen, Decathlons Laden.", &fixes, 2, 2).unwrap();
+        assert_eq!(st.fixes("$v").unwrap().len(), 2, "one that isn't in the text is dropped");
+        st.set_fix("$v", 0, false).unwrap();
+        st.set_fix("$v", 0, false).unwrap();
+        st.set_fix("$v", 1, true).unwrap();
+        let body: String = st.db.query_row("SELECT body FROM events", [], |r| r.get(0)).unwrap();
+        assert_eq!(body, "Bei de kadron in Bad Säckingen, Decathlons Laden.");
+        assert_eq!(st.fixes("$v").unwrap()[0].state, FixState::Undone);
+        assert_eq!(found(&st, "säckingen"), 1);
+        assert!(st.set_fix("$v", 7, true).is_err());
     }
 
     #[test]
@@ -593,7 +751,7 @@ mod tests {
         }
         for _ in 0..2 {
             let st = Store::open(&path).unwrap();
-            assert_eq!(st.next_untidied(1).unwrap().unwrap().1, "bis Donnerstag");
+            assert_eq!(st.next_untidied(1, 1).unwrap().unwrap().raw, "bis Donnerstag");
         }
     }
 

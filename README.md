@@ -43,10 +43,19 @@ the chat, in search and for agents. It uses the speech recognition of
 `PROGRAM transcribe FILE`. Without either, voice messages stay sound files.
 
 A Sokki that has `sokki cleanup` also makes the text readable: fillers out,
-paragraphs and lists in. **Original** under the message shows the words as they
-were heard, and the player above it plays the voice. The text goes to the model
-on this Mac only (`cleanup --local`), whatever Sokki uses for your dictations.
-Messages written down before are tidied once your Sokki can do it.
+paragraphs and lists in. Words that were put right are underlined; under the
+message you see what was heard and can take each one back. **Original** shows all
+the words as heard, and the player above plays the voice. Messages written down
+before are tidied once your Sokki can do it.
+
+This happens on this Mac, whatever Sokki uses for your dictations. The model
+here misses most misheard names, though. **Claude checks voice messages for
+misheard words** (bottom left, off unless you turn it on) hands the text of voice
+messages and the names of the people in the chat to your Claude Code, which finds
+misheard words and looks names of companies, products and places up on the web.
+Nothing else leaves this Mac. What Claude isn't sure of stays as heard, with a
+wavy line, until you decide.
+
 `inbox voice` does everything that is waiting at once.
 
 ## Work and Private

@@ -77,6 +77,28 @@ fn heard(message_id: String) -> Res {
     Ok(json!(store.heard(&message_id).map_err(err)?))
 }
 
+/// The user takes a word put right in a voice message back, or takes one the
+/// model wasn't sure of. Returns the text and the fixes as they are now.
+#[tauri::command(async)]
+fn set_fix(message_id: String, index: usize, on: bool) -> Res {
+    let store = Store::open(&config::index_path()).map_err(err)?;
+    store.set_fix(&message_id, index, on).map_err(err)?;
+    let text: String = store
+        .db
+        .query_row("SELECT body FROM events WHERE event_id = ?1", [&message_id], |r| r.get(0))
+        .map_err(err)?;
+    Ok(json!({ "text": text, "fixes": store.fixes(&message_id).map_err(err)? }))
+}
+
+/// Whether the user's Claude Code checks voice messages for misheard words.
+#[tauri::command(async)]
+fn set_ask_claude(on: bool) -> Res {
+    let mut s = config::Settings::load();
+    s.ask_claude = on;
+    s.save().map_err(err)?;
+    Ok(Value::Null)
+}
+
 /// The user agrees with how agents sorted these chats.
 #[tauri::command(async)]
 fn confirm_workspaces(chat_ids: Vec<String>) -> Res {
@@ -90,6 +112,8 @@ fn status(workspace: Option<String>) -> Res {
     let workspace = workspace_from(workspace)?;
     let mut s = with_reader(|r| r.stats(workspace))?;
     s["agent_access"] = serde_json::to_value(AgentAccess::load()).map_err(err)?;
+    s["ask_claude"] = json!(config::Settings::load().ask_claude);
+    s["can_tidy"] = json!(inbox::sokki::tidier().is_some());
     Ok(s)
 }
 
@@ -413,6 +437,8 @@ fn main() {
             search,
             set_workspace,
             heard,
+            set_fix,
+            set_ask_claude,
             confirm_workspaces,
             status,
             accounts,

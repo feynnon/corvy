@@ -175,19 +175,33 @@ pub fn write_down_waiting() -> anyhow::Result<usize> {
 
 /// Makes one transcript readable. False if there is none to do now.
 fn tidy_next() -> anyhow::Result<bool> {
+    const ON_THIS_MAC: i64 = 1;
+    const BY_CLAUDE: i64 = 2;
     let store = Store::open(&config::index_path())?;
     let now = || chrono::Utc::now().timestamp();
-    let Some((id, raw)) = store.next_untidied(now())? else { return Ok(false) };
-    let Some(program) = sokki::transcriber().filter(|p| sokki::can_tidy(p)) else { return Ok(false) };
+    let ask_claude = config::Settings::load().ask_claude;
+    let want = if ask_claude { BY_CLAUDE } else { ON_THIS_MAC };
+    let Some(t) = store.next_untidied(want, now())? else { return Ok(false) };
+    let Some(program) = sokki::tidier() else { return Ok(false) };
     if sokki::in_meeting() || !sokki::memory_free() {
         return Ok(false);
     }
-    match sokki::tidy(&program, &raw) {
-        Ok(t) => store.set_tidied(&id, Some(&t), now())?,
-        Err(e) => {
-            eprintln!("a transcript could not be tidied: {e:#}");
-            store.set_tidied(&id, None, now())?;
-        }
+    let people = store.people(&t.room_id, &Owner::load()?.user_id)?;
+    let mut how = want;
+    let mut done = sokki::tidy(&program, &t.raw, &people, ask_claude);
+    if let (Err(e), true) = (&done, ask_claude && t.tidied == 0) {
+        // Claude's limit, or no network: readable now, checked later.
+        eprintln!("a transcript could not be checked by Claude: {e:#}");
+        how = ON_THIS_MAC;
+        done = sokki::tidy(&program, &t.raw, &people, false);
+    }
+    let as_wanted = done.is_ok() && how == want;
+    match done {
+        Ok((text, fixes)) => store.set_tidied(&t.event_id, &text, &fixes, how, now())?,
+        Err(e) => eprintln!("a transcript could not be tidied: {e:#}"),
+    }
+    if !as_wanted {
+        store.tidying_failed(&t.event_id, now())?;
     }
     Ok(true)
 }

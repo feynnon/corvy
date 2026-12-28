@@ -62,6 +62,8 @@ be installed by hand.
       whose sound the phone no longer has can't be: WhatsApp doesn't deliver them.
 - [x] Transcripts are made readable (`sokki cleanup`, needs a Sokki that has it),
       and voice messages play in the chat (2026-12-28).
+- [x] Words put right in a transcript are marked and can be taken back; Claude can
+      check for misheard words, off by default (2026-12-28).
 - [x] Workspaces Work and Private (2026-12-28): Slack is work, the rest private;
       a local model sorts exceptions, the app has a review for them. Numbers:
       `research/2026-12-28-sorting-chats.md`.
