@@ -2,40 +2,45 @@
 //! CLI and the app. Returns JSON shaped for agents.
 
 use anyhow::{bail, Result};
-use chrono::{Local, TimeZone};
+use jiff::civil::{Date, DateTime};
+use jiff::{tz::TimeZone, Timestamp};
 use rusqlite::{params, params_from_iter, types::Value as Sql, OptionalExtension};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
 use crate::store::{Store, Workspace};
 
+/// A moment (epoch milliseconds) as local time with its offset. A chat snoozed
+/// "until I wake it" waits until a day jiff can't show: that is its last one.
 pub fn time(ts: i64) -> String {
-    Local
-        .timestamp_millis_opt(ts)
-        .single()
-        .map(|t| t.format("%Y-%m-%dT%H:%M:%S%:z").to_string())
+    time_in(TimeZone::system(), ts)
+}
+
+fn time_in(zone: TimeZone, ts: i64) -> String {
+    Timestamp::from_millisecond(ts.min(Timestamp::MAX.as_millisecond()))
+        .map(|t| t.to_zoned_datetime(zone).strftime("%Y-%m-%dT%H:%M:%S%:z").to_string())
         .unwrap_or_default()
 }
 
 /// Parses `2026-12-14`, `2026-12-14T10:00` or a full RFC 3339 time (local
-/// time when no offset is given) into epoch milliseconds.
+/// time when no offset is given) into epoch milliseconds. When the clock is
+/// put back, an hour comes twice: the first one counts.
 pub fn parse_time(s: &str) -> Result<i64> {
-    if let Ok(t) = chrono::DateTime::parse_from_rfc3339(s) {
-        return Ok(t.timestamp_millis());
+    parse_time_in(TimeZone::system(), s)
+}
+
+fn parse_time_in(zone: TimeZone, s: &str) -> Result<i64> {
+    if let Ok(t) = s.parse::<Timestamp>() {
+        return Ok(t.as_millisecond());
     }
-    for f in ["%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M"] {
-        if let Ok(t) = chrono::NaiveDateTime::parse_from_str(s, f) {
-            if let Some(t) = Local.from_local_datetime(&t).earliest() {
-                return Ok(t.timestamp_millis());
-            }
-        }
+    let local = ["%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M"]
+        .iter()
+        .find_map(|f| DateTime::strptime(f, s).ok())
+        .or_else(|| Date::strptime("%Y-%m-%d", s).ok().map(DateTime::from));
+    match local.and_then(|t| t.to_zoned_datetime(zone).ok()) {
+        Some(t) => Ok(t.timestamp().as_millisecond()),
+        None => bail!("not a time: {s:?} (use 2026-12-14 or 2026-12-14T10:00)"),
     }
-    if let Ok(d) = chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d") {
-        if let Some(t) = Local.from_local_datetime(&d.and_hms_opt(0, 0, 0).unwrap()).earliest() {
-            return Ok(t.timestamp_millis());
-        }
-    }
-    bail!("not a time: {s:?} (use 2026-12-14 or 2026-12-14T10:00)")
 }
 
 pub struct Reader<'a> {
@@ -118,7 +123,7 @@ fn activity_sql(now: i64) -> String {
 }
 
 fn now() -> i64 {
-    chrono::Utc::now().timestamp_millis()
+    jiff::Timestamp::now().as_millisecond()
 }
 
 #[derive(Default)]
@@ -690,10 +695,12 @@ fn add_state(chat: &mut Value, state: String, until: Option<i64>, last_ts: Optio
         chat["snoozed_until"] = json!(until.map(time));
     }
     // Shown for a day, unless someone wrote since.
-    if let ("active" | "pinned", Some(u)) = (state.as_str(), until) {
-        if u <= now && u > now - 86_400_000 && u > last_ts.unwrap_or(0) {
-            chat["woke_at"] = json!(time(u));
-        }
+    if let ("active" | "pinned", Some(u)) = (state.as_str(), until)
+        && u <= now
+        && u > now - 86_400_000
+        && u > last_ts.unwrap_or(0)
+    {
+        chat["woke_at"] = json!(time(u));
     }
     chat["state"] = json!(state);
 }
@@ -758,6 +765,27 @@ mod tests {
             "!wa:x": room("whatsapp", "@owner:x", "Donnerstag passt", 1),
         }}})).unwrap();
         (dir, st)
+    }
+
+    #[test]
+    fn times_are_local_in_summer_and_winter() {
+        let berlin = || TimeZone::get("Europe/Berlin").unwrap();
+        let at = |s: &str| parse_time_in(berlin(), s).map(|ts| time_in(berlin(), ts)).unwrap_or_default();
+        assert_eq!(at("2026-12-14"), "2026-12-14T00:00:00+01:00");
+        assert_eq!(at("2026-07-14T10:00"), "2026-07-14T10:00:00+02:00");
+        assert_eq!(at("2026-07-14 10:00"), at("2026-07-14T10:00:00"));
+        assert_eq!(at("2026-07-14T10:00:00Z"), "2026-07-14T12:00:00+02:00");
+        assert_eq!(at("2026-07-14T10:00:00-05:00"), "2026-07-14T17:00:00+02:00");
+        // Clocks back: 2:30 comes twice, the first counts. Clocks forward: 2:30
+        // doesn't exist, the hour after it does.
+        assert_eq!(at("2026-10-25T02:30"), "2026-10-25T02:30:00+02:00");
+        assert_eq!(at("2026-03-29T02:30"), "2026-03-29T03:30:00+02:00");
+        for no in ["", "yesterday", "2026-02-30", "20261214", "2026-12-14T10"] {
+            assert!(parse_time(no).is_err(), "{no}");
+        }
+        // "Until I wake it" (places.js) is stored as the end of the year 9999.
+        assert!(time(253_402_214_400_000).starts_with("9999-12-3"));
+        assert_eq!(time(i64::MIN), "");
     }
 
     #[test]

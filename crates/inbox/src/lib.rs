@@ -35,7 +35,7 @@ pub fn ensure_fresh(owner: &Owner) {
         .flatten()
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
-    if chrono::Utc::now().timestamp() - synced < STALE_AFTER {
+    if jiff::Timestamp::now().as_second() - synced < STALE_AFTER {
         return;
     }
     let client = Client::new(&owner.homeserver, &owner.access_token);
@@ -180,7 +180,7 @@ fn tidy_next() -> anyhow::Result<bool> {
     const ON_THIS_MAC: i64 = 1;
     const BY_CLAUDE: i64 = 2;
     let store = Store::open(&config::index_path())?;
-    let now = || chrono::Utc::now().timestamp();
+    let now = || jiff::Timestamp::now().as_second();
     let ask_claude = config::Settings::load().ask_claude;
     let want = if ask_claude { BY_CLAUDE } else { ON_THIS_MAC };
     let Some(t) = store.next_untidied(want, now())? else { return Ok(false) };
@@ -211,7 +211,7 @@ fn tidy_next() -> anyhow::Result<bool> {
 /// Transcribes one voice message. False if there is none to do now.
 fn transcribe_next() -> anyhow::Result<bool> {
     let store = Store::open(&config::index_path())?;
-    let now = || chrono::Utc::now().timestamp();
+    let now = || jiff::Timestamp::now().as_second();
     let Some((id, url)) = store.next_voice_message(now())? else { return Ok(false) };
     let Some(program) = sokki::transcriber() else { return Ok(false) };
     // Sokki would wait for the end of its meeting; so no message counts as
@@ -269,7 +269,7 @@ fn read_next_picture() -> anyhow::Result<bool> {
         return Ok(false);
     }
     let store = Store::open(&config::index_path())?;
-    let now = || chrono::Utc::now().timestamp();
+    let now = || jiff::Timestamp::now().as_second();
     let Some((id, url)) = store.next_picture(now())? else { return Ok(false) };
     let owner = Owner::load()?;
     let text = Client::new(&owner.homeserver, &owner.access_token).download(&url).and_then(|bytes| ocr::text_in(&bytes));

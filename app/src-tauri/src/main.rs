@@ -81,7 +81,7 @@ fn chat(chat_id: String) -> Res {
 #[tauri::command(async)]
 fn put(chat_ids: Vec<String>, how: Put) -> Res {
     let store = Store::open(&config::index_path()).map_err(err)?;
-    let before = store.put(&chat_ids, how, chrono::Utc::now().timestamp_millis()).map_err(err)?;
+    let before = store.put(&chat_ids, how, jiff::Timestamp::now().as_millisecond()).map_err(err)?;
     serde_json::to_value(before).map_err(err)
 }
 
@@ -154,7 +154,7 @@ fn send(chat_id: String, text: String, reply_to: Option<String>) -> Res {
     }
     let owner = Owner::load().map_err(err)?;
     let client = Client::new(&owner.homeserver, &owner.access_token);
-    let txn = format!("app{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default());
+    let txn = format!("app{}", jiff::Timestamp::now().as_nanosecond());
     client.send_text(&chat_id, text, reply_to.as_deref(), &txn).map_err(err)
 }
 
@@ -379,7 +379,7 @@ fn save_attachment(message_id: String) -> Res {
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&p) {
             Ok(mut f) => {
                 // Mark first: the file is never there without the mark.
-                let stamp = format!("0081;{:x};Corvy;", chrono::Utc::now().timestamp());
+                let stamp = format!("0081;{:x};Corvy;", jiff::Timestamp::now().as_second());
                 let _ = Command::new("/usr/bin/xattr").args(["-w", "com.apple.quarantine", &stamp]).arg(&p).status();
                 f.write_all(&bytes).map_err(err)?;
                 break p;
@@ -560,11 +560,11 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("the inbox window failed to start")
         .run(|app, event| {
-            if let tauri::RunEvent::Reopen { has_visible_windows: false, .. } = event {
-                if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.show();
-                    let _ = w.set_focus();
-                }
+            if let tauri::RunEvent::Reopen { has_visible_windows: false, .. } = event
+                && let Some(w) = app.get_webview_window("main")
+            {
+                let _ = w.show();
+                let _ = w.set_focus();
             }
         });
 }

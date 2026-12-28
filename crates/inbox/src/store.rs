@@ -682,7 +682,7 @@ impl Store {
                 l.sure as i64,
                 l.seen,
                 l.by_you as i64,
-                chrono::Utc::now().timestamp()
+                jiff::Timestamp::now().as_second()
             ],
         )? > 0)
     }

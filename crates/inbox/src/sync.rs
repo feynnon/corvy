@@ -416,7 +416,7 @@ impl<'a> Indexer<'a> {
         self.fill_mutes(client)?;
         let more = self.backfill(client, 10)?;
         self.store
-            .set_state("synced_at", &chrono::Utc::now().timestamp().to_string())?;
+            .set_state("synced_at", &jiff::Timestamp::now().as_second().to_string())?;
         Ok(more)
     }
 }

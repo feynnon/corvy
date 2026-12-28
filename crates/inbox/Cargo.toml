@@ -16,11 +16,12 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-rusqlite = { version = "0.37", features = ["bundled"] }
+jiff = "1.1"
+rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-ureq = { version = "2", features = ["json"] }
+# Only ever talks to this Mac, so without TLS.
+ureq = { version = "2", default-features = false, features = ["json"] }
 
 # Reads the text in pictures (Vision, part of macOS).
 [target.'cfg(target_os = "macos")'.dependencies]
