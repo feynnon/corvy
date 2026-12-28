@@ -60,6 +60,8 @@ be installed by hand.
 - [ ] Messenger, Instagram, Slack: installed, each needs a login.
 - [x] Voice messages are transcribed on this Mac (2026-12-28, with Sokki). Old ones
       whose sound the phone no longer has can't be: WhatsApp doesn't deliver them.
+- [x] Transcripts are made readable (`sokki cleanup`, needs a Sokki that has it),
+      and voice messages play in the chat (2026-12-28).
 - [x] Workspaces Work and Private (2026-12-28): Slack is work, the rest private;
       a local model sorts exceptions, the app has a review for them. Numbers:
       `research/2026-12-28-sorting-chats.md`.

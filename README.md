@@ -7,7 +7,7 @@ you and by your AI agents. Nothing passes through anyone else's cloud.
   too, but are not installed by default ([why](docs/research/2026-12-28-telegram.md)).
 - **Official mail** (planned): ELSTER, Bundesagentur für Arbeit and Gmail, each
   shown as a chat.
-- **Voice messages as text**, written down on this Mac.
+- **Voice messages as readable text**, written down on this Mac, and playable.
 - **Two workspaces, Work and Private.** Chats are sorted for you, on this Mac;
   you correct what is wrong with one click.
 - **For you:** a native Mac app (Rust/Tauri).
@@ -41,6 +41,13 @@ the chat, in search and for agents. It uses the speech recognition of
 [Sokki](https://sokki.org) if that is installed. Another program works too: set
 `LOCAL_INBOX_TRANSCRIBER` to one that prints the text when called as
 `PROGRAM transcribe FILE`. Without either, voice messages stay sound files.
+
+A Sokki that has `sokki cleanup` also makes the text readable: fillers out,
+paragraphs and lists in. **Original** under the message shows the words as they
+were heard, and the player above it plays the voice. The text goes to the model
+on this Mac only (`cleanup --local`), whatever Sokki uses for your dictations.
+Messages written down before are tidied once your Sokki can do it.
+`inbox voice` does everything that is waiting at once.
 
 ## Work and Private
 

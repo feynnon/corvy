@@ -149,10 +149,11 @@ fn notify_ended(network: &str) {
 }
 
 /// Writes down voice messages as they arrive, and the ones already there.
-pub fn transcribe_voice_messages() {
+pub fn write_down_voice_messages() {
     let wait = |s| std::thread::sleep(std::time::Duration::from_secs(s));
     loop {
-        match transcribe_next() {
+        // New ones first: their words matter more than their paragraphs.
+        match transcribe_next().and_then(|did| if did { Ok(true) } else { tidy_next() }) {
             Ok(true) => {}
             Ok(false) => wait(5),
             Err(e) => {
@@ -161,6 +162,34 @@ pub fn transcribe_voice_messages() {
             }
         }
     }
+}
+
+/// Does what is waiting now, then returns how many steps that took.
+pub fn write_down_waiting() -> anyhow::Result<usize> {
+    let mut n = 0;
+    while transcribe_next()? || tidy_next()? {
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// Makes one transcript readable. False if there is none to do now.
+fn tidy_next() -> anyhow::Result<bool> {
+    let store = Store::open(&config::index_path())?;
+    let now = || chrono::Utc::now().timestamp();
+    let Some((id, raw)) = store.next_untidied(now())? else { return Ok(false) };
+    let Some(program) = sokki::transcriber().filter(|p| sokki::can_tidy(p)) else { return Ok(false) };
+    if sokki::in_meeting() || !sokki::memory_free() {
+        return Ok(false);
+    }
+    match sokki::tidy(&program, &raw) {
+        Ok(t) => store.set_tidied(&id, Some(&t), now())?,
+        Err(e) => {
+            eprintln!("a transcript could not be tidied: {e:#}");
+            store.set_tidied(&id, None, now())?;
+        }
+    }
+    Ok(true)
 }
 
 /// Transcribes one voice message. False if there is none to do now.

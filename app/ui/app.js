@@ -18,6 +18,7 @@ const NETWORKS = {
   slack: ['Slack', '#7c3a78'],
 };
 const PICTURES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/heic'];
+const SOUNDS = ['audio/ogg', 'audio/opus', 'audio/mpeg', 'audio/mp4', 'audio/m4a', 'audio/x-m4a', 'audio/aac', 'audio/wav', 'audio/webm'];
 const VIEWS = [['all', 'All chats'], ['reply', 'Needs reply'], ['unread', 'Unread'], ['official', 'Official mail']];
 const TINTS = ['#3d5a80', '#2f6f4f', '#6b4fa0', '#8a5a1c', '#7a3b52', '#3b6b75'];
 
@@ -43,7 +44,7 @@ function el(tag, props = {}, ...kids) {
     else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
     else if (v !== null && v !== undefined && v !== false) e.setAttribute(k, v === true ? '' : v);
   }
-  for (const kid of kids.flat()) if (kid !== null && kid !== undefined) e.append(kid);
+  for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false) e.append(kid);
   return e;
 }
 
@@ -235,21 +236,55 @@ async function renderList() {
 
 // --- one chat -------------------------------------------------------------
 
-// Pictures show in the chat; anything else is saved to Downloads and shown in
-// the Finder, never opened from here.
-function attachment(m) {
-  const file = () => el('button', { class: 'file', title: 'Save to Downloads and show in the Finder', onclick: async (e) => {
+const mediaUrl = (m) => 'media://localhost/' + encodeURIComponent(m.id);
+
+function saveButton(m, cls, label) {
+  return el('button', { class: cls, title: 'Save to Downloads and show in the Finder', onclick: async (e) => {
     const b = e.currentTarget;
     b.disabled = true;
     try { await invoke('save_attachment', { messageId: m.id }); } catch (err) { b.after(el('div', { class: 'att', text: String(err) })); }
     b.disabled = false;
-  } }, m.kind === 'audio' && /^voice message/i.test(m.attachment.name || 'voice message') ? '🎤 Voice message' : `${m.kind || 'file'} · ${m.attachment.name || 'attachment'}`);
+  } }, label);
+}
+
+const playable = (m) => !!m.attachment && SOUNDS.includes((m.attachment.type || '').split(';')[0].trim());
+
+// Sounds that were started: a redraw puts the same player back, so it goes on.
+const players = new Map();
+function player(m, file) {
+  if (players.has(m.id)) return players.get(m.id);
+  const a = el('audio', { controls: true, preload: 'metadata', 'aria-label': 'Voice message', src: mediaUrl(m) });
+  a.addEventListener('play', () => {
+    for (const p of players.values()) if (p !== a) p.pause();
+    players.set(m.id, a);
+  });
+  a.addEventListener('error', () => { players.delete(m.id); a.replaceWith(file()); });
+  return a;
+}
+
+// Pictures show and sounds play in the chat; anything else is saved to
+// Downloads and shown in the Finder, never opened from here.
+function attachment(m) {
+  const file = () => saveButton(m, 'file', m.kind === 'audio' && /^voice message/i.test(m.attachment.name || 'voice message') ? '🎤 Voice message' : `${m.kind || 'file'} · ${m.attachment.name || 'attachment'}`);
+  if (playable(m)) return player(m, file);
   if (!PICTURES.includes(m.attachment.type)) return file();
-  const img = el('img', { class: 'pic', src: 'media://localhost/' + encodeURIComponent(m.id), alt: m.attachment.name || 'picture', onclick: () => img.classList.toggle('big') });
+  const img = el('img', { class: 'pic', src: mediaUrl(m), alt: m.attachment.name || 'picture', onclick: () => img.classList.toggle('big') });
   img.addEventListener('error', () => img.replaceWith(file()));
   // The chat stays at the bottom while its pictures load.
   img.addEventListener('load', () => { const box = $('msgs'); if (box && state.stick) box.scrollTop = box.scrollHeight; });
   return img;
+}
+
+// A tidied transcript can be switched to the words as they were heard.
+function original(m, text) {
+  let heard;
+  const b = el('button', { class: 'small', text: 'Original', 'aria-pressed': 'false', title: 'The words as they were heard', onclick: async () => {
+    const on = b.getAttribute('aria-pressed') !== 'true';
+    try { if (on) heard ??= await invoke('heard', { messageId: m.id }); } catch (e) { b.after(el('div', { class: 'att', text: String(e) })); return; }
+    text.textContent = on && heard ? heard : m.text;
+    b.setAttribute('aria-pressed', String(on));
+  } });
+  return b;
 }
 
 function bubble(m) {
@@ -259,7 +294,9 @@ function bubble(m) {
   if (m.reply_to) b.append(el('div', { class: 'quote', text: (m.reply_to.from || '') + (m.reply_to.text ? ': ' + m.reply_to.text : '') }));
   if (m.deleted) b.append(el('span', { class: 'att', text: 'Message deleted' }));
   if (m.attachment) b.append(attachment(m));
-  if (m.text) b.append(m.attachment ? el('div', { text: m.text }) : document.createTextNode(m.text));
+  const text = m.text && (m.attachment ? el('div', { text: m.text }) : document.createTextNode(m.text));
+  if (text) b.append(text);
+  if (m.tidied || playable(m)) b.append(el('div', { class: 'under' }, m.tidied && original(m, text), playable(m) && saveButton(m, 'small', 'Save')));
   const unheard = { pending: 'Transcribing…', failed: 'No transcript' }[m.transcript];
   if (unheard) b.append(el('div', { class: 'att', text: unheard }));
   if (m.reactions) b.append(el('div', { class: 'reacts', text: m.reactions.map((r) => r.emoji).join(' ') }));

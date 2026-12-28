@@ -35,7 +35,7 @@ const MESSAGES = [
   { id: '$gone', from: 'Jonas Weber', at: ago(19), kind: 'image', attachment: { name: 'lost.png', type: 'image/png' } },
   { id: '$svg', from: 'Jonas Weber', at: ago(18), kind: 'image', attachment: { name: 'logo.svg', type: 'image/svg+xml' } },
   { id: '$pdf', from: 'Jonas Weber', at: ago(15), kind: 'file', attachment: { name: 'agenda.pdf', type: 'application/pdf' } },
-  { id: '$voice', from: 'Jonas Weber', at: ago(12), kind: 'audio', attachment: { name: 'Voice message.ogg', type: 'audio/ogg; codecs=opus' }, transcript: 'done', text: 'Hi, just calling about Thursday.' },
+  { id: '$voice', from: 'Jonas Weber', at: ago(12), kind: 'audio', attachment: { name: 'Voice message.ogg', type: 'audio/ogg; codecs=opus' }, transcript: 'done', text: 'Hi, just calling about Thursday. I still need:\n\n- the agenda\n- the room', tidied: true },
   { id: '$new', from: 'Jonas Weber', at: ago(11), kind: 'audio', attachment: { name: 'Voice message.ogg', type: 'audio/ogg; codecs=opus' }, transcript: 'pending' },
   { id: '$3', from: 'Jonas Weber', at: ago(5), text: "Perfect, I'll send an invite for Thursday 15:00.", reactions: [{ emoji: '👍', from: 'me' }] },
 ];
@@ -53,12 +53,19 @@ function made(cmd, args) {
     case 'list_chats': return CHATS.filter((c) => (args.view !== 'review' || c.sorted_by_agent) && (!args.workspace || c.workspace === args.workspace) && (!args.network || c.network === args.network) && (!args.query || c.title.toLowerCase().includes(args.query.toLowerCase())));
     case 'read_chat': return { chat: { ...CHATS.find((c) => c.chat_id === args.chatId), members: ['Jonas Weber'] }, messages: MESSAGES, more_before: false };
     case 'search': return [{ chat_id: '!jonas:x', message_id: '$3', chat: 'Jonas Weber', network: 'linkedin', from: 'Jonas Weber', at: ago(5), text: 'an invite for «Thursday» 15:00' }];
+    case 'heard': return 'um hi just calling about Thursday';
     case 'connect': return { network: args.bridge, ok: false, message: 'login window closed before the login finished' };
     default: return {};
   }
 }
 const REAL = process.env.REAL === '1';
 const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+
+// Four seconds of silence.
+const SOUND = Buffer.alloc(44 + 32000, 0x80);
+SOUND.write('RIFF', 0); SOUND.writeUInt32LE(36 + 32000, 4); SOUND.write('WAVEfmt ', 8); SOUND.writeUInt32LE(16, 16);
+SOUND.writeUInt16LE(1, 20); SOUND.writeUInt16LE(1, 22); SOUND.writeUInt32LE(8000, 24); SOUND.writeUInt32LE(8000, 28);
+SOUND.writeUInt16LE(1, 32); SOUND.writeUInt16LE(8, 34); SOUND.write('data', 36); SOUND.writeUInt32LE(32000, 40);
 
 const cli = (...a) => JSON.parse(execFileSync(inbox, a, { encoding: 'utf8' }));
 function answer(cmd, args) {
@@ -88,6 +95,11 @@ const server = createServer(async (req, res) => {
     try { res.end(JSON.stringify(await answer(cmd, args))); } catch (e) { res.statusCode = 500; res.end(JSON.stringify({ error: String(e) })); }
     return;
   }
+  if (req.url.endsWith(encodeURIComponent('$voice'))) {
+    const [from, to] = (req.headers.range || 'bytes=0-').slice(6).split('-').map((n) => (n ? Number(n) : SOUND.length - 1));
+    res.writeHead(206, { 'content-type': 'audio/wav', 'accept-ranges': 'bytes', 'content-range': `bytes ${from}-${to}/${SOUND.length}` });
+    return res.end(SOUND.subarray(from, to + 1));
+  }
   if (req.url.startsWith('/media/')) {
     if (!req.url.endsWith(encodeURIComponent('$pic'))) { res.statusCode = 404; return res.end(); }
     res.setHeader('content-type', 'image/png');
@@ -112,12 +124,14 @@ page.on('pageerror', (e) => errors.push(String(e)));
 let failed = false;
 const check = (ok, what) => { console.log((ok ? 'ok   ' : 'FAIL ') + what); if (!ok) failed = true; };
 
-// Stands in for the app's media:// protocol: one picture exists, one doesn't.
+// Stands in for the app's media:// protocol: one picture and one sound
+// exist, the others don't.
 await page.addInitScript(() => {
   const set = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src').set;
   const attr = Element.prototype.setAttribute;
   Element.prototype.setAttribute = function (n, v) {
     if (this instanceof HTMLImageElement && n === 'src') return set.call(this, String(v).replace('media://localhost', '/media'));
+    if (this instanceof HTMLAudioElement && n === 'src') return attr.call(this, n, String(v).replace('media://localhost', '/media'));
     return attr.call(this, n, v);
   };
 });
@@ -135,8 +149,23 @@ check((await page.locator('.msgs b').count()) === 0, 'message text is never pars
 if (!REAL) {
   await page.waitForTimeout(300);
   check((await page.locator('img.pic').count()) === 1, 'a picture shows inline; a missing one turns into a file');
-  check((await page.locator('.file').count()) === 5, 'SVGs, files and sounds are only offered for saving');
+  check((await page.locator('.file').count()) === 4, 'SVGs, files and a sound that is missing are only offered for saving');
   check((await page.locator('#m-\\$voice').innerText()).includes('just calling about Thursday'), 'a voice message shows what was said');
+  const voice = page.locator('#m-\\$voice');
+  const playing = () => page.evaluate(() => { const a = document.querySelector('audio'); return { on: !a.paused, at: a.currentTime, seconds: a.duration }; });
+  await page.evaluate(() => { const a = document.querySelector('audio'); a.muted = true; return a.play(); });
+  await page.waitForFunction(() => document.querySelector('audio').currentTime > 0.2);
+  check((await playing()).seconds === 4, 'a voice message plays in the chat');
+  await page.evaluate(() => refreshMessages());
+  await page.waitForTimeout(300);
+  const after = await playing();
+  check(after.on && after.at > 0.3, 'and goes on playing when a new message arrives');
+  await page.evaluate(() => document.querySelector('audio').pause());
+  await voice.getByText('Original').click();
+  await page.waitForFunction(() => document.getElementById('m-$voice').innerText.includes('um hi'));
+  check(!(await voice.innerText()).includes('the agenda'), 'a tidied voice message can show the words as heard');
+  await voice.getByText('Original').click();
+  check((await voice.innerText()).includes('- the agenda\n- the room'), 'and goes back to the tidied text with its list');
   check((await page.locator('#m-\\$new').innerText()).includes('Transcribing'), 'a new voice message says it is being transcribed');
   await page.locator('.file', { hasText: 'agenda.pdf' }).click();
   await page.waitForTimeout(200);

@@ -19,6 +19,7 @@ local-inbox: your chats, on this Mac
   inbox read CHAT_ID [N]       The last N messages of a chat
   inbox search WORDS…          Full-text search
   inbox workspace CHAT_ID work|private   Put a chat into a workspace
+  inbox voice                  Write down waiting voice messages now
   inbox sort [N]               Sort chats nobody has sorted, with a local model
 ";
 
@@ -89,6 +90,10 @@ fn run() -> Result<()> {
             store.set_workspace(chat, &Label { workspace: w.parse()?, by_you: true, reason: None, sure: true, seen: None })?;
             Ok(())
         }
+        "voice" => {
+            println!("{} steps done", inbox::write_down_waiting()?);
+            Ok(())
+        }
         "sort" => {
             let limit = args.get(1).map(|n| n.parse()).transpose()?.unwrap_or(usize::MAX);
             let (work, private) = inbox::sorter::sort(&Owner::load()?.user_id, limit, |i, n| eprintln!("{i} of {n}"))?;
@@ -111,7 +116,7 @@ fn index(once: bool) -> Result<()> {
     let store = Store::open(&config::index_path())?;
     if !once {
         std::thread::spawn(inbox::watch_logins);
-        std::thread::spawn(inbox::transcribe_voice_messages);
+        std::thread::spawn(inbox::write_down_voice_messages);
         std::thread::spawn(inbox::sort_new_chats);
     }
     let mut backoff = 1;

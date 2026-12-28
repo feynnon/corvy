@@ -70,6 +70,13 @@ fn set_workspace(chat_id: String, workspace: String) -> Res {
     Ok(Value::Null)
 }
 
+/// A voice message's words as they were heard, before they were tidied.
+#[tauri::command(async)]
+fn heard(message_id: String) -> Res {
+    let store = Store::open_read(&config::index_path()).map_err(err)?;
+    Ok(json!(store.heard(&message_id).map_err(err)?))
+}
+
 /// The user agrees with how agents sorted these chats.
 #[tauri::command(async)]
 fn confirm_workspaces(chat_ids: Vec<String>) -> Res {
@@ -194,23 +201,53 @@ fn download(m: &Media) -> anyhow::Result<Vec<u8>> {
     Client::new(&owner.homeserver, &owner.access_token).download(&m.url)
 }
 
-/// Picture types the window shows inline. Everything else is a file.
-const PICTURES: [&str; 5] = ["image/jpeg", "image/png", "image/gif", "image/webp", "image/heic"];
+/// What the window shows or plays inline: pictures and sounds. Everything
+/// else is a file. app.js has the same list.
+const INLINE: [&str; 14] = [
+    "image/jpeg", "image/png", "image/gif", "image/webp", "image/heic",
+    "audio/ogg", "audio/opus", "audio/mpeg", "audio/mp4", "audio/m4a", "audio/x-m4a", "audio/aac", "audio/wav",
+    "audio/webm",
+];
 
-/// `media://localhost/<message id>`: a message's picture, for `<img>`.
-fn picture(path: &str) -> tauri::http::Response<Vec<u8>> {
+/// `media://localhost/<message id>`: a message's picture or sound, for
+/// `<img>` and `<audio>`. Players ask for a sound in ranges.
+fn media(path: &str, range: Option<&str>) -> tauri::http::Response<Vec<u8>> {
     let id = percent_decode(path.trim_start_matches('/'));
-    let found = media_of(&id).ok().filter(|m| PICTURES.contains(&m.mime.as_str()));
+    let found = media_of(&id).ok().and_then(|m| {
+        // "audio/ogg; codecs=opus"
+        let base = m.mime.split(';').next().unwrap_or("").trim();
+        let mime = INLINE.into_iter().find(|t| *t == base)?;
+        Some((download(&m).ok()?, mime))
+    });
     let reply = tauri::http::Response::builder();
-    match found.and_then(|m| Some((download(&m).ok()?, m.mime))) {
-        Some((bytes, mime)) => reply
-            .header("Content-Type", mime)
-            .header("X-Content-Type-Options", "nosniff")
-            .header("Cache-Control", "private, max-age=86400")
-            .body(bytes),
-        None => reply.status(404).body(Vec::new()),
+    let Some((bytes, mime)) = found else { return reply.status(404).body(Vec::new()).unwrap_or_default() };
+    let reply = reply
+        .header("Content-Type", mime)
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Cache-Control", "private, max-age=86400")
+        .header("Accept-Ranges", "bytes");
+    match range.map(|r| part(r, bytes.len())) {
+        None => reply.body(bytes),
+        Some(Some((from, to))) => reply
+            .status(206)
+            .header("Content-Range", format!("bytes {from}-{to}/{}", bytes.len()))
+            .body(bytes[from..=to].to_vec()),
+        Some(None) => reply.status(416).header("Content-Range", format!("bytes */{}", bytes.len())).body(Vec::new()),
     }
     .unwrap_or_default()
+}
+
+/// First and last byte of a `Range` header ("bytes=0-1", "bytes=500-",
+/// "bytes=-500") in a file of `len` bytes; None if there is no such part.
+fn part(range: &str, len: usize) -> Option<(usize, usize)> {
+    let (from, to) = range.strip_prefix("bytes=")?.split_once('-')?;
+    let last = len.checked_sub(1)?;
+    let (from, to) = match (from.trim(), to.trim()) {
+        ("", n) => (len.saturating_sub(n.parse().ok()?), last),
+        (a, "") => (a.parse().ok()?, last),
+        (a, b) => (a.parse().ok()?, b.parse::<usize>().ok()?.min(last)),
+    };
+    (from <= to).then_some((from, to))
 }
 
 fn percent_decode(s: &str) -> String {
@@ -303,16 +340,23 @@ fn watch(app: tauri::AppHandle) {
 /// how long after the start it first showed it, to FILE and quits.
 fn self_check(app: tauri::AppHandle) {
     let Some(file) = std::env::var_os("LOCAL_INBOX_SELFTEST") else { return };
-    // Opens the first chat, so its messages and pictures are checked too.
-    // Only counts come back, never what a chat says.
-    let js = "document.querySelector('.msg') || document.querySelector('.row')?.click(); \
+    // Opens the first chat (or LOCAL_INBOX_OPEN), so its messages, pictures
+    // and sounds are checked too. Sounds play muted. Only counts come back,
+    // never what a chat says.
+    let open = json!(std::env::var("LOCAL_INBOX_OPEN").ok());
+    let js = "if (!document.querySelector('.msg')) { const c = OPEN; c ? openChat(c) : document.querySelector('.row')?.click(); } \
+              for (const a of document.querySelectorAll('audio')) if (a.paused && !a.currentTime) { a.muted = true; a.play().catch(() => {}); } \
+              document.querySelector('.small[aria-pressed=false]')?.click(); \
               JSON.stringify({ messages: document.querySelectorAll('.msg').length, \
               pictures: [...document.querySelectorAll('img.pic')].map((i) => i.naturalWidth), \
+              sounds: [...document.querySelectorAll('audio')].map((a) => ({ seconds: Math.round(a.duration), played: a.currentTime > 0, error: a.error?.code })), \
+              originals: document.querySelectorAll('.small[aria-pressed=true]').length, \
               files: document.querySelectorAll('.file').length, views: document.querySelectorAll('#views button').length, \
               networks: [...document.querySelectorAll('#networks button')].map((b) => b.innerText.trim()), \
               rows: document.querySelectorAll('.row').length, errors: document.querySelectorAll('.error').length, list: document.getElementById('chats').innerText.length, \
               foot: document.getElementById('foot').innerText, styled: getComputedStyle(document.querySelector('.app')).display, \
-              size: [innerWidth, innerHeight], visible: document.visibilityState })";
+              size: [innerWidth, innerHeight], visible: document.visibilityState })"
+        .replace("OPEN", &open.to_string());
     // On a copy of the index it may also change something: it corrects the
     // first chat in the review, then confirms the rest.
     let js = if std::env::var_os("LOCAL_INBOX_DATA").is_some() {
@@ -323,7 +367,7 @@ fn self_check(app: tauri::AppHandle) {
              else document.querySelector('.checkhead .btn')?.click(); }} {js}"
         )
     } else {
-        js.to_string()
+        js
     };
     std::thread::spawn(move || {
         let start = std::time::Instant::now();
@@ -368,6 +412,7 @@ fn main() {
             read_chat,
             search,
             set_workspace,
+            heard,
             confirm_workspaces,
             status,
             accounts,
@@ -379,7 +424,8 @@ fn main() {
         ])
         .register_asynchronous_uri_scheme_protocol("media", |_ctx, req, responder| {
             let path = req.uri().path().to_string();
-            std::thread::spawn(move || responder.respond(picture(&path)));
+            let range = req.headers().get("Range").and_then(|r| r.to_str().ok()).map(str::to_string);
+            std::thread::spawn(move || responder.respond(media(&path, range.as_deref())));
         })
         .setup(|app| {
             // Brings an index from an older version up to date.
@@ -419,6 +465,18 @@ mod tests {
         assert_eq!(safe_name("a\\b\\..\\Bescheid 2025.pdf"), "Bescheid 2025.pdf");
         assert_eq!(safe_name("..."), "attachment");
         assert_eq!(safe_name("x\n:y.pdf"), "xy.pdf");
+    }
+
+    #[test]
+    fn players_get_the_part_they_ask_for() {
+        assert_eq!(part("bytes=0-1", 10), Some((0, 1)));
+        assert_eq!(part("bytes=4-", 10), Some((4, 9)));
+        assert_eq!(part("bytes=-3", 10), Some((7, 9)));
+        assert_eq!(part("bytes=5-99", 10), Some((5, 9)));
+        for no in ["bytes=10-", "bytes=6-5", "bytes=a-b", "lines=0-1"] {
+            assert_eq!(part(no, 10), None, "{no}");
+        }
+        assert_eq!(part("bytes=0-", 0), None);
     }
 
     #[test]

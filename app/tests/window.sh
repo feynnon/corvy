@@ -9,6 +9,7 @@
 # --review uses a folder with a copy of index.sqlite, corrects one sorted chat
 # there and confirms the rest, through the real window.
 # X,Y places the window, for example on a hidden display.
+# OPEN=CHAT_ID opens that chat instead of the first; its sounds play muted.
 set -euo pipefail
 here="$(cd "$(dirname "$0")/../.." && pwd)"
 app="${APP:-$here/target/release/bundle/macos/local-inbox.app}"
@@ -19,7 +20,7 @@ if $slow; then
   trap 'pkill -CONT -f "local-inbox/bin/mautrix-" || true' EXIT
   pkill -STOP -f "local-inbox/bin/mautrix-"
 fi
-open -g -n -W ${1:+--env "LOCAL_INBOX_WINDOW_AT=$1"} ${copy:+--env "LOCAL_INBOX_DATA=$copy"} --env "LOCAL_INBOX_SELFTEST=$out" "$app"
+open -g -n -W ${1:+--env "LOCAL_INBOX_WINDOW_AT=$1"} ${copy:+--env "LOCAL_INBOX_DATA=$copy"} ${OPEN:+--env "LOCAL_INBOX_OPEN=$OPEN"} --env "LOCAL_INBOX_SELFTEST=$out" "$app"
 jq . "$out"
 jq -e '.ms_until_shown | .views < 2000 and .list < 3000' "$out" >/dev/null || { echo "FAIL: the window stayed empty too long" >&2; exit 1; }
 if [[ -n "$copy" ]]; then

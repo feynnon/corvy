@@ -343,7 +343,7 @@ impl<'a> Reader<'a> {
     }
 
     fn message(&self, names: &HashMap<String, String>, id: &str) -> Result<Value> {
-        let (sender, ts, kind, body, file, mime, reply_to, redacted, edited, heard): (
+        let (sender, ts, kind, body, file, mime, reply_to, redacted, edited, heard, tidied): (
             String,
             i64,
             String,
@@ -354,18 +354,20 @@ impl<'a> Reader<'a> {
             bool,
             bool,
             Option<bool>,
+            Option<bool>,
         ) = self.store.db.query_row(
             &format!(
                 "SELECT e.sender, e.ts, e.kind, {BODY_SQL}, e.file_name, e.mimetype, e.reply_to, e.redacted,
                    EXISTS(SELECT 1 FROM events x WHERE x.replaces = e.event_id AND x.media_url IS NULL),
-                   (SELECT t.done FROM transcripts t WHERE t.event_id = e.event_id)
+                   (SELECT t.done FROM transcripts t WHERE t.event_id = e.event_id),
+                   (SELECT t.tidied FROM transcripts t WHERE t.event_id = e.event_id AND t.raw != e.body)
                  FROM events e WHERE e.event_id = ?1"
             ),
             [id],
             |r| {
                 Ok((
                     r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?,
-                    r.get(9)?,
+                    r.get(9)?, r.get(10)?,
                 ))
             },
         )?;
@@ -392,6 +394,9 @@ impl<'a> Reader<'a> {
                 None if crate::sokki::transcriber().is_some() => "pending",
                 None => "none",
             });
+            if tidied == Some(true) {
+                m["tidied"] = json!(true);
+            }
         }
         if let Some(f) = file {
             m["attachment"] = json!({ "name": f, "type": mime });

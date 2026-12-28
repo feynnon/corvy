@@ -69,7 +69,9 @@ The indexer has three more threads:
 - **Voice messages**: fetches the sound from the local server into a file only
   the user can read, has it transcribed, deletes the file and stores the text
   as the message's text (`events.body`), so search finds it. Failed ones are
-  tried five times. Deleting a message deletes its text.
+  tried five times. Then `sokki cleanup --local` makes the text readable, if
+  this Sokki has it; the words as heard stay in `transcripts.raw`. A result with
+  fewer than half the words is not taken. Deleting a message deletes both.
 - **Sorting** (hourly, only if there are new chats, no meeting is being recorded
   and a third of the memory is free): starts llama-server on a random local port
   for some seconds and asks it, for each unsorted chat, work or private. It sees

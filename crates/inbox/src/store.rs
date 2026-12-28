@@ -75,7 +75,12 @@ CREATE TABLE IF NOT EXISTS transcripts (
   done INTEGER NOT NULL DEFAULT 0,
   tries INTEGER NOT NULL DEFAULT 0,
   error TEXT,
-  at INTEGER NOT NULL
+  at INTEGER NOT NULL,
+  -- The words as they were heard. events.body has them too until they are
+  -- tidied: then it has the readable version.
+  raw TEXT,
+  tidied INTEGER NOT NULL DEFAULT 0,
+  tidy_tries INTEGER NOT NULL DEFAULT 0
 );
 
 -- Which chats are work and which are private, as far as someone has said so.
@@ -133,6 +138,28 @@ pub struct Event {
     pub redacted: bool,
 }
 
+/// Columns that came after the first release of a table.
+fn add_missing_columns(db: &Connection) -> Result<()> {
+    let has_raw = |db: &Connection| -> rusqlite::Result<bool> {
+        db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('transcripts') WHERE name = 'raw')", [], |r| r.get(0))
+    };
+    if has_raw(db)? {
+        return Ok(());
+    }
+    let tx = rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
+    // Another process may have added them while this one waited.
+    if !has_raw(&tx)? {
+        tx.execute_batch(
+            "ALTER TABLE transcripts ADD COLUMN raw TEXT;
+             ALTER TABLE transcripts ADD COLUMN tidied INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE transcripts ADD COLUMN tidy_tries INTEGER NOT NULL DEFAULT 0;
+             UPDATE transcripts SET raw = (SELECT body FROM events e WHERE e.event_id = transcripts.event_id) WHERE done = 1;",
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Store> {
         if let Some(dir) = path.parent() {
@@ -143,6 +170,7 @@ impl Store {
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
         db.execute_batch(SCHEMA)?;
+        add_missing_columns(&db)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -282,6 +310,52 @@ impl Store {
         Ok(())
     }
 
+    /// The next transcript nobody has tidied: its message and the words as
+    /// heard. Newest first, three tries.
+    pub fn next_untidied(&self, now: i64) -> Result<Option<(String, String)>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT t.event_id, t.raw FROM transcripts t JOIN events e ON e.event_id = t.event_id
+                 WHERE t.done = 1 AND t.raw IS NOT NULL AND t.tidied = 0 AND e.redacted = 0
+                   AND t.tidy_tries < 3 AND (t.tidy_tries = 0 OR t.at < ?1 - 900 * t.tidy_tries)
+                 ORDER BY e.ts DESC LIMIT 1",
+                [now],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    /// Shows the readable version instead of the words as heard. None: this
+    /// try gave nothing, the words stay as they are.
+    pub fn set_tidied(&self, event_id: &str, text: Option<&str>, now: i64) -> Result<()> {
+        let tx = self.db.unchecked_transaction()?;
+        if let Some(text) = text {
+            // The body may start with a caption; only the transcript changes.
+            tx.execute(
+                "UPDATE events SET body = replace(body, (SELECT raw FROM transcripts WHERE event_id = ?1), ?2)
+                 WHERE event_id = ?1 AND redacted = 0",
+                params![event_id, text],
+            )?;
+        }
+        tx.execute(
+            "UPDATE transcripts SET tidied = ?2, tidy_tries = tidy_tries + 1, at = ?3 WHERE event_id = ?1",
+            params![event_id, text.is_some() as i64, now],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The words of a voice message as they were heard, if what is shown is
+    /// a tidied version.
+    pub fn heard(&self, event_id: &str) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .query_row("SELECT raw FROM transcripts WHERE event_id = ?1 AND tidied = 1", [event_id], |r| r.get(0))
+            .optional()?
+            .flatten())
+    }
+
     /// The next voice message without a transcript: its id and media address.
     /// Newest first; one that failed is tried again later, five times in all.
     pub fn next_voice_message(&self, now: i64) -> Result<Option<(String, String)>> {
@@ -304,10 +378,10 @@ impl Store {
     pub fn set_transcript(&self, event_id: &str, text: Result<&str, &str>, now: i64) -> Result<()> {
         let tx = self.db.unchecked_transaction()?;
         tx.execute(
-            "INSERT INTO transcripts (event_id, done, tries, error, at) VALUES (?1, ?2, 1, ?3, ?4)
+            "INSERT INTO transcripts (event_id, done, tries, error, at, raw) VALUES (?1, ?2, 1, ?3, ?4, ?5)
              ON CONFLICT(event_id) DO UPDATE SET done = excluded.done, tries = tries + 1,
-               error = excluded.error, at = excluded.at",
-            params![event_id, text.is_ok() as i64, text.err(), now],
+               error = excluded.error, at = excluded.at, raw = excluded.raw",
+            params![event_id, text.is_ok() as i64, text.err(), now, text.ok()],
         )?;
         if let Ok(text) = text {
             // Deleted while it was being transcribed: then nothing is kept.
@@ -478,6 +552,49 @@ mod tests {
         st.redact("$v").unwrap();
         assert_eq!(found(&st, "donnerstag"), 0, "a deleted message takes its text along");
         assert!(st.next_voice_message(90_000).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_transcript_is_tidied_and_the_words_as_heard_stay() {
+        let (_d, st) = store();
+        st.insert_event(&event("$v", "audio", "a caption", Some("mxc://x/1"), None)).unwrap();
+        assert!(st.next_untidied(1000).unwrap().is_none());
+        st.set_transcript("$v", Ok("ähm also bis Donnerstag"), 1000).unwrap();
+        assert_eq!(st.next_untidied(1000).unwrap().unwrap().1, "ähm also bis Donnerstag");
+        st.set_tidied("$v", None, 1000).unwrap();
+        assert!(st.next_untidied(1100).unwrap().is_none(), "not again at once");
+        assert!(st.heard("$v").unwrap().is_none());
+        assert!(st.next_untidied(2000).unwrap().is_some());
+        st.set_tidied("$v", Some("Bis Donnerstag."), 2000).unwrap();
+        assert!(st.next_untidied(90_000).unwrap().is_none());
+        let body: String = st.db.query_row("SELECT body FROM events WHERE event_id = '$v'", [], |r| r.get(0)).unwrap();
+        assert_eq!(body, "a caption\nBis Donnerstag.");
+        assert_eq!(st.heard("$v").unwrap().as_deref(), Some("ähm also bis Donnerstag"));
+        assert_eq!((found(&st, "ähm"), found(&st, "donnerstag")), (0, 1));
+        st.redact("$v").unwrap();
+        assert!(st.heard("$v").unwrap().is_none(), "a deleted message takes both along");
+    }
+
+    #[test]
+    fn an_index_from_before_tidying_gets_the_words_as_heard() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("i.sqlite");
+        {
+            let st = Store::open(&path).unwrap();
+            st.insert_event(&event("$v", "audio", "bis Donnerstag", Some("mxc://x/1"), None)).unwrap();
+            st.db
+                .execute_batch(
+                    "DROP TABLE transcripts;
+                     CREATE TABLE transcripts (event_id TEXT PRIMARY KEY, done INTEGER NOT NULL DEFAULT 0,
+                       tries INTEGER NOT NULL DEFAULT 0, error TEXT, at INTEGER NOT NULL);
+                     INSERT INTO transcripts VALUES ('$v', 1, 1, NULL, 1);",
+                )
+                .unwrap();
+        }
+        for _ in 0..2 {
+            let st = Store::open(&path).unwrap();
+            assert_eq!(st.next_untidied(1).unwrap().unwrap().1, "bis Donnerstag");
+        }
     }
 
     #[test]

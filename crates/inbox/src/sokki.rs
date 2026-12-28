@@ -3,15 +3,18 @@
 //! stay sound files and nothing sorts new chats.
 //!
 //! LOCAL_INBOX_TRANSCRIBER: another program, called as `PROGRAM transcribe
-//! FILE`, that prints the text. LOCAL_INBOX_LLAMA_SERVER and
-//! LOCAL_INBOX_MODEL: another llama-server and GGUF model.
+//! FILE`, that prints the text. If its `help` names `cleanup`, transcripts
+//! also go through `PROGRAM cleanup --local` (stdin to stdout).
+//! LOCAL_INBOX_LLAMA_SERVER and LOCAL_INBOX_MODEL: another llama-server and
+//! GGUF model.
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime};
 
 const APP: &str = "/Applications/Sokki.app/Contents/Resources/resources";
 
@@ -61,19 +64,60 @@ pub fn memory_free() -> bool {
     level.is_none_or(|l| l >= 30)
 }
 
-/// Longest a transcription may take. Long voice messages take seconds.
-const TRANSCRIBE_TIMEOUT: Duration = Duration::from_secs(1800);
+/// Longest one run may take. Long voice messages take seconds.
+const TIMEOUT: Duration = Duration::from_secs(1800);
 
 /// What is said in a sound file.
 pub fn transcribe(program: &Path, file: &Path) -> Result<String> {
-    let mut child = Command::new(program)
-        .arg("transcribe")
-        .arg(file)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    // Read both while it runs, so a full pipe can't stop it.
+    let text = run(Command::new(program).arg("transcribe").arg(file), "")?;
+    if text.is_empty() {
+        bail!("no speech found");
+    }
+    Ok(text)
+}
+
+/// Whether `program` can tidy a transcript. Sokki can since `sokki cleanup`.
+/// Asked once per version of the program: the worker looks every 5 seconds.
+pub fn can_tidy(program: &Path) -> bool {
+    static KNOWN: Mutex<Option<(PathBuf, SystemTime, bool)>> = Mutex::new(None);
+    let Ok(at) = std::fs::metadata(program).and_then(|m| m.modified()) else { return false };
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((p, t, can)) = &*known {
+        if p == program && *t == at {
+            return *can;
+        }
+    }
+    let can = run(Command::new(program).arg("help"), "").is_ok_and(|help| help.contains(" cleanup "));
+    *known = Some((program.to_path_buf(), at, can));
+    can
+}
+
+/// Fewer words than this read well as they are; no need to load a model.
+const SHORT: usize = 25;
+
+/// A transcript made readable: fillers and false starts out, paragraphs and
+/// lists in. `--local`: these are other people's words, so only the model on
+/// this Mac may see them, whatever Sokki uses for dictations.
+pub fn tidy(program: &Path, raw: &str) -> Result<String> {
+    let words = |s: &str| s.split_whitespace().count();
+    if words(raw) < SHORT {
+        return Ok(raw.to_string());
+    }
+    let text = run(Command::new(program).args(["cleanup", "--local"]), raw)?;
+    // It takes words out, but not half of them: then something was lost.
+    if words(&text) * 2 < words(raw) {
+        bail!("the tidied text is much shorter than what was said");
+    }
+    Ok(text)
+}
+
+/// Runs a program with `input` on stdin and returns what it prints.
+fn run(command: &mut Command, input: &str) -> Result<String> {
+    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    // All three at once, so a full pipe can't stop it.
+    let mut stdin = child.stdin.take().context("no stdin")?;
+    let input = input.to_string();
+    std::thread::spawn(move || stdin.write_all(input.as_bytes()));
     let mut out = child.stdout.take().context("no stdout")?;
     let mut err = child.stderr.take().context("no stderr")?;
     let out = std::thread::spawn(move || {
@@ -89,23 +133,19 @@ pub fn transcribe(program: &Path, file: &Path) -> Result<String> {
         if let Some(s) = child.try_wait()? {
             break s;
         }
-        if began.elapsed() > TRANSCRIBE_TIMEOUT {
+        if began.elapsed() > TIMEOUT {
             let _ = child.kill();
             let _ = child.wait();
             bail!("took too long");
         }
         std::thread::sleep(Duration::from_millis(100));
     };
-    let text = out.join().map_err(|_| anyhow!("reading the text failed"))??;
+    let text = out.join().map_err(|_| anyhow!("reading the answer failed"))??;
     if !status.success() {
         let why = err.join().ok().and_then(|r| r.ok()).unwrap_or_default();
-        bail!("{}", why.lines().last().unwrap_or("the transcriber failed"));
+        bail!("{}", why.lines().last().unwrap_or("it failed without saying why"));
     }
-    let text = text.trim();
-    if text.is_empty() {
-        bail!("no speech found");
-    }
-    Ok(text.to_string())
+    Ok(text.trim().to_string())
 }
 
 /// A language model on this Mac. Dropping it stops the server and frees its
@@ -217,5 +257,19 @@ mod tests {
         assert_eq!(transcribe(&quiet, Path::new("a")).unwrap_err().to_string(), "no speech found");
         let broken = script(dir.path(), "echo one >&2; echo 'no model' >&2; exit 3");
         assert_eq!(transcribe(&broken, Path::new("a")).unwrap_err().to_string(), "no model");
+    }
+
+    #[test]
+    fn long_transcripts_are_tidied_but_never_shortened_to_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let long = "ähm wort ".repeat(40);
+        let old = script(dir.path(), "echo '  sokki transcribe FILE'");
+        assert!(!can_tidy(&old));
+        let good = script(dir.path(), "[ $1 = help ] && echo ' sokki cleanup [--local]' && exit; [ \"$2\" = --local ] && sed 's/ähm //g'");
+        assert!(can_tidy(&good));
+        assert_eq!(tidy(&good, &long).unwrap(), "wort ".repeat(40).trim());
+        let lossy = script(dir.path(), "cat >/dev/null; echo 'only this'");
+        assert!(tidy(&lossy, &long).is_err());
+        assert_eq!(tidy(&lossy, "bis gleich").unwrap(), "bis gleich", "short ones stay as they are");
     }
 }
