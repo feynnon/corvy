@@ -34,4 +34,5 @@ objc2-core-foundation = { version = "0.3", default-features = false, features = 
 objc2-vision = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "VNObservation", "VNRecognizeTextRequest", "VNRequest", "VNRequestHandler", "VNTypes", "VNDefines", "VNRequestRevisionProviding"] }
 
 [dev-dependencies]
+proptest = { version = "1.12", default-features = false, features = ["std"] }
 tempfile = "3"

@@ -808,9 +808,28 @@ mod tests {
         assert_eq!(part("bytes=0-", 0), None);
     }
 
+    /// Every range there is of short files, and the largest numbers: what comes
+    /// out is always inside the file.
+    #[test]
+    fn no_range_leaves_the_file() {
+        let numbers: Vec<String> = (0..12).chain([usize::MAX - 1, usize::MAX]).map(|n| n.to_string()).chain(["".into()]).collect();
+        for len in 0..10 {
+            let bytes = vec![0u8; len];
+            for (from, to) in numbers.iter().flat_map(|a| numbers.iter().map(move |b| (a, b))) {
+                if let Some((a, b)) = part(&format!("bytes={from}-{to}"), len) {
+                    assert!(!bytes[a..=b].is_empty(), "{from}-{to} of {len}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn message_ids_survive_the_address() {
         assert_eq!(percent_decode("%24abc%3Ax"), "$abc:x");
         assert_eq!(percent_decode("100%"), "100%");
+        for odd in ["%", "%é", "%+1", "a%2", "%%41", "📎%"] {
+            assert_eq!(percent_decode(&inbox::matrix::encode(odd)), odd);
+            percent_decode(odd);
+        }
     }
 }
