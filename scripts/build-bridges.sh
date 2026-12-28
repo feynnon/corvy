@@ -34,13 +34,14 @@ for b in "${bridges[@]}"; do
   else
     git -c advice.detachedHead=false clone -q --depth 1 --branch "$tag" "https://github.com/mautrix/$repo.git" "$src"
   fi
+  at_commit "$src" "$(commit_for "$b")"
   name="mautrix-$b"
   # What upstream calls the program (its folder under cmd/).
   cmd="$name"; [[ "$b" == facebook ]] && cmd=mautrix-meta
   if [[ "$b" == signal ]]; then
     git -C "$src" submodule update -q --init --depth 1
     lib="$src/pkg/libsignalgo/libsignal"
-    (cd "$lib" && RUSTFLAGS="-Ctarget-feature=-crt-static" cargo build -p libsignal-ffi --profile=release)
+    (cd "$lib" && RUSTFLAGS="-Ctarget-feature=-crt-static" cargo build --locked -p libsignal-ffi --profile=release)
     cp -f "$lib/target/release/libsignal_ffi.a" "$src/"
   fi
   (cd "$src" && LIBRARY_PATH="$src:${LIBRARY_PATH:-}" BINARY_NAME="$cmd" go tool maubuild -tags goolm)

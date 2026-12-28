@@ -5,6 +5,7 @@
 # Usage: scripts/build-tuwunel.sh [tag]     (default: the tag pinned in versions.env)
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
+source "$here/scripts/lib.sh"
 source "$here/versions.env"
 tag="${1:-$TUWUNEL_VERSION}"
 src="${LOCAL_INBOX_SRC:-$HOME/.cache/local-inbox/src}/tuwunel"
@@ -20,6 +21,7 @@ else
   mkdir -p "$(dirname "$src")"
   git clone -q --depth 1 --branch "$tag" https://github.com/matrix-construct/tuwunel.git "$src"
 fi
+[[ "$tag" != "$TUWUNEL_VERSION" ]] || at_commit "$src" "$TUWUNEL_COMMIT"
 
 # Features: upstream defaults minus everything Linux-only (io_uring, systemd,
 # cpu_affinity), everything that talks to third parties (sentry telemetry,

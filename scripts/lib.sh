@@ -21,6 +21,15 @@ port_for() {
 # Bridges are named after their network. Two of them share a repository.
 repo_for() { case "$1" in facebook|instagram) echo meta ;; *) echo "$1" ;; esac; }
 version_for() { local v="MAUTRIX_$(repo_for "$1" | tr a-z A-Z)_VERSION"; echo "${!v}"; }
+commit_for() { local v="MAUTRIX_$(repo_for "$1" | tr a-z A-Z)_COMMIT"; echo "${!v}"; }
+
+# at_commit FOLDER COMMIT: stops unless the source there is the pinned one.
+at_commit() {
+  local is; is="$(git -C "$1" rev-parse HEAD)"
+  [[ -n "$2" && "$is" == "$2" ]] && return
+  echo "$1 is at $is, but versions.env has ${2:-no commit}. If the tag was moved, find out why before building it." >&2
+  return 1
+}
 
 # Messages to copy into a chat when the bridge first creates it. Standard
 # Matrix servers can't insert older history later, so this is the only chance.

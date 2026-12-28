@@ -12,13 +12,19 @@ check_only=false; [[ "${1:-}" == "--check" ]] && check_only=true
 latest() { gh release view -R "$1" --json tagName -q .tagName 2>/dev/null \
   || curl -fsSL "https://api.github.com/repos/$1/releases/latest" | jq -r .tag_name; }
 
+# The commit a tag stands for; an annotated tag has it under "^{}".
+commit_of() { git ls-remote "https://github.com/$1.git" "refs/tags/$2" "refs/tags/$2^{}" | tail -1 | cut -f1; }
+
 changed=()
 bump() {  # VAR REPO WHAT
   local cur="${!1}" new; new="$(latest "$2")"
   if [[ -n "$new" && "$new" != "$cur" ]]; then
     echo "$3: $cur -> $new"
     changed+=("$3")
-    $check_only || sed -i '' "s/^$1=.*/$1=$new/" "$here/versions.env"
+    $check_only && return
+    local commit; commit="$(commit_of "$2" "$new")"
+    [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "no commit found for $2 $new" >&2; exit 1; }
+    sed -i '' -e "s/^$1=.*/$1=$new/" -e "s/^${1%_VERSION}_COMMIT=.*/${1%_VERSION}_COMMIT=$commit/" "$here/versions.env"
   else
     echo "$3: $cur (newest)"
   fi
