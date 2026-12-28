@@ -258,7 +258,7 @@ function hitRow(h) {
     el('div', { class: 'body' },
       el('div', { class: 'top' }, el('span', { class: 'name', text: h.chat }), el('span', { class: 'time', text: when(h.at) })),
       el('div', { class: 'prev' }, el('span', { class: 'dot', style: { background: netColor(h.network), width: '6px', height: '6px' } }),
-        el('span', { class: 'text' }, document.createTextNode((h.from === 'me' ? 'You' : h.from) + ': '), snippet(h.text)))));
+        el('span', { class: 'text' }, document.createTextNode((h.from === 'me' ? 'You' : h.from) + ': '), h.in_picture ? drawing('image') : null, snippet(h.text)))));
 }
 
 async function renderList() {
@@ -326,12 +326,108 @@ function attachment(m) {
   const file = () => saveButton(m, 'file', m.kind === 'audio' && /^voice message/i.test(m.attachment.name || 'voice message') ? '🎤 Voice message' : `${m.kind || 'file'} · ${m.attachment.name || 'attachment'}`);
   if (playable(m)) return player(m, file);
   if (!PICTURES.includes(m.attachment.type)) return file();
-  const img = el('img', { class: 'pic', src: mediaUrl(m), alt: m.attachment.name || 'picture', onclick: () => img.classList.toggle('big') });
-  img.addEventListener('error', () => img.replaceWith(file()));
+  const img = el('img', { class: 'pic', src: mediaUrl(m), alt: m.attachment.name || 'picture' });
+  const open = el('button', { class: 'open', type: 'button', 'aria-label': 'Show the picture large', onclick: () => viewer.open(m.id) }, img);
+  pictures.set(m.id, m);
+  img.addEventListener('error', () => open.replaceWith(file()));
   // The chat stays at the bottom while its pictures load.
   img.addEventListener('load', () => { const box = $('msgs'); if (box && state.stick) box.scrollTop = box.scrollHeight; });
-  return img;
+  return open;
 }
+
+async function copy(text, button) {
+  await navigator.clipboard.writeText(text);
+  const label = button.textContent;
+  button.textContent = 'Copied';
+  setTimeout(() => { button.textContent = label; }, 1500);
+}
+
+// What is written in a picture, below it. Long texts start with six lines; a
+// word or two, as on a sign, needs no buttons.
+const unfolded = new Set();
+function pictureText(m) {
+  const text = el('div', { class: 'read', text: m.picture_text });
+  const long = m.picture_text.length > 320 || m.picture_text.split('\n').length > 6;
+  const fold = () => {
+    text.classList.toggle('folded', long && !unfolded.has(m.id));
+    if (more) more.textContent = unfolded.has(m.id) ? 'Show less' : 'Show all';
+  };
+  const more = long && el('button', { class: 'small', type: 'button', onclick: () => {
+    if (!unfolded.delete(m.id)) unfolded.add(m.id);
+    fold();
+  } });
+  fold();
+  if (m.picture_text.length < 20) return [text];
+  return [text, el('div', { class: 'under' }, more,
+    el('button', { class: 'small', type: 'button', text: 'Copy text', onclick: (e) => copy(m.picture_text, e.currentTarget) }))];
+}
+
+// A picture as large as the window. A click shows it in its own size, right
+// where the click was; pinching zooms. Arrow keys go on to the chat's other
+// pictures, Esc closes.
+const pictures = new Map();
+const viewer = (() => {
+  let m, fit = 1, scale = 1, pinched;
+  const img = el('img');
+  const stage = el('div', { class: 'stage' }, img);
+  const about = el('div', { class: 'about' });
+  const tools = el('div', { class: 'tools' });
+  const box = el('dialog', { class: 'viewer', 'aria-label': 'Picture' }, el('div', { class: 'bar' }, about, tools), stage);
+  document.body.append(box);
+
+  const own = () => Math.max(1, fit * 2);
+  // `x`, `y`: the spot of the picture (0 to 1) that stays in the middle.
+  function draw(to, x = 0.5, y = 0.5) {
+    scale = to;
+    img.style.width = img.naturalWidth * scale + 'px';
+    img.classList.toggle('near', scale > fit * 1.01);
+    stage.scrollLeft = x * img.offsetWidth - stage.clientWidth / 2;
+    stage.scrollTop = y * img.offsetHeight - stage.clientHeight / 2;
+  }
+  function whole() {
+    if (!img.naturalWidth) return;
+    // Small pictures grow at most to twice their size.
+    fit = Math.min(stage.clientWidth / img.naturalWidth, stage.clientHeight / img.naturalHeight, 2);
+    draw(fit);
+  }
+  const all = () => [...document.querySelectorAll('#msgs img.pic')].map((i) => i.closest('.msg').id.slice(2));
+  function show(id) {
+    m = pictures.get(id);
+    img.style.width = '';
+    img.alt = m.attachment.name || 'picture';
+    img.setAttribute('src', mediaUrl(m));
+    const ids = all();
+    about.replaceChildren(el('b', { text: m.from === 'me' ? 'You' : m.from }), ' ' + new Date(m.at).toLocaleString([], { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) + (ids.length > 1 ? ` · ${ids.indexOf(id) + 1} of ${ids.length}` : ''));
+    const step = (by, label, sign) => el('button', { type: 'button', 'aria-label': label, disabled: !ids[ids.indexOf(id) + by], onclick: () => go(by), text: sign });
+    tools.replaceChildren(...[
+      ids.length > 1 && step(-1, 'Previous picture', '←'), ids.length > 1 && step(1, 'Next picture', '→'),
+      m.picture_text && el('button', { type: 'button', text: 'Copy text', onclick: (e) => copy(m.picture_text, e.currentTarget) }),
+      saveButton(m, '', 'Save'),
+      el('button', { type: 'button', text: 'Close', onclick: () => box.close() }),
+    ].filter(Boolean));
+  }
+  function go(by) {
+    const ids = all();
+    const next = ids[ids.indexOf(m.id) + by];
+    if (next) show(next);
+  }
+  img.addEventListener('load', whole);
+  img.addEventListener('click', (e) => {
+    if (scale > fit * 1.01) return draw(fit);
+    const r = img.getBoundingClientRect();
+    draw(own(), (e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
+  });
+  stage.addEventListener('click', (e) => { if (e.target === stage) box.close(); });
+  box.addEventListener('keydown', (e) => {
+    const by = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+    if (by) { e.preventDefault(); go(by); }
+  });
+  const middle = () => [(stage.scrollLeft + stage.clientWidth / 2) / img.offsetWidth, (stage.scrollTop + stage.clientHeight / 2) / img.offsetHeight];
+  box.addEventListener('gesturestart', (e) => { e.preventDefault(); pinched = scale; });
+  box.addEventListener('gesturechange', (e) => { e.preventDefault(); draw(Math.min(Math.max(pinched * e.scale, fit), own() * 3), ...middle()); });
+  addEventListener('resize', () => { if (box.open) whole(); });
+  return { open(id) { box.showModal(); show(id); whole(); }, box };
+})();
 
 // Transcripts: the text with the words that were put right marked in it, a
 // list of them to take back, and the words as they were heard.
@@ -420,6 +516,7 @@ function bubble(m, goesOn) {
     if (m.text) b.append(m.attachment ? el('div', { text: m.text }) : document.createTextNode(m.text));
     if (playable(m)) b.append(el('div', { class: 'under' }, saveButton(m, 'small', 'Save')));
   }
+  if (m.picture_text) b.append(...pictureText(m));
   const unheard = { pending: 'Transcribing…', failed: 'No transcript' }[m.transcript];
   if (unheard) b.append(el('div', { class: 'att', text: unheard }));
   if (m.reactions) b.append(el('div', { class: 'reacts', text: m.reactions.map((r) => r.emoji).join(' ') }));

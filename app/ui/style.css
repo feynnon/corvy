@@ -100,8 +100,26 @@ form.compose { display: flex; gap: 10px; padding: 14px 24px; border-top: 1px sol
 form.compose textarea { flex: 1; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; font: inherit; resize: none; height: 40px; background: var(--bg); color: var(--text); }
 form.compose button { padding: 10px 18px; border: 0; border-radius: 8px; background: var(--me); color: #fff; font: inherit; font-weight: 600; }
 .error { color: var(--alert); padding: 8px 24px; }
-.pic { display: block; max-width: 100%; max-height: 260px; border-radius: 8px; }
-.pic.big { max-height: none; }
+.pic { display: block; max-width: 100%; max-height: 320px; border-radius: 8px; }
+.open { all: unset; display: block; width: fit-content; max-width: 100%; border-radius: 8px; cursor: zoom-in; }
+.open:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.msg .read { max-width: 60ch; margin-top: 8px; padding-left: 10px; border-left: 2px solid currentColor; border-color: color-mix(in srgb, currentColor 30%, transparent); font-size: 12px; }
+.msg .read.folded { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden; }
+.viewer { width: 100vw; height: 100vh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: #131316; color: #f2f2f4; }
+.viewer:focus { outline: none; }
+.viewer[open] { display: flex; flex-direction: column; }
+.viewer .bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 16px; }
+.viewer .about { color: #c4c4ca; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.viewer .about b { color: #f2f2f4; font-weight: 600; margin-right: 6px; }
+.viewer .tools { display: flex; gap: 6px; flex-shrink: 0; }
+.viewer .tools button { all: unset; padding: 5px 12px; border-radius: 7px; background: #2b2b30; cursor: default; }
+.viewer .tools button:hover { background: #3a3a41; }
+.viewer .tools button:disabled { opacity: .4; }
+.viewer .tools button:focus-visible { outline: 2px solid #8fb0ff; }
+.viewer .tools .att { max-width: 240px; }
+.viewer .stage { flex: 1; margin: 0 12px 12px; min-height: 0; overflow: auto; display: flex; }
+.viewer .stage img { display: block; flex-shrink: 0; margin: auto; cursor: zoom-in; -webkit-user-drag: none; }
+.viewer .stage img.near { cursor: zoom-out; }
 .file { all: unset; text-decoration: underline; text-underline-offset: 3px; cursor: default; overflow-wrap: anywhere; }
 .file:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 .notice { display: flex; gap: 10px; justify-content: space-between; margin: 0 16px 12px; padding: 10px 12px; border-radius: 8px; background: var(--active); }

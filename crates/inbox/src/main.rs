@@ -23,6 +23,7 @@ local-inbox: your chats, on this Mac
   inbox save MESSAGE_ID FILE   Save a message's attachment
   inbox workspace CHAT_ID work|private   Put a chat into a workspace
   inbox voice                  Write down waiting voice messages now
+  inbox pictures               Read the text in waiting pictures now
   inbox sort [N]               Sort chats nobody has sorted, with a local model
 ";
 
@@ -127,6 +128,10 @@ fn run() -> Result<()> {
             println!("{} steps done", inbox::write_down_waiting()?);
             Ok(())
         }
+        "pictures" => {
+            println!("{} pictures read", inbox::read_waiting_pictures()?);
+            Ok(())
+        }
         "sort" => {
             let limit = args.get(1).map(|n| n.parse()).transpose()?.unwrap_or(usize::MAX);
             let (work, private) = inbox::sorter::sort(&Owner::load()?.user_id, limit, |i, n| eprintln!("{i} of {n}"))?;
@@ -150,6 +155,7 @@ fn index(once: bool) -> Result<()> {
     if !once {
         std::thread::spawn(inbox::watch_logins);
         std::thread::spawn(inbox::write_down_voice_messages);
+        std::thread::spawn(inbox::read_pictures);
         std::thread::spawn(inbox::sort_new_chats);
     }
     let mut backoff = 1;

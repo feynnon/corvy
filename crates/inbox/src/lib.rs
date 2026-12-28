@@ -6,6 +6,7 @@ pub mod login;
 pub mod matrix;
 pub mod mcp;
 pub mod note;
+pub mod ocr;
 pub mod query;
 pub mod sokki;
 pub mod sorter;
@@ -232,6 +233,51 @@ fn transcribe_next() -> anyhow::Result<bool> {
         Err(e) => {
             eprintln!("a voice message could not be transcribed: {e:#}");
             store.set_transcript(&id, Err(&format!("{e:#}")), now())?;
+        }
+    }
+    Ok(true)
+}
+
+/// Reads the text in pictures as they arrive, and in the ones already there.
+pub fn read_pictures() {
+    let wait = |s| std::thread::sleep(std::time::Duration::from_secs(s));
+    loop {
+        match read_next_picture() {
+            // Half a second of work each: leaves room for everything else.
+            Ok(true) => std::thread::sleep(std::time::Duration::from_millis(300)),
+            Ok(false) => wait(5),
+            Err(e) => {
+                eprintln!("pictures: {e:#}");
+                wait(60);
+            }
+        }
+    }
+}
+
+/// Reads the pictures that are waiting now, then returns how many.
+pub fn read_waiting_pictures() -> anyhow::Result<usize> {
+    let mut n = 0;
+    while read_next_picture()? {
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// Reads one picture. False if there is none to do now.
+fn read_next_picture() -> anyhow::Result<bool> {
+    if !cfg!(target_os = "macos") {
+        return Ok(false);
+    }
+    let store = Store::open(&config::index_path())?;
+    let now = || chrono::Utc::now().timestamp();
+    let Some((id, url)) = store.next_picture(now())? else { return Ok(false) };
+    let owner = Owner::load()?;
+    let text = Client::new(&owner.homeserver, &owner.access_token).download(&url).and_then(|bytes| ocr::text_in(&bytes));
+    match text {
+        Ok(t) => store.set_picture_text(&id, Ok(&t), now())?,
+        Err(e) => {
+            eprintln!("a picture could not be read: {e:#}");
+            store.set_picture_text(&id, Err(&format!("{e:#}")), now())?;
         }
     }
     Ok(true)

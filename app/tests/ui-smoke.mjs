@@ -49,6 +49,7 @@ const MESSAGES = [
   { id: '$1', from: 'Jonas Weber', at: ago(60), text: 'Do you have 20 minutes next week? Tuesday or Thursday? <b>not bold</b>' },
   { id: '$2', from: 'me', at: ago(40), text: 'Sounds good. Thursday 15:00?', reply_to: { id: '$1', from: 'Jonas Weber', text: 'Do you have 20 minutes…' } },
   { id: '$pic', from: 'Jonas Weber', at: ago(20), kind: 'image', attachment: { name: 'office.png', type: 'image/png' } },
+  { id: '$note', from: 'Jonas Weber', at: ago(19.5), kind: 'image', text: 'from the shop', attachment: { name: 'parcel.png', type: 'image/png' }, picture_text: ['Your parcel arrives on Friday', '', ...Array.from({ length: 9 }, (_, i) => `Line ${i + 1}`)].join('\n') },
   { id: '$gone', from: 'Jonas Weber', at: ago(19), kind: 'image', attachment: { name: 'lost.png', type: 'image/png' } },
   { id: '$svg', from: 'Jonas Weber', at: ago(18), kind: 'image', attachment: { name: 'logo.svg', type: 'image/svg+xml' } },
   { id: '$pdf', from: 'Jonas Weber', at: ago(15), kind: 'file', attachment: { name: 'agenda.pdf', type: 'application/pdf' } },
@@ -69,7 +70,8 @@ function made(cmd, args) {
     case 'confirm_workspaces': args.chatIds.forEach((id) => { delete CHATS.find((x) => x.chat_id === id).sorted_by_agent; }); return null;
     case 'list_chats': return CHATS.filter((c) => (args.view !== 'review' || c.sorted_by_agent) && (!args.workspace || c.workspace === args.workspace) && (!args.network || c.network === args.network) && (!args.query || c.title.toLowerCase().includes(args.query.toLowerCase())));
     case 'read_chat': return { chat: { ...CHATS.find((c) => c.chat_id === args.chatId), members: ['Jonas Weber'] }, messages: args.chatId === '!fam:x' ? GROUP : MESSAGES, more_before: false };
-    case 'search': return [{ chat_id: '!jonas:x', message_id: '$3', chat: 'Jonas Weber', network: 'linkedin', from: 'Jonas Weber', at: ago(5), text: 'an invite for «Thursday» 15:00' }];
+    case 'search': return [{ chat_id: '!jonas:x', message_id: '$3', chat: 'Jonas Weber', network: 'linkedin', from: 'Jonas Weber', at: ago(5), text: 'an invite for «Thursday» 15:00' },
+      { chat_id: '!jonas:x', message_id: '$note', chat: 'Jonas Weber', network: 'linkedin', from: 'Jonas Weber', at: ago(19), text: 'open until «Thursday»', in_picture: true }];
     case 'set_fix': {
       FIXES[args.index].state = args.on ? 'done' : 'undone';
       const said = (f) => (f.state === 'done' ? f.meant : f.heard);
@@ -106,6 +108,7 @@ function portrait([r, g, b], n = 96) {
   return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), part('IHDR', head), part('IDAT', deflateSync(Buffer.concat(rows))), part('IEND', Buffer.alloc(0))]);
 }
 const FACES = { 'mxc://x/1': portrait([196, 120, 82]), 'mxc://x/2': portrait([92, 128, 104]) };
+const SCREENSHOT = portrait([120, 132, 160], 1500);
 const asked = [];
 
 // Four seconds of silence.
@@ -155,9 +158,10 @@ const server = createServer(async (req, res) => {
     return res.end(FACES[mxc]);
   }
   if (req.url.startsWith('/media/')) {
-    if (!req.url.endsWith(encodeURIComponent('$pic'))) { res.statusCode = 404; return res.end(); }
+    const png = { $pic: PIXEL, $note: SCREENSHOT }[decodeURIComponent(req.url.slice('/media/'.length))];
+    if (!png) { res.statusCode = 404; return res.end(); }
     res.setHeader('content-type', 'image/png');
-    return res.end(PIXEL);
+    return res.end(png);
   }
   const file = req.url === '/' ? 'index.html' : req.url.slice(1);
   if (file === '__stub.js') { res.setHeader('content-type', 'text/javascript'); return res.end(stub); }
@@ -223,7 +227,36 @@ check((await page.locator('.msg').count()) > 0, 'opening a chat shows its messag
 check((await page.locator('.msgs b').count()) === 0, 'message text is never parsed as HTML');
 if (!REAL) {
   await page.waitForTimeout(300);
-  check((await page.locator('img.pic').count()) === 1, 'a picture shows inline; a missing one turns into a file');
+  check((await page.locator('img.pic').count()) === 2, 'pictures show inline; a missing one turns into a file');
+  const note = page.locator('#m-\\$note');
+  const read = note.locator('.read');
+  const tall = await read.evaluate((e) => e.offsetHeight);
+  check((await note.innerText()).includes('Your parcel arrives on Friday') && (await note.getByText('from the shop').count()) === 1, 'what is written in a picture shows below it, apart from the caption');
+  await note.getByText('Show all').click();
+  check((await read.evaluate((e) => e.offsetHeight)) > tall * 1.5, 'a long text unfolds');
+  await page.evaluate(() => refreshMessages());
+  await page.waitForTimeout(200);
+  check((await note.getByText('Show less').count()) === 1, 'and stays unfolded when a new message arrives');
+  await page.evaluate(() => { window.copied = []; Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (t) => { window.copied.push(t); } } }); });
+  await note.getByText('Copy text').click();
+  check((await page.evaluate(() => window.copied[0])).startsWith('Your parcel'), 'and can be copied');
+  await note.locator('img.pic').click();
+  const large = page.locator('.viewer img');
+  const size = () => large.evaluate((i) => ({ w: i.offsetWidth, h: i.offsetHeight, stage: i.parentElement.clientHeight, left: i.parentElement.scrollLeft, top: i.parentElement.scrollTop }));
+  await page.waitForFunction(() => document.querySelector('.viewer img')?.offsetWidth > 500);
+  const whole = await size();
+  check(whole.h <= whole.stage && whole.h > whole.stage - 2, `a click shows a picture as large as the window (${whole.w} × ${whole.h})`);
+  await page.screenshot({ path: join(out, '7-viewer.png') });
+  await large.click({ position: { x: whole.w * 0.9, y: whole.h * 0.9 } });
+  const near = await size();
+  check(near.w >= 1500 && near.top > 300, 'another click shows its own size, where the click was');
+  await large.click();
+  check((await size()).w === whole.w, 'and one more the whole picture again');
+  await page.keyboard.press('ArrowLeft');
+  await page.waitForFunction(() => document.querySelector('.viewer img').naturalWidth === 1);
+  check((await page.locator('.viewer .about').innerText()).endsWith('1 of 2'), 'the arrow keys go through the pictures of the chat');
+  await page.keyboard.press('Escape');
+  check(!(await page.locator('.viewer').isVisible()), 'Esc closes it');
   check((await page.locator('.file').count()) === 4, 'SVGs, files and a sound that is missing are only offered for saving');
   check((await page.locator('#m-\\$voice').innerText()).includes('just calling about Thursday'), 'a voice message shows what was said');
   const voice = page.locator('#m-\\$voice');
@@ -302,6 +335,7 @@ if (!REAL) {
 await page.fill('#q', process.env.QUERY || 'thursday');
 await page.waitForSelector('.hit mark', { timeout: 5000 }).catch(() => {});
 check((await page.locator('.hit mark').count()) > 0, 'search highlights hits');
+if (!REAL) check((await page.locator('.row [data-kind=image]').count()) === 1, 'a hit in a picture is marked as one');
 if (!process.env.REAL) {
   await page.fill('#q', 'jonas');
   await page.waitForFunction(() => document.querySelector('.part')?.textContent === 'Chats').catch(() => {});
@@ -314,7 +348,7 @@ await page.waitForTimeout(400);
 await page.locator('.row').first().click();
 await page.fill('#reply', 'test reply');
 await page.press('#reply', 'Enter');
-await page.waitForTimeout(300);
+for (let i = 0; i < 30 && !calls.includes('send'); i++) await page.waitForTimeout(100);
 check(calls.includes('send'), 'Enter sends the reply');
 check(errors.length === 0, 'no page errors' + (errors.length ? ': ' + errors.join('; ') : ''));
 

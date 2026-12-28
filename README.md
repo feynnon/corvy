@@ -8,6 +8,8 @@ you and by your AI agents. Nothing passes through anyone else's cloud.
 - **Official mail** (planned): ELSTER, Bundesagentur für Arbeit and Gmail, each
   shown as a chat.
 - **Voice messages as readable text**, written down on this Mac, and playable.
+- **Text in pictures**, typed out by your Mac below the picture, so you and your
+  agents find it.
 - **Two workspaces, Work and Private.** Chats are sorted for you, on this Mac;
   you correct what is wrong with one click.
 - **For you:** a native Mac app (Rust/Tauri).
@@ -61,6 +63,18 @@ Nothing else leaves this Mac. What Claude isn't sure of stays as heard, with a
 wavy line, until you decide.
 
 `inbox voice` does everything that is waiting at once.
+
+## Pictures
+
+Click a picture to see it as large as the window. Another click shows it in its
+own size, right where you clicked; pinching zooms; the arrow keys go through the
+chat's pictures; Esc closes.
+
+What is written in a picture, such as a screenshot or a letter, stands below it.
+`inbox index` reads it with the text recognition that is part of macOS, so
+nothing leaves this Mac and nothing has to be installed. Search finds it, and
+agents get it as `picture_text` wherever they may read the chat. `inbox pictures`
+reads everything that is waiting at once.
 
 ## Work and Private
 

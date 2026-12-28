@@ -72,7 +72,7 @@ those in memory. Agents don't get the addresses.
 (`create_dm`), remembers it in `state.note_room` and sends there as the owner. It
 fails if Signal isn't connected, so a script can take another way.
 
-The indexer has three more threads:
+The indexer has four more threads:
 
 - **Logins** (every 5 minutes): a notification when one has ended.
 - **Voice messages**: fetches the sound from the local server into a file only
@@ -85,6 +85,13 @@ The indexer has three more threads:
   With `ask_claude` in `settings.json` (the switch in the app), it is `--web`
   instead: the user's Claude Code checks the text. Where that fails, the message
   is tidied here and checked later. Deleting a message deletes all of it.
+- **Pictures** (JPEG, PNG, GIF, WebP, HEIC): has Vision
+  (`VNRecognizeTextRequest`, German and English) find the lines of text, joins
+  the ones that were only wrapped and keeps the result in `picture_texts`, apart
+  from the caption. It has its own full-text index, `picture_texts_fts`; `search`
+  asks both. Lines Vision is less than 45 % sure of are dropped. About 0.14 s
+  per picture on an M-series Mac. Failed ones are tried three times. Deleting a
+  message deletes the text.
 - **Sorting** (hourly, only if there are new chats, no meeting is being recorded
   and a third of the memory is free): starts llama-server on a random local port
   for some seconds and asks it, for each unsorted chat, work or private. It sees

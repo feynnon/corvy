@@ -90,6 +90,20 @@ CREATE TABLE IF NOT EXISTS transcripts (
   fixes TEXT
 );
 
+CREATE INDEX IF NOT EXISTS events_picture ON events (ts) WHERE kind IN ('image', 'file');
+
+-- The text in a picture, read on this Mac; '' if there is none. Kept apart
+-- from the message, whose text is only what the sender wrote.
+CREATE TABLE IF NOT EXISTS picture_texts (
+  id INTEGER PRIMARY KEY,
+  event_id TEXT NOT NULL UNIQUE,
+  text TEXT NOT NULL DEFAULT '',
+  done INTEGER NOT NULL DEFAULT 0,
+  tries INTEGER NOT NULL DEFAULT 0,
+  error TEXT,
+  at INTEGER NOT NULL
+);
+
 -- Which chats are work and which are private, as far as someone has said so.
 -- The one thing here that the networks can't give back: don't delete it.
 CREATE TABLE IF NOT EXISTS workspaces (
@@ -120,6 +134,21 @@ END;
 CREATE TRIGGER IF NOT EXISTS events_au AFTER UPDATE OF body ON events BEGIN
   INSERT INTO events_fts(events_fts, rowid, body) VALUES ('delete', old.rowid, old.body);
   INSERT INTO events_fts(rowid, body) VALUES (new.rowid, new.body);
+END;
+
+CREATE VIRTUAL TABLE IF NOT EXISTS picture_texts_fts USING fts5(
+  text, content='picture_texts', content_rowid='id',
+  tokenize='unicode61 remove_diacritics 2'
+);
+CREATE TRIGGER IF NOT EXISTS picture_texts_ai AFTER INSERT ON picture_texts BEGIN
+  INSERT INTO picture_texts_fts(rowid, text) VALUES (new.id, new.text);
+END;
+CREATE TRIGGER IF NOT EXISTS picture_texts_ad AFTER DELETE ON picture_texts BEGIN
+  INSERT INTO picture_texts_fts(picture_texts_fts, rowid, text) VALUES ('delete', old.id, old.text);
+END;
+CREATE TRIGGER IF NOT EXISTS picture_texts_au AFTER UPDATE OF text ON picture_texts BEGIN
+  INSERT INTO picture_texts_fts(picture_texts_fts, rowid, text) VALUES ('delete', old.id, old.text);
+  INSERT INTO picture_texts_fts(rowid, text) VALUES (new.id, new.text);
 END;
 "#;
 
@@ -531,6 +560,38 @@ impl Store {
         Ok(())
     }
 
+    /// The next picture whose text hasn't been read: its id and media address.
+    /// Newest first; one that failed is tried again later, three times in all.
+    pub fn next_picture(&self, now: i64) -> Result<Option<(String, String)>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT e.event_id, e.media_url FROM events e
+                 JOIN rooms r ON r.room_id = e.room_id AND r.network IS NOT NULL
+                 LEFT JOIN picture_texts p ON p.event_id = e.event_id
+                 WHERE e.kind IN ('image', 'file') AND e.media_url IS NOT NULL AND e.redacted = 0 AND e.replaces IS NULL
+                   AND e.mimetype IN ('image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/heic')
+                   AND (p.event_id IS NULL OR (p.done = 0 AND p.tries < 3 AND p.at < ?1 - 900 * p.tries))
+                 ORDER BY e.ts DESC LIMIT 1",
+                [now],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    /// Keeps the text in a picture, or why it couldn't be read.
+    pub fn set_picture_text(&self, event_id: &str, text: Result<&str, &str>, now: i64) -> Result<()> {
+        // Deleted while it was being read: then nothing is kept.
+        self.db.execute(
+            "INSERT INTO picture_texts (event_id, text, done, tries, error, at)
+             SELECT ?1, ?2, ?3, 1, ?4, ?5 FROM events WHERE event_id = ?1 AND redacted = 0
+             ON CONFLICT(event_id) DO UPDATE SET text = excluded.text, done = excluded.done, tries = tries + 1,
+               error = excluded.error, at = excluded.at",
+            params![event_id, text.unwrap_or(""), text.is_ok() as i64, text.err(), now],
+        )?;
+        Ok(())
+    }
+
     pub fn has_event(&self, event_id: &str) -> Result<bool> {
         Ok(self
             .db
@@ -569,6 +630,7 @@ impl Store {
         )?;
         self.db.execute("DELETE FROM reactions WHERE event_id = ?1", [event_id])?;
         self.db.execute("DELETE FROM transcripts WHERE event_id = ?1", [event_id])?;
+        self.db.execute("DELETE FROM picture_texts WHERE event_id = ?1", [event_id])?;
         Ok(())
     }
 
@@ -697,6 +759,32 @@ mod tests {
         st.redact("$v").unwrap();
         assert_eq!(found(&st, "donnerstag"), 0, "a deleted message takes its text along");
         assert!(st.next_voice_message(90_000).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_picture_is_read_once_and_its_text_goes_with_it() {
+        let (_d, st) = store();
+        let picture = |id: &str, kind: &str, mime: &str| {
+            let e = Event { mimetype: Some(mime.into()), ..event(id, kind, "", Some("mxc://x/1"), None) };
+            st.insert_event(&e).unwrap();
+        };
+        let found = |word: &str| -> i64 {
+            st.db.query_row("SELECT count(*) FROM picture_texts_fts WHERE picture_texts_fts MATCH ?1", [word], |r| r.get(0)).unwrap()
+        };
+        picture("$pdf", "file", "application/pdf");
+        picture("$sticker", "sticker", "image/webp");
+        assert!(st.next_picture(1000).unwrap().is_none(), "neither is a picture to read");
+        picture("$p", "image", "image/jpeg");
+        assert_eq!(st.next_picture(1000).unwrap().unwrap().0, "$p");
+        st.set_picture_text("$p", Err("broken"), 1000).unwrap();
+        assert!(st.next_picture(1100).unwrap().is_none(), "not again at once");
+        st.set_picture_text("$p", Ok("Dein Paket kommt"), 2000).unwrap();
+        assert!(st.next_picture(90_000).unwrap().is_none());
+        assert_eq!(found("paket"), 1);
+        st.redact("$p").unwrap();
+        assert_eq!(found("paket"), 0, "a deleted message takes its text along");
+        st.set_picture_text("$p", Ok("Dein Paket kommt"), 3000).unwrap();
+        assert_eq!(found("paket"), 0, "also if it was deleted while being read");
     }
 
     fn fix(heard: &str, meant: &str, state: FixState) -> Fix {

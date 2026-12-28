@@ -446,6 +446,15 @@ impl<'a> Reader<'a> {
         }
         if let Some(f) = file {
             m["attachment"] = json!({ "name": f, "type": mime });
+            // What is written in a picture, read by a computer.
+            let text: Option<String> = self
+                .store
+                .db
+                .query_row("SELECT text FROM picture_texts WHERE event_id = ?1 AND text != ''", [id], |r| r.get(0))
+                .optional()?;
+            if let Some(t) = text {
+                m["picture_text"] = json!(t);
+            }
         }
         if edited {
             m["edited"] = json!(true);
@@ -494,54 +503,74 @@ impl<'a> Reader<'a> {
         if fts.is_empty() {
             bail!("empty search");
         }
-        let mut sql = format!(
-            "SELECT COALESCE(e.replaces, e.event_id), e.room_id, e.sender, e.ts,
-               snippet(events_fts, 0, '«', '»', '…', 24), {WORKSPACE_SQL}
-             FROM events_fts JOIN events e ON e.rowid = events_fts.rowid
-             JOIN rooms r ON r.room_id = e.room_id
+        let mut rest = String::from(
+            "JOIN rooms r ON r.room_id = e.room_id
              LEFT JOIN workspaces w ON w.room_id = r.room_id
-             WHERE events_fts MATCH ? AND e.redacted = 0 AND r.network IS NOT NULL",
+             WHERE {table} MATCH ? AND e.redacted = 0 AND r.network IS NOT NULL",
         );
         let mut args: Vec<Sql> = vec![Sql::Text(fts)];
         if let Some(n) = f.network {
-            sql.push_str(" AND r.network = ?");
+            rest.push_str(" AND r.network = ?");
             args.push(Sql::Text(n.to_lowercase()));
         }
         if let Some(w) = f.workspace {
-            sql.push_str(&format!(" AND {WORKSPACE_SQL} = ?"));
+            rest.push_str(&format!(" AND {WORKSPACE_SQL} = ?"));
             args.push(Sql::Text(w.as_str().into()));
         }
         if let Some(r) = f.chat {
-            sql.push_str(" AND e.room_id = ?");
+            rest.push_str(" AND e.room_id = ?");
             args.push(Sql::Text(r.into()));
         }
         for n in &self.blocked.networks {
-            sql.push_str(" AND r.network != ?");
+            rest.push_str(" AND r.network != ?");
             args.push(Sql::Text(n.clone()));
         }
         for c in &self.blocked.chats {
-            sql.push_str(" AND e.room_id != ?");
+            rest.push_str(" AND e.room_id != ?");
             args.push(Sql::Text(c.clone()));
         }
         if let Some(a) = f.after {
-            sql.push_str(" AND e.ts >= ?");
+            rest.push_str(" AND e.ts >= ?");
             args.push(Sql::Integer(a));
         }
         if let Some(b) = f.before {
-            sql.push_str(" AND e.ts < ?");
+            rest.push_str(" AND e.ts < ?");
             args.push(Sql::Integer(b));
         }
-        sql.push_str(" ORDER BY e.ts DESC LIMIT ?");
-        args.push(Sql::Integer(f.limit.clamp(1, 100)));
-        let mut st = self.store.db.prepare(&sql)?;
-        let rows: Vec<(String, String, String, i64, String, String)> = st
-            .query_map(params_from_iter(args.iter()), |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
-            })?
-            .collect::<Result<_, _>>()?;
+        rest.push_str(" ORDER BY e.ts DESC LIMIT ?");
+        let limit = f.limit.clamp(1, 100);
+        args.push(Sql::Integer(limit));
+        // What people wrote or said, then what is written in pictures.
+        type Row = (String, String, String, i64, String, String, bool);
+        let mut rows: Vec<Row> = Vec::new();
+        for (table, from) in [
+            ("events_fts", "events_fts JOIN events e ON e.rowid = events_fts.rowid"),
+            (
+                "picture_texts_fts",
+                "picture_texts_fts JOIN picture_texts p ON p.id = picture_texts_fts.rowid JOIN events e ON e.event_id = p.event_id",
+            ),
+        ] {
+            let in_picture = table == "picture_texts_fts";
+            let mut st = self.store.db.prepare(&format!(
+                "SELECT COALESCE(e.replaces, e.event_id), e.room_id, e.sender, e.ts,
+                   snippet({table}, 0, '«', '»', '…', 24), {WORKSPACE_SQL} FROM {from} {}",
+                rest.replace("{table}", table)
+            ))?;
+            let found = st.query_map(params_from_iter(args.iter()), |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, in_picture))
+            })?;
+            for row in found {
+                let row: Row = row?;
+                if !(in_picture && rows.iter().any(|r| r.0 == row.0)) {
+                    rows.push(row);
+                }
+            }
+        }
+        rows.sort_by_key(|r| std::cmp::Reverse(r.3));
+        rows.truncate(limit as usize);
         let mut hits = Vec::new();
         let mut chats: HashMap<String, Value> = HashMap::new();
-        for (id, room, sender, ts, snippet, workspace) in rows {
+        for (id, room, sender, ts, snippet, workspace, in_picture) in rows {
             if !chats.contains_key(&room) {
                 chats.insert(room.clone(), self.chat_info(&room)?);
             }
@@ -556,6 +585,9 @@ impl<'a> Reader<'a> {
                 "at": time(ts),
                 "text": snippet,
             });
+            if in_picture {
+                hit["in_picture"] = json!(true);
+            }
             if chat["picture"].is_string() {
                 hit["picture"] = chat["picture"].clone();
             }
@@ -749,6 +781,29 @@ mod tests {
         assert_eq!((&last()["transcript"], &last()["text"]), (&json!("done"), &json!("bis Donnerstag")));
         let chats = r.list_chats(&ChatFilter { limit: 1, ..Default::default() }).unwrap();
         assert_eq!((&chats[0]["last_message"]["text"], &chats[0]["last_message"]["kind"]), (&json!("bis Donnerstag"), &json!("audio")));
+    }
+
+    #[test]
+    fn what_is_written_in_a_picture_can_be_read_and_found() {
+        let (_d, st) = filled();
+        st.insert_event(&crate::store::Event {
+            event_id: "$p".into(), room_id: "!wa:x".into(), sender: "@a:x".into(), ts: 9, kind: "image".into(),
+            body: Some("from the shop".into()), media_url: Some("mxc://x/1".into()), file_name: Some("a.jpg".into()),
+            mimetype: Some("image/jpeg".into()), ..Default::default()
+        }).unwrap();
+        st.set_picture_text("$p", Ok("Your parcel arrives\non Donnerstag"), 1).unwrap();
+        let mut r = Reader { store: &st, owner: "@owner:x".into(), blocked: Default::default(), pictures: false };
+        let chat = r.read_chat("!wa:x", 1, None, None, None).unwrap();
+        assert_eq!(chat["messages"][0]["text"], "from the shop");
+        assert_eq!(chat["messages"][0]["picture_text"], "Your parcel arrives\non Donnerstag");
+        let search = |r: &Reader, q: &str| r.search(q, &SearchFilter { limit: 10, ..Default::default() }).unwrap();
+        let hits = search(&r, "parcel");
+        assert_eq!((&hits[0]["message_id"], &hits[0]["in_picture"]), (&json!("$p"), &json!(true)));
+        let both = search(&r, "donnerstag");
+        assert_eq!((both.as_array().unwrap().len(), &both[0]["message_id"]), (3, &json!("$p")), "newest first, wherever it was found");
+        assert_eq!(both[1]["in_picture"], Value::Null);
+        r.blocked.chats.push("!wa:x".into());
+        assert_eq!(search(&r, "parcel"), json!([]), "a chat kept from agents keeps its pictures too");
     }
 
     #[test]
