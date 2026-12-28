@@ -612,10 +612,10 @@ fn self_check(app: tauri::AppHandle) {
               sounds: [...document.querySelectorAll('audio')].map((a) => ({ seconds: Math.round(a.duration), played: a.currentTime > 0, error: a.error?.code })), \
               waves: [...document.querySelectorAll('.sound audio')].map((a) => wave(a.getAttribute('src')).bars?.length), \
               originals: document.querySelectorAll('.small[aria-pressed=true]').length, \
-              files: document.querySelectorAll('.file').length, views: document.querySelectorAll('#views button').length, \
-              networks: [...document.querySelectorAll('#networks button')].map((b) => b.innerText.trim()), \
+              files: document.querySelectorAll('.file').length, views: document.querySelectorAll('#spaces button').length, \
+              networks: (state.status?.networks || []).map((n) => n.network + ' ' + n.chats), ended: document.querySelectorAll('#ended .notice').length, \
               faces: ((all) => ({ rows: all.filter((i) => i.closest('.row')).length, shown: all.filter((i) => i.naturalWidth).length, chat: all.filter((i) => i.closest('#chat') && i.naturalWidth).length }))([...document.querySelectorAll('.avatar img')]), \
-              groups: [...document.querySelectorAll('.group')].map((g) => g.innerText.replace(/\\s+/g, ' ')), buttons: document.querySelectorAll('#acts button').length, menu: menuBar.ready ? Object.keys(inMenu).length : 0, \
+              groups: [...document.querySelectorAll('.group')].map((g) => g.innerText.replace(/\\s+/g, ' ')), column: [document.querySelector('.side').offsetWidth, document.getElementById('sidebar').getBoundingClientRect().top], buttons: document.querySelectorAll('#acts button').length, menu: menuBar.ready ? Object.keys(inMenu).length : 0, \
               rows: document.querySelectorAll('.row').length, errors: document.querySelectorAll('.error').length, list: document.getElementById('chats').innerText.length, \
               foot: document.getElementById('foot').innerText, styled: getComputedStyle(document.querySelector('.app')).display, \
               size: [innerWidth, innerHeight], visible: document.visibilityState, voice: window.tape }) }"
@@ -630,7 +630,7 @@ fn self_check(app: tauri::AppHandle) {
              if (!window.tried) {{ if (ids.length > 1) {{ window.tried = 1; \
                put([ids[0]], {{ do: 'snooze', until: FOREVER }}).then(() => put([ids[1]], {{ do: 'settle' }})).then(() => undo.run()).then(() => {{ window.tried = 2; }}); }} }} \
              else if (window.tried === 1) ; \
-             else if (!document.querySelector('.checkhead')) b('#views button', 'Check sorting')?.click(); \
+             else if (!document.querySelector('.checkhead')) b('#review button', 'Check sorting')?.click(); \
              else if (!document.querySelector('.decided')) document.querySelector('.row.check button[aria-pressed=false]')?.click(); \
              else document.querySelector('.checkhead .btn')?.click(); }} {js}"
         )

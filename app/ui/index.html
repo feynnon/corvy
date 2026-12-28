@@ -8,26 +8,35 @@
 </head>
 <body>
 <div class="app">
-  <nav class="side" aria-label="Views">
-    <div id="spaces"></div>
-    <div id="views"></div>
-    <div class="label">Networks</div>
-    <div id="networks"></div>
-    <div class="foot" id="foot"></div>
-  </nav>
-  <section class="list" aria-label="Chats">
-    <div class="search">
-      <label for="q" class="sr">Search</label>
-      <input id="q" type="search" placeholder="Search all chats" autocomplete="off" aria-keyshortcuts="Meta+K">
-      <kbd aria-hidden="true">⌘K</kbd>
+  <nav class="side" aria-label="Chats">
+    <div class="grip" data-tauri-drag-region></div>
+    <div class="find">
+      <div class="search">
+        <label for="q" class="sr">Search</label>
+        <input id="q" type="search" placeholder="Search all chats" autocomplete="off" aria-keyshortcuts="Meta+K">
+        <kbd aria-hidden="true">⌘K</kbd>
+      </div>
+      <button id="filter" class="act" type="button" aria-label="Filter" aria-haspopup="menu"></button>
     </div>
-    <div id="notice"></div>
+    <div id="spaces"></div>
     <div id="chats" class="chats"></div>
-    <div id="toast"></div>
-  </section>
+    <div id="review"></div>
+    <div class="says">
+      <div id="ended"></div>
+      <div id="notice"></div>
+      <div id="toast"></div>
+    </div>
+    <div class="foot">
+      <button id="settings" class="act" type="button" aria-label="Settings" aria-haspopup="menu"></button>
+      <button id="accounts" class="act" type="button" aria-label="Accounts" title="Accounts" aria-haspopup="menu"></button>
+      <div id="foot"></div>
+    </div>
+  </nav>
   <main class="chat" id="chat">
+    <div class="grip" data-tauri-drag-region></div>
     <div class="empty">Pick a chat.</div>
   </main>
+  <button id="sidebar" class="act" type="button" aria-label="Show or hide the chats"></button>
 </div>
 <script src="keys.js"></script>
 <script src="places.js"></script>

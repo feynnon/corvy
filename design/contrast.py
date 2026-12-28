@@ -7,16 +7,17 @@ import re
 import sys
 
 GROUNDS = ['bg', 'side', 'pane', 'hover', 'active']
-CAPS = [g + '+cap' for g in GROUNDS + ['bubble', 'chip']]  # a key's cap: 8 % of --text on the ground
+CAPS = [g + '+cap' for g in GROUNDS + ['bubble', 'chip', 'float']]  # a key's cap: 8 % of --text on the ground
 PAIRS = [  # ink, grounds, needs
-    ('text', GROUNDS + ['bubble', 'chip', 'chip-on', 'hit'], 4.5),
-    ('soft', GROUNDS + ['bubble', 'chip'] + CAPS, 4.5),
-    ('muted', GROUNDS + ['bubble'], 4.5),
+    ('text', GROUNDS + ['bubble', 'float', 'chip', 'chip-on', 'hit'], 4.5),
+    ('soft', GROUNDS + ['bubble', 'float', 'chip'] + CAPS, 4.5),
+    ('muted', GROUNDS + ['bubble', 'float'], 4.5),
     ('accent', GROUNDS + ['bubble'], 4.5),
     ('alert', ['bg', 'side', 'pane', 'bubble'], 4.5),
     ('me-text', ['me'], 4.5),
     ('me-soft', ['me'], 4.5),
     ('new-text', ['new'], 4.5),
+    ('new-ink', ['side', 'hover', 'active'], 4.5),
     ('new-line', ['pane'], 3),
     ('edge', ['bg', 'side', 'pane'], 3),
     ('me', ['pane'], 3),

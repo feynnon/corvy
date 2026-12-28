@@ -111,14 +111,19 @@ function quoteStep(by) {
 }
 
 // On a message: the button beside it, and the menu under a right click.
+// What was selected before a click: a right click on a word selects it first.
+let selected = '';
+addEventListener('pointerdown', () => { selected = String(getSelection()).trim(); }, true);
+
 function answerable(b, m) {
   messages.set(b, m);
   if (!quotable(m)) return b;
   if (quoted.get(state.chat)?.id === m.id) b.classList.add('quoted');
   b.append(el('button', { type: 'button', class: 'answer', tabindex: '-1', 'aria-label': 'Reply to this message', title: 'Reply to this message', onclick: () => answerTo(m) }, el('span', { class: 'act' }, drawing('reply'))));
   b.addEventListener('contextmenu', (e) => {
-    if (String(getSelection()).trim() || e.target.closest('audio, a')) return; // the system's own menu: Copy, Look Up
+    if (selected || e.target.closest('audio, a')) return; // the system's own menu: Copy, Look Up
     e.preventDefault();
+    getSelection().removeAllRanges();
     menu(spot(e), 'Message', [
       { text: 'Reply', key: COMMANDS.reply.key, sign: 'reply', run: () => answerTo(m) },
       m.text && { text: 'Copy text', key: '⌘C', sign: 'copy', run: () => navigator.clipboard.writeText(m.text).catch((x) => notice(String(x), true)) },

@@ -12,7 +12,7 @@ const NETWORKS = {
 const LOGOS = ['whatsapp', 'signal', 'slack', 'facebook', 'instagram']; // in networks/, shown by style.css
 const PICTURES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/heic'];
 const SOUNDS = ['audio/ogg', 'audio/opus', 'audio/mpeg', 'audio/mp4', 'audio/m4a', 'audio/x-m4a', 'audio/aac', 'audio/wav', 'audio/webm'];
-const VIEWS = [['all', 'All chats'], ['reply', 'Needs reply'], ['unread', 'Unread'], ['official', 'Official mail']];
+const VIEWS = [['all', 'All chats'], ['reply', 'Needs reply'], ['unread', 'Unread'], ['official', 'Official mail']]; // each but Unread has a sign in DRAWINGS
 const TINTS = ['#3d5a80', '#2f6f4f', '#6b4fa0', '#8a5a1c', '#7a3b52', '#3b6b75'];
 
 const SPACES = [['work', 'Work'], ['private', 'Private']];
@@ -94,7 +94,16 @@ const DRAWINGS = {
   pin: 'M5.7 1.8h4.6l-.6 4.3 2.5 2.7H3.8l2.5-2.7zM8 8.8v5.4',
   move: 'M2.6 5h9.6M9.6 2.4L12.2 5 9.6 7.6M13.4 11H3.8M6.4 8.4L3.8 11l2.6 2.6',
   agents: 'M4 5.4h8a1.4 1.4 0 0 1 1.4 1.4v4.6a1.4 1.4 0 0 1-1.4 1.4H4a1.4 1.4 0 0 1-1.4-1.4V6.8A1.4 1.4 0 0 1 4 5.4zM8 5.4V2.8M6 8.6v.8M10 8.6v.8',
-  more: 'M3.6 8h.01M8 8h.01M12.4 8h.01',
+  filter: 'M2.4 4.4h11.2M4.6 8h6.8M6.6 11.6h2.8',
+  search: 'M7 2.4a4.6 4.6 0 1 0 0 9.2 4.6 4.6 0 0 0 0-9.2zM10.4 10.4l3.4 3.4',
+  sidebar: 'M3 2.8h10a1.2 1.2 0 0 1 1.2 1.2v8a1.2 1.2 0 0 1-1.2 1.2H3A1.2 1.2 0 0 1 1.8 12V4A1.2 1.2 0 0 1 3 2.8zM6.2 2.8v10.4',
+  settings: 'M8 5.8a2.2 2.2 0 1 0 0 4.4 2.2 2.2 0 0 0 0-4.4zM8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.6L5 5M11 11l1.4 1.4M3.6 12.4L5 11M11 5l1.4-1.4',
+  plug: 'M5.8 1.8v3.4M10.2 1.8v3.4M4 5.2h8v2.4a4 4 0 0 1-8 0zM8 11.6v2.6',
+  hidden: 'M1.6 8S4 3.8 8 3.8 14.4 8 14.4 8 12 12.2 8 12.2 1.6 8 1.6 8zM8 6.2a1.8 1.8 0 1 0 0 3.6 1.8 1.8 0 0 0 0-3.6zM2.4 2l11.2 12',
+  // The views in the filter; `reply` is above.
+  all: 'M2 8.8l2-5.6h8l2 5.6v3.8H2zM2 8.8h3.4l1 1.8h3.2l1-1.8H14',
+  read: 'M1.6 8S4 3.8 8 3.8 14.4 8 14.4 8 12 12.2 8 12.2 1.6 8 1.6 8zM8 6.2a1.8 1.8 0 1 0 0 3.6 1.8 1.8 0 0 0 0-3.6z',
+  official: 'M2.8 3.6h10.4a1 1 0 0 1 1 1v6.8a1 1 0 0 1-1 1H2.8a1 1 0 0 1-1-1V4.6a1 1 0 0 1 1-1zM2.2 4.4L8 8.8l5.8-4.4',
   unpin: 'M5.7 1.8h4.6l-.6 4.3 2.5 2.7H3.8l2.5-2.7zM8 8.8v5.4M2.4 2l11.2 12',
   close: 'M4 4l8 8M12 4l-8 8',
   reply: 'M6.6 3.2L2.4 7l4.2 3.8V8.6c3.6 0 5.8 1.1 7 3.8 0-4.4-2.6-7-7-7z',
@@ -144,48 +153,55 @@ function setShownSpace(id) {
   refresh();
 }
 
-// --- sidebar --------------------------------------------------------------
+// --- around the list ---------------------------------------------------------
 
 function renderSide() {
   const s = state.status || { networks: [] };
-  const unread = s.networks.reduce((a, n) => a + n.unread, 0);
-  const chats = s.networks.reduce((a, n) => a + n.chats, 0);
   const toReview = (s.workspaces || {}).to_review || 0;
   $('spaces').replaceChildren(segments('Workspace', [[null, 'All', COMMANDS['space-all'].key], ...SPACES.map(([id, text]) => [id, text, COMMANDS[`space-${id}`].key])], state.space, setShownSpace));
   $('q').placeholder = 'Search ' + (state.space ? `${state.space} chats` : 'all chats');
-  const views = toReview || state.view === 'review' ? [...VIEWS, ['review', 'Check sorting']] : VIEWS;
-  $('views').replaceChildren(...views.map(([id, label]) => {
-    const n = id === 'review' ? el('span', { class: 'count', text: toReview || '' })
-      : id === 'all' ? el('span', { class: 'count', text: chats || '' })
-      : id === 'unread' && unread ? el('span', { class: 'badge', text: unread }) : null;
-    const key = COMMANDS[id === 'reply' ? 'toreply' : id]?.key;
-    return el('button', { 'aria-current': state.view === id && !state.network, 'aria-keyshortcuts': key && spoken(key), onclick: () => { state.view = id; state.network = null; state.review.clear(); refresh(); } },
-      el('span', { class: 'what', text: label }), key ? kbd(key) : null, el('span', { class: 'n' }, n));
-  }));
-  const blocked = new Set((s.agent_access || {}).networks || []);
-  const nets = [...new Set([...s.networks.map((n) => n.network), ...Object.keys(state.accounts)])];
-  $('networks').replaceChildren(...nets.map((n) => {
-    const acc = state.accounts[n];
-    const row = s.networks.find((x) => x.network === n);
-    return el('button', { 'aria-current': state.network === n, title: blocked.has(n) ? 'Hidden from agents' : '', onclick: () => { state.network = n; state.view = 'all'; refresh(); } },
-      el('span', { class: 'net' }, logo(n, true), el('span', { text: netName(n) })),
-      acc && acc.connected === null && !row
-        ? el('span', { class: 'count', text: '…', title: 'Not answering yet' })
-        : acc && acc.connected === false
-        ? el('span', { class: 'count', text: acc.login_ended ? 'connect again' : 'connect', onclick: (e) => { e.stopPropagation(); connect(n); } })
-        : el('span', { class: 'count', text: row ? row.chats : '' }));
-  }));
+  $('filter').setAttribute('aria-pressed', String(state.view !== 'all' || !!state.network));
+  $('review').replaceChildren(...(toReview && state.view !== 'review' ? [el('button', { type: 'button', class: 'group', onclick: () => { state.view = 'review'; state.network = null; refresh(); } },
+    el('span', { text: 'Check sorting' }), el('span', { class: 'count', text: toReview }))] : []));
+  // A login that has ended means messages are missing, so it says so itself.
+  const ended = Object.keys(state.accounts).filter((n) => state.accounts[n].connected === false && state.accounts[n].login_ended);
+  $('ended').replaceChildren(...ended.map((n) => el('div', { class: 'notice' }, logo(n, true), el('span', { text: `${netName(n)} is logged out` }), el('button', { type: 'button', class: 'btn', text: 'Connect', onclick: () => connect(n) }))));
   const loading = s.networks.reduce((a, n) => a + n.chats_still_loading_history, 0);
-  $('foot').replaceChildren(...[
-    el('label', { class: 'ask', title: 'Your Claude Code finds misheard words in voice messages and looks names up on the web. The text of voice messages, the names in the chat and the words in Sokki\'s dictionary then go to Anthropic.' },
-      el('input', { type: 'checkbox', id: 'ask-claude', checked: !!s.ask_claude, onchange: async (e) => {
-        const on = e.target.checked;
-        try { await invoke('set_ask_claude', { on }); } catch (err) { notice(String(err), true); }
-        refresh();
-      } }), el('span', { text: 'Claude checks voice messages for misheard words' + (s.ask_claude && s.can_tidy === false ? ' (starts when Sokki is up to date)' : '') })),
-    el('div', { text: (s.ask_claude ? 'On this Mac, voice messages also with Claude' : 'All on this Mac') + (s.last_sync ? ' · synced ' + when(s.last_sync) : '') }),
-    loading ? el('div', { text: `Loading history of ${loading} chats…` }) : null,
-  ].filter(Boolean));
+  $('foot').textContent = (s.ask_claude ? 'On this Mac, voice messages also with Claude' : 'All on this Mac')
+    + (loading ? `, loading older messages of ${loading} chats…` : s.last_sync ? `, synced ${when(s.last_sync)}` : '');
+}
+
+// Which chats the list shows. The networks are here too, and one that isn't
+// connected yet can be connected from here.
+function filterMenu() {
+  const s = state.status || { networks: [] };
+  const unread = s.networks.reduce((a, n) => a + n.unread, 0);
+  const show = (view, network) => { Object.assign(state, { view, network }); state.review.clear(); refresh(); };
+  menu($('filter'), 'Filter', [
+    ...VIEWS.map(([id, text]) => ({ text, sign: id === 'unread' ? el('span', { class: 'eye' + (unread ? '' : ' none') }) : id, hint: id === 'unread' && unread, key: COMMANDS[id === 'reply' ? 'toreply' : id].key, on: state.view === id && !state.network, run: () => show(id, null) })),
+    null,
+    ...s.networks.map((n) => ({ text: netName(n.network), network: n.network, hint: n.chats, on: state.network === n.network, run: () => show('all', n.network) })),
+    ...Object.keys(state.accounts).filter((n) => state.accounts[n].connected === false && !s.networks.some((x) => x.network === n)).map((n) => ({ text: netName(n), network: n, hint: 'Connect', go: true, run: () => connect(n) })),
+  ]);
+}
+
+function accountsMenu() {
+  const blocked = access().networks;
+  menu($('accounts'), 'Accounts', Object.entries(state.accounts).map(([n, a]) => ({
+    text: netName(n), network: n, run: () => connect(n), off: a.connected !== false, go: a.connected === false,
+    hint: a.connected === null ? 'Not answering yet' : !a.connected ? (a.login_ended ? 'Connect again' : 'Connect') : blocked.includes(n) ? 'Hidden from agents' : 'Connected',
+  })));
+}
+
+function settingsMenu() {
+  const s = state.status || {};
+  menu($('settings'), 'Settings', [el('label', { class: 'ask' },
+    el('input', { type: 'checkbox', id: 'ask-claude', checked: !!s.ask_claude, onchange: async (e) => {
+      try { await invoke('set_ask_claude', { on: e.target.checked }); } catch (err) { e.target.checked = !e.target.checked; notice(String(err), true); }
+      refreshStatus();
+    } }),
+    el('span', {}, el('b', { text: 'Claude checks voice messages' }),
+      el('span', { class: 'about', text: 'It finds misheard words and looks names up on the web. The text of voice messages, the names in the chat and the words in Sokki’s dictionary then go to Anthropic.' + (s.ask_claude && s.can_tidy === false ? ' Starts when Sokki is up to date.' : '') })))]);
 }
 
 async function connect(n) {
@@ -220,10 +236,10 @@ function chatRow(c, anywhere) {
         el('div', { class: 'top' }, el('span', { class: 'name', text: c.title }),
           c.woke_at ? el('span', { class: 'tag', text: 'Snooze over' }) : null,
           !state.space && c.workspace === 'work' ? el('span', { class: 'tag', text: 'Work' }) : null,
-          away ? drawing(away) : null,
+          away || c.state === 'pinned' ? drawing(away || 'pin') : null,
           el('span', { class: 'time', text: c.snoozed_until ? until(c.snoozed_until, true) : when(c.woke_at || c.last_activity) })),
         el('div', { class: 'prev' }, from ? el('span', { class: 'from', text: from }) : null, drawing(last.kind), el('span', { class: 'text', text }),
-          unread ? el('span', { class: 'eye', role: 'img', 'aria-label': 'Unread', title: `${c.unread} unread` }) : null))),
+          unread ? el('span', { class: 'fresh' }, el('span', { class: 'eye' }), `${c.unread} new`) : null))),
     rowActs(c));
 }
 
@@ -237,7 +253,7 @@ async function setSpace(chatId, workspace) {
 // stays in the list, ticked, until you leave it: a slip is easy to undo.
 function reviewRow(c) {
   return el('div', { class: 'row check' + (c.decided ? ' decided' : ''), 'aria-current': state.chat === c.chat_id, 'data-id': c.chat_id },
-    el('button', { class: 'open', title: 'Open this chat', onclick: () => openChat(c.chat_id) },
+    el('button', { class: 'open', type: 'button', title: 'Open this chat', onclick: () => openChat(c.chat_id) },
       el('div', { class: 'top' }, el('span', { class: 'name', text: c.title }), c.decided ? drawing('settle') : null,
         el('span', { class: 'net' }, logo(c.network, true), el('span', { class: 'time', text: netName(c.network) }))),
       el('div', { class: 'why', text: (c.sorted_by_agent || {}).reason || '' })),
@@ -254,6 +270,7 @@ function renderReview() {
   const rows = [...state.review.values()];
   const open = rows.filter((c) => !c.decided);
   $('chats').replaceChildren(
+    ...filtered(),
     el('div', { class: 'checkhead' },
       el('div', { text: open.length ? 'Sorted automatically, on this Mac. Switch what is wrong; chats not listed here are private.' : 'Nothing left to check.' }),
       open.length ? el('button', { class: 'btn', 'aria-keyshortcuts': 'Meta+Enter', onclick: async () => {
@@ -262,6 +279,14 @@ function renderReview() {
         refresh();
       } }, open.length === 1 ? 'This one is right' : `All ${open.length} are right`, kbd('⌘↩')) : null),
     ...rows.map(reviewRow));
+}
+
+// What the filter shows, above the list, and the way back.
+function filtered() {
+  if (state.view === 'all' && !state.network) return [];
+  const name = state.network ? netName(state.network) : state.view === 'review' ? 'Check sorting' : VIEWS.find(([id]) => id === state.view)[1];
+  return [el('div', { class: 'part only' }, state.network && logo(state.network, true), el('span', { text: name }),
+    el('button', { type: 'button', class: 'act', 'aria-keyshortcuts': spoken(COMMANDS.all.key), onclick: COMMANDS.all.run }, 'Show all', kbd(COMMANDS.all.key)))];
 }
 
 // «…» marks a search hit in the snippet; built as text nodes and <mark>s.
@@ -306,7 +331,9 @@ async function renderList() {
       const asked = [state.view, state.network, state.space].join();
       const chats = await invoke('list_chats', { view: state.view, network: state.network, query: null, workspace: state.space });
       if (state.query || asked !== [state.view, state.network, state.space].join() || state.dragging) return;
-      $('chats').replaceChildren(...(chats.length ? grouped(chats) : [el('div', { class: 'empty', text: state.network || state.space || state.view !== 'all' ? 'No chats here.' : 'No chats yet. Connect an account on the left.' })]));
+      const none = state.network || state.space || state.view !== 'all' ? el('div', { class: 'empty', text: 'No chats here.' })
+        : el('div', { class: 'empty' }, 'No chats yet.', el('button', { type: 'button', class: 'btn', text: 'Connect an account', onclick: accountsMenu }));
+      $('chats').replaceChildren(...filtered(), ...(chats.length ? grouped(chats) : [none]));
     }
   } catch (e) {
     $('chats').replaceChildren(el('div', { class: 'error', text: String(e) }));
@@ -332,9 +359,15 @@ const playable = (m) => !!m.attachment && SOUNDS.includes((m.attachment.type || 
 const players = new Map();
 function player(m, file) {
   if (players.has(m.id)) return players.get(m.id);
-  const box = sound({ src: mediaUrl(m), label: 'Voice message', failed: () => { players.delete(m.id); box.replaceWith(file()); } });
+  const box = sound({ src: mediaUrl(m), label: 'Voice message', failed: () => { players.delete(m.id); box.replaceWith(file()); stay(); } });
   box.audio.addEventListener('play', () => players.set(m.id, box));
   return box;
+}
+
+// The chat stays at the bottom while its pictures and sounds load, or don't.
+function stay() {
+  const box = $('msgs');
+  if (box && (state.stick || state.fresh)) toEnd(box);
 }
 
 // Pictures show and sounds play in the chat; anything else is saved to
@@ -346,9 +379,8 @@ function attachment(m) {
   const img = el('img', { class: 'pic', src: mediaUrl(m), alt: m.attachment.name || 'picture' });
   const open = el('button', { class: 'enlarge', type: 'button', 'aria-label': 'Show the picture large', onclick: () => viewer.open(m.id) }, img);
   pictures.set(m.id, m);
-  img.addEventListener('error', () => open.replaceWith(file()));
-  // The chat stays at the bottom while its pictures load.
-  img.addEventListener('load', () => { const box = $('msgs'); if (box && (state.stick || state.fresh)) toEnd(box); });
+  img.addEventListener('error', () => { open.replaceWith(file()); stay(); });
+  img.addEventListener('load', stay);
   return open;
 }
 
@@ -522,13 +554,15 @@ function quote(q) {
   return el('button', { type: 'button', class: 'quote', title: 'Show the message', onclick: () => goTo(q.id) }, from + (text ? ': ' : ''), text ? drawing(q.kind) : null, text || (from ? '' : 'A message that isn’t here'));
 }
 
-// `goesOn`: the message before is from the same person, so a group shows
-// their name and picture there. `split`: a voice message and its text are two
-// messages (voice.js); neither repeats the other.
+// `goesOn`: right after another one from the same person, whose name, picture
+// and time stand there. `split`: a voice message and its text are two messages
+// (voice.js); neither repeats the other.
 function bubble(m, goesOn, split) {
   const me = m.from === 'me';
-  const b = el('div', { class: 'msg ' + (me ? 'me' : 'them') + (state.isGroup && !me ? ' faced' : '') + (goesOn ? ' again' : ''), id: 'm-' + m.id });
-  if (!me && state.isGroup && !goesOn) b.append(face('msg ' + m.id, m.from, m.picture), el('div', { class: 'who', text: m.from }));
+  const time = el('span', { class: 'meta', text: new Date(m.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + (m.edited ? ', edited' : '') });
+  const b = el('div', { class: 'msg ' + (me ? 'me' : 'them') + (goesOn ? ' again' : ''), id: 'm-' + m.id });
+  if (!me && goesOn) b.append(time);
+  else if (!me) b.append(face('msg ' + m.id, m.from, m.picture || (state.isGroup ? null : state.info.picture)), el('div', { class: 'who' }, el('span', { class: 'name', text: m.from }), time));
   if (m.reply_to && !(split && m.kind !== 'audio')) b.append(quote(m.reply_to));
   if (m.deleted) b.append(el('span', { class: 'att', text: 'Message deleted' }));
   if (m.attachment) b.append(attachment(m));
@@ -541,7 +575,7 @@ function bubble(m, goesOn, split) {
   const unheard = { pending: 'Transcribing…', failed: 'No transcript' }[m.transcript];
   if (unheard) b.append(el('div', { class: 'att', text: unheard }));
   if (m.reactions) b.append(el('div', { class: 'reacts', text: m.reactions.map((r) => r.emoji).join(' ') }));
-  b.append(el('div', { class: 'meta', text: new Date(m.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + (m.edited ? ' · edited' : '') }));
+  if (me) b.append(time);
   return answerable(b, m);
 }
 
@@ -554,14 +588,14 @@ function firstNew(msgs, unread) {
 
 function withDays(msgs) {
   const out = [], split = apart(msgs);
-  let day = '', before = null;
+  let day = '', before = null, at = 0;
   for (const m of msgs) {
     const d = new Date(m.at).toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
     if (d !== day) { out.push(el('div', { class: 'day', text: d })); day = d; before = null; }
     if (m.id === state.newFrom) { out.push(el('div', { class: 'new', role: 'separator' }, el('span', { text: 'New' }))); before = null; }
-    const who = m.from + ' ' + (m.picture || '');
-    out.push(bubble(m, before === who, split.has(m.id)));
-    before = who;
+    const who = m.from + ' ' + (m.picture || ''), now = new Date(m.at).getTime();
+    out.push(bubble(m, before === who && now - at < 10 * 60e3, split.has(m.id)));
+    [before, at] = [who, now];
   }
   return out;
 }
@@ -572,13 +606,15 @@ function drawMessages() {
   $('msgs').replaceChildren(...(state.more ? [el('div', { class: 'more' }, el('button', { class: 'btn', type: 'button', text: 'Older messages', onclick: loadOlder }))] : []), ...withDays(state.messages));
 }
 
+const grip = () => el('div', { class: 'grip', 'data-tauri-drag-region': true });
+
 async function openChat(id, focus) {
   state.chat = id;
   let data;
   try {
     data = await invoke('read_chat', { chatId: id, before: null });
   } catch (e) {
-    $('chat').replaceChildren(el('div', { class: 'error', text: String(e) }));
+    $('chat').replaceChildren(grip(), el('div', { class: 'error', text: String(e) }));
     return;
   }
   const c = data.chat;
@@ -587,10 +623,9 @@ async function openChat(id, focus) {
   state.shown = id;
   const msgs = el('div', { class: 'msgs', id: 'msgs' });
   $('chat').replaceChildren(
-    el('header', {},
-      el('div', { class: 'whom' }, face('head ' + id, c.title, c.picture),
-        el('div', {}, el('div', { class: 'title', text: c.title }),
-          el('div', { class: 'sub', id: 'sub' }))),
+    el('header', { 'data-tauri-drag-region': 'deep', oncontextmenu: (e) => chatMenu(state.info, e) },
+      el('div', { class: 'crumb' }, logo(c.network), el('span', { class: 'on', text: netName(c.network) }), el('span', { class: 'slash', text: '/', 'aria-hidden': 'true' }),
+        el('span', { class: 'title', title: c.title, text: c.title }), el('span', { id: 'sub' })),
       el('div', { class: 'acts', id: 'acts' })),
     msgs, composer(c));
   Object.assign(state, { messages: data.messages, more: data.more_before });
@@ -652,6 +687,14 @@ async function loadOlder() {
 }
 
 // --- wiring ----------------------------------------------------------------
+
+document.querySelector('.search').prepend(drawing('search'));
+for (const [id, sign, open] of [['sidebar', 'sidebar', COMMANDS.sidebar.run], ['filter', 'filter', filterMenu], ['settings', 'settings', settingsMenu], ['accounts', 'plug', accountsMenu]]) {
+  const key = COMMANDS[id]?.key;
+  $(id).append(drawing(sign), ...(key ? [kbd(key, 'hold')] : []));
+  $(id).addEventListener('click', open);
+  if (key) { $(id).title = `${$(id).getAttribute('aria-label')} (${key})`; $(id).setAttribute('aria-keyshortcuts', spoken(key)); }
+}
 
 // Draw what is known at once; nothing waits for a slow part. The bridges can
 // take seconds to answer while they start.

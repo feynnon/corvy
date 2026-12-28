@@ -27,6 +27,7 @@ const answers = {
   accounts: () => ({ whatsapp: { connected: true }, signal: { connected: true }, slack: { connected: true }, facebook: { connected: false }, instagram: { connected: false } }),
   list_chats: () => CHATS,
   search: () => [],
+  recordings: () => [],
   chat: ({ chatId }) => ({ ...CHATS.find((c) => c.chat_id === chatId), members: MEMBERS[chatId] || [] }),
   read_chat: (a) => ({ chat: answers.chat(a), messages: MESSAGES[a.chatId] || [], more_before: false }),
 };

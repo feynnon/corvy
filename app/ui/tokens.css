@@ -6,12 +6,13 @@
   color-scheme: light dark;
 
   /* Grounds, from the back to the front. */
-  --side: light-dark(#eff0f7, #1c1f30);      /* left column */
-  --bg: light-dark(#ffffff, #161827);        /* chat list, menus */
-  --pane: light-dark(#f7f8fc, #121421);      /* behind the messages */
-  --bubble: light-dark(#ffffff, #212439);    /* what others write */
+  --side: light-dark(#eff0f7, #1c1f30);      /* the column with the chats */
+  --bg: light-dark(#ffffff, #161827);        /* buttons with a line, fields */
+  --pane: light-dark(#f7f8fc, #121421);      /* the open chat */
+  --bubble: light-dark(#ffffff, #212439);    /* the field you write in, a voice message */
+  --float: light-dark(#ffffff, #1e2135);     /* menus */
   --me: #4c59bf;                             /* what you write, the one blue button: the raven's wing */
-  --hover: light-dark(#f1f2f9, #20233a);     /* under the pointer */
+  --hover: light-dark(#e4e5ed, #26293a);     /* under the pointer */
   --active: light-dark(#dfe3fb, #2d3360);    /* the open chat */
   --chip: light-dark(#e1e4f0, #2c304b);      /* tags, a group of buttons */
   --chip-on: light-dark(#ffffff, #454b74);   /* the pressed button in a group */
@@ -25,17 +26,20 @@
 
   /* Lines. */
   --line: light-dark(#dfe1ec, #2b2f48);      /* between areas */
-  --edge: light-dark(#7f85a3, #7178a2);      /* around fields and buttons */
+  --float-line: light-dark(#dfe1ec, #363b59);  /* around what floats */
+  --edge: light-dark(#7f85a3, #7178a2);      /* around fields in menus */
 
   /* Signals: each has one meaning. */
   --accent: light-dark(#4351b4, #a9b3ff);    /* can be clicked; where the keyboard is */
   --new: light-dark(#ffcf5c, #ffd257);       /* new for you: the raven's eye */
+  --new-ink: light-dark(#805800, #ffd257);   /* "2 new" in the list */
   --new-line: light-dark(#a87400, #ffd257);  /* the line above new messages */
   --new-text: #171a30;                       /* on it, and the ring around it */
   --alert: light-dark(#b3372a, #ff9c8c);     /* something went wrong */
   --hit: light-dark(#d5dbff, #414c9c);       /* a word that was found */
 
-  /* Type: the system's own, four sizes, two weights (400 and 600). */
+  /* Type: the system's own, four sizes; 400 for text, 500 for names
+     and buttons, 600 for what is unread or open. */
   --font: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   --size-title: 15px;   /* the open chat's name */
   --size-text: 13px;    /* names and messages */
@@ -48,7 +52,7 @@
   --r: 8px;             /* buttons, fields, pictures */
   --r-float: 12px;      /* menus, the undo bar */
   --r-bubble: 16px;
-  --shadow: 0 8px 28px rgb(0 0 0 / .22);     /* under what floats */
+  --shadow: 0 16px 40px -14px rgb(0 0 0 / .5);     /* under what floats */
 
   /* Times. */
   --quick: 120ms;       /* a button answers */

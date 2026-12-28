@@ -3,9 +3,8 @@
 Read this before you change how Corvy looks, moves or speaks. The same guide
 with live examples, in German: [`design/guide/corvy-design-guide.html`](../design/guide/corvy-design-guide.html).
 
-Colours, icon and network marks were chosen by the owner on 2026-12-28 and are in
-the app. The layout of the window is still open: four versions are drawn
-([by day](../design/app/looks-day.webp), [by night](../design/app/looks-night.webp)).
+Colours, icon, network marks and the layout of the window were chosen by the owner
+on 2026-12-28 and are in the app.
 
 ## Character
 
@@ -33,13 +32,15 @@ rule.
 - One meaning each: `--new` new, `--accent` can be clicked or has the keyboard,
   `--alert` went wrong, `--hit` found.
 
-✓ a gold pill with the number of unread chats, a blue Send
+✓ the golden eye and "2 new" in a row, a blue Send
 ✗ a gold Send, a red pill for unread
 
 ## Type
 
-The system font, 400 and 600, in four sizes: 15 for the open chat's name, 13 for
-names and messages, 12 for times and headings, 11 inside messages and tags.
+The system font in four sizes: 15 for the open chat's name, 13 for names and
+messages, 12 for times, headings and buttons, 11 inside messages and tags. 400 for
+text, 500 for names in the list, headings and buttons, 600 for what is unread, who
+wrote a message and the open chat's name.
 Sentence case everywhere. Times and counts use `tabular-nums`. Outside the app
 (this guide, a website) headings are Geologica with its sharp axis at 100.
 
@@ -48,14 +49,37 @@ Sentence case everywhere. Times and counts use `tabular-nums`. Outside the app
 
 ## Space and corners
 
-Space comes in 4, 8, 12, 16 and 24; buttons that belong together stand 2 apart. A row in the list is 64 high: 12 above and
-below a picture of 40, 16 at the sides. Corners: 4 tags, 6 a button inside a
-group, 8 buttons, fields and pictures, 12 what floats, 16 messages, round for
-faces and counts. Fields and Send are 40 high. Something inside something else has the outer corner minus the
-space between them.
+Space comes in 4, 8, 12, 16 and 24; buttons that belong together stand 2 or 4 apart.
+Corners: 4 tags, 6 a button inside a group, 8 rows, buttons and fields, 12 what
+floats, pictures and voice messages, 16 your messages and the field you write in,
+round for faces and counts. Something inside something else has the outer corner
+minus the space between them.
 
 ✓ outside 12, space 4, inside 8
 ✗ outside 12, inside 18
+
+## Layout
+
+Two columns: the chats, 320 wide on `--side`, and the open chat on `--pane`. The
+owner chose it from four ([by day](../design/app/looks-day.webp),
+[by night](../design/app/looks-night.webp)): one column less leaves the messages
+room in a small window, and the pictures stay large enough to know people by.
+
+- The window has no title bar. A strip of 44 above the chats and the open chat's
+  header of 52 move it (`data-tauri-drag-region`); the system's three buttons stand
+  in the strip. Whatever covers the window leaves them 80 at the upper left.
+- Above the list: search, the filter, All / Work / Private. The filter holds the
+  views and the networks. While it hides chats, a line above the list says what is
+  shown and leads back to all.
+- In the list: pinned chats, then the active ones. Snoozed, Muted and Settled are
+  groups at the end, folded; their headings stay in sight at the bottom.
+- Below it: what the window has to say (a login that has ended, a notice, Undo),
+  then settings, accounts and where the messages are.
+- Without the column (⌘B) what has to be said stands at the top of the chat.
+- Messages and the field you write in share their edges: 736 at most with 20 on
+  each side, in the middle.
+- Nothing is cut off at 760 × 480, the smallest window: first the network and the
+  number of people go, then the keys on signs.
 
 ## Elements
 
@@ -64,22 +88,19 @@ the window, not WhatsApp (the owner's decision, 2026-12-28). If a part isn't in 
 table, look it up there (`apps/web/src/components`) and take its shape and measures.
 Colours, gold, signs, icon and logos stay Corvy's.
 
-The parts come into the app together with the layout. Until then
-[`design/app/looks.css`](../design/app/looks.css) has them, and the app keeps the
-shapes described above.
-
 | Part | Shape |
 |---|---|
-| row of the list | a card with corners of 8, 8 from the edge and 2 from the next row, no line between rows |
-| heading of a group | 30 high, 12 in 500, `--muted`, no sign; its count and an arrow at the right |
-| new in a row | the golden eye and "2 new" under the time |
-| header | logo and network, a slash, the chat's name, the people; the buttons at the right |
-| messages | your own in a bubble, the others' without one, name and time above; the column is centred and at most 736 wide |
+| row of the list | a card with corners of 8, 8 above and below a face of 36, 8 from the edge and 2 from the next row, no line between rows |
+| heading of a group | 30 high, 12 in 500, `--muted`, no sign; its count, or how many are unread, and an arrow at the right |
+| new in a row | the golden eye and "2 new" in `--new-ink`, under the time |
+| buttons of a row | their words, without keys: ⌘E is for the open chat, and its header shows it. A click beside them opens the chat |
+| header | logo and network, a slash, the chat's name, the people; the buttons at the right. A right click has everything else |
+| messages | your own in a bubble with the time in it, the others' without one: face of 30, name and time above. Within ten minutes the next one from the same person has neither, and its time under the pointer |
 | voice message | a card with play, the wave and the length, what was said below it. The wave is read from the sound; one that can't be read has a line, never a made-up wave (`app/ui/sound.js`) |
-| answer field | one card with corners of 16: the words above, the buttons below, Send at the lower right |
+| answer field | one card with corners of 16: the words above, the buttons below. At the left where the chat belongs and whether agents may read it, at the right recording and Send |
 | recording | in the answer field above the words: a dot in `--alert` with the word Recording, the time, the level; then the player with "With text" ([four versions](../design/voice/voice-day.webp), A is built) |
-| menu | corners of 12, 4 inside; 32 for each line, with sign, name and key |
-| button | 28 high, corners of 8, 12 in 500, its key at the right |
+| menu | on `--float`, corners of 12, 4 inside; 32 for each line, with sign, name and key. A hint that says what a click does ("Connect") has `--accent` |
+| button | 28 high, corners of 8, 12 in 500, a `--line` around it, its key at the right |
 
 ### Keys
 
@@ -90,7 +111,9 @@ shapes described above.
   on a pressed button.
 - [`app/ui/keys.js`](../app/ui/keys.js) is the only table of keys: buttons, menus and
   the menu bar take them from there.
-- Where there is no room, as in All, Work, Private, the key shows while ⌘ is held.
+- Where there is no room, as in All, Work, Private and on a sign alone, the key shows
+  while ⌘ is held.
+- A key on a button does what that button does, here and now.
 
 ✓ Settle ⌘E
 ✗ Settle (Cmd+E); a key that only the `title` knows
@@ -112,7 +135,7 @@ shapes described above.
 
 ## Networks
 
-The network's own logo, unchanged and in its own colour, 18 across, at the lower
+The network's own logo, unchanged and in its own colour, 16 across, at the lower
 right of the picture, 2 of ground around it (`app/ui/networks/`, made by
 `design/logos/marks.py`). A network without a logo there shows its first letter. The name
 is written out in the header of the open chat and in the mark's `title`. The
@@ -127,23 +150,25 @@ No state is told by colour alone, and none is faded out.
 
 | State | How it shows |
 |---|---|
-| unread | name and text in 600 and `--text`, and the golden eye at the end of the row |
+| unread | name in 600, text in 500 and `--text`, and the golden eye with "2 new" at the end of the row. In the filter the same eye stands for Unread, in `--muted` while nothing is. The drawn eye means that agents may read |
 | new in the open chat | a line in `--new-line` with "New" in gold above the first message you haven't seen; it stays while the chat is open |
 | open | `--active` across the row, no stripe at its side |
 | under the pointer | `--hover`, and the buttons at the right |
+| pinned | on top, with a pin after the name |
+| logged out | a line above the foot with the network and Connect, without a click |
 | snoozed | in the group Snoozed, with the time it returns instead of its own |
-| muted | in the group Muted; never 600, never gold; the group counts in `--muted` |
+| muted | in the group Muted; never 600, never gold; the heading says "1 unread" in `--muted` |
 | settled | in the group Settled, otherwise a row like any other |
 
-✓ "Muted 1, 1 unread" in grey
+✓ "Muted, 1 unread" in grey
 ✗ a gold pill on a muted chat
 
 ## Signs and buttons
 
 - Signs are the `DRAWINGS` in `app/ui/app.js`: lines on a grid of 16, 1.3 wide,
   round ends, not filled; only play is, as everywhere. No emoji as a sign.
-- A button with only a sign is 30 high and has an `aria-label` and a `title`.
-- At most one button in the window is filled blue. Others have an `--edge`.
+- A button with only a sign is 28 high and has an `aria-label` and a `title`.
+- At most one button in the window is filled blue. Others have a `--line`.
 - The keyboard's place shows as a 2-point `--accent` ring, 2 points away.
 
 ✓ four signs of one width and size
@@ -169,7 +194,7 @@ it does, and the message after it uses the same word. Words from the inside
 |---|---|
 | Nothing found. | Oops! No results 😕 |
 | Settle, then "Settled" | Settle, then "Chat archived successfully!" |
-| No chats yet. Connect an account on the left. | Welcome to Corvy! Let's get you started |
+| No chats yet. [Connect an account] | Welcome to Corvy! Let's get you started |
 | Snoozed until tomorrow 09:00 | Snoozed until 2026-12-29T09:00+01:00 |
 
 ## Trying something out

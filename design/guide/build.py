@@ -59,19 +59,20 @@ def row(who, net=None, cls='', end='', dot='', acts='', name=''):
             f'<div class="p">{dot}<span class="x">{text}</span>{end}</div></div>{acts}</div>')
 
 
-EYE = '<span class="eye" role="img" aria-label="unread"></span>'
-acts = lambda *ks: '<span style="display:flex;gap:2px;align-items:center">' + ''.join(f'<button type="button" class="ib" aria-label="{k.title()}">{K(k)}</button>' for k in ks) + '</span>'
-group = lambda kind, name, n, more: f'<div style="display:flex;align-items:center;gap:8px;padding:11px 16px;border-top:1px solid var(--line);font-weight:600;color:var(--soft)">{K(kind)}<span>{name}</span><span style="font-weight:400;color:var(--muted)">{n}</span>{more}</div>'
-quiet = lambda s: f'<span style="font-weight:400;color:var(--muted)">{s}</span>'
-states = (row('ben', cls='new', end=EYE) + row('jonas', cls='on') + row('hills', cls='over', acts=acts('mute', 'snooze', 'settle'))
-          + group('snooze', 'Snoozed', 1, '') + row('mara') + group('mute', 'Muted', 1, quiet('1 unread')) + row('neigh') + group('settle', 'Settled', 1, '') + row('nadia'))
+EYE = '<span class="eye"></span>'
+fresh = f'<span class="fresh">{EYE}2 new</span>'
+down = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.4 6.4L8 10l3.6-3.6"/></svg>'
+acts = lambda *ks: '<span class="acts">' + ''.join(f'<button type="button" class="ib word">{k.title()}</button>' for k in ks) + '</span>'
+group = lambda name, n: f'<div class="sect">{name}<span>{n}</span>{down}</div>'
+states = (row('lea', name=K('pin')) + row('ben', cls='new', end=fresh) + row('jonas', cls='on') + row('hills', cls='over', acts=acts('snooze', 'settle'))
+          + group('Snoozed', 1) + row('mara') + group('Muted', '1 unread') + row('neigh') + group('Settled', 1) + row('nadia'))
 
 # --- colours -------------------------------------------------------------------------
 worst = {ink: w for ink, _, w in table(day, night)}
 ABOUT = re.findall(r'^  --([\w-]+): (?:light-dark\(#|#)[^;]+;(?:\s*/\* (.+?) \*/)?', css, re.M)
-GERMAN = {'side': 'linke Spalte', 'bg': 'Liste, Menüs', 'pane': 'hinter den Nachrichten', 'bubble': 'was andere schreiben', 'me': 'was du schreibst, der eine blaue Knopf', 'hover': 'unter dem Zeiger',
+GERMAN = {'side': 'Spalte mit den Chats', 'bg': 'Knöpfe mit Rand', 'pane': 'der offene Chat', 'bubble': 'Antwortfeld, Sprachnachricht', 'float': 'Menüs', 'float-line': 'Rand von Menüs', 'new-ink': '„2 new“ in der Liste', 'me': 'was du schreibst, der eine blaue Knopf', 'hover': 'unter dem Zeiger',
           'active': 'der offene Chat', 'chip': 'Schildchen, Knopfgruppen', 'chip-on': 'der gedrückte Knopf darin', 'text': 'Namen, Nachrichten', 'soft': 'zweite Zeile, Zeichen', 'muted': 'Uhrzeiten, Zahlen, Hinweise', 'me-text': 'deine Nachrichten',
-          'me-soft': 'Uhrzeit in deinen Nachrichten', 'line': 'zwischen Flächen', 'edge': 'Rand von Feldern', 'accent': 'was man anklicken kann, Tastatur-Ring', 'new': 'neu für dich, sonst nichts',
+          'me-soft': 'Uhrzeit in deinen Nachrichten', 'line': 'zwischen Flächen', 'edge': 'Rand von Feldern in Menüs', 'accent': 'was man anklicken kann, Tastatur-Ring', 'new': 'neu für dich, sonst nichts',
           'new-line': 'Linie über neuen Nachrichten', 'new-text': 'Zahl auf Gold', 'alert': 'etwas ging schief', 'hit': 'gefundenes Wort'}
 sw = lambda c: f'<span class="sw-in"><span class="sw" style="--c: {c}"></span></span><code>{c}</code>'
 de = lambda r: f'{r:.1f}'.replace('.', ',')
@@ -105,23 +106,21 @@ clear = (f'<svg width="190" height="190" viewBox="60 60 904 904" aria-hidden="tr
 
 # --- measures ------------------------------------------------------------------------------
 PINK = '#ff9c8c'
-measure = f'''<svg viewBox="0 0 520 176" style="width:100%;max-width:720px;margin:0 auto;display:block" role="img" aria-label="Eine Zeile der Liste mit ihren Maßen: 64 hoch, innen 16 und 12, Bild 40">
-<rect x="60" y="52" width="400" height="64" rx="0" fill="{night['hover']}"/>
-<circle cx="96" cy="84" r="20" fill="#3d5a80"/><text x="96" y="88.500" text-anchor="middle" fill="#fff" font-size="13" font-weight="600">JW</text>
-<text x="128" y="78" fill="{night['text']}" font-size="13" font-weight="600">Jonas Weber</text><text x="444" y="78" text-anchor="end" fill="{night['muted']}" font-size="12">15:20</text>
-<text x="128" y="99" fill="{night['soft']}" font-size="13">Passt, ich schicke eine Einladung für Donnerstag</text>
-<g stroke="{PINK}" stroke-width="1" fill="none"><path d="M60 44v-10M76 44v-10M60 39h16M116 44v-10M76 39h40M128 44v-10M116 39h12M444 44v-10M460 44v-10M444 39h16"/><path d="M52 52h-10M52 64h-10M47 52v12M52 104h-10M47 64v40M52 116h-10M47 104v12M468 52h10M468 116h10M473 52v64"/></g>
-<g fill="{PINK}" font-size="11" text-anchor="middle"><text x="68" y="28">16</text><text x="96" y="28">40</text><text x="122" y="28">12</text><text x="452" y="28">16</text><text x="34" y="62">12</text><text x="34" y="88">40</text><text x="34" y="114">12</text><text x="488" y="88">64</text></g>
-<text x="260" y="152" text-anchor="middle" fill="{night['muted']}" font-size="12">Eine Zeile der Liste, in Punkt</text></svg>'''
+measure = f'''<svg viewBox="0 0 424 168" style="width:100%;max-width:600px;margin:0 auto;display:block" role="img" aria-label="Eine Zeile der Liste mit ihren Maßen: 52 hoch, innen 10 und 8, Bild 36">
+<rect x="60" y="52" width="304" height="52" rx="8" fill="{night['hover']}"/>
+<circle cx="88" cy="78" r="18" fill="#3d5a80"/><text x="88" y="82" text-anchor="middle" fill="#fff" font-size="12" font-weight="600">JW</text>
+<text x="116" y="74" fill="{night['text']}" font-size="13" font-weight="500">Jonas Weber</text><text x="354" y="74" text-anchor="end" fill="{night['muted']}" font-size="12">15:20</text>
+<text x="116" y="92" fill="{night['muted']}" font-size="13">Passt, ich schicke eine Einladung</text>
+<g stroke="{PINK}" stroke-width="1" fill="none"><path d="M60 44v-10M70 44v-10M60 39h10M106 44v-10M70 39h36M116 44v-10M106 39h10M354 44v-10M364 44v-10M354 39h10"/><path d="M52 52h-10M52 60h-10M47 52v8M52 96h-10M47 60v36M52 104h-10M47 96v8M372 52h10M372 104h10M377 52v52"/></g>
+<g fill="{PINK}" font-size="11" text-anchor="middle"><text x="65" y="28">10</text><text x="88" y="28">36</text><text x="111" y="28">10</text><text x="359" y="28">10</text><text x="34" y="60">8</text><text x="34" y="82">36</text><text x="34" y="104">8</text><text x="392" y="82">52</text></g>
+<text x="212" y="142" text-anchor="middle" fill="{night['muted']}" font-size="12">Eine Zeile der Liste, in Punkt</text></svg>'''
 
-down = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.4 6.4L8 10l3.6-3.6"/></svg>'
-fresh = f'<span class="fresh">{EYE}2 new</span>'
 line = lambda k, text, key, cls='': f'<div class="{cls}">{K(k)}{text}<kbd>{key}</kbd></div>'
-parts = (row('ben', cls='new', end=fresh) + row('jonas', cls='on') + row('hills') + f'<div class="sect">Snoozed<span>1</span>{down}</div>' + row('mara')
+parts = (row('ben', cls='new', end=fresh) + row('jonas', cls='on') + row('hills') + group('Snoozed', 1) + row('mara')
          + '<div class="tmenu">' + line('pin', 'Pin', '⇧⌘P') + line('mute', 'Mute', '⇧⌘M') + line('snooze', 'Snooze…', '⌘S', 'h') + line('settle', 'Settle', '⌘E') + '</div>'
          + '<div class="tcard"><p>Message Ben Weber</p><div><button type="button" class="tb go">Send <kbd>↩</kbd></button></div></div>')
-LOOKS = {'A': ('Zwei Spalten', 'Empfehlung: Eine Leiste statt zwei gibt dem Gespräch auch im kleinen Fenster Platz, und die Bilder bleiben groß genug, um Leute sofort zu erkennen.'),
-         'B': ('Drei Spalten', 'Aufgeteilt wie heute: Ansichten und Netzwerke sind immer zu sehen.'),
+LOOKS = {'A': ('Zwei Spalten', 'Gewählt. Eine Leiste statt zwei gibt dem Gespräch auch im kleinen Fenster Platz, und die Bilder bleiben groß genug, um Leute sofort zu erkennen.'),
+         'B': ('Drei Spalten', 'Aufgeteilt wie vorher: Ansichten und Netzwerke sind immer zu sehen.'),
          'C': ('Karte am Rand', 'Links dreizeilige Karten wie in T3 Code, rechts eine Karte mit allem über den Chat.'),
          'D': ('Eine Zeile pro Chat', 'Die meisten Chats auf einen Blick, das Gespräch wird schmaler.')}
 looks = ''.join(f'<figure><img src="{data(HERE / "pictures" / f"look-{k.lower()}.webp")}" alt="{n}"><figcaption><b>{k} · {n}.</b> {t}</figcaption></figure>' for k, (n, t) in LOOKS.items())
@@ -132,8 +131,8 @@ FILL = {
     'MARKS': ''.join(f'<figure>{mark(n, "", 44)}<figcaption>{t}</figcaption></figure>' for n, t in [('whatsapp', 'WhatsApp'), ('signal', 'Signal'), ('slack', 'Slack'), ('facebook', 'Messenger'), ('instagram', 'Instagram')]),
     'GLYPHS': ''.join(f'<div>{K(k)}{t}</div>' for k, t in LABELS.items()),
     'DEMO': ''.join(row(w, acts=acts('settle')) for w in ('jonas', 'lea', 'hills')),
-    'MUTED yes': group('mute', 'Muted', 1, quiet('1 unread')) + row('neigh'),
-    'MUTED no': group('mute', 'Muted', 1, '<span class="pill" style="margin-left:auto">4</span>') + row('neigh', cls='new', end=EYE),
+    'MUTED yes': group('Muted', '1 unread') + row('neigh'),
+    'MUTED no': group('Muted', '<b class="pill">4</b>') + row('neigh', cls='new', end=fresh),
 }
 
 

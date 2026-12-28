@@ -51,11 +51,25 @@ export async function voice({ page, check, out, open }) {
   }, [from, to, 'a' + n]);
   const shot = (name) => page.screenshot({ path: join(out, name) });
   const card = (name) => page.locator('.compose').screenshot({ path: join(out, name) });
+  // The same in the smallest window: nothing cut off, and messages above it.
+  const small = async (name) => {
+    await page.setViewportSize({ width: 760, height: 480 });
+    await wait(100);
+    const [cut, room] = await page.evaluate(() => {
+      const box = document.querySelector('.compose').getBoundingClientRect();
+      const parts = [...document.querySelectorAll('.compose, .compose :is(button, label, .time, .on, .sound, .levels)')].filter((e) => e.offsetWidth || e.getBoundingClientRect().width);
+      const cut = parts.filter((e) => { const r = e.getBoundingClientRect(); return r.left < box.left - 1 || r.right > box.right + 1 || r.bottom > innerHeight || (e.scrollWidth > e.clientWidth + 1 && e.matches('.compose, button')); });
+      return [cut.map((e) => e.className.baseVal ?? (e.className || e.innerText)), document.getElementById('msgs').clientHeight];
+    });
+    check(!cut.length && room > 150, `it fits the smallest window (${room} left for the messages) ` + cut);
+    await shot(name);
+    await page.setViewportSize({ width: 1280, height: 800 });
+  };
   const empty = async () => { await page.waitForFunction(() => !document.querySelector('#take *') && !document.getElementById('reply').value); };
 
   await open('Lea');
   await card('v0-rest.png');
-  check((await page.locator('.compose kbd').allInnerTexts()).join(' ') === '⌘D ⇧⌘D ↩', 'the buttons for speaking show their keys');
+  check((await page.locator('.compose :is(.speak, [type=submit]) kbd').allInnerTexts()).join(' ') === '⌘D ⇧⌘D ↩', 'the buttons for speaking show their keys');
 
   // Record, look at it, send it.
   await page.keyboard.press('Meta+d');
@@ -65,6 +79,7 @@ export async function voice({ page, check, out, open }) {
   check(await page.evaluate(() => new Set(document.querySelector('.levels path').getAttribute('d').match(/v[\d.]+/g)).size > 10), 'and how loud it is');
   await card('v1-recording.png');
   await shot('v1-recording-window.png');
+  await small('v1-recording-small.png');
   await page.keyboard.press('Meta+d');
   check(await says('Writing down') && (await page.locator('#take .sound').count()) === 1, 'after the end it can be played while its text is being written');
   check(await field(RAW), 'the text comes into the field');
@@ -72,6 +87,7 @@ export async function voice({ page, check, out, open }) {
   await page.waitForFunction(() => document.querySelector('#take .time')?.textContent === '0:07');
   await card('v2-kept.png');
   await shot('v2-kept-window.png');
+  await small('v2-kept-small.png');
   const original = page.locator('#take').getByRole('button', { name: 'Original' });
   await original.click();
   check(await field(RAW), 'the words as they were heard are one click away');

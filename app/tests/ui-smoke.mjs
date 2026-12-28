@@ -40,12 +40,14 @@ const GROUP = [
 // Two chats an agent sorted, for the review.
 Object.assign(CHATS[0], { workspace: 'work', sorted_by_agent: { reason: 'Setting up a call about a contract', reviewed: false } });
 Object.assign(CHATS[2], { sorted_by_agent: { reason: 'Says too little to tell', reviewed: false } });
+const kept = new Set();
 const reviewing = () => CHATS.filter((c) => c.sorted_by_agent);
 const FIXES = [
   { heard: 'Thirsty', meant: 'Thursday', searched: false, state: 'done' },
   { heard: 'agenda', meant: 'addenda', searched: true, state: 'maybe' },
 ];
 let asks = false;
+const accounts = { linkedin: { connected: true }, whatsapp: { connected: true }, signal: { connected: null }, instagram: { connected: null }, telegram: { connected: false } };
 const MESSAGES = [
   { id: '$1', from: 'Jonas Weber', at: ago(60), text: 'Do you have 20 minutes next week? Tuesday or Thursday? <b>not bold</b>' },
   { id: '$2', from: 'me', at: ago(40), text: 'Sounds good. Thursday 15:00?', reply_to: { id: '$1', from: 'Jonas Weber', text: 'Do you have 20 minutes…' } },
@@ -63,10 +65,10 @@ function made(cmd, args) {
     case 'status': return {
       networks: CHATS.filter((c) => !args.workspace || c.workspace === args.workspace).map((c) => ({ network: c.network, chats: 1, unread: c.unread, chats_still_loading_history: 0 })),
       workspaces: { work: 1, private: 2, to_review: reviewing().length },
-      ask_claude: asks, last_sync: ago(0), agent_access: { networks: [], chats: [] },
+      ask_claude: asks, last_sync: ago(0), agent_access: { networks: [], chats: [...kept] },
     };
     // Slower than anything else, as when the bridges have just started.
-    case 'accounts': return new Promise((r) => setTimeout(r, 1500, { linkedin: { connected: true }, whatsapp: { connected: true }, signal: { connected: null }, instagram: { connected: null }, telegram: { connected: false } }));
+    case 'accounts': return new Promise((r) => setTimeout(r, 1500, accounts));
     case 'set_workspace': { const c = CHATS.find((x) => x.chat_id === args.chatId); c.workspace = args.workspace; delete c.sorted_by_agent; return null; }
     case 'confirm_workspaces': args.chatIds.forEach((id) => { delete CHATS.find((x) => x.chat_id === id).sorted_by_agent; }); return null;
     case 'list_chats': return CHATS.filter((c) => (args.view !== 'review' || c.sorted_by_agent) && (!args.workspace || c.workspace === args.workspace) && (!args.network || c.network === args.network) && (!args.query || c.title.toLowerCase().includes(args.query.toLowerCase())));
@@ -86,6 +88,7 @@ function made(cmd, args) {
       const said = (f) => (f.state === 'done' ? f.meant : f.heard);
       return { text: `Hi, just calling about ${said(FIXES[0])}. I still need:\n\n- the ${said(FIXES[1])}\n- the room`, fixes: FIXES };
     }
+    case 'set_agent_access': kept[args.allowed ? 'delete' : 'add'](args.chatId); return null;
     case 'set_ask_claude': asks = args.on; return null;
     case 'heard': return 'um hi just calling about Thursday';
     case 'connect': return { network: args.bridge, ok: false, message: 'login window closed before the login finished' };
@@ -229,16 +232,16 @@ await page.addInitScript(() => {
 });
 await page.goto(url);
 await page.waitForSelector('.row', { timeout: 10000 });
-check(!(await page.locator('#networks').innerText()).includes('Telegram'), 'chats show before the bridges have answered');
+check(await page.evaluate(() => !Object.keys(state.accounts).length), 'chats show before the bridges have answered');
 const rows = await page.locator('.row').count();
 check(rows > 0, `chat list shows ${rows} chats`);
 if (!REAL) {
   const row = (n) => page.locator('.row', { hasText: n });
   await page.waitForFunction(() => document.querySelector('.row .avatar img')?.naturalWidth === 96);
-  check((await row('Family').locator('.prev').innerText()).replace(/\s+/g, ' ').trim() === 'Paula: Photo' && (await row('Family').locator('[data-kind=image]').count()) === 1, 'a picture shows in the list as "Photo" with a camera, and who sent it');
+  check((await row('Family').locator('.prev :is(.from, .text)').allInnerTexts()).join(' ').replace(/\s+/g, ' ') === 'Paula: Photo' && (await row('Family').locator('[data-kind=image]').count()) === 1, 'a picture shows in the list as "Photo" with a camera, and who sent it');
   check((await row('Jonas').locator('.avatar').innerText()) === 'JW' && (await row('Lea').locator('.avatar').innerText()) === 'LK', 'without a picture, or one that is missing, the initials show');
   check((await page.evaluate(() => ['🏡 Family & friends', 'Ada ❤️', '❤️', '+49 1', 'Emmi & Jakob'].map(initials).join())) === 'FF,A,#,#,EJ', 'emoji and signs are never cut in half for initials');
-  check((await row('Family').locator('.eye').count()) === 1 && (await row('Lea').locator('.eye').count()) === 0, 'an unread chat has a golden eye, a read one none');
+  check((await row('Family').locator('.fresh').innerText()) === '2 new' && (await row('Family').locator('.eye').count()) === 1 && (await row('Lea').locator('.fresh').count()) === 0, 'an unread chat has a golden eye and says how much is new, a read one has none');
   const logos = await page.evaluate(() => [...document.querySelectorAll('.row .network')].map((n) => [n.getAttribute('aria-label'), getComputedStyle(n).backgroundImage.replace(/.*networks\//, '').replace('")', ''), n.textContent]));
   check(JSON.stringify(logos) === JSON.stringify([['LinkedIn', 'none', 'L'], ['WhatsApp', 'whatsapp.svg', ''], ['Signal', 'signal.svg', '']]), 'the logo of its network is on each picture, or a letter');
   check(!missing.length, 'every file the window asks for is there' + (missing.length ? ': ' + missing : ''));
@@ -252,9 +255,12 @@ if (!REAL) {
   await page.locator('.row', { hasText: 'Family' }).click();
   await page.waitForSelector('#m-\\$g5');
   await page.waitForFunction(() => document.querySelector('#m-\\$g1 .avatar img')?.naturalWidth === 96);
-  check((await page.locator('.msg .avatar').count()) === 3 && (await page.locator('.msg .who').allInnerTexts()).join() === 'Paula Weber,Ben Weber,Paula Weber', 'a group shows who writes, once for messages in a row');
+  check((await page.locator('.msg .avatar').count()) === 3 && (await page.locator('.msg .who .name').allInnerTexts()).join() === 'Paula Weber,Ben Weber,Paula Weber', 'a group shows who writes, once for messages in a row');
   check((await page.locator('#m-\\$g3 .quote').innerText()) === 'Paula Weber: Photo' && (await page.locator('#m-\\$g3 .quote svg').count()) === 1, 'an answer to a picture says so');
-  check((await page.locator('#chat header .avatar img').count()) === 1, 'the open chat shows its picture at the top');
+  check((await page.locator('#chat .crumb').innerText()).replace(/\s+/g, ' ').trim() === 'WhatsApp / 🏡 Family & friends 2 people' && (await page.locator('#chat .crumb .network').count()) === 1, 'at the top it says where the chat is and who is in it');
+  const edges = await page.evaluate(() => { const at = (s) => document.querySelector(s).getBoundingClientRect(); return [at('.msg.me').right, at('.compose').right, at('.msg.them .avatar').left, at('.compose').left].map(Math.round); });
+  check(edges[0] === edges[1] && edges[2] === edges[3], 'messages and the field to write in share their edges ' + edges);
+  check((await page.locator('#m-\\$g2 > .meta').evaluate((m) => getComputedStyle(m).opacity)) === '0' && (await page.locator('#m-\\$g2').hover(), await page.locator('#m-\\$g2 > .meta').evaluate((m) => getComputedStyle(m).opacity)) === '1', 'a message right after another shows its time under the pointer');
   await page.waitForTimeout(200);
   await page.screenshot({ path: join(out, '1b-group.png') });
   check((await page.locator('.new + .msg').getAttribute('id')) === 'm-$g3' && (await page.locator('.new').count()) === 1, 'a line stands above the first message you have not seen');
@@ -352,10 +358,13 @@ if (!REAL) {
   await marks('agenda');
   await voice.getByText('Use', { exact: true }).click();
   check((await marks('addenda')) && (await voice.innerText()).includes('Thirsty'), 'one is taken back, the other one taken');
+  await page.locator('#settings').click();
   check(await page.locator('#ask-claude').isChecked() === false, 'nothing goes to Claude unless the user turns it on');
   await page.locator('#ask-claude').click();
   await page.waitForFunction(() => document.getElementById('foot').innerText.includes('also with Claude'));
   check(calls.includes('set_ask_claude'), 'and the window says so when it does');
+  await page.screenshot({ path: join(out, '2-settings.png') });
+  await page.keyboard.press('Escape');
   check((await page.locator('#m-\\$new').innerText()).includes('Transcribing'), 'a new voice message says it is being transcribed');
   await page.locator('.file', { hasText: 'agenda.pdf' }).click();
   await page.waitForTimeout(200);
@@ -363,13 +372,39 @@ if (!REAL) {
 }
 await page.screenshot({ path: join(out, '2-chat.png') });
 if (!REAL) {
-  const side = async (n) => (await page.locator('#networks button', { hasText: n }).innerText()).replace(n, '').trim();
-  check((await side('Signal')) === '1' && (await side('Instagram')) === '…', 'a bridge that does not answer is not offered as "connect"');
-  await page.locator('#networks button', { hasText: 'Telegram' }).getByText('connect').click();
+  const line = async (n) => (await page.locator('.menu [role=menuitem]', { hasText: n }).locator('.hint').allInnerTexts()).join();
+  await page.locator('#accounts').click();
+  check((await line('Signal')) === 'Not answering yet' && (await line('Telegram')) === 'Connect' && (await line('WhatsApp')) === 'Connected', 'the accounts say how they are, and one that does not answer is not offered as "Connect"');
+  await page.screenshot({ path: join(out, '4-accounts.png') });
+  await page.keyboard.press('Escape');
+  await page.locator('#filter').click();
+  check((await line('Signal')) === '1' && (await line('Instagram')) === '', 'the filter has the networks with their chats');
+  check((await page.locator('.menu .eye:not(.none)').count()) === 1, 'and the golden eye at Unread');
+  await page.screenshot({ path: join(out, '4-filter.png') });
+  await page.locator('.menu [role=menuitem]', { hasText: 'WhatsApp' }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.row').length === 1);
+  check((await page.locator('.only').innerText()).replace(/\s+/g, ' ').trim() === 'WhatsApp Show all ⇧⌘A' && (await page.locator('#filter').getAttribute('aria-pressed')) === 'true', 'above the list it says what is shown');
+  await page.locator('.only').getByRole('button').click();
+  await page.waitForFunction(() => document.querySelectorAll('.row').length === 3);
+  check((await page.locator('.only').count()) === 0, 'and all chats are one click away');
+  accounts.whatsapp = { connected: false, login_ended: true };
+  await page.evaluate(() => refreshAccounts());
+  await page.locator('#ended', { hasText: 'WhatsApp is logged out' }).waitFor();
+  await page.screenshot({ path: join(out, '4-logged-out.png') });
+  const logins = calls.filter((c) => c === 'connect').length;
+  await page.locator('#ended').getByRole('button', { name: 'Connect' }).click();
+  await page.waitForSelector('.notice.bad');
+  check(calls.filter((c) => c === 'connect').length === logins + 1, 'a login that has ended says so by itself, with the way back in');
+  accounts.whatsapp = { connected: true };
+  await page.evaluate(() => refreshAccounts());
+  await page.waitForFunction(() => !document.querySelector('#ended').textContent);
+  await page.locator('#notice button').click();
+  await page.keyboard.press('Shift+Meta+f');
+  await page.locator('.menu [role=menuitem]', { hasText: 'Telegram' }).click();
   await page.waitForSelector('.notice.bad');
   check((await page.locator('.notice.bad').innerText()).includes('closed before'), 'a failed login says why');
   await page.screenshot({ path: join(out, '4-login-failed.png') });
-  await page.locator('.notice button').click();
+  await page.locator('#notice button').click();
 }
 
 if (!REAL) {
@@ -382,7 +417,7 @@ if (!REAL) {
   await page.waitForFunction(() => document.querySelectorAll('.row').length === 3);
   check((await page.locator('.tag').count()) === 1, 'work chats are marked when both workspaces show');
 
-  await page.locator('#views button', { hasText: 'Check sorting' }).click();
+  await page.locator('#review button', { hasText: 'Check sorting' }).click();
   await page.waitForSelector('.row.check');
   check((await names()).join() === 'Jonas Weber,Lea Krause', 'the review lists what an agent sorted, with why');
   await page.screenshot({ path: join(out, '5-review.png') });
@@ -390,24 +425,30 @@ if (!REAL) {
   await page.waitForSelector('.row.decided');
   check(CHATS[2].workspace === 'work' && (await page.locator('.row.check').count()) === 2, 'one click corrects a chat; it stays visible for undoing');
   await page.screenshot({ path: join(out, '6-corrected.png') });
-  await page.locator('.checkhead button').click();
+  await page.locator('.checkhead .btn').click();
   await page.waitForFunction(() => !document.querySelector('.row.check'));
   check(CHATS[0].workspace === 'work' && !reviewing().length, 'the rest is confirmed with one click');
-  await page.locator('#views button', { hasText: 'All chats' }).click();
+  await page.locator('.only').getByRole('button').click();
   await page.waitForFunction(() => document.querySelectorAll('.row').length === 3);
-  check(!(await page.locator('#views').innerText()).includes('Check sorting'), 'with nothing to check, the review goes away');
+  check(!(await page.locator('#review').innerText()), 'with nothing to check, the review goes away');
 
   await page.locator('.row', { hasText: 'Lea Krause' }).click();
-  await page.waitForFunction(() => document.getElementById('sub')?.textContent.includes('Work'));
-  await page.locator('#acts').getByRole('button', { name: 'More' }).click();
+  const place = (what, t) => page.locator(`#place [data-do=${what}]`, { hasText: t });
+  await page.locator('#chat .title').click({ button: 'right' });
   await page.screenshot({ path: join(out, '6-more.png') });
   await page.getByRole('menuitem', { name: 'Move to Private' }).click();
-  await page.waitForFunction(() => document.getElementById('sub')?.textContent.includes('Private'));
-  check(CHATS[2].workspace === 'private', 'a chat can be moved from its header');
+  await place('move', 'Private').waitFor();
+  check(CHATS[2].workspace === 'private', 'a chat can be moved with a right click on its header');
+  await place('move', 'Private').click();
+  await place('move', 'Work').waitFor();
+  check(CHATS[2].workspace === 'work', 'and below the field you write in');
+  await place('agents', 'Agents may read').click();
+  await place('agents', 'Kept from agents').waitFor();
+  check(kept.has('!lea:x'), 'where it can be kept from agents too');
+  await place('agents', 'Kept from agents').click();
+  await place('agents', 'Agents may read').waitFor();
   await page.keyboard.press('Alt+Meta+m');
-  await page.waitForFunction(() => document.getElementById('sub')?.textContent.includes('Work'));
-  await page.keyboard.press('Alt+Meta+m');
-  await page.waitForFunction(() => document.getElementById('sub')?.textContent.includes('Private'));
+  await place('move', 'Private').waitFor();
   check(CHATS[2].workspace === 'private', 'and with ⌥⌘M');
 }
 
@@ -446,8 +487,11 @@ if (!REAL) {
   const focused = () => page.evaluate(() => document.activeElement.id);
   const twice = await page.evaluate(() => { const all = Object.values(COMMANDS).map((c) => c.key); return all.filter((k, i) => all.indexOf(k) !== i); });
   check(!twice.length, 'no key does two things' + twice);
-  const shown = await page.evaluate(() => [...document.querySelectorAll('#views kbd, #acts kbd')].map((k) => k.textContent).join(' '));
+  const keysOf = (s) => page.evaluate((x) => [...document.querySelectorAll(x)].map((k) => k.textContent).join(' '), s);
+  await page.locator('#filter').click();
+  const shown = await keysOf('.menu kbd') + ' ' + await keysOf('#acts kbd');
   check(shown === '⇧⌘A ⇧⌘R ⇧⌘U ⇧⌘O ⇧⌘P ⇧⌘M ⌘S ⌘E', 'the buttons show their keys: ' + shown);
+  await page.keyboard.press('Escape');
   await page.keyboard.press('Meta+2');
   check(await title('Family'), '⌘2 opens the second chat');
   await page.keyboard.press('Control+Tab');
@@ -461,7 +505,7 @@ if (!REAL) {
   await page.keyboard.press('Meta+r');
   check((await focused()) === 'reply', '⌘R to the reply');
   await page.keyboard.press('Shift+Meta+u');
-  await page.waitForFunction(() => document.querySelector('#views [aria-current=true]')?.textContent.startsWith('Unread'));
+  await page.waitForFunction(() => document.querySelector('.only')?.textContent.startsWith('Unread'));
   await page.keyboard.press('Alt+Meta+2');
   await page.waitForFunction(() => document.querySelector('#spaces [aria-pressed=true]')?.textContent.startsWith('Work'));
   await page.keyboard.press('Alt+Meta+1');
@@ -495,6 +539,9 @@ if (!REAL) {
   await page.keyboard.press('Enter');
   await page.waitForFunction(() => !document.getElementById('reply').value);
   check(sent.at(-1).replyTo === null, 'without one, it answers nothing in particular');
+  await page.locator('#m-\\$g1').getByText('Who is coming').click({ button: 'right' });
+  check((await page.getByRole('menuitem', { name: 'Copy text' }).count()) === 1 && !(await page.evaluate(() => String(getSelection()))), 'a right click on a word is about the whole message');
+  await page.keyboard.press('Escape');
   await page.locator('#m-\\$g3').click({ button: 'right' });
   await page.screenshot({ path: join(out, '9-message-menu.png') });
   await page.keyboard.press('Meta+r');
@@ -530,7 +577,7 @@ if (!REAL) {
   const group = (id) => page.locator(`.group[data-group=${id}]`);
   const press = async (n, what) => { await row(n).hover(); await row(n).locator(`[data-do=${what}]`).click(); };
   check((await page.locator('.row .name').first().innerText()).includes('Family'), 'a pinned chat is on top');
-  check((await page.locator('.part').allInnerTexts()).join().toLowerCase() === 'pinned,active', 'pinned and active chats have headings');
+  check((await row('Family').locator('.top [data-kind=pin]').count()) === 1 && (await page.locator('.top [data-kind=pin]').count()) === 1, 'and has a pin');
   await press('Mira Sommer', 'settle');
   await page.waitForFunction(() => document.querySelector('.group')?.textContent.includes('Settled1'));
   check((await row('Mira Sommer').count()) === 0, 'a settled chat goes into its folded group');
@@ -559,7 +606,8 @@ if (!REAL) {
   await group('settled').waitFor();
   check((await group('settled').innerText()).includes('3') && (await page.locator('.toast').innerText()).startsWith('3 chats'), 'letting go settles them all');
 
-  await press('Yoga', 'mute');
+  await row('Yoga').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Mute' }).click();
   await group('muted').waitFor();
   CHATS.find((c) => c.title.startsWith('Yoga')).unread = 4;
   await refreshed();
@@ -583,9 +631,9 @@ if (!REAL) {
   await group('muted').click();
   await row('Nadia Vogt').waitFor();
   await row('Nadia Vogt').locator('.main').click();
-  await page.waitForFunction(() => document.getElementById('sub')?.textContent.includes('Snoozed until'));
+  await page.waitForFunction(() => document.getElementById('sub')?.textContent.includes('noozed until'));
   check((await page.locator('#sub').innerText()).includes('2031'), 'with the year, when it is not this one');
-  check((await page.locator('#acts [data-do=front]').getAttribute('aria-label')) === 'Wake now', 'the open chat says it is snoozed and can be woken');
+  check((await page.locator('#acts [data-do=front]').innerText()).startsWith('Wake now'), 'the open chat says it is snoozed and can be woken');
   await page.screenshot({ path: join(out, '8-groups.png') });
   await page.keyboard.press('Meta+e');
   await page.waitForFunction(() => !document.querySelector('.group[data-group=snoozed]'));
@@ -593,6 +641,45 @@ if (!REAL) {
   await page.fill('#q', 'mira');
   await page.waitForFunction(() => document.querySelector('.part')?.textContent === 'Chats');
   check((await row('Mira').first().locator('.top [data-kind=settle]').count()) === 1, 'a search shows where a chat is');
+  await page.fill('#q', '');
+  await group('settled').waitFor();
+  const settled = CHATS.filter((c) => c.state === 'settled').length;
+  for (let i = 0; i < 20; i++) CHATS.push(chat(`!long${i}:x`, `Neighbour ${i + 1}`, 'signal', 'direct', 0, 4000 + i, 'Hello'));
+  await refreshed();
+  const heads = () => page.evaluate(() => { const list = document.getElementById('chats').getBoundingClientRect(); return [...document.querySelectorAll('.group')].map((g) => { const r = g.getBoundingClientRect(); return r.top >= list.top && r.bottom <= list.bottom + 1 && document.elementFromPoint(r.left + 40, r.top + 15).closest('.group') === g; }); });
+  check((await heads()).join() === 'true,true', 'with more chats than fit, the groups stay in sight at the bottom');
+  await group('settled').click();
+  await page.waitForFunction(() => document.querySelector('.row[data-state=settled]'));
+  const shows = (s) => page.evaluate((x) => { const r = [...document.querySelectorAll(x)].at(-1).getBoundingClientRect(), l = document.getElementById('chats').getBoundingClientRect(); return r.bottom <= l.bottom + 1 && r.top >= l.top; }, s);
+  check((await page.locator('.row[data-state=settled]').count()) === settled && await shows('.row[data-state=settled]'), 'one that is unfolded comes into sight');
+  await page.evaluate(() => { document.getElementById('chats').scrollTop = 0; });
+  await group('settled').click();
+  check((await group('settled').getAttribute('aria-expanded')) === 'true' && await shows('.row[data-state=settled]'), 'and again when it is further down');
+  await page.screenshot({ path: join(out, '8-many.png') });
+  await group('settled').click();
+  await page.waitForFunction(() => !document.querySelector('.row[data-state=settled]'));
+
+  // Without the column.
+  await page.keyboard.press('Meta+b');
+  check(!(await page.locator('.find').isVisible()) && (await page.locator('#chat .crumb').boundingBox()).x > 120, '⌘B hides the chats, and the header leaves room for the window’s buttons');
+  await page.keyboard.press('Meta+e');
+  await page.locator('.toast').waitFor();
+  check(await page.locator('.toast').isVisible(), 'what was done can still be taken back');
+  await page.screenshot({ path: join(out, '8-narrow.png') });
+  await page.keyboard.press('Meta+z');
+  await page.keyboard.press('Meta+k');
+  check((await page.locator('.find').isVisible()) && (await focused()) === 'q', '⌘K brings them back');
+  await page.keyboard.press('Meta+b');
+  await page.locator('#sidebar').click();
+  check(await page.locator('.find').isVisible(), 'and so does the button');
+  await page.setViewportSize({ width: 760, height: 480 });
+  await page.waitForTimeout(100);
+  const over = await page.evaluate(() => [...document.querySelectorAll('.side, .chat header, .compose, .row2, .find, #acts')].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.className || e.id));
+  const apart = await page.evaluate(() => document.querySelector('.crumb').getBoundingClientRect().right <= document.getElementById('acts').getBoundingClientRect().left);
+  check(!over.length && apart, 'nothing is cut off in the smallest window ' + over);
+  await page.screenshot({ path: join(out, '8-small.png') });
+  await page.setViewportSize({ width: 1280, height: 800 });
+
   await page.reload();
   await page.waitForSelector('.group');
   check((await group('muted').getAttribute('aria-expanded')) === 'true' && (await group('settled').getAttribute('aria-expanded')) === 'false', 'open groups stay open after a restart');

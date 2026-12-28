@@ -55,7 +55,7 @@ section > p + p { margin-top: 12px; }
 figure { margin: 0; min-width: 0; }
 .stage { border-radius: 14px; background: var(--bg); color: var(--text); border: 1px solid var(--line); min-height: 148px; padding: 20px; display: flex; flex-direction: column; justify-content: center; align-items: stretch; gap: 8px; font: 13px/1.4 var(--font); overflow: hidden; }
 .pair figure { display: flex; flex-direction: column; } .pair .stage { flex: 1; }
-.stage.flush { padding: 8px 0; }
+.stage.flush { gap: 2px; padding: 8px; background: var(--side); }
 .stage.pane { background: var(--pane); }
 .stage.mid { align-items: center; }
 figcaption { display: flex; gap: 8px; margin-top: 10px; font-size: 14px; line-height: 1.45; color: var(--soft); min-height: 41px; }
@@ -64,28 +64,30 @@ figcaption b { font-weight: 600; color: var(--text); }
 .yes > figcaption svg, .good svg { stroke: var(--accent); } .no > figcaption svg, .bad svg { stroke: var(--alert); }
 
 /* --- the app's parts, as in the app ------------------------------------------ */
-.row { position: relative; display: flex; gap: 12px; padding: 12px 16px; background: var(--bg); color: var(--text); font: 13px/1.4 var(--font); }
+.row { --ring: var(--side); position: relative; display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 8px; color: var(--text); font: 13px/1.4 var(--font); }
 .row.on { background: var(--active); --ring: var(--active); }
 .row.over { background: var(--hover); --ring: var(--hover); }
-.face { position: relative; width: 40px; height: 40px; flex-shrink: 0; }
-.face > svg:first-child, .face > span { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; color: #fff; font-weight: 600; overflow: hidden; }
-.mark { position: absolute; right: -4px; bottom: -3px; width: 18px; height: 18px; border-radius: 50%; box-shadow: 0 0 0 2px var(--ring, var(--bg)); }
+.face { position: relative; width: 36px; height: 36px; flex-shrink: 0; }
+.face > svg:first-child, .face > span { width: 36px; height: 36px; border-radius: 50%; display: grid; font-size: 12px; place-items: center; color: #fff; font-weight: 600; overflow: hidden; }
+.mark { position: absolute; right: -4px; bottom: -3px; width: 16px; height: 16px; border-radius: 50%; box-shadow: 0 0 0 2px var(--ring); }
 .row .b { flex: 1; min-width: 0; }
 .row .t, .row .p { display: flex; align-items: center; gap: 8px; }
 .row .t time { margin-left: auto; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; flex-shrink: 0; }
-.row .n { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.row .p { margin-top: 3px; color: var(--soft); gap: 6px; }
+.row .n { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .p { color: var(--muted); gap: 6px; } .row.on .p, .row.on time { color: var(--soft); }
 .row .p .x { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.row.new .n { font-weight: 600; }
-.eye { width: 9px; height: 9px; border-radius: 50%; background: var(--new); box-shadow: 0 0 0 2.5px #171a30; flex-shrink: 0; margin: 0 3px 0 auto; }
+.row.new .n { font-weight: 600; } .row.new .x { font-weight: 500; color: var(--text); }
+.acts { display: flex; gap: 2px; }
+.eye { width: 8px; height: 8px; border-radius: 50%; background: var(--new); box-shadow: 0 0 0 2px #171a30; flex-shrink: 0; margin-right: 8px; }
 .k { width: 15px; height: 15px; flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linejoin: round; stroke-linecap: round; }
 .row .k { color: var(--muted); }
 .tag { flex-shrink: 0; padding: 0 6px; border-radius: var(--r-tag); background: var(--chip); color: var(--soft); font-size: 11px; line-height: 18px; }
 .pill { background: var(--new); color: var(--new-text); border-radius: 10px; padding: 0 7px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.btn { border: 1px solid var(--edge); background: transparent; color: var(--text); border-radius: var(--r); padding: 7px 14px; font: 13px/1.4 var(--font); }
+.btn { border: 1px solid var(--line); background: var(--bg); color: var(--text); border-radius: var(--r); padding: 5px 10px; font: 500 12px/1.4 var(--font); }
 .btn.main { background: var(--me); border-color: var(--me); color: #fff; font-weight: 600; }
-.ib { all: unset; box-sizing: border-box; display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: var(--r); color: var(--soft); transition: background var(--quick); }
-.ib .k { width: 17px; height: 17px; color: inherit; }
+.ib { all: unset; box-sizing: border-box; display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: var(--r); color: var(--soft); transition: background var(--quick); }
+.ib.word { width: auto; padding: 0 6px; font: 500 12px/1 var(--font); }
+.ib .k { width: 16px; height: 16px; color: inherit; }
 .ib:hover, .ib.h { background: var(--chip); color: var(--text); }
 .ib:focus-visible, .f { outline: 2px solid var(--accent); outline-offset: 2px; }
 .msg { align-self: flex-start; max-width: 82%; padding: 8px 12px; border-radius: var(--r-bubble); background: var(--bubble); border: 1px solid var(--line); line-height: 1.5; }
@@ -101,14 +103,11 @@ kbd { flex-shrink: 0; display: inline-flex; align-items: center; justify-content
 .tb:not(:has(kbd)) { padding-right: 10px; }
 .tb.go { border: 0; background: var(--me); color: #fff; font-weight: 600; font-size: 13px; } .tb.go kbd { background: rgb(0 0 0 / .2); color: #fff; }
 .stage.parts { background: var(--side); gap: 2px; padding: 8px; justify-content: flex-start; }
-.parts .row { padding: 8px 10px; border-radius: 8px; background: transparent; gap: 10px; } .parts .row.on { background: var(--active); }
-.parts .face { width: 36px; height: 36px; } .parts .face > svg:first-child, .parts .face > span { width: 36px; height: 36px; } .parts .row:not(.on) { --ring: var(--side); }
-.parts .row .p { margin-top: 1px; }
-.fresh { display: inline-flex; align-items: center; margin-left: auto; padding-left: 6px; color: light-dark(#805800, #ffd257); font-size: 12px; font-weight: 600; flex-shrink: 0; } .fresh .eye { width: 8px; height: 8px; margin: 0 8px 0 0; box-shadow: 0 0 0 2px #171a30; }
+.fresh { display: inline-flex; align-items: center; margin-left: auto; padding-left: 8px; color: var(--new-ink); font-size: 12px; font-weight: 600; flex-shrink: 0; }
 .sect { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 10px; color: var(--muted); font-size: 12px; font-weight: 500; } .sect span { margin-left: auto; font-weight: 400; } .sect svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
-.tmenu { align-self: flex-end; width: min(228px, 100%); margin: 10px 4px 14px; padding: 4px; border: 1px solid light-dark(var(--line), #363b59); border-radius: 12px; background: light-dark(#ffffff, #1e2135); box-shadow: 0 16px 40px -14px rgb(0 0 0 / .5); }
+.tmenu { align-self: flex-end; width: min(228px, 100%); margin: 10px 4px 14px; padding: 4px; border: 1px solid var(--float-line); border-radius: 12px; background: var(--float); box-shadow: 0 16px 40px -14px rgb(0 0 0 / .5); }
 .tmenu div { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 7px 0 10px; border-radius: 8px; } .tmenu div.h { background: color-mix(in srgb, var(--text) 9%, transparent); } .tmenu .k { color: var(--soft); } .tmenu kbd { margin-left: auto; }
-.tcard { padding: 12px 8px 8px; border: 1px solid light-dark(var(--line), #363b59); border-radius: 16px; background: var(--bubble); } .tcard p { padding: 0 8px 12px; color: var(--muted); } .tcard div { display: flex; justify-content: flex-end; }
+.tcard { padding: 12px 8px 8px; border: 1px solid var(--line); border-radius: 16px; background: var(--bubble); } .tcard p { padding: 0 8px 12px; color: var(--muted); } .tcard div { display: flex; justify-content: flex-end; }
 .looks { display: grid; grid-template-columns: 1fr 1fr; gap: 28px 20px; margin-top: 28px; } @media (max-width: 700px) { .looks { grid-template-columns: 1fr; } }
 .looks img { width: 100%; display: block; border-radius: 10px; border: 1px solid var(--line); } .looks figcaption { display: block; min-height: 0; }
 
@@ -155,9 +154,9 @@ tr.g td { padding-top: 26px; border-top: 0; font-weight: 600; }
 .glyphs div { display: flex; flex-direction: column; align-items: center; gap: 8px; font-size: 13px; color: var(--soft); text-align: center; }
 .glyphs .k { width: 26px; height: 26px; color: var(--text); }
 .states td:first-child { white-space: nowrap; font-weight: 600; }
-.demo { position: relative; padding: 0; min-height: 260px; justify-content: flex-start; gap: 0; }
+.demo { position: relative; padding: 8px; background: var(--side); min-height: 260px; justify-content: flex-start; gap: 0; }
 .demo .row { transition: opacity var(--leave) var(--ease), transform var(--leave) var(--ease), margin var(--leave) var(--ease); }
-.demo .row.gone { opacity: 0; transform: translateX(24px); margin-bottom: -66px; pointer-events: none; }
+.demo .row.gone { opacity: 0; transform: translateX(24px); margin-bottom: -52px; pointer-events: none; }
 .demo .toast { position: absolute; left: 12px; right: 12px; bottom: 12px; transition: opacity var(--quick); }
 .demo .toast[hidden] { display: flex; opacity: 0; pointer-events: none; }
 .words td { width: 50%; vertical-align: top; }
@@ -178,7 +177,7 @@ tr.g td { padding-top: 26px; border-top: 0; font-weight: 600; }
 
 <div class="page">
 <nav class="toc" aria-label="Inhalt">
-  <a href="#wesen">Wesen</a><a href="#vergleich">Vorher und jetzt</a><a href="#farben">Farben</a><a href="#schrift">Schrift</a><a href="#mass">Abstände, Ecken</a><a href="#elemente">Elemente, Kürzel</a><a href="#icon">Icon</a><a href="#netzwerke">Netzwerke</a><a href="#zustaende">Zustände</a><a href="#zeichen">Zeichen, Knöpfe</a><a href="#bewegung">Bewegung</a><a href="#worte">Worte</a><a href="#offen">Noch offen</a>
+  <a href="#wesen">Wesen</a><a href="#vergleich">Vorher und jetzt</a><a href="#farben">Farben</a><a href="#schrift">Schrift</a><a href="#mass">Abstände, Ecken</a><a href="#aufteilung">Aufteilung</a><a href="#elemente">Elemente, Kürzel</a><a href="#icon">Icon</a><a href="#netzwerke">Netzwerke</a><a href="#zustaende">Zustände</a><a href="#zeichen">Zeichen, Knöpfe</a><a href="#bewegung">Bewegung</a><a href="#worte">Worte</a>
 </nav>
 <main>
 
@@ -192,7 +191,7 @@ tr.g td { padding-top: 26px; border-top: 0; font-weight: 600; }
 
 <section id="vergleich">
   <h2>Vorher und jetzt</h2>
-  <p>Beides ist die echte App mit erfundenen Chats, in deiner Fensterbreite. Seit dem 28. Dezember folgen Farben, Kennzeichen und Ecken diesem Guide, und Neues ist in der Liste und im Chat zu sehen. Zieh die Linie.</p>
+  <p>Beides ist die echte App mit erfundenen Chats, in deiner Fensterbreite. Jetzt sind es zwei Spalten statt drei, Farben und Kennzeichen folgen diesem Guide, und Neues ist in der Liste und im Chat zu sehen. Zieh die Linie.</p>
   <div class="bar"><div class="seg" role="group" aria-label="Hell oder dunkel"><button type="button" aria-pressed="true" data-mode="night">Nacht</button><button type="button" aria-pressed="false" data-mode="day">Tag</button></div></div>
   <div class="ba" id="ba">
     <img class="now" alt="Die App nach dem Guide" data-night="{{IMG guide-night.webp}}" data-day="{{IMG guide-day.webp}}">
@@ -207,8 +206,8 @@ tr.g td { padding-top: 26px; border-top: 0; font-weight: 600; }
     <tr><td>Zahl der Ungelesenen, dunkel</td><td class="num">2,5 zu 1</td><td class="num">11,9 zu 1</td></tr>
     <tr><td>Uhrzeit in deinen Nachrichten, dunkel</td><td class="num">3,1 zu 1</td><td class="num">4,9 zu 1</td></tr>
     <tr><td>Uhrzeit in deinen Nachrichten, hell</td><td class="num">4,0 zu 1</td><td class="num">4,9 zu 1</td></tr>
-    <tr><td>Rand der Suche und des Antwortfelds</td><td class="num">1,3 zu 1</td><td class="num">ab 3,2 zu 1</td></tr>
-    <tr><td>Ungelesen in der Liste</td><td>nur fetter Name</td><td>Name und Text fett, goldenes Auge</td></tr>
+    <tr><td>Platz für Nachrichten im kleinsten Fenster</td><td class="num">168 Punkt</td><td class="num">440 Punkt</td></tr>
+    <tr><td>Ungelesen in der Liste</td><td>nur fetter Name</td><td>Name und Text kräftiger, goldenes Auge und „2 new“</td></tr>
     <tr><td>Neu im offenen Chat</td><td>nicht zu erkennen</td><td>goldene Linie „New“ über der ersten neuen Nachricht</td></tr>
     <tr><td>Netzwerk</td><td>farbiger Punkt zum Auswendiglernen</td><td>das Logo am Bild</td></tr>
   </table></div>
@@ -226,11 +225,11 @@ tr.g td { padding-top: 26px; border-top: 0; font-weight: 600; }
 
 <section id="schrift">
   <h2>Eine Schrift, vier Größen</h2>
-  <p>In der App steht die Schrift des Systems, in 400 und 600. Außerhalb der App, etwa hier, tragen Überschriften die Geologica mit scharf geschnittenen Enden, weil sie aussieht wie gefaltet.</p>
+  <p>In der App steht die Schrift des Systems: 400 für Text, 500 für Namen und Knöpfe, 600 für Ungelesenes und den offenen Chat. Außerhalb der App, etwa hier, tragen Überschriften die Geologica mit scharf geschnittenen Enden, weil sie aussieht wie gefaltet.</p>
   <div class="sizes">
     <div><span>15, fett</span><b style="font-size:15px;font-weight:600">Familie &amp; Freunde</b></div>
-    <div><span>13</span><i style="font-style:normal;font-size:13px">Namen, Nachrichten, Knöpfe. Fett nur für Ungelesenes und Ausgewähltes.</i></div>
-    <div><span>12</span><i style="font-style:normal;font-size:12px;color:var(--muted)">16:39, Überschriften der Gruppen, Hinweise</i></div>
+    <div><span>13</span><i style="font-style:normal;font-size:13px">Namen und Nachrichten. Fett nur für Ungelesenes und wer schreibt.</i></div>
+    <div><span>12</span><i style="font-style:normal;font-size:12px;color:var(--muted)">16:39, Knöpfe, Überschriften der Gruppen</i></div>
     <div><span>11</span><i style="font-style:normal;font-size:11px;color:var(--muted)">Uhrzeit in einer Nachricht, Schildchen. Kleiner wird nichts.</i></div>
   </div>
   <div class="pair">
@@ -247,9 +246,9 @@ tr.g td { padding-top: 26px; border-top: 0; font-weight: 600; }
     <tr><th>Ecke</th><th>wofür</th></tr>
     <tr><td class="num">4</td><td>Schildchen, gefundene Wörter</td></tr>
     <tr><td class="num">6</td><td>Knopf in einer Knopfgruppe</td></tr>
-    <tr><td class="num">8</td><td>Knöpfe, Felder, Bilder</td></tr>
-    <tr><td class="num">12</td><td>Was schwebt: Menüs, die Leiste mit „Undo“</td></tr>
-    <tr><td class="num">16</td><td>Nachrichten</td></tr>
+    <tr><td class="num">8</td><td>Zeilen der Liste, Knöpfe, Felder</td></tr>
+    <tr><td class="num">12</td><td>Menüs, die Leiste mit „Undo“, Bilder, Sprachnachrichten</td></tr>
+    <tr><td class="num">16</td><td>deine Nachrichten, das Antwortfeld</td></tr>
     <tr><td>rund</td><td>Gesichter und Zahlen</td></tr>
   </table></div>
   <div class="pair">
@@ -258,9 +257,23 @@ tr.g td { padding-top: 26px; border-top: 0; font-weight: 600; }
   </div>
 </section>
 
+<section id="aufteilung">
+  <h2>Zwei Spalten</h2>
+  <p>Links alle Chats, rechts das Gespräch. Am 28. Dezember aus vier Entwürfen gewählt; Menüs, Knöpfe und Kürzel waren in allen dieselben.</p>
+  <div class="wide"><table class="states">
+    <tr><th>Wo</th><th>was</th></tr>
+    <tr><td>Über der Liste</td><td>Suche, Filter, All / Work / Private. Der Filter enthält Ansichten und Netzwerke. Blendet er Chats aus, steht darunter, was gezeigt wird, und „Show all“.</td></tr>
+    <tr><td>In der Liste</td><td>Angeheftetes, dann Aktives. „Snoozed“, „Muted“ und „Settled“ bleiben unten in Sicht, auch wenn die Liste länger ist.</td></tr>
+    <tr><td>Darunter</td><td>was das Fenster zu sagen hat (abgelaufene Anmeldung, „Undo“), dann Einstellungen, Konten und wo die Nachrichten liegen</td></tr>
+    <tr><td>Im Chat</td><td>Nachrichten und Antwortfeld haben dieselben Kanten, mittig und höchstens 736 breit</td></tr>
+    <tr><td>Oberer Rand</td><td>keine Titelleiste: Ampelknöpfe über der Liste, am Streifen und an der Kopfzeile lässt sich das Fenster ziehen</td></tr>
+  </table></div>
+  <div class="looks">{{LOOKS}}</div>
+</section>
+
 <section id="elemente">
   <h2>Elemente nach dem Vorbild von T3 Code</h2>
-  <p>Form und Maß von Zeilen, Menüs, Knöpfen und Eingabefeld kommen von <a href="https://github.com/pingdotgg/t3code">T3 Code</a> (MIT-Lizenz), nicht von WhatsApp. Farben, Gold, Zeichen und Icon bleiben Corvys. In die App kommen sie zusammen mit der neuen Aufteilung.</p>
+  <p>Form und Maß von Zeilen, Menüs, Knöpfen und Eingabefeld kommen von <a href="https://github.com/pingdotgg/t3code">T3 Code</a> (MIT-Lizenz), nicht von WhatsApp. Farben, Gold, Zeichen und Icon bleiben Corvys.</p>
   <div class="two">
     <div><h3>Nacht</h3><div class="stage night parts">{{PARTS}}</div></div>
     <div><h3>Tag</h3><div class="stage day parts">{{PARTS}}</div></div>
@@ -273,6 +286,7 @@ tr.g td { padding-top: 26px; border-top: 0; font-weight: 600; }
     <tr><td>Antwortfeld</td><td>eine Karte mit Ecken von 16: oben der Text, unten die Knöpfe</td></tr>
     <tr><td>Menü</td><td>Ecken von 12, Zeilen 32 hoch mit Zeichen, Name und Kürzel</td></tr>
     <tr><td>Knopf</td><td>28 hoch, Ecken von 8, das Kürzel rechts</td></tr>
+    <tr><td>Knöpfe einer Zeile</td><td>nur das Wort: ⌘E gilt dem offenen Chat, und dort steht es</td></tr>
   </table></div>
   <h3>Kürzel stehen im Knopf</h3>
   <p>Jeder Knopf und jede Zeile im Menü zeigt sein Kürzel, geschrieben wie auf dem Mac: ⌃ ⌥ ⇧ ⌘ in dieser Reihenfolge, dann die Taste. In Knopf, Menü und Menüleiste steht immer dasselbe. Wo kein Platz ist, erscheint es, solange du ⌘ hältst.</p>
@@ -302,7 +316,7 @@ tr.g td { padding-top: 26px; border-top: 0; font-weight: 600; }
 
 <section id="netzwerke">
   <h2>Das Netzwerk zeigt sein eigenes Logo</h2>
-  <p>Unverändert, in der Farbe des Netzwerks, 18 Punkt groß unten rechts am Bild, mit einem Spalt von 2 Punkt. Der Name steht im offenen Chat ausgeschrieben, damit nie nur die Farbe entscheidet.</p>
+  <p>Unverändert, in der Farbe des Netzwerks, 16 Punkt groß unten rechts am Bild, mit einem Spalt von 2 Punkt. Der Name steht im offenen Chat ausgeschrieben, damit nie nur die Farbe entscheidet.</p>
   <div class="icons">{{MARKS}}</div>
   <div class="pair">
     <figure class="yes"><div class="stage night flush">{{ROW jonas whatsapp}}{{ROW lea signal}}</div><figcaption>{{YES}}<span><b>Richtig.</b> Sofort erkannt, und die Textzeile gehört dem Text.</span></figcaption></figure>
@@ -314,17 +328,19 @@ tr.g td { padding-top: 26px; border-top: 0; font-weight: 600; }
   <h2>Was eine Zeile sagt</h2>
   <p>Kein Zustand hängt allein an einer Farbe, und verblasst wird nichts: Auch Erledigtes bleibt lesbar.</p>
   <div class="two">
-    <div><h3>Nacht</h3><div class="stage night flush" style="gap:0">{{STATES}}</div></div>
-    <div><h3>Tag</h3><div class="stage day flush" style="gap:0">{{STATES}}</div></div>
+    <div><h3>Nacht</h3><div class="stage night flush">{{STATES}}</div></div>
+    <div><h3>Tag</h3><div class="stage day flush">{{STATES}}</div></div>
   </div>
   <div class="wide"><table class="states">
     <tr><th>Zustand</th><th>so sieht man ihn</th></tr>
-    <tr><td>Ungelesen</td><td>Name und Text fett, das goldene Auge am Ende der Zeile</td></tr>
+    <tr><td>Ungelesen</td><td>Name fett, Text kräftiger, am Ende der Zeile das goldene Auge und „2 new“</td></tr>
     <tr><td>Neu im offenen Chat</td><td>goldene Linie „New“ über der ersten Nachricht, die du noch nicht gesehen hast. Sie bleibt, solange der Chat offen ist.</td></tr>
     <tr><td>Ausgewählt</td><td>blauer Grund über die ganze Zeile, kein Streifen am Rand</td></tr>
-    <tr><td>Zeiger darüber</td><td>leicht hellerer Grund, rechts erscheinen die Knöpfe</td></tr>
+    <tr><td>Zeiger darüber</td><td>leicht abgesetzter Grund, rechts erscheinen die Knöpfe</td></tr>
+    <tr><td>Angeheftet</td><td>steht oben, mit einer Nadel hinter dem Namen</td></tr>
+    <tr><td>Abgemeldet</td><td>eine Zeile über dem Fuß nennt das Netzwerk, daneben „Connect“. Ohne Klick zu sehen.</td></tr>
     <tr><td>Zurückgestellt</td><td>steht unter „Snoozed“, statt der Uhrzeit der Zeitpunkt der Rückkehr</td></tr>
-    <tr><td>Stumm</td><td>steht unter „Muted“, nie fett, nie Gold. Die Gruppe nennt die Zahl in Grau.</td></tr>
+    <tr><td>Stumm</td><td>steht unter „Muted“, nie fett, nie Gold. Die Überschrift sagt „1 unread“ in Grau.</td></tr>
     <tr><td>Erledigt</td><td>steht unter „Settled“, sonst eine ganz normale Zeile</td></tr>
   </table></div>
   <div class="pair">
@@ -335,7 +351,7 @@ tr.g td { padding-top: 26px; border-top: 0; font-weight: 600; }
 
 <section id="zeichen">
   <h2>Zeichen und Knöpfe</h2>
-  <p>Zeichen sind Linien auf einem Raster von 16, 1,3 stark, mit runden Enden, nie gefüllt. Knöpfe mit Zeichen sind 30 Punkt groß und haben immer einen Namen im Hinweis.</p>
+  <p>Zeichen sind Linien auf einem Raster von 16, 1,3 stark, mit runden Enden, nie gefüllt. Knöpfe mit Zeichen sind 28 Punkt groß und haben immer einen Namen im Hinweis.</p>
   <div class="glyphs">{{GLYPHS}}</div>
   <h3>Knöpfe</h3>
   <div class="stage night" style="flex-flow:row wrap;justify-content:flex-start;align-items:center;gap:18px;min-height:0;padding:24px">
@@ -353,7 +369,7 @@ tr.g td { padding-top: 26px; border-top: 0; font-weight: 600; }
   <h2>Bewegung zeigt, wohin etwas ging</h2>
   <p>Knöpfe antworten in 120 Millisekunden, eine Zeile verlässt die Liste in 180. Sonst steht alles still: Ein Chat öffnet sich ohne Effekt, und wer im System weniger Bewegung eingestellt hat, sieht gar keine. Probier es aus.</p>
   <div class="pair">
-    <figure class="yes"><div class="stage night demo" id="demo">{{DEMO}}<div class="toast" hidden role="status"><span>Settled</span><button type="button">Undo</button></div></div><figcaption>{{YES}}<span><b>Richtig.</b> Klick auf ein Häkchen: Die Zeile geht, die anderen rücken auf, „Undo“ holt sie zurück.</span></figcaption></figure>
+    <figure class="yes"><div class="stage night demo" id="demo">{{DEMO}}<div class="toast" hidden role="status"><span>Settled</span><button type="button">Undo</button></div></div><figcaption>{{YES}}<span><b>Richtig.</b> Klick auf „Settle“: Die Zeile geht, die anderen rücken auf, „Undo“ holt sie zurück.</span></figcaption></figure>
     <figure class="no"><div class="stage night mid"><div class="msg" style="align-self:center;text-align:center">Are you sure you want to settle this chat?<span style="display:flex;gap:8px;justify-content:center;margin-top:12px"><span class="btn">Cancel</span><span class="btn main">Yes</span></span></div></div><figcaption>{{NO}}<span><b>Falsch.</b> Eine Rückfrage für etwas, das sich zurücknehmen lässt. Auch falsch: Hüpfen, Einblenden, Pulsieren.</span></figcaption></figure>
   </div>
 </section>
@@ -366,16 +382,10 @@ tr.g td { padding-top: 26px; border-top: 0; font-weight: 600; }
     <tr><td class="good">{{YES}}Nothing found.</td><td class="bad">{{NO}}Oops! No results 😕</td></tr>
     <tr><td class="good">{{YES}}Settle, dann „Settled“</td><td class="bad">{{NO}}Settle, dann „Chat archived successfully!“</td></tr>
     <tr><td class="good">{{YES}}Signal: login window closed before the login finished.</td><td class="bad">{{NO}}Error: bridge provisioning failed (401)</td></tr>
-    <tr><td class="good">{{YES}}No chats yet. Connect an account on the left.</td><td class="bad">{{NO}}Welcome to Corvy! Let’s get you started</td></tr>
+    <tr><td class="good">{{YES}}No chats yet. Connect an account</td><td class="bad">{{NO}}Welcome to Corvy! Let’s get you started</td></tr>
     <tr><td class="good">{{YES}}Snoozed until tomorrow 09:00</td><td class="bad">{{NO}}Snoozed until 2026-12-29T09:00+01:00</td></tr>
     <tr><td class="good">{{YES}}All on this Mac</td><td class="bad">{{NO}}🔒 100 % secure &amp; private</td></tr>
   </table></div>
-</section>
-
-<section id="offen">
-  <h2>Noch offen: die Aufteilung</h2>
-  <p>Icon, Kennzeichen der Netzwerke, Farben und Zustände hast du am 28. Dezember angenommen. Offen ist, wie das Fenster aufgeteilt ist. Menüs, Knöpfe und Kürzel sind in allen vier dieselben.</p>
-  <div class="looks">{{LOOKS}}</div>
 </section>
 
 </main>

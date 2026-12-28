@@ -15,10 +15,10 @@ here are made up.
 - `network-mark/`: four ways to show which network a chat is on, instead of the
   coloured dot. `all.png` shows them side by side; A is in the app.
 - `app/`: `shoot.mjs` takes pictures of the real app with the made-up chats of
-  `people.mjs`, with another stylesheet on top if you like. `looks.mjs` draws the
+  `people.mjs`, with another stylesheet on top if you like. `looks.mjs` drew the
   whole window in four layouts, with parts after T3 Code (`looks.css`); see them in
-  `looks-day.webp` and `looks-night.webp`. `looks-boards.py` makes the boards for
-  the canvas.
+  `looks-day.webp` and `looks-night.webp`. A was chosen and is in the app.
+  `looks-boards.py` makes the boards for the canvas.
 - `voice/`: four ways to record a voice message and to dictate, each in five states
   (`voice.html`, seen in `voice-day.webp` and `voice-night.webp`; `boards.mjs` makes
   them). A is in the app.

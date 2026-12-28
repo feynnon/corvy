@@ -7,7 +7,7 @@
   "app": {
     "withGlobalTauri": true,
     "windows": [
-      { "title": "Corvy", "hiddenTitle": true, "width": 1280, "height": 800, "minWidth": 760, "minHeight": 480, "visible": false }
+      { "title": "Corvy", "hiddenTitle": true, "titleBarStyle": "Overlay", "trafficLightPosition": { "x": 18, "y": 26 }, "width": 1280, "height": 800, "minWidth": 760, "minHeight": 480, "visible": false }
     ],
     "security": {
       "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: media:; media-src media:; connect-src ipc: http://ipc.localhost media:"

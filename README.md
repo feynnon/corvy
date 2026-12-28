@@ -62,9 +62,11 @@ the rest, such as the numbers of the first nine chats.
 | Discard what is being recorded | esc |
 | Answer an earlier message, a later one, none | ⌘↑, ⌘↓, esc |
 | All chats, Needs reply, Unread, Official mail | ⇧⌘A, ⇧⌘R, ⇧⌘U, ⇧⌘O |
+| Filter: these four, and one network at a time | ⇧⌘F |
 | Work and Private, only Work, only Private | ⌥⌘1, ⌥⌘2, ⌥⌘3 |
 | Move the open chat to Work or Private | ⌥⌘M |
 | Show or hide the sidebar | ⌘B |
+| Settings | ⌘, |
 
 Closing the window (⌘W) leaves Corvy running; a click in the Dock brings it back.
 
@@ -133,11 +135,11 @@ the words as heard, and the player above plays the voice. Messages written down
 before are tidied once your Sokki can do it.
 
 This happens on this Mac, whatever Sokki uses for your dictations. The model
-here misses most misheard names, though. **Claude checks voice messages for
-misheard words** (bottom left, off unless you turn it on) hands the text of voice
-messages, the names of the people in the chat and the words in Sokki's dictionary
-to your Claude Code, which finds misheard words and looks names of companies,
-products and places up on the web. Nothing else leaves this Mac. What Claude
+here misses most misheard names, though. **Claude checks voice messages** (in
+Settings, ⌘, or the sign at the lower left; off unless you turn it on) hands the
+text of voice messages, the names of the people in the chat and the words in
+Sokki's dictionary to your Claude Code, which finds misheard words and looks names
+of companies, products and places up on the web. Nothing else leaves this Mac. What Claude
 isn't sure of stays as heard, with a wavy line, until you decide.
 
 `inbox voice` does everything that is waiting at once.
@@ -173,7 +175,8 @@ What a model or an agent put into Work, or wasn't sure about, waits under
 `inbox login` talks to the bridge's own login API on 127.0.0.1 and opens one
 small native window: the network's real login page in a private web view
 (nothing stored on disk; the session cookies go straight to the local bridge),
-or a QR code for WhatsApp. No copying cookies out of browser devtools.
+or a QR code for WhatsApp. No copying cookies out of browser devtools. In the app,
+**Connect** beside a network in the filter (⇧⌘F) does the same.
 
 ## Agents (MCP)
 

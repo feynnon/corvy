@@ -15,7 +15,9 @@ const onChat = (key) => ({ can: () => !!chat(), run: () => {
 
 // `menu`: the text in the menu bar. `can`: whether it does anything right now.
 const COMMANDS = {
-  search: { key: '⌘K', menu: 'Search', run: () => { $('q').focus(); $('q').select(); } },
+  search: { key: '⌘K', menu: 'Search', run: () => { showSide(true); $('q').focus(); $('q').select(); } },
+  filter: { key: '⇧⌘F', menu: 'Filter…', run: () => { showSide(true); filterMenu(); } },
+  settings: { key: '⌘,', menu: 'Settings…', run: () => { showSide(true); settingsMenu(); } },
   'space-all': { key: '⌥⌘1', menu: 'Work and Private', run: space(null) },
   'space-work': { key: '⌥⌘2', menu: 'Only Work', run: space('work') },
   'space-private': { key: '⌥⌘3', menu: 'Only Private', run: space('private') },
@@ -23,10 +25,7 @@ const COMMANDS = {
   toreply: { key: '⇧⌘R', menu: 'Needs Reply', run: view('reply') },
   unread: { key: '⇧⌘U', menu: 'Unread', run: view('unread') },
   official: { key: '⇧⌘O', menu: 'Official Mail', run: view('official') },
-  sidebar: { key: '⌘B', menu: 'Show or Hide Sidebar', run: () => {
-    const off = document.querySelector('.app').classList.toggle('narrow');
-    remember('sidebar', off && 'off');
-  } },
+  sidebar: { key: '⌘B', menu: 'Show or Hide Sidebar', run: () => showSide(document.querySelector('.app').classList.contains('narrow')) },
   reply: { key: '⌘R', menu: 'Reply', can: () => !!$('reply'), run: () => $('reply').focus() },
   earlier: { key: '⌘↑', menu: 'Quote Earlier Message', can: () => !!$('reply'), run: () => quoteStep(-1) },
   later: { key: '⌘↓', menu: 'Quote Later Message', can: () => quoted.has(state.chat), run: () => quoteStep(1) },
@@ -42,6 +41,11 @@ const COMMANDS = {
   // Only where its button is.
   confirm: { key: '⌘↩', can: () => !!document.querySelector('.checkhead .btn'), run: () => document.querySelector('.checkhead .btn').click() },
 };
+
+function showSide(on) {
+  document.querySelector('.app').classList.toggle('narrow', !on);
+  remember('sidebar', !on && 'off');
+}
 
 const NAMES = { Enter: '↩', Escape: 'esc', Tab: '⇥', ArrowLeft: '←', ArrowRight: '→', ArrowUp: '↑', ArrowDown: '↓' };
 // What was pressed, written like the keys in the table. With ⌥ a letter key
@@ -135,10 +139,10 @@ async function menuBar() {
   const sub = async (text, ...parts) => M.Submenu.new({ text, items: await Promise.all(parts.map(part)) });
   const windows = await sub('Window', 'Minimize', 'Maximize');
   const bar = await M.Menu.new({ items: await Promise.all([
-    sub('Corvy', { About: null }, 'Separator', 'Services', 'Separator', 'Hide', 'HideOthers', 'ShowAll', 'Separator', 'Quit'),
+    sub('Corvy', { About: null }, 'Separator', 'settings', 'Separator', 'Services', 'Separator', 'Hide', 'HideOthers', 'ShowAll', 'Separator', 'Quit'),
     sub('File', 'CloseWindow'),
     sub('Edit', 'Undo', 'Redo', 'Separator', 'Cut', 'Copy', 'Paste', 'SelectAll', 'Separator', 'search'),
-    sub('View', 'all', 'toreply', 'unread', 'official', 'Separator', 'space-all', 'space-work', 'space-private', 'Separator', 'sidebar', 'Fullscreen'),
+    sub('View', 'all', 'toreply', 'unread', 'official', 'filter', 'Separator', 'space-all', 'space-work', 'space-private', 'Separator', 'sidebar', 'Fullscreen'),
     sub('Chat', 'reply', 'earlier', 'later', 'Separator', 'voice', 'dictate', 'Separator', 'settle', 'snooze', 'mute', 'pin', 'move', 'Separator', 'next', 'previous'),
     windows,
   ]) });

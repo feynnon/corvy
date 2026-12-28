@@ -4,7 +4,7 @@
 // Loaded before app.js, whose helpers these functions use.
 'use strict';
 
-const GROUPS = [['pinned', 'Pinned'], ['active', 'Active'], ['snoozed', 'Snoozed'], ['muted', 'Muted'], ['settled', 'Settled']];
+const GROUPS = [['snoozed', 'Snoozed'], ['muted', 'Muted'], ['settled', 'Settled']];
 const FOREVER = Date.UTC(9999, 11, 31);
 const PUTS = {
   pin: { label: 'Pin', done: 'Pinned', key: '⇧⌘P' },
@@ -16,7 +16,7 @@ const PUTS = {
   unmute: { label: 'Unmute', done: 'Unmuted', key: '⇧⌘M' },
 };
 // The buttons on a row, and everything for the menu and the chat's header.
-const ON_ROW = { pinned: ['mute', 'snooze', 'settle'], active: ['mute', 'snooze', 'settle'], snoozed: ['settle', 'front'], muted: ['unmute'], settled: ['front'] };
+const ON_ROW = { pinned: ['snooze', 'settle'], active: ['snooze', 'settle'], snoozed: ['settle', 'front'], muted: ['unmute'], settled: ['front'] };
 const ALL = {
   pinned: ['unpin', 'mute', 'snooze', 'settle'], active: ['pin', 'mute', 'snooze', 'settle'],
   snoozed: ['pin', 'mute', 'snooze', 'front'], muted: ['unmute'], settled: ['pin', 'mute', 'snooze', 'front'],
@@ -92,10 +92,12 @@ function act(what, c, at) {
 function actButton(what, c, onpointerdown) {
   const p = PUTS[what];
   const keys = !c.in_list;
-  return el('button', { type: 'button', class: 'act', 'data-do': what, 'aria-label': label(what, c), 'aria-keyshortcuts': keys && spoken(p.key), title: label(what, c).replace('…', '') + (keys ? ` (${p.key})` : '') + (p.about ? '\n' + p.about : ''),
+  // Pin and mute are signs in the header; everything else has its word.
+  const word = !keys || ['settle', 'snooze', 'front'].includes(what);
+  return el('button', { type: 'button', class: !word ? 'act' : keys ? 'btn' : 'act word', 'data-do': what, 'aria-label': label(what, c), 'aria-keyshortcuts': keys && spoken(p.key), title: label(what, c).replace('…', '') + (keys ? ` (${p.key})` : '') + (p.about ? '\n' + p.about : ''),
     onpointerdown,
     // The row's buttons act when the pointer is let go; this is for the keyboard.
-    onclick: (e) => { if (!onpointerdown || e.detail === 0) act(what, c, e.currentTarget); } }, drawing(what), keys && kbd(p.key));
+    onclick: (e) => { if (!onpointerdown || e.detail === 0) act(what, c, e.currentTarget); } }, word ? label(what, c).replace('…', '') : drawing(what), keys && kbd(p.key));
 }
 
 // Pressing Settle on one row and dragging over others takes them all, as long
@@ -151,15 +153,15 @@ function spot(at) {
   return { right: r.right, top: r.bottom + 4 };
 }
 
-// `rows`: { text, run, sign, hint, key }, an element, or null for a line. The
-// keys work while the menu is open, also on a chat that isn't.
+// `rows`: { text, run, sign, network, hint, go, key, on, off }, an element, or
+// null for a line. `go`: the hint says what a click does. The keys work while the menu is open, also on a chat that isn't.
 function menu(at, name, rows) {
   closeMenu();
   const back = document.activeElement;
   const box = el('div', { class: 'menu', role: 'menu', 'aria-label': name }, rows.map((r) => (r instanceof Element ? r
     : !r ? el('hr')
-    : el('button', { type: 'button', role: 'menuitem', 'data-key': r.key, 'aria-keyshortcuts': r.key && spoken(r.key), onclick: () => { closeMenu(); r.run(); } },
-      r.sign ? drawing(r.sign) : null, el('span', { text: r.text }), r.hint ? el('span', { class: 'hint', text: r.hint }) : null, r.key ? kbd(r.key) : null))));
+    : el('button', { type: 'button', role: 'menuitem', 'data-key': r.key, 'aria-keyshortcuts': r.key && spoken(r.key), 'aria-current': r.on && 'true', 'aria-disabled': r.off && 'true', onclick: () => { if (r.off) return; closeMenu(); r.run(); } },
+      r.sign instanceof Element ? r.sign : r.sign ? drawing(r.sign) : r.network ? logo(r.network, true) : null, el('span', { text: r.text }), r.hint ? el('span', { class: r.go ? 'hint go' : 'hint', text: r.hint }) : null, r.key ? kbd(r.key) : null))));
   document.body.append(box);
   const { left, right, top } = spot(at);
   box.style.left = Math.max(8, Math.min(left ?? right - box.offsetWidth, innerWidth - box.offsetWidth - 8)) + 'px';
@@ -186,10 +188,10 @@ function menu(at, name, rows) {
   };
   addEventListener('pointerdown', outside, true);
   addEventListener('keydown', keys, true);
-  box.querySelector('button, input')?.focus();
+  (box.querySelector('[aria-current=true]') || box.querySelector('button, input'))?.focus();
 }
 
-// Everything that can be done with a chat: right-click a row, or ⋯ in its header.
+// Everything that can be done with a chat: right-click its row or its header.
 function chatMenu(c, at) {
   at.preventDefault?.();
   const from = spot(at);
@@ -251,38 +253,61 @@ function snoozeMenu(c, from) {
 
 // --- the list in groups -----------------------------------------------------
 
+// Pinned chats, then the active ones; the others are in groups at the end,
+// folded, whose headings stay in sight at the bottom of the list.
 function grouped(chats) {
   const unfolded = (state.groups ??= new Set((remembered('groups') || '').split(' ').filter(Boolean)));
-  const pinned = chats.some((c) => standing(c) === 'pinned');
-  return GROUPS.flatMap(([id, name]) => {
-    const rows = chats.filter((c) => standing(c) === id);
-    if (!rows.length) return [];
-    if (id === 'pinned' || id === 'active') return [pinned ? el('div', { class: 'part', text: name }) : null, ...rows.map((c) => chatRow(c))].filter(Boolean);
+  const of = (id) => chats.filter((c) => standing(c) === id);
+  const groups = GROUPS.map(([id, name]) => ({ id, name, rows: of(id) })).filter((g) => g.rows.length);
+  return [...of('pinned'), ...of('active')].map((c) => chatRow(c)).concat(groups.flatMap(({ id, name, rows }, i) => {
     if (id === 'snoozed') rows.sort((a, b) => new Date(a.snoozed_until) - new Date(b.snoozed_until));
     const open = unfolded.has(id);
     const news = rows.filter((c) => c.unread).length;
-    return [el('button', { type: 'button', class: 'group', 'data-group': id, 'aria-expanded': String(open), onclick: () => {
+    return [el('button', { type: 'button', class: 'group' + (i ? '' : ' first'), 'data-group': id, 'aria-expanded': String(open), style: { bottom: (groups.length - 1 - i) * HEADING + 'px' }, onclick: async () => {
+      if (open && below(id)) { reveal(id); return; }
       if (!unfolded.delete(id)) unfolded.add(id);
       remember('groups', [...unfolded].join(' '));
-      renderList();
-    } }, drawing({ snoozed: 'snooze', muted: 'mute', settled: 'settle' }[id]), el('span', { text: name }), el('span', { class: 'count', text: rows.length }),
-    news ? el('span', { class: 'news', text: `${news} unread` }) : null), ...(open ? rows.map((c) => chatRow(c)) : [])];
-  });
+      await renderList();
+      if (unfolded.has(id)) reveal(id);
+    } }, el('span', { text: name }), el('span', { class: 'count', text: news ? `${news} unread` : rows.length })), ...(open ? rows.map((c) => chatRow(c)) : [])];
+  }));
+}
+
+// The rows of a group can be further down than the window reaches, while its
+// heading waits at the bottom. A click then shows as many as fit.
+const HEADING = 32; // 30 and the 2 to the next
+const rowsOf = (id) => [...document.querySelectorAll(`#chats .row[data-state=${id}]`)];
+const after = (id) => HEADING * [...document.querySelectorAll('#chats .group')].reverse().findIndex((g) => g.dataset.group === id);
+const below = (id) => rowsOf(id)[0].offsetTop + HEADING / 2 > $('chats').scrollTop + $('chats').clientHeight - after(id);
+function reveal(id) {
+  const list = $('chats'), rows = rowsOf(id), last = rows.at(-1);
+  if (last) list.scrollTop = Math.max(list.scrollTop, Math.min(last.offsetTop + last.offsetHeight + after(id) - list.clientHeight, rows[0].offsetTop - HEADING));
 }
 
 // --- the open chat ----------------------------------------------------------
 
 function drawHead(c) {
-  const where = { muted: 'Muted', settled: 'Settled', snoozed: c.snoozed_until && 'Snoozed ' + until(c.snoozed_until) }[standing(c)];
-  const about = [netName(c.network), c.kind === 'group' && c.members.length ? `${c.members.length + 1} people` : '', c.workspace === 'work' ? 'Work' : 'Private', kept(c) && 'kept from agents', where].filter(Boolean).join(' · ');
-  const same = state.info?.chat_id === c.chat_id && $('sub').textContent === about && $('acts').dataset.state === standing(c);
+  const where = { muted: 'muted', settled: 'settled', snoozed: c.snoozed_until && 'snoozed ' + until(c.snoozed_until) }[standing(c)];
+  const about = [c.kind === 'group' && c.members.length ? `${c.members.length + 1} people` : '', where].filter(Boolean).join(', ');
+  const drawn = [about, standing(c), c.workspace, kept(c), access().networks.includes(c.network)].join();
+  const same = state.info?.chat_id === c.chat_id && $('acts').dataset.drawn === drawn;
   state.info = c;
   if (same) return;
-  $('sub').title = $('sub').textContent = about;
-  $('acts').dataset.state = standing(c);
-  $('acts').replaceChildren(...ALL[standing(c)].map((what) => actButton(what, c)),
-    el('button', { type: 'button', class: 'act', 'aria-label': 'More', title: 'More', 'aria-haspopup': 'menu', onclick: (e) => chatMenu(state.info, e.currentTarget) }, drawing('more')));
+  $('acts').dataset.drawn = drawn;
+  $('sub').textContent = about && about[0].toUpperCase() + about.slice(1);
+  $('acts').replaceChildren(...ALL[standing(c)].map((what) => actButton(what, c)));
+  drawPlace(c);
   menuFor(c);
+}
+
+// In the row below the field you write in: where the chat belongs, and
+// whether agents may read it. Each button says how it is and changes it.
+function drawPlace(c) {
+  const work = c.workspace === 'work', hidden = kept(c), all = access().networks.includes(c.network);
+  $('place')?.replaceChildren(
+    el('button', { type: 'button', class: 'tool', 'data-do': 'move', title: `Move to ${work ? 'Private' : 'Work'}`, 'aria-keyshortcuts': spoken(COMMANDS.move.key), onclick: () => moveSpace(chat()) }, work ? 'Work' : 'Private', kbd(COMMANDS.move.key)),
+    el('button', { type: 'button', class: 'tool', 'data-do': 'agents', disabled: all, title: all ? `${netName(c.network)} is kept from agents` : hidden ? 'Let agents read this chat' : 'Keep this chat from agents', onclick: () => setKept(chat(), !hidden) },
+      drawing(hidden ? 'hidden' : 'read'), el('span', { class: 'word', text: hidden ? 'Kept from agents' : 'Agents may read' })));
 }
 
 async function refreshHead() {
