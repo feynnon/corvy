@@ -9,12 +9,14 @@ mod recorder;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{Emitter, Manager};
 
 use inbox::config::{self, AgentAccess, Owner};
+use inbox::kinds;
 use inbox::matrix::Client;
 use inbox::query::{ChatFilter, Reader, SearchFilter};
 use inbox::store::{Before, Label, Put, Store, Workspace};
@@ -526,45 +528,43 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// A file name from someone else's message, made safe to write.
-fn safe_name(name: &str) -> String {
-    let last = name.rsplit(['/', '\\']).next().unwrap_or("");
-    let clean: String = last.chars().filter(|c| !c.is_control() && *c != ':').take(120).collect();
-    let clean = clean.trim().trim_start_matches('.').to_string();
-    if clean.is_empty() { "attachment".into() } else { clean }
-}
-
-/// Saves an attachment to Downloads and shows it in the Finder. It is marked
-/// as downloaded, so macOS checks it before anything in it can run, and it is
-/// never opened from here.
+/// Saves an attachment to Downloads and shows it in the Finder. It is never
+/// opened from here.
 #[tauri::command(async)]
 fn save_attachment(message_id: String) -> Res {
     let m = media_of(&message_id).map_err(err)?;
     let bytes = download(&m).map_err(err)?;
-    let dir = std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Downloads");
-    let name = safe_name(&m.name);
-    let (stem, ext) = match name.rsplit_once('.') {
-        Some((s, e)) if !s.is_empty() => (s.to_string(), format!(".{e}")),
-        _ => (name.clone(), String::new()),
-    };
-    let mut n = 1;
-    let path = loop {
-        let file = if n == 1 { name.clone() } else { format!("{stem} {n}{ext}") };
-        let p = dir.join(file);
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&p) {
-            Ok(mut f) => {
-                // Mark first: the file is never there without the mark.
-                let stamp = format!("0081;{:x};Corvy;", jiff::Timestamp::now().as_second());
-                let _ = Command::new("/usr/bin/xattr").args(["-w", "com.apple.quarantine", &stamp]).arg(&p).status();
-                f.write_all(&bytes).map_err(err)?;
-                break p;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 1000 => n += 1,
-            Err(e) => return Err(err(e)),
-        }
-    };
+    let dir = PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Downloads");
+    let path = save(&dir, &kinds::file_name(&m.name), &bytes).map_err(err)?;
     let _ = Command::new("/usr/bin/open").arg("-R").arg(&path).status();
     Ok(json!({ "saved": path }))
+}
+
+/// Writes a new file, replacing none. It is marked as downloaded, so macOS
+/// checks it before anything in it can run.
+fn save(dir: &Path, name: &str, bytes: &[u8]) -> anyhow::Result<PathBuf> {
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s, format!(".{e}")),
+        _ => (name, String::new()),
+    };
+    let mut n = 1;
+    let (path, mut file) = loop {
+        let p = dir.join(if n == 1 { name.to_string() } else { format!("{stem} {n}{ext}") });
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&p) {
+            Ok(f) => break (p, f),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 1000 => n += 1,
+            Err(e) => return Err(e.into()),
+        }
+    };
+    // Mark first: what was sent is never there without the mark.
+    let stamp = format!("0081;{:x};Corvy;", jiff::Timestamp::now().as_second());
+    let marked = Command::new("/usr/bin/xattr").args(["-w", "com.apple.quarantine", &stamp]).arg(&path).status();
+    if !marked.is_ok_and(|s| s.success()) {
+        let _ = std::fs::remove_file(&path);
+        anyhow::bail!("the file could not be marked as downloaded, so it was not saved");
+    }
+    file.write_all(bytes)?;
+    Ok(path)
 }
 
 /// Tells the window when the indexer has written something new.
@@ -782,11 +782,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn file_names_from_messages_stay_in_the_folder() {
-        assert_eq!(safe_name("../../.zshrc"), "zshrc");
-        assert_eq!(safe_name("a\\b\\..\\Bescheid 2025.pdf"), "Bescheid 2025.pdf");
-        assert_eq!(safe_name("..."), "attachment");
-        assert_eq!(safe_name("x\n:y.pdf"), "xy.pdf");
+    #[cfg(target_os = "macos")]
+    fn a_saved_file_is_marked_as_downloaded_and_replaces_none() {
+        let dir = std::env::temp_dir().join(format!("corvy-saved-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (n, name) in ["Plan.pdf", "Plan 2.pdf", "Plan 3.pdf"].into_iter().enumerate() {
+            let path = save(&dir, "Plan.pdf", &[n as u8]).unwrap();
+            assert_eq!(path, dir.join(name));
+            assert_eq!(std::fs::read(&path).unwrap(), [n as u8]);
+            let mark = Command::new("/usr/bin/xattr").args(["-p", "com.apple.quarantine"]).arg(&path).output().unwrap();
+            assert!(String::from_utf8_lossy(&mark.stdout).starts_with("0081;"), "{mark:?}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

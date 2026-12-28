@@ -8,6 +8,7 @@ use rusqlite::{params, params_from_iter, types::Value as Sql, OptionalExtension}
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
+use crate::kinds::file_name;
 use crate::store::{Store, Workspace};
 
 /// A moment (epoch milliseconds) as local time with its offset. A chat snoozed
@@ -63,6 +64,7 @@ type Members = HashMap<String, Member>;
 /// what it is ("Photo").
 fn one_line(kind: &str, body: Option<String>, file: Option<String>, max: usize) -> String {
     let body = body.filter(|b| !b.trim().is_empty());
+    let file = file.filter(|f| !f.is_empty()).map(|f| file_name(&f));
     let what = match kind {
         // Its text is an address and a map link.
         "location" if body.as_ref().is_some_and(|b| b.starts_with("Live")) => return "Live location".into(),
@@ -492,7 +494,7 @@ impl<'a> Reader<'a> {
             }
         }
         if let Some(f) = file {
-            m["attachment"] = json!({ "name": f, "type": mime });
+            m["attachment"] = json!({ "name": if f.is_empty() { f } else { file_name(&f) }, "type": mime });
             // What is written in a picture, read by a computer.
             let text: Option<String> = self
                 .store
@@ -987,6 +989,7 @@ mod tests {
         assert_eq!(line("audio", None, Some("Voice message.ogg")), "Voice message");
         assert_eq!(line("audio", None, Some("Song.mp3")), "Song.mp3");
         assert_eq!(line("file", None, Some("Offer.pdf")), "Offer.pdf");
+        assert_eq!(line("file", None, Some("")), "File");
         assert_eq!(line("location", Some("Location: 1 Example Road\nhttps://maps.example/?q=1,2"), None), "Location");
         assert_eq!(line("location", Some("Live location: 1,2"), None), "Live location");
 

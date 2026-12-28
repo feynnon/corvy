@@ -1,5 +1,5 @@
 //! What a file from a chat is, told by its first bytes and not by what the
-//! message calls it.
+//! message calls it, and what it may be called here.
 
 /// The five formats people send as pictures.
 pub fn is_picture(file: &[u8]) -> bool {
@@ -22,6 +22,32 @@ pub fn is_sound(file: &[u8]) -> bool {
         || file.get(4..8) == Some(b"ftyp")
         // MP3 and AAC without a header start with eleven ones.
         || matches!(file, [0xff, b, ..] if b & 0xe0 == 0xe0)
+}
+
+/// A file's name from someone else's message, as it is shown and saved: no
+/// folders, no marks that make "fdp.exe" look like "exe.pdf", and still with
+/// its ending when it is shortened.
+pub fn file_name(name: &str) -> String {
+    const LONGEST: usize = 120;
+    let unseen = |c: char| {
+        matches!(c, '\u{61c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+    };
+    let last = name.rsplit(['/', '\\']).next().unwrap_or("");
+    let clean: String = last.chars().filter(|c| !unseen(*c) && *c != ':').collect();
+    let words: Vec<&str> = clean.split(|c: char| c.is_whitespace() || c.is_control()).filter(|w| !w.is_empty()).collect();
+    let clean = words.join(" ");
+    let clean = clean.trim_start_matches(['.', ' ']);
+    if clean.is_empty() {
+        return "attachment".into();
+    }
+    if clean.chars().count() <= LONGEST {
+        return clean.into();
+    }
+    let (name, ending) = match clean.rsplit_once('.') {
+        Some((name, e)) if e.len() < 20 => (name, format!(".{e}")),
+        _ => (clean, String::new()),
+    };
+    name.chars().take(LONGEST - ending.chars().count()).chain(ending.chars()).collect()
 }
 
 #[cfg(test)]
@@ -49,5 +75,26 @@ mod tests {
             assert!(!is_picture(no) && !is_sound(no), "{no:?}");
         }
         assert!(!is_picture(b"\0\0\0\x18ftypavif") && !is_picture(b"\0\0\0\x18ftypisom"));
+    }
+
+    #[test]
+    fn file_names_say_what_the_file_is_and_stay_in_the_folder() {
+        for (sent, shown) in [
+            ("../../.zshrc", "zshrc"),
+            ("a\\b\\..\\Bescheid 2025.pdf", "Bescheid 2025.pdf"),
+            ("...", "attachment"),
+            ("", "attachment"),
+            ("x\n:y.pdf", "x y.pdf"),
+            // Looks like "Rechnung_exe.pdf".
+            ("Rechnung_\u{202e}fdp.exe", "Rechnung_fdp.exe"),
+            // The ending is not pushed out of sight.
+            (&format!("Rechnung.pdf{}.exe", " ".repeat(300)), "Rechnung.pdf .exe"),
+            ("👩🏽‍💻 Zeugnis.pdf", "👩🏽‍💻 Zeugnis.pdf"),
+        ] {
+            assert_eq!(file_name(sent), shown);
+        }
+        // Shortened, it doesn't become another kind of file.
+        let long = file_name(&format!("{}.command{}.pdf", "a".repeat(112), "b".repeat(200)));
+        assert_eq!(long, "a".repeat(112) + ".com.pdf");
     }
 }
