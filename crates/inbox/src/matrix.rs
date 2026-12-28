@@ -76,6 +76,14 @@ impl Client {
         self.call(req, None)
     }
 
+    /// Who is in a room: `{"joined": {user: {display_name, avatar_url}}}`.
+    pub fn joined_members(&self, room: &str) -> Result<Value> {
+        let req = self
+            .agent
+            .get(&format!("{}/_matrix/client/v3/rooms/{}/joined_members", self.hs, encode(room)));
+        self.call(req, None)
+    }
+
     /// Accepts an invite. The bridges invite the owner to each new chat.
     pub fn join(&self, room: &str) -> Result<Value> {
         let req = self
@@ -87,15 +95,25 @@ impl Client {
 
 impl Client {
     /// Sends a plain-text message as the owner (the app only; the MCP server
-    /// never calls this). The bridge forwards it to the network.
+    /// never sends). The bridge forwards it to the network.
     pub fn send_text(&self, room: &str, text: &str, txn: &str) -> Result<Value> {
+        self.send(room, text, None, txn)
+    }
+
+    /// The same, with the text as HTML too (bold, lists).
+    pub fn send(&self, room: &str, text: &str, html: Option<&str>, txn: &str) -> Result<Value> {
+        let mut content = serde_json::json!({ "msgtype": "m.text", "body": text });
+        if let Some(h) = html {
+            content["format"] = "org.matrix.custom.html".into();
+            content["formatted_body"] = h.into();
+        }
         let req = self.agent.put(&format!(
             "{}/_matrix/client/v3/rooms/{}/send/m.room.message/{}",
             self.hs,
             encode(room),
             encode(txn)
         ));
-        self.call(req, Some(serde_json::json!({ "msgtype": "m.text", "body": text })))
+        self.call(req, Some(content))
     }
 
     /// Marks a room read up to `event`; the bridges pass this on to the network.
@@ -115,6 +133,16 @@ const MAX_MEDIA: u64 = 200 << 20;
 impl Client {
     /// Fetches an attachment (`mxc://server/id`) from the local server.
     pub fn download(&self, mxc: &str) -> Result<Vec<u8>> {
+        Ok(self.media("download", mxc, &[])?.0)
+    }
+
+    /// A small square version of a picture, `size` pixels wide, and its type.
+    pub fn thumbnail(&self, mxc: &str, size: u32) -> Result<(Vec<u8>, String)> {
+        let size = size.to_string();
+        self.media("thumbnail", mxc, &[("width", &size), ("height", &size), ("method", "crop")])
+    }
+
+    fn media(&self, what: &str, mxc: &str, query: &[(&str, &str)]) -> Result<(Vec<u8>, String)> {
         let (server, id) = mxc
             .strip_prefix("mxc://")
             .and_then(|r| r.split_once('/'))
@@ -122,33 +150,44 @@ impl Client {
         let r = self
             .agent
             .get(&format!(
-                "{}/_matrix/client/v1/media/download/{}/{}",
+                "{}/_matrix/client/v1/media/{what}/{}/{}",
                 self.hs,
                 encode(server),
                 encode(id)
             ))
+            .query_pairs(query.iter().copied())
             .set("Authorization", &format!("Bearer {}", self.token))
             .call()
             .map_err(|e| match e {
                 ureq::Error::Status(code, _) => anyhow!("the file isn't on this Mac ({code})"),
                 e => anyhow!("Matrix server not reachable: {e}"),
             })?;
+        let mime = r.content_type().to_string();
         let mut out = Vec::new();
         r.into_reader().take(MAX_MEDIA + 1).read_to_end(&mut out)?;
         if out.len() as u64 > MAX_MEDIA {
             return Err(anyhow!("the file is larger than {} MB", MAX_MEDIA >> 20));
         }
-        Ok(out)
+        Ok((out, mime))
     }
 }
 
 /// Asks a bridge's provisioning API which remote accounts the owner has.
 pub fn bridge_whoami(port: u16, secret: &str, owner: &str) -> Result<Value> {
+    bridge(port, secret, owner, "GET", "whoami")
+}
+
+/// The chat with someone on that network, made if there is none.
+pub fn bridge_open_dm(port: u16, secret: &str, owner: &str, them: &str) -> Result<Value> {
+    bridge(port, secret, owner, "POST", &format!("create_dm/{}", encode(them)))
+}
+
+fn bridge(port: u16, secret: &str, owner: &str, method: &str, path: &str) -> Result<Value> {
     let agent = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(8))
         .build();
     let r = agent
-        .get(&format!("http://127.0.0.1:{port}/_matrix/provision/v3/whoami"))
+        .request(method, &format!("http://127.0.0.1:{port}/_matrix/provision/v3/{path}"))
         .query("user_id", owner)
         .set("Authorization", &format!("Bearer {secret}"))
         .call();

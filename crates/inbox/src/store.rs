@@ -32,6 +32,8 @@ CREATE TABLE IF NOT EXISTS members (
   user_id TEXT NOT NULL,
   display_name TEXT,
   membership TEXT,
+  -- Their picture (mxc://…); NULL if there is none or they don't show it.
+  avatar TEXT,
   PRIMARY KEY (room_id, user_id)
 );
 
@@ -187,14 +189,15 @@ fn find_word<'a>(text: &'a str, word: &'a str) -> impl Iterator<Item = usize> + 
 
 /// Columns that came after the first release of a table.
 fn add_missing_columns(db: &Connection) -> Result<()> {
-    let has = |db: &Connection, column: &str| -> rusqlite::Result<bool> {
+    let has_in = |db: &Connection, table: &str, column: &str| -> rusqlite::Result<bool> {
         db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('transcripts') WHERE name = ?1)",
-            [column],
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
+            [table, column],
             |r| r.get(0),
         )
     };
-    if has(db, "raw")? && has(db, "shown")? {
+    let has = |db: &Connection, column: &str| has_in(db, "transcripts", column);
+    if has(db, "raw")? && has(db, "shown")? && has_in(db, "members", "avatar")? {
         return Ok(());
     }
     let tx = rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
@@ -213,6 +216,9 @@ fn add_missing_columns(db: &Connection) -> Result<()> {
              ALTER TABLE transcripts ADD COLUMN fixes TEXT;
              UPDATE transcripts SET shown = (SELECT body FROM events e WHERE e.event_id = transcripts.event_id) WHERE tidied = 1;",
         )?;
+    }
+    if !has_in(&tx, "members", "avatar")? {
+        tx.execute_batch("ALTER TABLE members ADD COLUMN avatar TEXT;")?;
     }
     tx.commit()?;
     Ok(())
@@ -308,13 +314,16 @@ impl Store {
         user: &str,
         name: Option<&str>,
         membership: Option<&str>,
+        avatar: Option<&str>,
     ) -> Result<()> {
         self.db.execute(
-            "INSERT INTO members (room_id, user_id, display_name, membership) VALUES (?1, ?2, ?3, ?4)
+            "INSERT INTO members (room_id, user_id, display_name, membership, avatar) VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(room_id, user_id) DO UPDATE SET
                display_name = COALESCE(excluded.display_name, members.display_name),
-               membership = excluded.membership",
-            params![room, user, name, membership],
+               membership = excluded.membership,
+               avatar = CASE excluded.membership WHEN 'join' THEN excluded.avatar
+                 ELSE COALESCE(excluded.avatar, members.avatar) END",
+            params![room, user, name, membership, avatar],
         )?;
         Ok(())
     }
@@ -563,6 +572,15 @@ impl Store {
         Ok(())
     }
 
+    /// Where a message's attachment is (mxc://…), if it has one.
+    pub fn media_url(&self, event_id: &str) -> Result<Option<String>> {
+        let url = self
+            .db
+            .query_row("SELECT media_url FROM events WHERE event_id = ?1", [event_id], |r| r.get(0))
+            .optional()?;
+        Ok(url.flatten())
+    }
+
     /// Puts a chat into a workspace. Returns false, and changes nothing, if
     /// `by` is an agent and the user has already decided this one.
     pub fn set_workspace(&self, room: &str, l: &Label) -> Result<bool> {
@@ -752,6 +770,17 @@ mod tests {
         for _ in 0..2 {
             let st = Store::open(&path).unwrap();
             assert_eq!(st.next_untidied(1, 1).unwrap().unwrap().raw, "bis Donnerstag");
+        }
+    }
+
+    #[test]
+    fn an_index_from_before_member_pictures_gets_the_column() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("i.sqlite");
+        Store::open(&path).unwrap().db.execute_batch("ALTER TABLE members DROP COLUMN avatar;").unwrap();
+        for _ in 0..2 {
+            let st = Store::open(&path).unwrap();
+            st.set_member("!r:x", "@a:x", Some("Ada"), Some("join"), Some("mxc://x/1")).unwrap();
         }
     }
 

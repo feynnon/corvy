@@ -127,15 +127,16 @@ impl<'a> Indexer<'a> {
         match ty {
             "m.room.name" => self.store.set_room_field(room, "name", s(&c["name"]).filter(|n| !n.is_empty()))?,
             "m.room.topic" => self.store.set_room_field(room, "topic", s(&c["topic"]))?,
-            "m.room.avatar" => self.store.set_room_field(room, "avatar", s(&c["url"]))?,
+            "m.room.avatar" => self.store.set_room_field(room, "avatar", s(&c["url"]).filter(|u| !u.is_empty()))?,
             "m.room.create" => {
                 if s(&c["type"]) == Some("m.space") {
                     self.store.set_room_flag(room, "is_space", 1)?;
                 }
             }
             "m.room.member" => {
+                let picture = s(&c["avatar_url"]).filter(|u| !u.is_empty());
                 self.store
-                    .set_member(room, key, s(&c["displayname"]), s(&c["membership"]))?;
+                    .set_member(room, key, s(&c["displayname"]), s(&c["membership"]), picture)?;
             }
             "m.bridge" | "uk.half-shot.bridge" => {
                 if let Some(id) = s(&c["protocol"]["id"]) {
@@ -338,6 +339,36 @@ impl<'a> Indexer<'a> {
         Ok(false)
     }
 
+    /// Everyone's picture, once: an index from before it kept them only hears
+    /// of changes. All rooms together take about a second.
+    pub fn fill_pictures(&self, client: &Client) -> Result<()> {
+        if self.store.get_state("member_pictures")?.is_some() {
+            return Ok(());
+        }
+        let rooms: Vec<String> = {
+            let mut st = self
+                .store
+                .db
+                .prepare("SELECT room_id FROM rooms WHERE membership = 'join' AND is_space = 0 AND network IS NOT NULL")?;
+            let rows = st.query_map([], |r| r.get(0))?;
+            rows.collect::<Result<_, _>>()?
+        };
+        for room in rooms {
+            self.apply_joined_members(&room, &client.joined_members(&room)?)?;
+        }
+        self.store.set_state("member_pictures", "1")
+    }
+
+    fn apply_joined_members(&self, room: &str, resp: &Value) -> Result<()> {
+        let tx = self.store.db.unchecked_transaction()?;
+        for (user, m) in resp["joined"].as_object().into_iter().flatten() {
+            let picture = s(&m["avatar_url"]).filter(|u| !u.is_empty());
+            self.store.set_member(room, user, s(&m["display_name"]), Some("join"), picture)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// One round: sync (waiting up to `timeout_ms` for news), accept
     /// invites, page back a little history.
     pub fn round(&self, client: &Client, timeout_ms: u64) -> Result<bool> {
@@ -350,6 +381,7 @@ impl<'a> Indexer<'a> {
                 eprintln!("could not join {room}: {e}");
             }
         }
+        self.fill_pictures(client)?;
         let more = self.backfill(client, 10)?;
         self.store
             .set_state("synced_at", &chrono::Utc::now().timestamp().to_string())?;
@@ -416,6 +448,24 @@ mod tests {
         let hits: i64 = st.db.query_row("SELECT count(*) FROM events_fts WHERE events_fts MATCH 'morgen'", [], |r| r.get(0)).unwrap();
         assert_eq!(hits, 1, "the edit's text is searchable");
         assert_eq!(st.get_state("next_batch").unwrap().as_deref(), Some("s1"));
+    }
+
+    #[test]
+    fn pictures_of_people_come_and_go() {
+        let (_d, st) = store();
+        let ix = Indexer { store: &st, owner: "@owner:x".into() };
+        let picture = || st.db.query_row("SELECT avatar FROM members WHERE user_id = '@a:x'", [], |r| r.get::<_, Option<String>>(0)).unwrap();
+        let state = |membership: &str, url: Value| {
+            json!({"type":"m.room.member","state_key":"@a:x","content":{"membership":membership,"displayname":"Ada","avatar_url":url}})
+        };
+        ix.apply_state("!r:x", &state("join", json!("mxc://x/1"))).unwrap();
+        assert_eq!(picture().as_deref(), Some("mxc://x/1"));
+        ix.apply_state("!r:x", &state("leave", Value::Null)).unwrap();
+        assert_eq!(picture().as_deref(), Some("mxc://x/1"), "old messages keep the face");
+        ix.apply_state("!r:x", &state("join", json!(""))).unwrap();
+        assert_eq!(picture(), None, "a picture taken down is gone here too");
+        ix.apply_joined_members("!r:x", &json!({"joined":{"@a:x":{"display_name":"Ada","avatar_url":"mxc://x/2"}}})).unwrap();
+        assert_eq!(picture().as_deref(), Some("mxc://x/2"));
     }
 
     #[test]

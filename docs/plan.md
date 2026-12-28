@@ -64,6 +64,10 @@ be installed by hand.
       and voice messages play in the chat (2026-12-28).
 - [x] Words put right in a transcript are marked and can be taken back; Claude can
       check for misheard words, off by default (2026-12-28).
+- [x] Pictures of chats and people, and previews that say "Photo" with a camera and
+      who sent it (2026-12-28).
+- [x] `inbox note` / `inbox notes`: programs write to the user in their own Signal
+      chat, and read what the user answers there (2026-12-28).
 - [x] Workspaces Work and Private (2026-12-28): Slack is work, the rest private;
       a local model sorts exceptions, the app has a review for them. Numbers:
       `research/2026-12-28-sorting-chats.md`.

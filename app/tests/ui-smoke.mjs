@@ -10,6 +10,7 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir, homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { deflateSync, crc32 } from 'node:zlib';
 import { webkit } from 'playwright-core';
 
 const ui = join(dirname(fileURLToPath(import.meta.url)), '..', 'ui');
@@ -23,6 +24,17 @@ const CHATS = [
   chat('!jonas:x', 'Jonas Weber', 'linkedin', 'direct', 1, 5, "Perfect, I'll send an invite for Thursday 15:00."),
   chat('!fam:x', 'Family', 'whatsapp', 'group', 2, 180, 'Sunday 1 pm at ours?', 'Mum'),
   chat('!lea:x', 'Lea Krause', 'signal', 'direct', 0, 3000, 'see you there', 'me'),
+];
+// The group has a picture, Lea's can't be loaded, Jonas has none.
+Object.assign(CHATS[1], { title: '🏡 Family & friends', picture: 'mxc://x/1' });
+Object.assign(CHATS[1].last_message, { from: 'Paula Weber', kind: 'image', text: 'Photo' });
+CHATS[2].picture = 'mxc://x/lost';
+const GROUP = [
+  { id: '$g1', from: 'Paula Weber', picture: 'mxc://x/2', at: ago(200), text: 'Who is coming on Sunday?' },
+  { id: '$g2', from: 'Paula Weber', picture: 'mxc://x/2', at: ago(199), text: '1 pm at ours' },
+  { id: '$g3', from: 'Ben Weber', at: ago(190), text: 'Us!', reply_to: { id: '$g2', from: 'Paula Weber', text: 'Photo', kind: 'image' } },
+  { id: '$g4', from: 'me', at: ago(185), text: 'Me too' },
+  { id: '$g5', from: 'Paula Weber', picture: 'mxc://x/2', at: ago(180), kind: 'image', attachment: { name: 'table.png', type: 'image/png' } },
 ];
 // Two chats an agent sorted, for the review.
 Object.assign(CHATS[0], { workspace: 'work', sorted_by_agent: { reason: 'Setting up a call about a contract', reviewed: false } });
@@ -56,7 +68,7 @@ function made(cmd, args) {
     case 'set_workspace': { const c = CHATS.find((x) => x.chat_id === args.chatId); c.workspace = args.workspace; delete c.sorted_by_agent; return null; }
     case 'confirm_workspaces': args.chatIds.forEach((id) => { delete CHATS.find((x) => x.chat_id === id).sorted_by_agent; }); return null;
     case 'list_chats': return CHATS.filter((c) => (args.view !== 'review' || c.sorted_by_agent) && (!args.workspace || c.workspace === args.workspace) && (!args.network || c.network === args.network) && (!args.query || c.title.toLowerCase().includes(args.query.toLowerCase())));
-    case 'read_chat': return { chat: { ...CHATS.find((c) => c.chat_id === args.chatId), members: ['Jonas Weber'] }, messages: MESSAGES, more_before: false };
+    case 'read_chat': return { chat: { ...CHATS.find((c) => c.chat_id === args.chatId), members: ['Jonas Weber'] }, messages: args.chatId === '!fam:x' ? GROUP : MESSAGES, more_before: false };
     case 'search': return [{ chat_id: '!jonas:x', message_id: '$3', chat: 'Jonas Weber', network: 'linkedin', from: 'Jonas Weber', at: ago(5), text: 'an invite for «Thursday» 15:00' }];
     case 'set_fix': {
       FIXES[args.index].state = args.on ? 'done' : 'undone';
@@ -71,6 +83,30 @@ function made(cmd, args) {
 }
 const REAL = process.env.REAL === '1';
 const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+
+// A made-up portrait: a round head on a coloured ground.
+function portrait([r, g, b], n = 96) {
+  const rows = [];
+  for (let y = 0; y < n; y++) {
+    const row = [0];
+    for (let x = 0; x < n; x++) {
+      const on = Math.hypot(x - 48, y - 38) < 17 || Math.hypot(x - 48, y - 96) < 34;
+      row.push(...(on ? [245, 240, 232] : [r, g, b]));
+    }
+    rows.push(Buffer.from(row));
+  }
+  const part = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const len = Buffer.alloc(4), sum = Buffer.alloc(4);
+    len.writeUInt32BE(data.length); sum.writeUInt32BE(crc32(body));
+    return Buffer.concat([len, body, sum]);
+  };
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(n, 0); head.writeUInt32BE(n, 4); head.set([8, 2, 0, 0, 0], 8);
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), part('IHDR', head), part('IDAT', deflateSync(Buffer.concat(rows))), part('IEND', Buffer.alloc(0))]);
+}
+const FACES = { 'mxc://x/1': portrait([196, 120, 82]), 'mxc://x/2': portrait([92, 128, 104]) };
+const asked = [];
 
 // Four seconds of silence.
 const SOUND = Buffer.alloc(44 + 32000, 0x80);
@@ -110,6 +146,13 @@ const server = createServer(async (req, res) => {
     const [from, to] = (req.headers.range || 'bytes=0-').slice(6).split('-').map((n) => (n ? Number(n) : SOUND.length - 1));
     res.writeHead(206, { 'content-type': 'audio/wav', 'accept-ranges': 'bytes', 'content-range': `bytes ${from}-${to}/${SOUND.length}` });
     return res.end(SOUND.subarray(from, to + 1));
+  }
+  if (req.url.startsWith('/media/picture')) {
+    const mxc = decodeURIComponent(req.url.slice('/media/'.length)).slice('picture/'.length);
+    asked.push(mxc);
+    if (!FACES[mxc]) { res.statusCode = 404; return res.end(); }
+    res.setHeader('content-type', 'image/png');
+    return res.end(FACES[mxc]);
   }
   if (req.url.startsWith('/media/')) {
     if (!req.url.endsWith(encodeURIComponent('$pic'))) { res.statusCode = 404; return res.end(); }
@@ -151,7 +194,28 @@ await page.waitForSelector('.row', { timeout: 10000 });
 check(!(await page.locator('#networks').innerText()).includes('Telegram'), 'chats show before the bridges have answered');
 const rows = await page.locator('.row').count();
 check(rows > 0, `chat list shows ${rows} chats`);
+if (!REAL) {
+  const row = (n) => page.locator('.row', { hasText: n });
+  await page.waitForFunction(() => document.querySelector('.row .avatar img')?.naturalWidth === 96);
+  check((await row('Family').locator('.prev').innerText()).replace(/\s+/g, ' ').trim() === 'Paula: Photo' && (await row('Family').locator('[data-kind=image]').count()) === 1, 'a picture shows in the list as "Photo" with a camera, and who sent it');
+  check((await row('Jonas').locator('.avatar').innerText()) === 'JW' && (await row('Lea').locator('.avatar').innerText()) === 'LK', 'without a picture, or one that is missing, the initials show');
+  check((await page.evaluate(() => ['🏡 Family & friends', 'Ada ❤️', '❤️', '+49 1', 'Emmi & Jakob'].map(initials).join())) === 'FF,A,#,#,EJ', 'emoji and signs are never cut in half for initials');
+  const before = asked.length;
+  await page.evaluate(() => renderList());
+  await page.waitForTimeout(200);
+  check(asked.length === before && (await row('Family').locator('.avatar img').evaluate((i) => i.complete && i.naturalWidth === 96)), 'drawing the list again keeps the pictures');
+}
 await page.screenshot({ path: join(out, '1-list.png') });
+if (!REAL) {
+  await page.locator('.row', { hasText: 'Family' }).click();
+  await page.waitForSelector('#m-\\$g5');
+  await page.waitForFunction(() => document.querySelector('#m-\\$g1 .avatar img')?.naturalWidth === 96);
+  check((await page.locator('.msg .avatar').count()) === 3 && (await page.locator('.msg .who').allInnerTexts()).join() === 'Paula Weber,Ben Weber,Paula Weber', 'a group shows who writes, once for messages in a row');
+  check((await page.locator('#m-\\$g3 .quote').innerText()) === 'Paula Weber: Photo' && (await page.locator('#m-\\$g3 .quote svg').count()) === 1, 'an answer to a picture says so');
+  check((await page.locator('#chat header .avatar img').count()) === 1, 'the open chat shows its picture at the top');
+  await page.waitForTimeout(200);
+  await page.screenshot({ path: join(out, '1b-group.png') });
+}
 
 await page.locator('.row').first().click();
 await page.waitForSelector('.msg');

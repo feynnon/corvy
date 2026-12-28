@@ -5,7 +5,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
@@ -28,7 +28,7 @@ fn err(e: impl std::fmt::Display) -> String {
 fn with_reader<T>(f: impl FnOnce(&Reader) -> anyhow::Result<T>) -> Result<T, String> {
     let owner = Owner::load().map_err(err)?;
     let store = Store::open_read(&config::index_path()).map_err(err)?;
-    let r = Reader { store: &store, owner: owner.user_id, blocked: Default::default() };
+    let r = Reader { store: &store, owner: owner.user_id, blocked: Default::default(), pictures: true };
     f(&r).map_err(err)
 }
 
@@ -233,10 +233,43 @@ const INLINE: [&str; 14] = [
     "audio/webm",
 ];
 
+/// `media://localhost/picture/<mxc address>`: the small picture of a chat or
+/// a person. An address always means the same picture, so they are kept.
+fn picture(mxc: &str) -> tauri::http::Response<Vec<u8>> {
+    static KEPT: Mutex<BTreeMap<String, (Vec<u8>, &'static str)>> = Mutex::new(BTreeMap::new());
+    let kept = KEPT.lock().ok().and_then(|k| k.get(mxc).cloned());
+    let found = kept.or_else(|| {
+        let owner = Owner::load().ok()?;
+        let (bytes, mime) = Client::new(&owner.homeserver, &owner.access_token).thumbnail(mxc, 96).ok()?;
+        let mime = INLINE.into_iter().find(|t| t.starts_with("image/") && *t == mime)?;
+        if let Ok(mut k) = KEPT.lock() {
+            // About 20 MB.
+            if k.len() >= 1000 {
+                k.clear();
+            }
+            k.insert(mxc.to_string(), (bytes.clone(), mime));
+        }
+        Some((bytes, mime))
+    });
+    let reply = tauri::http::Response::builder();
+    match found {
+        Some((bytes, mime)) => reply
+            .header("Content-Type", mime)
+            .header("X-Content-Type-Options", "nosniff")
+            .header("Cache-Control", "private, max-age=86400, immutable")
+            .body(bytes),
+        None => reply.status(404).body(Vec::new()),
+    }
+    .unwrap_or_default()
+}
+
 /// `media://localhost/<message id>`: a message's picture or sound, for
 /// `<img>` and `<audio>`. Players ask for a sound in ranges.
 fn media(path: &str, range: Option<&str>) -> tauri::http::Response<Vec<u8>> {
     let id = percent_decode(path.trim_start_matches('/'));
+    if let Some(mxc) = id.strip_prefix("picture/") {
+        return picture(mxc);
+    }
     let found = media_of(&id).ok().and_then(|m| {
         // "audio/ogg; codecs=opus"
         let base = m.mime.split(';').next().unwrap_or("").trim();

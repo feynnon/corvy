@@ -100,7 +100,7 @@ pub fn unsorted(r: &Reader) -> Result<Vec<String>> {
 /// many went to work and how many to private.
 pub fn sort(owner: &str, limit: usize, mut each: impl FnMut(usize, usize)) -> Result<(usize, usize)> {
     let store = Store::open(&config::index_path())?;
-    let r = Reader { store: &store, owner: owner.to_string(), blocked: Default::default() };
+    let r = Reader { store: &store, owner: owner.to_string(), blocked: Default::default(), pictures: false };
     let mut todo = Vec::new();
     for chat in unsorted(&r)?.into_iter().take(limit) {
         if let Some((text, seen)) = describe(&r, &chat)? {

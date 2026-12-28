@@ -5,6 +5,7 @@ pub mod config;
 pub mod login;
 pub mod matrix;
 pub mod mcp;
+pub mod note;
 pub mod query;
 pub mod sokki;
 pub mod sorter;

@@ -12,7 +12,7 @@ you and by your AI agents. Nothing passes through anyone else's cloud.
   you correct what is wrong with one click.
 - **For you:** a native Mac app (Rust/Tauri).
 - **For agents:** an [MCP](https://modelcontextprotocol.io) server. Agents read
-  and sort; they can't send.
+  and sort; they can't write to anyone but you.
 
 It is a thin layer on top of well-maintained open-source parts, run unchanged:
 
@@ -33,6 +33,10 @@ network that decides whether agents may read it.
 ```sh
 cd app/src-tauri && bunx @tauri-apps/cli@2 build --bundles app
 ```
+
+The pictures of chats and people are the ones their app shows you. They come
+from the local server; initials stand in for chats that have none and for people
+who don't show theirs.
 
 ## Voice messages
 
@@ -91,6 +95,21 @@ or a QR code for WhatsApp. No copying cookies out of browser devtools.
 
 `list_chats` and `search` take `workspace` to see only work or only private.
 
+### Agents that write to you
+
+`inbox note` puts text into your own **Note to Self** on Signal, so a briefing or
+an answer reaches your phone end-to-end encrypted. `inbox notes` lists what you
+wrote there, voice messages included, and `inbox save` stores an attachment: a
+script can take requests that way. It is the one chat programs can write to, and
+what they write starts with 🤖.
+
+```sh
+echo "The report is ready." | "$inbox" note
+```
+
+Signal doesn't ring for notes to yourself: they come from your own account
+([more](docs/research/2026-12-28-note-to-self.md)).
+
 ## Principles
 
 - **Local only.** Every process binds to `127.0.0.1`. Federation is off. No
@@ -102,7 +121,8 @@ or a QR code for WhatsApp. No copying cookies out of browser devtools.
   repo carries no patches.
 - **Native, no Docker.** Everything runs as plain macOS processes under
   `launchd`.
-- **Agents can't send.** They read, and they may sort chats into workspaces.
+- **Agents can't write to other people.** They read, they may sort chats into
+  workspaces, and a program may leave you a note in your own Signal chat.
 
 ## Status
 
@@ -135,7 +155,8 @@ Data lives in `~/Library/Application Support/local-inbox/`, secrets in
 ## A word on terms of service
 
 WhatsApp, Slack and LinkedIn do not allow third-party clients like these. Using a bridge can get an
-account restricted. That is true for every multi-network inbox; decide for
+account restricted. Signal's terms don't mention them, but forbid bulk and automatic
+messages. That is true for every multi-network inbox; decide for
 yourself.
 
 ## License

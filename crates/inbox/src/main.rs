@@ -18,6 +18,9 @@ local-inbox: your chats, on this Mac
   inbox chats [NETWORK]        Recent chats (--work or --private: only those)
   inbox read CHAT_ID [N]       The last N messages of a chat
   inbox search WORDS…          Full-text search
+  inbox note [--html FILE]     Write stdin into your own Note to Self on Signal
+  inbox notes                  What you wrote there lately
+  inbox save MESSAGE_ID FILE   Save a message's attachment
   inbox workspace CHAT_ID work|private   Put a chat into a workspace
   inbox voice                  Write down waiting voice messages now
   inbox sort [N]               Sort chats nobody has sorted, with a local model
@@ -49,7 +52,7 @@ fn run() -> Result<()> {
             let owner = Owner::load()?;
             inbox::ensure_fresh(&owner);
             let store = Store::open_read(&config::index_path())?;
-            let r = Reader { store: &store, owner: owner.user_id.clone(), blocked: Default::default() };
+            let r = Reader { store: &store, owner: owner.user_id.clone(), blocked: Default::default(), pictures: false };
             let (flags, args): (Vec<_>, Vec<_>) = args.into_iter().partition(|a| a == "--work" || a == "--private");
             let workspace = match flags.first() {
                 Some(f) => Some(f.trim_start_matches('-').parse::<Workspace>()?),
@@ -86,8 +89,38 @@ fn run() -> Result<()> {
         "workspace" => {
             let (Some(chat), Some(w)) = (args.get(1), args.get(2)) else { bail!("inbox workspace CHAT_ID work|private") };
             let store = Store::open(&config::index_path())?;
-            Reader { store: &store, owner: Owner::load()?.user_id, blocked: Default::default() }.chat_info(chat)?;
+            Reader { store: &store, owner: Owner::load()?.user_id, blocked: Default::default(), pictures: false }.chat_info(chat)?;
             store.set_workspace(chat, &Label { workspace: w.parse()?, by_you: true, reason: None, sure: true, seen: None })?;
+            Ok(())
+        }
+        "note" => {
+            let html = match args.iter().position(|a| a == "--html") {
+                Some(i) => {
+                    let Some(file) = args.get(i + 1) else { bail!("inbox note --html FILE") };
+                    Some(std::fs::read_to_string(file)?)
+                }
+                None => None,
+            };
+            let text = std::io::read_to_string(std::io::stdin())?;
+            println!("{}", inbox::note::write(&Owner::load()?, &text, html.as_deref())?);
+            Ok(())
+        }
+        "notes" => {
+            let owner = Owner::load()?;
+            let store = Store::open_read(&config::index_path())?;
+            print(&inbox::note::read(&store, &owner, 50)?.into());
+            Ok(())
+        }
+        "save" => {
+            let (Some(id), Some(file)) = (args.get(1), args.get(2)) else { bail!("inbox save MESSAGE_ID FILE") };
+            let store = Store::open_read(&config::index_path())?;
+            let Some(mxc) = store.media_url(id)? else { bail!("no attachment in {id:?}") };
+            let owner = Owner::load()?;
+            let bytes = Client::new(&owner.homeserver, &owner.access_token).download(&mxc)?;
+            // Other people's file: only the user can read it, and nothing is replaced.
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(file)?;
+            std::io::Write::write_all(&mut f, &bytes)?;
             Ok(())
         }
         "voice" => {

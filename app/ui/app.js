@@ -50,15 +50,64 @@ function el(tag, props = {}, ...kids) {
 
 const netName = (n) => (NETWORKS[n] || [n || 'Other'])[0];
 const netColor = (n) => (NETWORKS[n] || [0, '#777'])[1];
+// The first letters of two words; emoji, signs and numbers don't count.
 function initials(s) {
-  const w = (s || '?').replace(/\(.*?\)/g, '').trim().split(/\s+/).filter(Boolean);
-  return ((w[0] || '?')[0] + (w[1] ? w[1][0] : '')).toUpperCase();
+  const w = (s || '').replace(/\(.*?\)/g, '').match(/\p{L}[\p{L}\p{N}]*/gu) || [];
+  return w.slice(0, 2).map((x) => [...x][0]).join('').toUpperCase() || '#';
 }
 function tint(s) {
   let h = 0;
   for (const c of s || '') h = (h * 31 + c.charCodeAt(0)) >>> 0;
   return TINTS[h % TINTS.length];
 }
+
+// A chat's or a person's picture; their initials while there is none. The
+// same element is used again when a list is drawn anew, so nothing flickers.
+// `place` says where it is shown: an element can only be in one place.
+const faces = new Map();
+function face(place, name, picture) {
+  const kept = faces.get(place);
+  if (kept && kept.name === name && kept.picture === picture && !(kept.failed < Date.now() - 30e3)) return kept.box;
+  const box = el('div', { class: 'avatar', style: { background: tint(name) }, 'aria-hidden': 'true' }, el('span', { text: initials(name) }));
+  if (faces.size > 5000) faces.clear();
+  const now = { name, picture, box };
+  faces.set(place, now);
+  if (picture) {
+    const img = el('img', { alt: '', loading: 'lazy', decoding: 'async', draggable: 'false', src: 'media://localhost/' + encodeURIComponent('picture/' + picture) });
+    img.addEventListener('load', () => { box.replaceChildren(img); box.style.background = 'none'; });
+    img.addEventListener('error', () => { img.remove(); now.failed = Date.now(); });
+    box.append(img);
+  }
+  return box;
+}
+
+// What a message is, as a small drawing before "Photo", "Video", ….
+const DRAWINGS = {
+  image: 'M3 4.8h2l1-1.6h4l1 1.6h2a1.2 1.2 0 0 1 1.2 1.2v5.6a1.2 1.2 0 0 1-1.2 1.2H3a1.2 1.2 0 0 1-1.2-1.2V6A1.2 1.2 0 0 1 3 4.8zM8 6.2a2.4 2.4 0 1 0 0 4.8 2.4 2.4 0 0 0 0-4.8z',
+  video: 'M2.8 4.2h6.4a1.2 1.2 0 0 1 1.2 1.2v5.2a1.2 1.2 0 0 1-1.2 1.2H2.8a1.2 1.2 0 0 1-1.2-1.2V5.4a1.2 1.2 0 0 1 1.2-1.2zM10.4 7l4-2.2v6.4l-4-2.2',
+  audio: 'M8 1.8a2 2 0 0 1 2 2v4a2 2 0 0 1-4 0v-4a2 2 0 0 1 2-2zM3.8 7.6a4.2 4.2 0 0 0 8.4 0M8 11.8v2.4',
+  sticker: 'M3.6 2.4h8.8a1.2 1.2 0 0 1 1.2 1.2v5.6l-4.4 4.4H3.6a1.2 1.2 0 0 1-1.2-1.2V3.6a1.2 1.2 0 0 1 1.2-1.2zM13.6 9.2h-3.2a1.2 1.2 0 0 0-1.2 1.2v3.2',
+  location: 'M8 14.2s4.4-4.2 4.4-7.8a4.4 4.4 0 0 0-8.8 0c0 3.6 4.4 7.8 4.4 7.8zM8 4.8a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2z',
+  file: 'M4 1.8h5L12.2 5v9.2H4zM9 1.8V5h3.2',
+};
+function drawing(kind) {
+  if (!DRAWINGS[kind]) return null;
+  const make = (tag, attrs) => {
+    const e = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+    return e;
+  };
+  const svg = make('svg', { viewBox: '0 0 16 16', class: 'kind', 'data-kind': kind, 'aria-hidden': 'true' });
+  svg.append(make('path', { d: DRAWINGS[kind] }));
+  return svg;
+}
+
+// "Renate" for "Renate Muster"; a number or "Dr. Muster" stays whole.
+function firstName(name) {
+  const first = (name || '').trim().split(/\s+/)[0];
+  return /^\p{L}/u.test(first) && first.length > 1 && !first.endsWith('.') ? first : name;
+}
+
 function when(iso) {
   if (!iso) return '';
   const d = new Date(iso), now = new Date();
@@ -140,17 +189,20 @@ function notice(text, bad) {
 
 function chatRow(c) {
   const last = c.last_message || {};
-  const text = last.text ? (last.from === 'me' ? 'You: ' : '') + last.text : '';
+  const text = last.deleted ? 'Message deleted' : last.text || '';
+  // In a group, who wrote it; the notices of a bridge have no author.
+  const from = last.kind === 'notice' || !text ? '' : last.from === 'me' ? 'You: ' : c.kind === 'group' && last.from ? firstName(last.from) + ': ' : '';
   return el('button', {
     class: 'row' + (c.unread ? ' unread' : ''), 'aria-current': state.chat === c.chat_id, 'data-id': c.chat_id,
     onclick: () => openChat(c.chat_id),
   },
-  el('div', { class: 'avatar', style: { background: tint(c.title) }, text: initials(c.title), 'aria-hidden': 'true' }),
+  face('row ' + c.chat_id, c.title, c.picture),
   el('div', { class: 'body' },
     el('div', { class: 'top' }, el('span', { class: 'name', text: c.title }),
       !state.space && c.workspace === 'work' ? el('span', { class: 'tag', text: 'Work' }) : null,
       el('span', { class: 'time', text: when(c.last_activity) })),
-    el('div', { class: 'prev' }, el('span', { class: 'dot', style: { background: netColor(c.network), width: '6px', height: '6px' }, title: netName(c.network) }), el('span', { text })),
+    el('div', { class: 'prev' }, el('span', { class: 'dot', style: { background: netColor(c.network), width: '6px', height: '6px' }, title: netName(c.network) }),
+      from ? el('span', { class: 'from', text: from }) : null, drawing(last.kind), el('span', { class: 'text', text })),
   ));
 }
 
@@ -202,11 +254,11 @@ function snippet(text) {
 
 function hitRow(h) {
   return el('button', { class: 'row', onclick: () => openChat(h.chat_id, h.message_id) },
-    el('div', { class: 'avatar', style: { background: tint(h.chat) }, text: initials(h.chat), 'aria-hidden': 'true' }),
+    face('hit ' + h.message_id, h.chat, h.picture),
     el('div', { class: 'body' },
       el('div', { class: 'top' }, el('span', { class: 'name', text: h.chat }), el('span', { class: 'time', text: when(h.at) })),
       el('div', { class: 'prev' }, el('span', { class: 'dot', style: { background: netColor(h.network), width: '6px', height: '6px' } }),
-        el('span', {}, document.createTextNode((h.from === 'me' ? 'You' : h.from) + ': '), snippet(h.text)))));
+        el('span', { class: 'text' }, document.createTextNode((h.from === 'me' ? 'You' : h.from) + ': '), snippet(h.text)))));
 }
 
 async function renderList() {
@@ -348,11 +400,19 @@ function marked(text, fixes, onclick) {
   return out.filter(Boolean);
 }
 
-function bubble(m) {
+function quote(q) {
+  const text = q.deleted ? 'Message deleted' : q.text;
+  const from = q.from === 'me' ? 'You' : q.from || '';
+  return el('div', { class: 'quote' }, from + (text ? ': ' : ''), text ? drawing(q.kind) : null, text || '');
+}
+
+// `goesOn`: the message before is from the same person, so a group shows
+// their name and picture there.
+function bubble(m, goesOn) {
   const me = m.from === 'me';
-  const b = el('div', { class: 'msg ' + (me ? 'me' : 'them'), id: 'm-' + m.id });
-  if (!me && state.isGroup) b.append(el('div', { class: 'who', text: m.from }));
-  if (m.reply_to) b.append(el('div', { class: 'quote', text: (m.reply_to.from || '') + (m.reply_to.text ? ': ' + m.reply_to.text : '') }));
+  const b = el('div', { class: 'msg ' + (me ? 'me' : 'them') + (state.isGroup && !me ? ' faced' : ''), id: 'm-' + m.id });
+  if (!me && state.isGroup && !goesOn) b.append(face('msg ' + m.id, m.from, m.picture), el('div', { class: 'who', text: m.from }));
+  if (m.reply_to) b.append(quote(m.reply_to));
   if (m.deleted) b.append(el('span', { class: 'att', text: 'Message deleted' }));
   if (m.attachment) b.append(attachment(m));
   if (m.text && m.transcript) b.append(...transcript(m));
@@ -369,11 +429,13 @@ function bubble(m) {
 
 function withDays(msgs) {
   const out = [];
-  let day = '';
+  let day = '', before = null;
   for (const m of msgs) {
     const d = new Date(m.at).toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
-    if (d !== day) { out.push(el('div', { class: 'day', text: d })); day = d; }
-    out.push(bubble(m));
+    if (d !== day) { out.push(el('div', { class: 'day', text: d })); day = d; before = null; }
+    const who = m.from + ' ' + (m.picture || '');
+    out.push(bubble(m, before === who));
+    before = who;
   }
   return out;
 }
@@ -406,8 +468,9 @@ async function openChat(id, focus) {
   box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); } });
   $('chat').replaceChildren(
     el('header', {},
-      el('div', {}, el('div', { class: 'title', text: c.title }),
-        el('div', { class: 'sub', text: netName(c.network) + (c.kind === 'group' && c.members.length ? ` · ${c.members.length + 1} people` : '') })),
+      el('div', { class: 'whom' }, face('head ' + id, c.title, c.picture),
+        el('div', {}, el('div', { class: 'title', text: c.title }),
+          el('div', { class: 'sub', text: netName(c.network) + (c.kind === 'group' && c.members.length ? ` · ${c.members.length + 1} people` : '') }))),
       el('div', { class: 'opts' }, segments('Workspace', SPACES, c.workspace, async (w) => {
         if (w === c.workspace || !(await setSpace(id, w))) return;
         const checked = state.review.get(id);

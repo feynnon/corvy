@@ -63,6 +63,15 @@ messages into SQLite, then pages back through each room's history with
 only thing they write is a chat's workspace. If the indexer is not running,
 `inbox mcp` runs one sync pass itself before answering.
 
+Pictures stay on the Matrix server. The index holds their addresses (`mxc://…`):
+a chat's in `rooms.avatar`, a person's in `members.avatar`. The app asks the
+server for a 96-pixel version (`media://localhost/picture/<address>`) and keeps
+those in memory. Agents don't get the addresses.
+
+`inbox note` asks the Signal bridge for the chat with the user's own id
+(`create_dm`), remembers it in `state.note_room` and sends there as the owner. It
+fails if Signal isn't connected, so a script can take another way.
+
 The indexer has three more threads:
 
 - **Logins** (every 5 minutes): a notification when one has ended.

@@ -43,6 +43,34 @@ pub struct Reader<'a> {
     pub owner: String,
     /// What agents may not see (empty for the app and the CLI).
     pub blocked: crate::config::AgentAccess,
+    /// Adds the address of each chat's and sender's picture, for the app.
+    pub pictures: bool,
+}
+
+/// Someone in a chat, as the chat shows them.
+struct Member {
+    name: String,
+    picture: Option<String>,
+}
+type Members = HashMap<String, Member>;
+
+/// What a message shows in one line, as messengers do it: its words, else
+/// what it is ("Photo").
+fn one_line(kind: &str, body: Option<String>, file: Option<String>, max: usize) -> String {
+    let body = body.filter(|b| !b.trim().is_empty());
+    let what = match kind {
+        // Its text is an address and a map link.
+        "location" if body.as_ref().is_some_and(|b| b.starts_with("Live")) => return "Live location".into(),
+        "location" => return "Location".into(),
+        "image" => "Photo",
+        "video" => "Video",
+        "sticker" => "Sticker",
+        "audio" if file.as_ref().is_none_or(|f| f.to_lowercase().starts_with("voice message")) => "Voice message",
+        "audio" | "file" => file.as_deref().unwrap_or("File"),
+        "encrypted" => "Encrypted message",
+        _ => "",
+    };
+    preview(body.as_deref().unwrap_or(what), max)
 }
 
 /// A chat's title: its name, else the other people in it.
@@ -95,32 +123,31 @@ pub struct SearchFilter<'a> {
 }
 
 impl<'a> Reader<'a> {
-    fn names(&self, room: &str) -> Result<HashMap<String, String>> {
+    fn members(&self, room: &str) -> Result<Members> {
         let mut st = self
             .store
             .db
-            .prepare_cached("SELECT user_id, display_name FROM members WHERE room_id = ?1")?;
-        let rows = st.query_map([room], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)))?;
-        let mut out = HashMap::new();
-        for row in rows {
-            let (id, name) = row?;
-            out.insert(id.clone(), name.unwrap_or(id));
-        }
-        Ok(out)
+            .prepare_cached("SELECT user_id, display_name, avatar FROM members WHERE room_id = ?1")?;
+        let rows = st.query_map([room], |r| {
+            let id: String = r.get(0)?;
+            let name: Option<String> = r.get(1)?;
+            Ok((id.clone(), Member { name: name.unwrap_or(id), picture: r.get(2)? }))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    fn who(&self, names: &HashMap<String, String>, user: &str) -> String {
+    fn who(&self, members: &Members, user: &str) -> String {
         if user == self.owner {
             return "me".into();
         }
-        names.get(user).cloned().unwrap_or_else(|| user.to_string())
+        members.get(user).map_or_else(|| user.to_string(), |m| m.name.clone())
     }
 
     pub fn list_chats(&self, f: &ChatFilter) -> Result<Value> {
         let mut sql = format!(
             "SELECT r.room_id, {TITLE_SQL}, r.network, r.is_dm, r.unread, r.last_ts,
                (SELECT count(*) FROM members m WHERE m.room_id = r.room_id AND m.membership = 'join'),
-               {WORKSPACE_SQL}, CASE WHEN {TO_REVIEW_SQL} THEN COALESCE(w.reason, '') END
+               {WORKSPACE_SQL}, CASE WHEN {TO_REVIEW_SQL} THEN COALESCE(w.reason, '') END, r.avatar
              FROM rooms r LEFT JOIN workspaces w ON w.room_id = r.room_id
              WHERE r.membership = 'join' AND r.is_space = 0 AND r.network IS NOT NULL"
         );
@@ -175,15 +202,16 @@ impl<'a> Reader<'a> {
         // ?1 is the owner; the rest are positional after it.
         let sql = number_params(&sql);
         let mut st = self.store.db.prepare(&sql)?;
-        let rows: Vec<(String, String, String, i64, i64, Option<i64>, i64, String, Option<String>)> = st
+        let rows: Vec<(String, String, String, i64, i64, Option<i64>, i64, String, Option<String>, Option<String>)> = st
             .query_map(params_from_iter(args.iter()), |r| {
                 Ok((
                     r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?,
+                    r.get(9)?,
                 ))
             })?
             .collect::<Result<_, _>>()?;
         let mut chats = Vec::new();
-        for (id, title, network, is_dm, unread, last_ts, members, workspace, review) in rows {
+        for (id, title, network, is_dm, unread, last_ts, members, workspace, review, picture) in rows {
             let last = self.last_message(&id)?;
             let mut chat = json!({
                 "chat_id": id,
@@ -199,69 +227,73 @@ impl<'a> Reader<'a> {
             if let Some(reason) = review {
                 chat["sorted_by_agent"] = json!({ "reason": reason, "reviewed": false });
             }
+            if let (true, Some(p)) = (self.pictures, picture) {
+                chat["picture"] = json!(p);
+            }
             chats.push(chat);
         }
         Ok(json!(chats))
     }
 
     fn last_message(&self, room: &str) -> Result<Value> {
-        let row: Option<(String, i64, Option<String>, String, Option<String>)> = self
+        let row: Option<(String, i64, Option<String>, String, Option<String>, bool)> = self
             .store
             .db
             .query_row(
                 &format!(
-                    "SELECT e.sender, e.ts, {BODY_SQL}, e.kind, e.file_name FROM events e
+                    "SELECT e.sender, e.ts, {BODY_SQL}, e.kind, e.file_name, e.redacted FROM events e
                      WHERE e.room_id = ?1 AND e.replaces IS NULL ORDER BY e.ts DESC LIMIT 1"
                 ),
                 [room],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
             )
             .optional()?;
-        let Some((sender, ts, body, kind, file)) = row else {
+        let Some((sender, ts, body, kind, file, redacted)) = row else {
             return Ok(Value::Null);
         };
-        let names = self.names(room)?;
-        let body = body.filter(|b| !b.is_empty());
-        let text = match (kind.as_str(), body) {
-            ("audio", Some(b)) => format!("🎤 {b}"),
-            ("audio", None) => "🎤 Voice message".into(),
-            (_, b) => b.or(file.map(|f| format!("[{kind}: {f}]"))).unwrap_or_default(),
-        };
-        Ok(json!({
-            "from": self.who(&names, &sender),
+        let mut last = json!({
+            "from": self.who(&self.members(room)?, &sender),
             "at": time(ts),
-            "text": preview(&text, 160),
-        }))
+        });
+        if redacted {
+            last["deleted"] = json!(true);
+            return Ok(last);
+        }
+        if kind != "text" {
+            last["kind"] = json!(kind);
+        }
+        last["text"] = json!(one_line(&kind, body, file, 160));
+        Ok(last)
     }
 
     pub fn chat_info(&self, room: &str) -> Result<Value> {
-        let row: Option<(String, Option<String>, i64, i64, i64, Option<String>, String)> = self
+        let row: Option<(String, Option<String>, i64, i64, i64, Option<String>, String, Option<String>)> = self
             .store
             .db
             .query_row(
                 &number_params(&format!(
-                    "SELECT {TITLE_SQL}, r.network, r.is_dm, r.unread, r.history_complete, r.topic, {WORKSPACE_SQL}
+                    "SELECT {TITLE_SQL}, r.network, r.is_dm, r.unread, r.history_complete, r.topic, {WORKSPACE_SQL}, r.avatar
                      FROM rooms r LEFT JOIN workspaces w ON w.room_id = r.room_id WHERE r.room_id = ?"
                 )),
                 params![self.owner, room],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)),
             )
             .optional()?;
-        let Some((title, network, is_dm, unread, complete, topic, workspace)) = row else {
+        let Some((title, network, is_dm, unread, complete, topic, workspace, picture)) = row else {
             bail!("no chat {room:?}; list_chats gives the ids");
         };
         if self.blocked.hides(room, network.as_deref()) {
             bail!("the user hasn't shared this chat with agents");
         }
-        let names = self.names(room)?;
-        let mut members: Vec<String> = names
-            .iter()
-            .filter(|(id, _)| **id != self.owner)
-            .map(|(_, n)| n.clone())
+        let mut members: Vec<String> = self
+            .members(room)?
+            .into_iter()
+            .filter(|(id, _)| *id != self.owner)
+            .map(|(_, m)| m.name)
             .collect();
         members.sort();
         members.truncate(50);
-        Ok(json!({
+        let mut info = json!({
             "chat_id": room,
             "title": title,
             "network": network,
@@ -271,7 +303,11 @@ impl<'a> Reader<'a> {
             "unread": unread,
             "history_complete": complete == 1,
             "members": members,
-        }))
+        });
+        if let (true, Some(p)) = (self.pictures, picture) {
+            info["picture"] = json!(p);
+        }
+        Ok(info)
     }
 
     /// Messages of a chat, oldest first. `before`/`after` are epoch ms;
@@ -308,10 +344,10 @@ impl<'a> Reader<'a> {
             ids = self.ids(room, "e.ts < ?2", before.unwrap_or(i64::MAX), limit, "DESC")?;
             ids.reverse();
         }
-        let names = self.names(room)?;
+        let members = self.members(room)?;
         let mut messages = Vec::new();
         for id in &ids {
-            messages.push(self.message(&names, id)?);
+            messages.push(self.message(&members, id)?);
         }
         let oldest: Option<i64> = match ids.first() {
             Some(id) => Some(self.store.db.query_row("SELECT ts FROM events WHERE event_id = ?1", [id], |r| r.get(0))?),
@@ -342,7 +378,7 @@ impl<'a> Reader<'a> {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    fn message(&self, names: &HashMap<String, String>, id: &str) -> Result<Value> {
+    fn message(&self, members: &Members, id: &str) -> Result<Value> {
         let (sender, ts, kind, body, file, mime, reply_to, redacted, edited, heard, tidied, fixes): (
             String,
             i64,
@@ -375,9 +411,12 @@ impl<'a> Reader<'a> {
         )?;
         let mut m = json!({
             "id": id,
-            "from": self.who(names, &sender),
+            "from": self.who(members, &sender),
             "at": time(ts),
         });
+        if let (true, Some(p)) = (self.pictures, members.get(&sender).and_then(|s| s.picture.as_ref())) {
+            m["picture"] = json!(p);
+        }
         if redacted {
             m["deleted"] = json!(true);
             return Ok(m);
@@ -412,17 +451,26 @@ impl<'a> Reader<'a> {
             m["edited"] = json!(true);
         }
         if let Some(r) = reply_to {
-            let quoted: Option<(String, Option<String>)> = self
+            let quoted: Option<(String, Option<String>, String, Option<String>, bool)> = self
                 .store
                 .db
                 .query_row(
-                    &format!("SELECT e.sender, {BODY_SQL} FROM events e WHERE e.event_id = ?1"),
+                    &format!(
+                        "SELECT e.sender, {BODY_SQL}, e.kind, e.file_name, e.redacted FROM events e WHERE e.event_id = ?1"
+                    ),
                     [&r],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
                 )
                 .optional()?;
             m["reply_to"] = match quoted {
-                Some((s, b)) => json!({ "id": r, "from": self.who(names, &s), "text": preview(&b.unwrap_or_default(), 120) }),
+                Some((s, _, _, _, true)) => json!({ "id": r, "from": self.who(members, &s), "deleted": true }),
+                Some((s, b, kind, file, false)) => {
+                    let mut q = json!({ "id": r, "from": self.who(members, &s), "text": one_line(&kind, b, file, 120) });
+                    if kind != "text" {
+                        q["kind"] = json!(kind);
+                    }
+                    q
+                }
                 None => json!({ "id": r }),
             };
         }
@@ -433,7 +481,7 @@ impl<'a> Reader<'a> {
         let reactions: Vec<Value> = st
             .query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
             .filter_map(|r| r.ok())
-            .map(|(k, s)| json!({ "emoji": k, "from": self.who(names, &s) }))
+            .map(|(k, s)| json!({ "emoji": k, "from": self.who(members, &s) }))
             .collect();
         if !reactions.is_empty() {
             m["reactions"] = json!(reactions);
@@ -492,27 +540,26 @@ impl<'a> Reader<'a> {
             })?
             .collect::<Result<_, _>>()?;
         let mut hits = Vec::new();
-        let mut titles: HashMap<String, (String, Option<String>)> = HashMap::new();
+        let mut chats: HashMap<String, Value> = HashMap::new();
         for (id, room, sender, ts, snippet, workspace) in rows {
-            if !titles.contains_key(&room) {
-                let info = self.chat_info(&room)?;
-                titles.insert(
-                    room.clone(),
-                    (info["title"].as_str().unwrap_or("").to_string(), info["network"].as_str().map(String::from)),
-                );
+            if !chats.contains_key(&room) {
+                chats.insert(room.clone(), self.chat_info(&room)?);
             }
-            let names = self.names(&room)?;
-            let (title, net) = &titles[&room];
-            hits.push(json!({
+            let chat = &chats[&room];
+            let mut hit = json!({
                 "message_id": id,
                 "chat_id": room,
-                "chat": title,
-                "network": net,
+                "chat": chat["title"],
+                "network": chat["network"],
                 "workspace": workspace,
-                "from": self.who(&names, &sender),
+                "from": self.who(&self.members(&room)?, &sender),
                 "at": time(ts),
                 "text": snippet,
-            }));
+            });
+            if chat["picture"].is_string() {
+                hit["picture"] = chat["picture"].clone();
+            }
+            hits.push(hit);
         }
         Ok(json!(hits))
     }
@@ -626,7 +673,7 @@ mod tests {
     #[test]
     fn agents_do_not_see_what_the_user_keeps_back() {
         let (_d, st) = filled();
-        let mut r = Reader { store: &st, owner: "@owner:x".into(), blocked: Default::default() };
+        let mut r = Reader { store: &st, owner: "@owner:x".into(), blocked: Default::default(), pictures: false };
         let all = r.list_chats(&ChatFilter { limit: 10, ..Default::default() }).unwrap();
         assert_eq!(all.as_array().unwrap().len(), 2);
         let reply = r.list_chats(&ChatFilter { limit: 10, needs_reply: true, ..Default::default() }).unwrap();
@@ -647,7 +694,7 @@ mod tests {
         let (_d, st) = filled();
         st.ensure_room("!sl:x", "join").unwrap();
         st.set_room_field("!sl:x", "network", Some("slack")).unwrap();
-        let r = Reader { store: &st, owner: "@owner:x".into(), blocked: Default::default() };
+        let r = Reader { store: &st, owner: "@owner:x".into(), blocked: Default::default(), pictures: false };
         let ids = |f: ChatFilter| -> Vec<String> {
             let chats = r.list_chats(&ChatFilter { limit: 10, ..f }).unwrap();
             chats.as_array().unwrap().iter().map(|c| c["chat_id"].as_str().unwrap().to_string()).collect()
@@ -691,7 +738,7 @@ mod tests {
             body: Some(String::new()), media_url: Some("mxc://x/1".into()), file_name: Some("Voice message.ogg".into()),
             ..Default::default()
         }).unwrap();
-        let r = Reader { store: &st, owner: "@owner:x".into(), blocked: Default::default() };
+        let r = Reader { store: &st, owner: "@owner:x".into(), blocked: Default::default(), pictures: false };
         let last = || {
             let c = r.read_chat("!wa:x", 1, None, None, None).unwrap();
             c["messages"][0].clone()
@@ -701,7 +748,57 @@ mod tests {
         st.set_transcript("$v", Ok("bis Donnerstag"), 1).unwrap();
         assert_eq!((&last()["transcript"], &last()["text"]), (&json!("done"), &json!("bis Donnerstag")));
         let chats = r.list_chats(&ChatFilter { limit: 1, ..Default::default() }).unwrap();
-        assert_eq!(chats[0]["last_message"]["text"], "🎤 bis Donnerstag");
+        assert_eq!((&chats[0]["last_message"]["text"], &chats[0]["last_message"]["kind"]), (&json!("bis Donnerstag"), &json!("audio")));
+    }
+
+    #[test]
+    fn the_list_says_what_a_message_is_when_it_has_no_words() {
+        let line = |kind: &str, body: Option<&str>, file: Option<&str>| one_line(kind, body.map(Into::into), file.map(Into::into), 160);
+        assert_eq!(line("image", None, Some("image.jpg")), "Photo");
+        assert_eq!(line("image", Some("the new kitchen"), Some("image.jpg")), "the new kitchen");
+        assert_eq!(line("audio", None, Some("Voice message.ogg")), "Voice message");
+        assert_eq!(line("audio", None, Some("Song.mp3")), "Song.mp3");
+        assert_eq!(line("file", None, Some("Offer.pdf")), "Offer.pdf");
+        assert_eq!(line("location", Some("Location: 1 Example Road\nhttps://maps.example/?q=1,2"), None), "Location");
+        assert_eq!(line("location", Some("Live location: 1,2"), None), "Live location");
+
+        let (_d, st) = filled();
+        let r = Reader { store: &st, owner: "@owner:x".into(), blocked: Default::default(), pictures: false };
+        let first = || r.list_chats(&ChatFilter { limit: 1, ..Default::default() }).unwrap()[0]["last_message"].clone();
+        st.insert_event(&crate::store::Event {
+            event_id: "$p".into(), room_id: "!wa:x".into(), sender: "@a:x".into(), ts: 9, kind: "image".into(),
+            media_url: Some("mxc://x/1".into()), file_name: Some("image.jpg".into()), ..Default::default()
+        }).unwrap();
+        st.insert_event(&crate::store::Event {
+            event_id: "$re".into(), room_id: "!wa:x".into(), sender: "@owner:x".into(), ts: 8, kind: "text".into(),
+            body: Some("nice".into()), reply_to: Some("$p".into()), ..Default::default()
+        }).unwrap();
+        assert_eq!((&first()["kind"], &first()["text"]), (&json!("image"), &json!("Photo")));
+        let quoted = || r.read_chat("!wa:x", 2, None, None, None).unwrap()["messages"][0]["reply_to"].clone();
+        assert_eq!((&quoted()["kind"], &quoted()["text"]), (&json!("image"), &json!("Photo")));
+        st.redact("$p").unwrap();
+        assert_eq!((&first()["deleted"], &first()["text"]), (&json!(true), &Value::Null));
+        assert_eq!(quoted()["deleted"], true);
+    }
+
+    #[test]
+    fn only_the_app_gets_pictures() {
+        let (_d, st) = filled();
+        st.set_room_field("!wa:x", "avatar", Some("mxc://x/chat")).unwrap();
+        st.set_member("!wa:x", "@a:x", Some("Ada"), Some("join"), Some("mxc://x/ada")).unwrap();
+        st.insert_event(&crate::store::Event {
+            event_id: "$a".into(), room_id: "!wa:x".into(), sender: "@a:x".into(), ts: 9, kind: "text".into(),
+            body: Some("Donnerstag?".into()), ..Default::default()
+        }).unwrap();
+        for pictures in [true, false] {
+            let r = Reader { store: &st, owner: "@owner:x".into(), blocked: Default::default(), pictures };
+            let chats = r.list_chats(&ChatFilter { limit: 1, ..Default::default() }).unwrap();
+            let chat = r.read_chat("!wa:x", 1, None, None, None).unwrap();
+            let hit = r.search("donnerstag", &SearchFilter { limit: 1, ..Default::default() }).unwrap();
+            for (at, want) in [(&chats[0], "mxc://x/chat"), (&chat["chat"], "mxc://x/chat"), (&chat["messages"][0], "mxc://x/ada"), (&hit[0], "mxc://x/chat")] {
+                assert_eq!(at["picture"], if pictures { json!(want) } else { Value::Null });
+            }
+        }
     }
 
     #[test]

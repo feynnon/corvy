@@ -81,7 +81,7 @@ impl Tools {
         let asked = a["user_asked"].as_bool().unwrap_or(false);
         let store = Store::open(&config::index_path()).map_err(|e| e.to_string())?;
         // Also refuses chats that are kept from agents.
-        let r = Reader { store: &store, owner: self.owner.user_id.clone(), blocked: config::AgentAccess::load() };
+        let r = Reader { store: &store, owner: self.owner.user_id.clone(), blocked: config::AgentAccess::load(), pictures: false };
         r.chat_info(chat).map_err(|e| e.to_string())?;
         let label = Label { workspace, by_you: asked, reason: str_arg(a, "reason").map(String::from), sure: true, seen: None };
         if !store.set_workspace(chat, &label).map_err(|e| e.to_string())? {
@@ -96,6 +96,7 @@ impl Tools {
             store: &store,
             owner: self.owner.user_id.clone(),
             blocked: config::AgentAccess::load(),
+            pictures: false,
         };
         let e = |e: anyhow::Error| e.to_string();
         match name {
