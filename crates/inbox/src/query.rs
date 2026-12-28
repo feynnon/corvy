@@ -128,7 +128,7 @@ impl<'a> Reader<'a> {
             args.push(Sql::Text(format!("%{q}%")));
         }
         sql.push_str(" ORDER BY r.last_ts IS NULL, r.last_ts DESC LIMIT ? OFFSET ?");
-        args.push(Sql::Integer(f.limit.clamp(1, 200)));
+        args.push(Sql::Integer(f.limit.clamp(1, 5000)));
         args.push(Sql::Integer(f.offset.max(0)));
         // ?1 is the owner; the rest are positional after it.
         let sql = number_params(&sql);

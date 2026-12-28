@@ -137,12 +137,21 @@ function hitRow(h) {
 }
 
 async function renderList() {
+  const query = state.query;
   try {
-    if (state.query) {
-      const hits = await invoke('search', { query: state.query });
-      $('chats').replaceChildren(...(hits.length ? hits.map(hitRow) : [el('div', { class: 'empty', style: { padding: '24px' }, text: 'Nothing found.' })]));
+    if (query) {
+      // Chats by name first, then messages that hold the words.
+      const [chats, hits] = await Promise.all([
+        invoke('list_chats', { view: 'all', network: null, query }),
+        invoke('search', { query }).catch(() => []),
+      ]);
+      if (state.query !== query) return;
+      const part = (title, rows) => rows.length ? [el('div', { class: 'part', text: title }), ...rows] : [];
+      const all = [...part('Chats', chats.map(chatRow)), ...part('Messages', hits.map(hitRow))];
+      $('chats').replaceChildren(...(all.length ? all : [el('div', { class: 'empty', style: { padding: '24px' }, text: 'Nothing found.' })]));
     } else {
       const chats = await invoke('list_chats', { view: state.view, network: state.network, query: null });
+      if (state.query) return;
       $('chats').replaceChildren(...(chats.length ? chats.map(chatRow) : [el('div', { class: 'empty', style: { padding: '24px' }, text: state.network || state.view !== 'all' ? 'No chats here.' : 'No chats yet. Connect an account on the left.' })]));
     }
   } catch (e) {

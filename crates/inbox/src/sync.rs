@@ -109,6 +109,12 @@ fn kind_of(ty: &str, msgtype: Option<&str>) -> String {
     .into()
 }
 
+/// WhatsApp channels, status updates and Meta's bot: chats with nobody in
+/// particular. The inbox is for messages from people and groups.
+fn is_feed(channel: &str) -> bool {
+    ["@newsletter", "@broadcast", "@bot"].iter().any(|end| channel.ends_with(end))
+}
+
 impl<'a> Indexer<'a> {
     /// Applies a state event (from `state` or the timeline).
     fn apply_state(&self, room: &str, ev: &Value) -> Result<()> {
@@ -131,7 +137,9 @@ impl<'a> Indexer<'a> {
             }
             "m.bridge" | "uk.half-shot.bridge" => {
                 if let Some(id) = s(&c["protocol"]["id"]) {
-                    self.store.set_room_field(room, "network", Some(id))?;
+                    // Without a network a room shows up nowhere.
+                    let person_or_group = !is_feed(s(&c["channel"]["id"]).unwrap_or(""));
+                    self.store.set_room_field(room, "network", person_or_group.then_some(id))?;
                 }
                 self.store.set_room_field(room, "bridge_bot", s(&c["bridgebot"]))?;
             }
@@ -406,6 +414,16 @@ mod tests {
         let hits: i64 = st.db.query_row("SELECT count(*) FROM events_fts WHERE events_fts MATCH 'morgen'", [], |r| r.get(0)).unwrap();
         assert_eq!(hits, 1, "the edit's text is searchable");
         assert_eq!(st.get_state("next_batch").unwrap().as_deref(), Some("s1"));
+    }
+
+    #[test]
+    fn whatsapp_channels_stay_out() {
+        for id in ["120363000000000000@newsletter", "status@broadcast", "1000000000000@bot"] {
+            assert!(is_feed(id), "{id}");
+        }
+        for id in ["120363000000000000@g.us", "100000000000@lid", "10000000000@s.whatsapp.net", ""] {
+            assert!(!is_feed(id), "{id}");
+        }
     }
 
     #[test]

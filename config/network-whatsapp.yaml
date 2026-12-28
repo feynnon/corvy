@@ -6,3 +6,6 @@ network:
     history_sync:
         max_initial_conversations: -1
         request_full_sync: true
+    # Messages from people and groups only. Channels have no switch here; the
+    # indexer leaves them out (is_feed in crates/inbox/src/sync.rs).
+    enable_status_broadcast: false

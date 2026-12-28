@@ -41,7 +41,7 @@ function made(cmd, args) {
     };
     // Slower than anything else, as when the bridges have just started.
     case 'accounts': return new Promise((r) => setTimeout(r, 1500, { linkedin: { connected: true }, whatsapp: { connected: true }, signal: { connected: null }, instagram: { connected: null }, telegram: { connected: false } }));
-    case 'list_chats': return CHATS.filter((c) => !args.network || c.network === args.network);
+    case 'list_chats': return CHATS.filter((c) => (!args.network || c.network === args.network) && (!args.query || c.title.toLowerCase().includes(args.query.toLowerCase())));
     case 'read_chat': return { chat: { ...CHATS.find((c) => c.chat_id === args.chatId), members: ['Jonas Weber'] }, messages: MESSAGES, more_before: false };
     case 'search': return [{ chat_id: '!jonas:x', message_id: '$3', chat: 'Jonas Weber', network: 'linkedin', from: 'Jonas Weber', at: ago(5), text: 'an invite for «Thursday» 15:00' }];
     case 'connect': return { network: args.bridge, ok: false, message: 'login window closed before the login finished' };
@@ -145,6 +145,11 @@ if (!REAL) {
 await page.fill('#q', process.env.QUERY || 'thursday');
 await page.waitForSelector('.hit mark', { timeout: 5000 }).catch(() => {});
 check((await page.locator('.hit mark').count()) > 0, 'search highlights hits');
+if (!process.env.REAL) {
+  await page.fill('#q', 'jonas');
+  await page.waitForFunction(() => document.querySelector('.part')?.textContent === 'Chats').catch(() => {});
+  check((await page.locator('.part').first().innerText()).toLowerCase() === 'chats', 'search finds a chat by its name');
+}
 await page.screenshot({ path: join(out, '3-search.png') });
 
 await page.fill('#q', '');

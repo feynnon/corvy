@@ -78,7 +78,7 @@ impl Tools {
                     query: str_arg(a, "query").map(String::from),
                     unread_only: a["unread_only"].as_bool().unwrap_or(false),
                     needs_reply: a["needs_reply"].as_bool().unwrap_or(false),
-                    limit: a["limit"].as_i64().unwrap_or(30),
+                    limit: a["limit"].as_i64().unwrap_or(30).min(200),
                     offset: a["offset"].as_i64().unwrap_or(0),
                     ..Default::default()
                 })

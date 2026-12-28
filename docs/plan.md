@@ -54,7 +54,9 @@ be installed by hand.
 
 ### 3. More chats
 - [x] WhatsApp connected; people show with the names from your own contacts.
-- [ ] Signal, Messenger, Instagram: installed, each needs a login.
+      Channels, status updates and Meta's bot stay out.
+- [x] Signal connected (2026-12-28).
+- [ ] Messenger, Instagram: installed, each needs a login.
 
 ### 4. Official mail
 - [ ] BA (Bundesagentur für Arbeit): Postfach via login with a stored TOTP secret.

@@ -34,7 +34,7 @@ fn with_reader<T>(f: impl FnOnce(&Reader) -> anyhow::Result<T>) -> Result<T, Str
 
 #[tauri::command(async)]
 fn list_chats(view: String, network: Option<String>, query: Option<String>) -> Res {
-    let mut f = ChatFilter { limit: 200, network, query, ..Default::default() };
+    let mut f = ChatFilter { limit: 5000, network, query, ..Default::default() };
     match view.as_str() {
         "reply" => f.needs_reply = true,
         "unread" => f.unread_only = true,
@@ -51,7 +51,7 @@ fn read_chat(chat_id: String, before: Option<i64>) -> Res {
 
 #[tauri::command(async)]
 fn search(query: String) -> Res {
-    with_reader(|r| r.search(&query, None, None, None, None, 50))
+    with_reader(|r| r.search(&query, None, None, None, None, 100))
 }
 
 #[tauri::command(async)]

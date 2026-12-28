@@ -74,3 +74,4 @@ form.compose button { padding: 10px 18px; border: 0; border-radius: 8px; backgro
 .notice { display: flex; gap: 10px; justify-content: space-between; margin: 0 16px 12px; padding: 10px 12px; border-radius: 8px; background: var(--active); }
 .notice.bad { color: var(--alert); }
 .notice button { all: unset; padding: 0 4px; }
+.part { padding: 12px 14px 4px; font-size: 12px; font-weight: 600; opacity: .65; }
