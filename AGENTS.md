@@ -23,7 +23,7 @@ docs/design.md how it looks and speaks.
 | `crates/inbox` | index, MCP server, command line (`inbox`) |
 | `app/src-tauri` | the window's commands: reads the index, sends as the owner |
 | `app/ui` | the window: plain HTML, CSS and JavaScript, no build step. `tokens.css` has every colour and size, `keys.js` every shortcut and the menu bar, `reply.js` the field you write in, `sound.js` the player for voice messages, `places.js` settle, snooze, mute and pin, `app.js` the rest |
-| `scripts`, `launchd`, `versions.env` | installing and updating the parts |
+| `scripts`, `versions.env` | installing and updating the parts, and the launchd services that keep them running |
 
 Internally everything is still called `local-inbox` (data folder, services,
 bundle id): renaming it would lose people's logins.
