@@ -1,0 +1,57 @@
+"""Checks the colours of tokens.css against WCAG 2.2 AA and prints the table for
+docs/design.md. Text needs 4.5 to 1; edges and marks that carry meaning, 3 to 1.
+
+    python3 design/contrast.py [FILE.css]
+"""
+import pathlib
+import re
+import sys
+
+GROUNDS = ['bg', 'side', 'pane', 'hover', 'active']
+PAIRS = [  # ink, grounds, needs
+    ('text', GROUNDS + ['bubble', 'chip', 'hit'], 4.5),
+    ('soft', GROUNDS + ['bubble', 'chip'], 4.5),
+    ('muted', GROUNDS + ['bubble'], 4.5),
+    ('accent', GROUNDS + ['bubble'], 4.5),
+    ('alert', ['bg', 'side', 'pane', 'bubble'], 4.5),
+    ('me-text', ['me'], 4.5),
+    ('me-soft', ['me'], 4.5),
+    ('new-text', ['new'], 4.5),
+    ('edge', ['bg', 'side', 'pane'], 3),
+    ('me', ['pane'], 3),
+]
+
+
+def light(h):
+    c = [int(h[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+    c = [x / 12.92 if x <= .04045 else ((x + .055) / 1.055) ** 2.4 for x in c]
+    return .2126 * c[0] + .7152 * c[1] + .0722 * c[2]
+
+
+def ratio(a, b):
+    a, b = sorted((light(a), light(b)), reverse=True)
+    return (a + .05) / (b + .05)
+
+
+def modes(css):
+    colours = lambda s: dict(re.findall(r'--([\w-]+):\s*(#[0-9a-f]{6})', s))
+    day, night = css.split('prefers-color-scheme: dark')
+    day = colours(day)
+    return day, {**day, **colours(night)}
+
+
+def table(day, night):
+    for ink, grounds, need in PAIRS:
+        worst = [min((ratio(m[ink], m[g]), g) for g in grounds) for m in (day, night)]
+        yield ink, need, worst
+
+
+if __name__ == '__main__':
+    css = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else pathlib.Path(__file__).parent / 'tokens.css').read_text()
+    day, night = modes(css)
+    bad = False
+    print('| Colour | needs | day, worst case | night, worst case |\n|---|---|---|---|')
+    for ink, need, worst in table(day, night):
+        bad |= any(r < need for r, _ in worst)
+        print(f'| `--{ink}` | {need} | ' + ' | '.join(f'{r:.1f} on `--{g}`{"" if r >= need else " **too low**"}' for r, g in worst) + ' |')
+    sys.exit(bad)

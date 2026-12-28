@@ -1,0 +1,82 @@
+/* Corvy's colours, sizes and times. The one source: app/ui/style.css and the
+   guide copy these lines. design/contrast.py checks every pair of colours in
+   docs/design.md; run it after each change. Day is the default, night follows
+   the system. */
+:root {
+  /* Grounds, from the back to the front. */
+  --side: #eff0f7;      /* left column */
+  --bg: #ffffff;        /* chat list, menus */
+  --pane: #f7f8fc;      /* behind the messages */
+  --bubble: #ffffff;    /* what others write */
+  --me: #4c59bf;        /* what you write: the raven's wing */
+  --hover: #f1f2f9;     /* under the pointer */
+  --active: #dfe3fb;    /* the open chat */
+  --chip: #e1e4f0;      /* tags, pressed buttons */
+
+  /* Ink. */
+  --text: #171a30;      /* names, messages */
+  --soft: #41465f;      /* the second line, icons */
+  --muted: #595e78;     /* times, counts, hints */
+  --me-text: #ffffff;
+  --me-soft: #e4e7ff;   /* times and buttons in your own messages */
+
+  /* Lines. */
+  --line: #dfe1ec;      /* between areas */
+  --edge: #7f85a3;      /* around fields and checkboxes */
+
+  /* Signals: each has one meaning. */
+  --accent: #4351b4;    /* what can be clicked, and where the keyboard is */
+  --new: #ffcf5c;       /* new for you: the raven's eye */
+  --new-text: #171a30;
+  --alert: #b3372a;     /* something went wrong */
+  --hit: #d5dbff;       /* a word that was found */
+
+  /* Type: the system's own, four sizes, two weights (400 and 600). */
+  --font: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --size-title: 15px;   /* the open chat's name */
+  --size-text: 13px;    /* names and messages */
+  --size-small: 12px;   /* times, hints, group headings */
+  --size-tiny: 11px;    /* inside a message, tags; nothing is smaller */
+
+  /* Corners: a thing inside another is rounder by less. */
+  --r-tag: 4px;
+  --r-in: 6px;          /* a button inside a button group */
+  --r: 8px;             /* buttons, fields, rows, pictures */
+  --r-float: 12px;      /* menus, the undo bar */
+  --r-bubble: 16px;
+
+  /* Times. */
+  --quick: 120ms;       /* a button answers */
+  --leave: 180ms;       /* a row leaves the list */
+  --ease: cubic-bezier(.2, .8, .3, 1);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --side: #1c1f30;
+    --bg: #161827;
+    --pane: #121421;
+    --bubble: #212439;
+    --me: #4c59bf;
+    --hover: #20233a;
+    --active: #2d3360;
+    --chip: #2c304b;
+
+    --text: #eceefa;
+    --soft: #c3c7de;
+    --muted: #a0a5c2;
+    --me-text: #ffffff;
+    --me-soft: #e4e7ff;
+
+    --line: #2b2f48;
+    --edge: #7178a2;
+
+    --accent: #a9b3ff;
+    --new: #ffd257;
+    --new-text: #171a30;
+    --alert: #ff9c8c;
+    --hit: #414c9c;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root { --quick: 0ms; --leave: 0ms; }
+}

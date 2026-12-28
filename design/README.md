@@ -1,11 +1,20 @@
 # Design sources
 
-- `icon/night.svg`: the raven in front of the moon, the icon so far (the app
-  uses [`app/icon.svg`](../app/icon.svg)). It gets lost in small sizes.
-- `icon/light-a.svg` … `light-d.svg`: the same raven on light grounds: moon
-  cream, white with a moon, dawn, gold. `light.py` draws them, `light.png` shows
-  them next to each other down to 16 pixels.
+The rules are in [`docs/design.md`](../docs/design.md); people and messages in
+here are made up.
+
+- `tokens.css`: colours, sizes and times, day and night. `contrast.py` checks them.
+- `icon/`: `night.svg` is the icon so far (the app uses
+  [`app/icon.svg`](../app/icon.svg)). It gets lost in small sizes, so there were
+  two rounds on light grounds:
+  - first `light-a.svg` … `light-d.svg` (`light.py`, seen together in `light.png`);
+  - then `moon`, `letter`, `bubble`, `winter`, each with a `-small.svg` of its own
+    (`draw.py`, seen together in `round2.png`). `icns.sh` packs one for macOS,
+    `boards.py` makes the boards for the canvas.
+- `logos/`: the networks' logos and the round marks made from them (`marks.py`).
 - `network-mark/`: four ways to show which network a chat is on, instead of the
   coloured dot. `all.png` shows them side by side.
-
-People and messages in here are made up.
+- `app/`: `shoot.mjs` takes pictures of the real app with the made-up chats of
+  `people.mjs`, with another stylesheet on top if you like; `guide.css` is the look
+  of the guide.
+- `guide/`: the guide as a page with examples; `build.py` makes it.

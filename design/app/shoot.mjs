@@ -1,0 +1,91 @@
+// Takes a picture of the real app (app/ui) with the made-up chats of people.mjs.
+//
+//   node design/app/shoot.mjs OUT.png [LOOK.css]
+//
+// LOOK.css is put on top of the app's own style, to try something out.
+// SCHEME=light|dark  SIZE=1000x720  OPEN=house  GROUPS="snoozed muted"
+// DO='js to run in the page before the picture'
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { CHATS, MESSAGES, MEMBERS, PICTURES, NOW } from './people.mjs';
+
+const app = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'app');
+const { webkit } = createRequire(join(app, 'package.json'))('playwright-core');
+const [out, look] = process.argv.slice(2);
+const [width, height] = (process.env.SIZE || '1000x720').split('x').map(Number);
+const open = process.env.OPEN ?? 'house';
+
+const count = (n) => CHATS.filter((c) => c.network === n);
+const answers = {
+  status: () => ({
+    networks: ['whatsapp', 'signal', 'slack'].map((n) => ({ network: n, chats: count(n).length, unread: count(n).filter((c) => c.unread && c.state !== 'muted').length, chats_still_loading_history: 0 })),
+    workspaces: { work: 2, private: 8, to_review: 0 }, last_sync: new Date(NOW).toISOString(), agent_access: { networks: [], chats: [] },
+  }),
+  accounts: () => ({ whatsapp: { connected: true }, signal: { connected: true }, slack: { connected: true }, facebook: { connected: false }, instagram: { connected: false } }),
+  list_chats: () => CHATS,
+  search: () => [],
+  chat: ({ chatId }) => ({ ...CHATS.find((c) => c.chat_id === chatId), members: MEMBERS[chatId] || [] }),
+  read_chat: (a) => ({ chat: answers.chat(a), messages: MESSAGES[a.chatId] || [], more_before: false }),
+};
+const silence = Buffer.alloc(44 + 8000 * 9, 0x80);
+silence.write('RIFF', 0); silence.writeUInt32LE(silence.length - 8, 4); silence.write('WAVEfmt ', 8); silence.writeUInt32LE(16, 16);
+silence.writeUInt16LE(1, 20); silence.writeUInt16LE(1, 22); silence.writeUInt32LE(8000, 24); silence.writeUInt32LE(8000, 28);
+silence.writeUInt16LE(1, 32); silence.writeUInt16LE(8, 34); silence.write('data', 36); silence.writeUInt32LE(silence.length - 44, 40);
+
+const stub = `window.__TAURI__ = { core: { invoke: (cmd, args) => fetch('/invoke', { method: 'POST', body: JSON.stringify({ cmd, args: args || {} }) }).then((r) => r.json()) }, event: { listen: async () => () => {} } };
+localStorage.setItem('groups', ${JSON.stringify(process.env.GROUPS ?? 'snoozed')});`;
+const server = createServer(async (req, res) => {
+  const url = decodeURIComponent(req.url);
+  if (url === '/invoke') {
+    let body = '';
+    for await (const c of req) body += c;
+    const { cmd, args } = JSON.parse(body);
+    return res.end(JSON.stringify((answers[cmd] || (() => null))(args)));
+  }
+  if (url.startsWith('/media/picture/')) { res.setHeader('content-type', 'image/svg+xml'); return res.end(PICTURES[url.slice(15)]); }
+  if (url.startsWith('/media/')) {
+    const m = Object.values(MESSAGES).flat().find((x) => x.id === url.slice(7));
+    if (m.kind === 'image') { res.setHeader('content-type', 'image/svg+xml'); return res.end(PICTURES.note); }
+    const [from, to] = (req.headers.range || 'bytes=0-').slice(6).split('-').map((n) => (n ? Number(n) : silence.length - 1));
+    res.writeHead(206, { 'content-type': 'audio/wav', 'accept-ranges': 'bytes', 'content-range': `bytes ${from}-${to}/${silence.length}` });
+    return res.end(silence.subarray(from, to + 1));
+  }
+  if (url === '/stub.js') { res.setHeader('content-type', 'text/javascript'); return res.end(stub); }
+  if (url === '/favicon.ico') return res.end();
+  const file = url === '/' ? 'index.html' : url.slice(1);
+  let data = await readFile(join(app, 'ui', file), 'utf8');
+  if (file === 'index.html') data = data.replace('<script src="places.js">', '<script src="stub.js"></script><script src="places.js">');
+  res.setHeader('content-type', { js: 'text/javascript', css: 'text/css', html: 'text/html' }[file.split('.').pop()]);
+  res.end(data);
+}).listen(0, '127.0.0.1');
+await new Promise((r) => server.once('listening', r));
+
+const browser = await webkit.launch();
+const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 2, colorScheme: process.env.SCHEME || 'dark', locale: 'en-GB', timezoneId: 'Europe/Berlin' });
+page.on('pageerror', (e) => console.error(String(e)));
+await page.clock.setFixedTime(new Date(NOW));
+await page.addInitScript(() => {
+  const set = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src').set;
+  const attr = Element.prototype.setAttribute;
+  Element.prototype.setAttribute = function (n, v) {
+    const to = String(v).replace('media://localhost', '/media');
+    if (this instanceof HTMLImageElement && n === 'src') return set.call(this, to);
+    return attr.call(this, n, n === 'src' ? to : v);
+  };
+});
+await page.goto(`http://127.0.0.1:${server.address().port}/`);
+if (look) await page.addStyleTag({ content: await readFile(look, 'utf8') });
+await page.waitForSelector('.row');
+if (open) {
+  await page.locator(`.row[data-id=${open}] .main`).click();
+  await page.waitForSelector('.msg');
+  await page.mouse.move(width - 5, 5);
+}
+await page.waitForTimeout(500);
+if (process.env.DO) { await page.evaluate(process.env.DO); await page.waitForTimeout(300); }
+await page.screenshot({ path: out });
+await browser.close();
+server.close();
