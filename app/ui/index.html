@@ -18,7 +18,8 @@
   <section class="list" aria-label="Chats">
     <div class="search">
       <label for="q" class="sr">Search</label>
-      <input id="q" type="search" placeholder="Search all chats" autocomplete="off">
+      <input id="q" type="search" placeholder="Search all chats" autocomplete="off" aria-keyshortcuts="Meta+K">
+      <kbd aria-hidden="true">⌘K</kbd>
     </div>
     <div id="notice"></div>
     <div id="chats" class="chats"></div>
@@ -28,7 +29,9 @@
     <div class="empty">Pick a chat.</div>
   </main>
 </div>
+<script src="keys.js"></script>
 <script src="places.js"></script>
+<script src="reply.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

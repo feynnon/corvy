@@ -16,7 +16,7 @@ import { webkit } from 'playwright-core';
 const ui = join(dirname(fileURLToPath(import.meta.url)), '..', 'ui');
 const inbox = process.env.INBOX_BIN || join(homedir(), 'Library/Application Support/local-inbox/bin/inbox');
 const out = process.env.OUT || (await mkdtemp(join(tmpdir(), 'inbox-ui-')));
-const calls = [];
+const calls = [], sent = [];
 
 const ago = (min) => new Date(Date.now() - min * 60e3).toISOString();
 const chat = (id, title, network, kind, unread, min, text, from) => ({ chat_id: id, title, network, workspace: 'private', kind, unread, last_activity: ago(min), last_message: { from: from || title, text } });
@@ -128,6 +128,7 @@ SOUND.writeUInt16LE(1, 32); SOUND.writeUInt16LE(8, 34); SOUND.write('data', 36);
 const cli = (...a) => JSON.parse(execFileSync(inbox, a, { encoding: 'utf8' }));
 function answer(cmd, args) {
   calls.push(cmd);
+  if (cmd === 'send') sent.push(args);
   if (!REAL) return made(cmd, args);
   switch (cmd) {
     case 'accounts': return cli('status').accounts;
@@ -185,6 +186,7 @@ const url = `http://127.0.0.1:${server.address().port}/`;
 
 const browser = await webkit.launch();
 const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, colorScheme: process.env.SCHEME || 'light' });
+page.setDefaultTimeout(8000);
 const errors = [];
 page.on('pageerror', (e) => errors.push(String(e)));
 const missing = [];
@@ -346,9 +348,17 @@ if (!REAL) {
   check(!(await page.locator('#views').innerText()).includes('Check sorting'), 'with nothing to check, the review goes away');
 
   await page.locator('.row', { hasText: 'Lea Krause' }).click();
-  await page.locator('#chat header').getByRole('button', { name: 'Private', exact: true }).click();
-  await page.waitForTimeout(200);
+  await page.waitForFunction(() => document.getElementById('sub')?.textContent.includes('Work'));
+  await page.locator('#acts').getByRole('button', { name: 'More' }).click();
+  await page.screenshot({ path: join(out, '6-more.png') });
+  await page.getByRole('menuitem', { name: 'Move to Private' }).click();
+  await page.waitForFunction(() => document.getElementById('sub')?.textContent.includes('Private'));
   check(CHATS[2].workspace === 'private', 'a chat can be moved from its header');
+  await page.keyboard.press('Alt+Meta+m');
+  await page.waitForFunction(() => document.getElementById('sub')?.textContent.includes('Work'));
+  await page.keyboard.press('Alt+Meta+m');
+  await page.waitForFunction(() => document.getElementById('sub')?.textContent.includes('Private'));
+  check(CHATS[2].workspace === 'private', 'and with ⌥⌘M');
 }
 
 await page.fill('#q', process.env.QUERY || 'thursday');
@@ -381,6 +391,84 @@ for (let i = 0; i < 30 && !calls.includes('send'); i++) await page.waitForTimeou
 check(calls.includes('send'), 'Enter sends the reply');
 
 if (!REAL) {
+  // Keys.
+  const title = (t) => page.waitForFunction((x) => document.querySelector('#chat .title')?.textContent.includes(x), t, { timeout: 5000 }).then(() => true, () => false);
+  const focused = () => page.evaluate(() => document.activeElement.id);
+  const twice = await page.evaluate(() => { const all = Object.values(COMMANDS).map((c) => c.key); return all.filter((k, i) => all.indexOf(k) !== i); });
+  check(!twice.length, 'no key does two things' + twice);
+  const shown = await page.evaluate(() => [...document.querySelectorAll('#views kbd, #acts kbd')].map((k) => k.textContent).join(' '));
+  check(shown === '⇧⌘A ⇧⌘R ⇧⌘U ⇧⌘O ⇧⌘P ⇧⌘M ⌘S ⌘E', 'the buttons show their keys: ' + shown);
+  await page.keyboard.press('Meta+2');
+  check(await title('Family'), '⌘2 opens the second chat');
+  await page.keyboard.press('Control+Tab');
+  check(await title('Lea'), '⌃⇥ opens the next one');
+  await page.keyboard.press('Control+Shift+Tab');
+  check(await title('Family'), 'and ⌃⇧⇥ the one before');
+  await page.waitForTimeout(100);
+  check((await focused()) === 'reply', 'an opened chat can be written in at once');
+  await page.keyboard.press('Meta+k');
+  check((await focused()) === 'q', '⌘K goes to the search');
+  await page.keyboard.press('Meta+r');
+  check((await focused()) === 'reply', '⌘R to the reply');
+  await page.keyboard.press('Shift+Meta+u');
+  await page.waitForFunction(() => document.querySelector('#views [aria-current=true]')?.textContent.startsWith('Unread'));
+  await page.keyboard.press('Alt+Meta+2');
+  await page.waitForFunction(() => document.querySelector('#spaces [aria-pressed=true]')?.textContent.startsWith('Work'));
+  await page.keyboard.press('Alt+Meta+1');
+  await page.keyboard.press('Shift+Meta+a');
+  await page.waitForFunction(() => document.querySelectorAll('.row').length === 3);
+  check(true, 'views and workspaces have keys');
+  await page.keyboard.down('Meta');
+  await page.waitForFunction(() => document.body.classList.contains('keys'));
+  check((await page.locator('.row').evaluateAll((r) => r.map((x) => x.dataset.jump).join())) === '⌘1,⌘2,⌘3', 'holding ⌘ numbers the chats');
+  await page.screenshot({ path: join(out, '9-keys.png') });
+  await page.keyboard.up('Meta');
+  check(!(await page.evaluate(() => document.body.classList.contains('keys'))), 'until it is let go');
+
+  // Answering one message.
+  await page.locator('#m-\\$g2').hover();
+  await page.locator('#m-\\$g2 .answer').click();
+  check((await page.locator('#quoted .quote').innerText()).replace(/\s+/g, ' ') === 'Paula Weber 1 pm at ours' && (await focused()) === 'reply', 'a message can be answered from the message');
+  await page.keyboard.type('See you there');
+  await page.screenshot({ path: join(out, '9-quote.png') });
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => !document.getElementById('reply').value);
+  check(sent.at(-1).replyTo === '$g2' && sent.at(-1).text === 'See you there' && !(await page.locator('#quoted *').count()), 'the answer names it, and the next one does not');
+  await page.keyboard.press('Meta+ArrowUp');
+  await page.keyboard.press('Meta+ArrowUp');
+  check((await page.locator('.msg.quoted').getAttribute('id')) === 'm-$g4' && (await page.locator('#quoted b').innerText()) === 'You', '⌘↑ goes up through the messages');
+  await page.keyboard.press('Meta+ArrowDown');
+  check((await page.locator('#quoted .quote').innerText()).includes('Photo'), '⌘↓ down again, and a picture is called one');
+  await page.keyboard.press('Escape');
+  check(!(await page.locator('.msg.quoted').count()), 'Esc drops it');
+  await page.keyboard.type('plain');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => !document.getElementById('reply').value);
+  check(sent.at(-1).replyTo === null, 'without one, it answers nothing in particular');
+  await page.locator('#m-\\$g3').click({ button: 'right' });
+  await page.screenshot({ path: join(out, '9-message-menu.png') });
+  await page.keyboard.press('Meta+r');
+  check((await page.locator('#quoted b').innerText()) === 'Ben Weber', 'a right click on a message offers it too');
+  await page.keyboard.press('Escape');
+  await page.locator('#m-\\$g3 .quote').click();
+  check((await page.locator('.msg.found').getAttribute('id')) === 'm-$g2', 'a click on a quote shows the message');
+
+  // Long texts.
+  await page.locator('.row', { hasText: 'Jonas' }).click();
+  await title('Jonas');
+  const box = () => page.evaluate(() => { const b = document.getElementById('reply'), m = document.getElementById('msgs'); return { h: b.offsetHeight, all: b.scrollHeight <= b.offsetHeight + 1, end: m.scrollHeight - m.scrollTop - m.clientHeight < 2, y: document.querySelector('.compose').getBoundingClientRect().bottom }; });
+  await page.evaluate(() => { const m = document.getElementById('msgs'); m.scrollTop = m.scrollHeight; });
+  await page.waitForTimeout(50);
+  const one = await box();
+  for (const line of ['Hi Jonas,', 'three things:', '- the room', '- the agenda']) { await page.keyboard.type(line); await page.keyboard.press('Shift+Enter'); }
+  const five = await box();
+  check(five.h === one.h + 80 && five.all && five.end && five.y === one.y, `the field grows upwards with the text (${one.h} → ${five.h}), the last message stays in sight`);
+  await page.screenshot({ path: join(out, '9-long.png') });
+  await page.fill('#reply', 'line\n'.repeat(60));
+  check((await box()).h <= 800 / 3 + 1, 'up to a third of the window');
+  await page.fill('#reply', '');
+  check((await box()).h === one.h, 'and is small again when empty');
+
   // Settle, snooze, mute, pin.
   for (const [i, name] of ['Mira Sommer', 'Book club', 'Tom Berger', 'Yoga on Mondays', 'Nadia Vogt'].entries()) CHATS.push(chat(`!more${i}:x`, name, i % 2 ? 'whatsapp' : 'signal', 'direct', 0, 5000 + i, 'See you then!'));
   CHATS[1].state = 'pinned';

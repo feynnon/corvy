@@ -47,7 +47,7 @@ pub fn write(owner: &Owner, text: &str, html: Option<&str>) -> Result<String> {
     Store::open(&config::index_path())?.set_state("note_room", &room)?;
     let txn = format!("note{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default());
     let client = Client::new(&owner.homeserver, &owner.access_token);
-    let sent = client.send(&room, &marked(text), html.map(marked).as_deref(), &txn)?;
+    let sent = client.send_html(&room, &marked(text), html.map(marked).as_deref(), &txn)?;
     sent["event_id"].as_str().map(String::from).ok_or_else(|| anyhow!("the note got no id"))
 }
 

@@ -1,0 +1,168 @@
+// Keyboard shortcuts. One table: the keys, the hints on the buttons and the
+// menu bar all come from it. Hints look like T3 Code's (MIT) and are written
+// the way macOS writes them: ⌃ ⌥ ⇧ ⌘, then the key.
+// Loaded before places.js and app.js, whose functions the commands use.
+'use strict';
+
+const chat = () => (state.info && state.info.chat_id === state.chat ? state.info : null);
+const view = (id) => () => { state.view = id; state.network = null; state.review.clear(); refresh(); };
+const space = (id) => () => setShownSpace(id);
+// Pin or Unpin, whichever fits the open chat.
+const onChat = (key) => ({ can: () => !!chat(), run: () => {
+  const what = ALL[standing(chat())].find((w) => PUTS[w].key === key);
+  if (what) act(what, chat(), $('acts').querySelector(`[data-do=${what}]`));
+} });
+
+// `menu`: the text in the menu bar. `can`: whether it does anything right now.
+const COMMANDS = {
+  search: { key: '⌘K', menu: 'Search', run: () => { $('q').focus(); $('q').select(); } },
+  'space-all': { key: '⌥⌘1', menu: 'Work and Private', run: space(null) },
+  'space-work': { key: '⌥⌘2', menu: 'Only Work', run: space('work') },
+  'space-private': { key: '⌥⌘3', menu: 'Only Private', run: space('private') },
+  all: { key: '⇧⌘A', menu: 'All Chats', run: view('all') },
+  toreply: { key: '⇧⌘R', menu: 'Needs Reply', run: view('reply') },
+  unread: { key: '⇧⌘U', menu: 'Unread', run: view('unread') },
+  official: { key: '⇧⌘O', menu: 'Official Mail', run: view('official') },
+  sidebar: { key: '⌘B', menu: 'Show or Hide Sidebar', run: () => {
+    const off = document.querySelector('.app').classList.toggle('narrow');
+    remember('sidebar', off && 'off');
+  } },
+  reply: { key: '⌘R', menu: 'Reply', can: () => !!$('reply'), run: () => $('reply').focus() },
+  earlier: { key: '⌘↑', menu: 'Quote Earlier Message', can: () => !!$('reply'), run: () => quoteStep(-1) },
+  later: { key: '⌘↓', menu: 'Quote Later Message', can: () => quoted.has(state.chat), run: () => quoteStep(1) },
+  settle: { key: '⌘E', menu: 'Settle', ...onChat('⌘E') },
+  snooze: { key: '⌘S', menu: 'Snooze…', ...onChat('⌘S') },
+  mute: { key: '⇧⌘M', menu: 'Mute', ...onChat('⇧⌘M') },
+  pin: { key: '⇧⌘P', menu: 'Pin', ...onChat('⇧⌘P') },
+  move: { key: '⌥⌘M', menu: 'Move to Work', can: () => !!chat(), run: () => moveSpace(chat()) },
+  next: { key: '⌃⇥', menu: 'Next Chat', run: () => step(1) },
+  previous: { key: '⌃⇧⇥', menu: 'Previous Chat', run: () => step(-1) },
+  // Only where its button is.
+  confirm: { key: '⌘↩', can: () => !!document.querySelector('.checkhead .btn'), run: () => document.querySelector('.checkhead .btn').click() },
+};
+
+const NAMES = { Enter: '↩', Escape: 'esc', Tab: '⇥', ArrowLeft: '←', ArrowRight: '→', ArrowUp: '↑', ArrowDown: '↓' };
+// What was pressed, written like the keys in the table. With ⌥ a letter key
+// types something else (⌥M is µ), so the key itself counts there.
+function chord(e) {
+  const code = /^(?:Digit(\d)|Key([A-Z]))$/.exec(e.code || '');
+  const key = NAMES[e.key] || (code && (code[1] || (e.altKey && code[2]))) || e.key.toUpperCase();
+  return (e.ctrlKey ? '⌃' : '') + (e.altKey ? '⌥' : '') + (e.shiftKey ? '⇧' : '') + (e.metaKey ? '⌘' : '') + key;
+}
+
+// The hint on a button. `cls`: 'fill' on a filled button, 'hold' where there
+// is only room for it while ⌘ is held down.
+const kbd = (key, cls) => el('kbd', { class: cls || '', 'aria-hidden': 'true', text: key });
+// The same for screen readers: aria-keyshortcuts="Shift+Meta+M".
+const spoken = (key) => key.replace('⌃', 'Control+').replace('⌥', 'Alt+').replace('⇧', 'Shift+').replace('⌘', 'Meta+').replace('↩', 'Enter').replace('⇥', 'Tab').replace('esc', 'Escape');
+
+function run(id) {
+  const c = COMMANDS[id];
+  if (document.querySelector('dialog[open]') || (c.can && !c.can())) return false;
+  c.run();
+  return true;
+}
+
+// --- moving through the list ------------------------------------------------
+
+const listed = () => [...document.querySelectorAll('#chats .row')];
+const press = (row) => row?.querySelector('.main, .open')?.click();
+
+function step(by) {
+  const rows = listed().filter((r) => r.dataset.id);
+  const at = rows.findIndex((r) => r.dataset.id === state.chat);
+  const row = rows[at < 0 ? (by > 0 ? 0 : rows.length - 1) : at + by];
+  press(row);
+  row?.scrollIntoView({ block: 'nearest' });
+}
+
+function numbered() {
+  listed().forEach((r, i) => { if (i < 9) r.dataset.jump = `⌘${i + 1}`; else delete r.dataset.jump; });
+}
+
+// --- listening -------------------------------------------------------------
+
+function onKey(e) {
+  if (e.isComposing) return;
+  // Holding ⌘ alone for a moment shows every key in the window.
+  clearTimeout(onKey.held);
+  if (e.key === 'Meta') {
+    onKey.held = setTimeout(() => document.body.classList.add('keys'), 350);
+    return;
+  }
+  if (document.querySelector('.menu, dialog[open]')) return; // they have their own
+  const pressed = chord(e);
+  const typing = e.target.matches?.('input, textarea');
+  if (pressed === '⌘Z') {
+    // In a text with words in it, ⌘Z is about the words.
+    if (undo && !(typing && e.target.value)) { e.preventDefault(); undo.run(); }
+    return;
+  }
+  const jump = /^⌘([1-9])$/.exec(pressed);
+  if (jump) { e.preventDefault(); press(listed()[jump[1] - 1]); return; }
+  if (pressed === '⌘F') { e.preventDefault(); run('search'); return; } // what other apps call it
+  const id = Object.keys(COMMANDS).find((k) => COMMANDS[k].key === pressed);
+  if (id && !(id === 'confirm' && typing)) { if (run(id)) e.preventDefault(); return; }
+  // In the list: up and down, and from the search into it.
+  const rows = listed().map((r) => r.querySelector('.main, .open'));
+  const at = rows.indexOf(document.activeElement);
+  const search = e.target === $('q');
+  if (search && pressed === '↩' && $('q').value) { e.preventDefault(); rows[0]?.click(); }
+  const by = { '↓': 1, '↑': -1 }[pressed];
+  if (!by || (at < 0 && !(search && by > 0))) return;
+  e.preventDefault();
+  if (at + by < 0) $('q').focus(); else rows[at + by]?.focus();
+}
+
+function letGo() {
+  clearTimeout(onKey.held);
+  document.body.classList.remove('keys');
+}
+
+// --- the menu bar -----------------------------------------------------------
+
+const inMenu = {};
+async function menuBar() {
+  const M = window.__TAURI__.menu;
+  if (!M) return; // the test without a window
+  const native = (key) => key.replace('⌃', 'Ctrl+').replace('⌥', 'Alt+').replace('⇧', 'Shift+').replace('⌘', 'Cmd+').replace('⇥', 'Tab').replace('↑', 'Up').replace('↓', 'Down');
+  const part = async (p) => {
+    if (!COMMANDS[p]) return M.PredefinedMenuItem.new({ item: p });
+    return (inMenu[p] = await M.MenuItem.new({ id: p, text: COMMANDS[p].menu, accelerator: native(COMMANDS[p].key), action: () => run(p) }));
+  };
+  const sub = async (text, ...parts) => M.Submenu.new({ text, items: await Promise.all(parts.map(part)) });
+  const windows = await sub('Window', 'Minimize', 'Maximize');
+  const bar = await M.Menu.new({ items: await Promise.all([
+    sub('Corvy', { About: null }, 'Separator', 'Services', 'Separator', 'Hide', 'HideOthers', 'ShowAll', 'Separator', 'Quit'),
+    sub('File', 'CloseWindow'),
+    sub('Edit', 'Undo', 'Redo', 'Separator', 'Cut', 'Copy', 'Paste', 'SelectAll', 'Separator', 'search'),
+    sub('View', 'all', 'toreply', 'unread', 'official', 'Separator', 'space-all', 'space-work', 'space-private', 'Separator', 'sidebar', 'Fullscreen'),
+    sub('Chat', 'reply', 'earlier', 'later', 'Separator', 'settle', 'snooze', 'mute', 'pin', 'move', 'Separator', 'next', 'previous'),
+    windows,
+  ]) });
+  await bar.setAsAppMenu();
+  await windows.setAsWindowsMenuForNSApp();
+  menuFor(null);
+}
+
+// The Chat menu says what its items would do with the open chat.
+function menuFor(c) {
+  const say = (id, text) => { inMenu[id]?.setText(text); inMenu[id]?.setEnabled(!!c); };
+  const has = (what) => c && ALL[standing(c)].includes(what);
+  say('settle', has('front') ? (standing(c) === 'snoozed' ? 'Wake Now' : 'Bring Back') : 'Settle');
+  say('snooze', 'Snooze…');
+  say('mute', has('unmute') ? 'Unmute' : 'Mute');
+  say('pin', has('unpin') ? 'Unpin' : 'Pin');
+  say('move', c && c.workspace === 'work' ? 'Move to Private' : 'Move to Work');
+  for (const id of ['reply', 'earlier', 'later']) inMenu[id]?.setEnabled(!!c);
+}
+
+function startKeys() {
+  addEventListener('keydown', onKey, true);
+  addEventListener('keyup', (e) => { if (e.key === 'Meta') letGo(); }, true);
+  addEventListener('blur', letGo);
+  addEventListener('pointerdown', letGo, true);
+  new MutationObserver(numbered).observe($('chats'), { childList: true });
+  if (remembered('sidebar')) document.querySelector('.app').classList.add('narrow');
+  menuBar().then(() => { menuBar.ready = true; }, (e) => console.error(e));
+}

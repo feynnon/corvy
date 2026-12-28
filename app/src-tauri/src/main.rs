@@ -147,7 +147,7 @@ fn accounts() -> Res {
 }
 
 #[tauri::command(async)]
-fn send(chat_id: String, text: String) -> Res {
+fn send(chat_id: String, text: String, reply_to: Option<String>) -> Res {
     let text = text.trim();
     if text.is_empty() {
         return Err("empty message".into());
@@ -155,7 +155,7 @@ fn send(chat_id: String, text: String) -> Res {
     let owner = Owner::load().map_err(err)?;
     let client = Client::new(&owner.homeserver, &owner.access_token);
     let txn = format!("app{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default());
-    client.send_text(&chat_id, text, &txn).map_err(err)
+    client.send_text(&chat_id, text, reply_to.as_deref(), &txn).map_err(err)
 }
 
 #[tauri::command(async)]
@@ -437,7 +437,7 @@ fn self_check(app: tauri::AppHandle) {
               files: document.querySelectorAll('.file').length, views: document.querySelectorAll('#views button').length, \
               networks: [...document.querySelectorAll('#networks button')].map((b) => b.innerText.trim()), \
               faces: ((all) => ({ rows: all.filter((i) => i.closest('.row')).length, shown: all.filter((i) => i.naturalWidth).length, chat: all.filter((i) => i.closest('#chat') && i.naturalWidth).length }))([...document.querySelectorAll('.avatar img')]), \
-              groups: [...document.querySelectorAll('.group')].map((g) => g.innerText.replace(/\\s+/g, ' ')), buttons: document.querySelectorAll('#acts button').length, \
+              groups: [...document.querySelectorAll('.group')].map((g) => g.innerText.replace(/\\s+/g, ' ')), buttons: document.querySelectorAll('#acts button').length, menu: menuBar.ready ? Object.keys(inMenu).length : 0, \
               rows: document.querySelectorAll('.row').length, errors: document.querySelectorAll('.error').length, list: document.getElementById('chats').innerText.length, \
               foot: document.getElementById('foot').innerText, styled: getComputedStyle(document.querySelector('.app')).display, \
               size: [innerWidth, innerHeight], visible: document.visibilityState }) }"
@@ -546,8 +546,24 @@ fn main() {
             self_check(app.handle().clone());
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("the inbox window failed to start");
+        // As in other Mac apps, closing the window leaves the app running, and a
+        // click in the Dock brings the window back.
+        .on_window_event(|w, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = w.hide();
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("the inbox window failed to start")
+        .run(|app, event| {
+            if let tauri::RunEvent::Reopen { has_visible_windows: false, .. } = event {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.show();
+                    let _ = w.set_focus();
+                }
+            }
+        });
 }
 
 #[cfg(test)]

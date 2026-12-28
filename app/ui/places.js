@@ -66,7 +66,7 @@ async function leave(ids) {
 let undo = null;
 function toast(text, before) {
   clearTimeout(undo?.timer);
-  const box = el('div', { class: 'toast', role: 'status' }, el('span', { text }), el('button', { type: 'button', text: 'Undo', title: '⌘Z', onclick: () => undo?.run() }));
+  const box = el('div', { class: 'toast', role: 'status' }, el('span', { text }), el('button', { type: 'button', 'aria-keyshortcuts': 'Meta+Z', onclick: () => undo?.run() }, el('span', { text: 'Undo' }), kbd('⌘Z')));
   const gone = () => { $('toast').replaceChildren(); undo = null; };
   undo = { timer: setTimeout(gone, 5000), run: async () => {
     clearTimeout(undo.timer);
@@ -83,12 +83,15 @@ function act(what, c, at) {
   else put([c.chat_id], { do: what });
 }
 
+// `onpointerdown`: on a row in the list. The keys are for the open chat, so
+// only its header shows them.
 function actButton(what, c, onpointerdown) {
   const p = PUTS[what];
-  return el('button', { type: 'button', class: 'act', 'data-do': what, 'aria-label': label(what, c), title: `${label(what, c).replace('…', '')} (${p.key})` + (p.about ? '\n' + p.about : ''),
+  const keys = !c.in_list;
+  return el('button', { type: 'button', class: 'act', 'data-do': what, 'aria-label': label(what, c), 'aria-keyshortcuts': keys && spoken(p.key), title: label(what, c).replace('…', '') + (keys ? ` (${p.key})` : '') + (p.about ? '\n' + p.about : ''),
     onpointerdown,
     // The row's buttons act when the pointer is let go; this is for the keyboard.
-    onclick: (e) => { if (!onpointerdown || e.detail === 0) act(what, c, e.currentTarget); } }, drawing(what));
+    onclick: (e) => { if (!onpointerdown || e.detail === 0) act(what, c, e.currentTarget); } }, drawing(what), keys && kbd(p.key));
 }
 
 // Pressing Settle on one row and dragging over others takes them all, as long
@@ -132,7 +135,7 @@ function range(what, c) {
   };
 }
 
-const rowActs = (c) => el('div', { class: 'acts' }, ON_ROW[standing(c)].map((what) => actButton(what, c, range(what, c))));
+const rowActs = (c) => el('div', { class: 'acts' }, ON_ROW[standing(c)].map((what) => actButton(what, { ...c, in_list: true }, range(what, c))));
 
 // --- menus ----------------------------------------------------------------
 
@@ -144,12 +147,15 @@ function spot(at) {
   return { right: r.right, top: r.bottom + 4 };
 }
 
-// `rows`: [text, hint, what to do, drawing], or an element.
+// `rows`: { text, run, sign, hint, key }, an element, or null for a line. The
+// keys work while the menu is open, also on a chat that isn't.
 function menu(at, name, rows) {
   closeMenu();
   const back = document.activeElement;
   const box = el('div', { class: 'menu', role: 'menu', 'aria-label': name }, rows.map((r) => (r instanceof Element ? r
-    : el('button', { type: 'button', role: 'menuitem', onclick: () => { closeMenu(); r[2](); } }, r[3] ? drawing(r[3]) : null, el('span', { text: r[0] }), el('span', { class: 'hint', text: r[1] || '' })))));
+    : !r ? el('hr')
+    : el('button', { type: 'button', role: 'menuitem', 'data-key': r.key, 'aria-keyshortcuts': r.key && spoken(r.key), onclick: () => { closeMenu(); r.run(); } },
+      r.sign ? drawing(r.sign) : null, el('span', { text: r.text }), r.hint ? el('span', { class: 'hint', text: r.hint }) : null, r.key ? kbd(r.key) : null))));
   document.body.append(box);
   const { left, right, top } = spot(at);
   box.style.left = Math.max(8, Math.min(left ?? right - box.offsetWidth, innerWidth - box.offsetWidth - 8)) + 'px';
@@ -159,7 +165,11 @@ function menu(at, name, rows) {
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeMenu(); }
     const by = { ArrowDown: 1, ArrowUp: -1 }[e.key];
     const items = [...box.querySelectorAll('[role=menuitem]')];
-    if (!by || !items.length || e.target.matches('input')) return;
+    if (!items.length || e.target.matches('input')) return;
+    const keyed = items.find((i) => i.dataset.key === chord(e));
+    if (keyed || e.metaKey) e.preventDefault();
+    if (keyed) keyed.click();
+    if (!by) return;
     e.preventDefault();
     items[(items.indexOf(document.activeElement) + by + items.length) % items.length].focus();
   };
@@ -175,9 +185,35 @@ function menu(at, name, rows) {
   box.querySelector('button, input')?.focus();
 }
 
-function chatMenu(c, e) {
-  e.preventDefault();
-  menu(e, c.title, ALL[standing(c)].map((what) => [label(what, c), PUTS[what].key, () => act(what, c, e), what]));
+// Everything that can be done with a chat: right-click a row, or ⋯ in its header.
+function chatMenu(c, at) {
+  at.preventDefault?.();
+  const from = spot(at);
+  const other = c.workspace === 'work' ? 'Private' : 'Work';
+  const rows = ALL[standing(c)].map((what) => ({ text: label(what, c), key: PUTS[what].key, sign: what, run: () => act(what, c, from) }));
+  rows.push(null, { text: `Move to ${other}`, key: COMMANDS.move.key, sign: 'move', run: () => moveSpace(c) });
+  // A network that is kept from agents as a whole is changed there.
+  if (!access().networks.includes(c.network)) {
+    rows.push({ text: kept(c) ? 'Let agents read it' : 'Keep from agents', sign: 'agents', run: () => setKept(c, !kept(c)) });
+  }
+  menu(from, c.title, rows);
+}
+
+const access = () => state.status?.agent_access || { chats: [], networks: [] };
+const kept = (c) => access().chats.includes(c.chat_id) || access().networks.includes(c.network);
+async function setKept(c, on) {
+  try { await invoke('set_agent_access', { chatId: c.chat_id, network: null, allowed: !on }); } catch (e) { notice(String(e), true); }
+  await refreshStatus();
+  refreshHead();
+}
+
+async function moveSpace(c) {
+  const to = c.workspace === 'work' ? 'private' : 'work';
+  if (!(await setSpace(c.chat_id, to))) return;
+  const checked = state.review.get(c.chat_id);
+  if (checked) state.review.set(c.chat_id, { ...checked, workspace: to, decided: true });
+  refresh();
+  refreshHead();
 }
 
 function snoozeTimes(now = new Date()) {
@@ -194,8 +230,8 @@ function snoozeMenu(c, from) {
   const snooze = (time) => put([c.chat_id], { do: 'snooze', until: time });
   const local = (time) => new Date(time - new Date(time).getTimezoneOffset() * 6e4).toISOString().slice(0, 16);
   menu(at, 'Snooze', [
-    ...snoozeTimes().map(([text, time]) => [text, new Date(time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), () => snooze(time)]),
-    ['Pick a time…', '', () => {
+    ...snoozeTimes().map(([text, time]) => ({ text, hint: new Date(time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), run: () => snooze(time) })),
+    { text: 'Pick a time…', run: () => {
       const input = el('input', { type: 'datetime-local', 'aria-label': 'Until', value: local(snoozeTimes().find(([t]) => t === 'Tomorrow')[1]), min: local(Date.now()) });
       menu(at, 'Pick a time', [el('form', { onsubmit: (e) => {
         e.preventDefault();
@@ -203,10 +239,10 @@ function snoozeMenu(c, from) {
         if (!(time > Date.now())) return input.focus();
         closeMenu();
         snooze(time);
-      } }, input, el('button', { type: 'submit', class: 'btn', text: 'Snooze' }))]);
-    }],
-    ['Until I wake it', '', () => snooze(FOREVER)],
-  ]);
+      } }, input, el('button', { type: 'submit', class: 'btn' }, 'Snooze', kbd('↩', 'fill')))]);
+    } },
+    { text: 'Until I wake it', run: () => snooze(FOREVER) },
+  ].map((r, i) => ({ ...r, key: String(i + 1) })));
 }
 
 // --- the list in groups -----------------------------------------------------
@@ -233,12 +269,16 @@ function grouped(chats) {
 // --- the open chat ----------------------------------------------------------
 
 function drawHead(c) {
-  const same = state.info && $('acts').childElementCount && ['chat_id', 'state', 'snoozed_until', 'network'].every((k) => state.info[k] === c[k]);
+  const where = { muted: 'Muted', settled: 'Settled', snoozed: c.snoozed_until && 'Snoozed ' + until(c.snoozed_until) }[standing(c)];
+  const about = [netName(c.network), c.kind === 'group' && c.members.length ? `${c.members.length + 1} people` : '', c.workspace === 'work' ? 'Work' : 'Private', kept(c) && 'kept from agents', where].filter(Boolean).join(' · ');
+  const same = state.info?.chat_id === c.chat_id && $('sub').textContent === about && $('acts').dataset.state === standing(c);
   state.info = c;
   if (same) return;
-  const where = { muted: 'Muted', settled: 'Settled', snoozed: c.snoozed_until && 'Snoozed ' + until(c.snoozed_until) }[standing(c)];
-  $('sub').title = $('sub').textContent = [netName(c.network), c.kind === 'group' && c.members.length ? `${c.members.length + 1} people` : '', where].filter(Boolean).join(' · ');
-  $('acts').replaceChildren(...ALL[standing(c)].map((what) => actButton(what, c)));
+  $('sub').title = $('sub').textContent = about;
+  $('acts').dataset.state = standing(c);
+  $('acts').replaceChildren(...ALL[standing(c)].map((what) => actButton(what, c)),
+    el('button', { type: 'button', class: 'act', 'aria-label': 'More', title: 'More', 'aria-haspopup': 'menu', onclick: (e) => chatMenu(state.info, e.currentTarget) }, drawing('more')));
+  menuFor(c);
 }
 
 async function refreshHead() {
@@ -247,18 +287,3 @@ async function refreshHead() {
   const c = await invoke('chat', { chatId: id }).catch(() => null);
   if (c && id === state.chat && $('acts')) drawHead(c);
 }
-
-addEventListener('keydown', (e) => {
-  if (!e.metaKey || e.ctrlKey || e.altKey || document.querySelector('dialog[open]')) return;
-  const key = (e.shiftKey ? '⇧⌘' : '⌘') + e.key.toUpperCase();
-  if (key === '⌘Z') {
-    // In a text with words in it, ⌘Z is about the words.
-    if (undo && !(e.target.matches('input, textarea') && e.target.value)) { e.preventDefault(); undo.run(); }
-    return;
-  }
-  const c = state.info;
-  const what = c && c.chat_id === state.chat && ALL[standing(c)].find((w) => PUTS[w].key === key);
-  if (!what) return;
-  e.preventDefault();
-  act(what, c, $('acts').querySelector(`[data-do=${what}]`));
-});

@@ -35,7 +35,7 @@ function el(tag, props = {}, ...kids) {
     else if (k === 'text') e.textContent = v;
     else if (k === 'style') Object.assign(e.style, v);
     else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
-    else if (v !== null && v !== undefined && v !== false) e.setAttribute(k, v === true ? '' : v);
+    else if (v !== null && v !== undefined && v !== false) e.setAttribute(k, v === true && !k.startsWith('aria-') ? '' : v);
   }
   for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false) e.append(kid);
   return e;
@@ -91,8 +91,14 @@ const DRAWINGS = {
   mute: 'M4.3 6.2a3.7 3.7 0 0 1 7.4 0c0 3.5 1.5 4.6 1.5 4.6H2.8s1.5-1.1 1.5-4.6M6.8 13.2a1.4 1.4 0 0 0 2.4 0M2.4 2l11.2 12',
   unmute: 'M4.3 6.2a3.7 3.7 0 0 1 7.4 0c0 3.5 1.5 4.6 1.5 4.6H2.8s1.5-1.1 1.5-4.6M6.8 13.2a1.4 1.4 0 0 0 2.4 0',
   pin: 'M5.7 1.8h4.6l-.6 4.3 2.5 2.7H3.8l2.5-2.7zM8 8.8v5.4',
+  move: 'M2.6 5h9.6M9.6 2.4L12.2 5 9.6 7.6M13.4 11H3.8M6.4 8.4L3.8 11l2.6 2.6',
+  agents: 'M4 5.4h8a1.4 1.4 0 0 1 1.4 1.4v4.6a1.4 1.4 0 0 1-1.4 1.4H4a1.4 1.4 0 0 1-1.4-1.4V6.8A1.4 1.4 0 0 1 4 5.4zM8 5.4V2.8M6 8.6v.8M10 8.6v.8',
+  more: 'M3.6 8h.01M8 8h.01M12.4 8h.01',
   unpin: 'M5.7 1.8h4.6l-.6 4.3 2.5 2.7H3.8l2.5-2.7zM8 8.8v5.4M2.4 2l11.2 12',
   close: 'M4 4l8 8M12 4l-8 8',
+  reply: 'M6.6 3.2L2.4 7l4.2 3.8V8.6c3.6 0 5.8 1.1 7 3.8 0-4.4-2.6-7-7-7z',
+  copy: 'M6 5.6h6.4a1 1 0 0 1 1 1V13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6.6a1 1 0 0 1 1-1zM3.6 10.6H3.4a1 1 0 0 1-1-1V3.2a1 1 0 0 1 1-1h6.4a1 1 0 0 1 1 1v.2',
+  save: 'M8 2.4v7.4M4.9 6.9L8 10l3.1-3.1M2.8 13.2h10.4',
   previous: 'M9.8 3.4L5.2 8l4.6 4.6',
   next: 'M6.2 3.4L10.8 8l-4.6 4.6',
 };
@@ -125,7 +131,14 @@ function when(iso) {
 // Two or three choices side by side, one of them on.
 function segments(label, choices, now, pick) {
   return el('div', { class: 'seg', role: 'group', 'aria-label': label },
-    choices.map(([id, text]) => el('button', { type: 'button', 'aria-pressed': String(id === now), text, onclick: () => pick(id) })));
+    choices.map(([id, text, key]) => el('button', { type: 'button', 'aria-pressed': String(id === now), 'aria-keyshortcuts': key && spoken(key), title: key && `${text} (${key})`, onclick: () => pick(id) }, text, key && kbd(key, 'hold'))));
+}
+
+function setShownSpace(id) {
+  state.space = id;
+  remember('space', id);
+  if (state.view === 'review') state.view = 'all';
+  refresh();
 }
 
 // --- sidebar --------------------------------------------------------------
@@ -135,20 +148,16 @@ function renderSide() {
   const unread = s.networks.reduce((a, n) => a + n.unread, 0);
   const chats = s.networks.reduce((a, n) => a + n.chats, 0);
   const toReview = (s.workspaces || {}).to_review || 0;
-  $('spaces').replaceChildren(segments('Workspace', [[null, 'All'], ...SPACES], state.space, (id) => {
-    state.space = id;
-    remember('space', id);
-    if (state.view === 'review') state.view = 'all';
-    refresh();
-  }));
+  $('spaces').replaceChildren(segments('Workspace', [[null, 'All', COMMANDS['space-all'].key], ...SPACES.map(([id, text]) => [id, text, COMMANDS[`space-${id}`].key])], state.space, setShownSpace));
   $('q').placeholder = 'Search ' + (state.space ? `${state.space} chats` : 'all chats');
   const views = toReview || state.view === 'review' ? [...VIEWS, ['review', 'Check sorting']] : VIEWS;
   $('views').replaceChildren(...views.map(([id, label]) => {
     const n = id === 'review' ? el('span', { class: 'count', text: toReview || '' })
       : id === 'all' ? el('span', { class: 'count', text: chats || '' })
       : id === 'unread' && unread ? el('span', { class: 'badge', text: unread }) : null;
-    return el('button', { 'aria-current': state.view === id && !state.network, onclick: () => { state.view = id; state.network = null; state.review.clear(); refresh(); } },
-      el('span', { text: label }), n);
+    const key = COMMANDS[id === 'reply' ? 'toreply' : id]?.key;
+    return el('button', { 'aria-current': state.view === id && !state.network, 'aria-keyshortcuts': key && spoken(key), onclick: () => { state.view = id; state.network = null; state.review.clear(); refresh(); } },
+      el('span', { class: 'what', text: label }), key ? kbd(key) : null, el('span', { class: 'n' }, n));
   }));
   const blocked = new Set((s.agent_access || {}).networks || []);
   const nets = [...new Set([...s.networks.map((n) => n.network), ...Object.keys(state.accounts)])];
@@ -244,11 +253,11 @@ function renderReview() {
   $('chats').replaceChildren(
     el('div', { class: 'checkhead' },
       el('div', { text: open.length ? 'Sorted automatically, on this Mac. Switch what is wrong; chats not listed here are private.' : 'Nothing left to check.' }),
-      open.length ? el('button', { class: 'btn', text: open.length === 1 ? 'This one is right' : `All ${open.length} are right`, onclick: async () => {
+      open.length ? el('button', { class: 'btn', 'aria-keyshortcuts': 'Meta+Enter', onclick: async () => {
         try { await invoke('confirm_workspaces', { chatIds: open.map((c) => c.chat_id) }); } catch (e) { notice(String(e), true); return; }
         state.review.clear();
         refresh();
-      } }) : null),
+      } }, open.length === 1 ? 'This one is right' : `All ${open.length} are right`, kbd('⌘↩')) : null),
     ...rows.map(reviewRow));
 }
 
@@ -305,13 +314,13 @@ async function renderList() {
 
 const mediaUrl = (m) => 'media://localhost/' + encodeURIComponent(m.id);
 
-function saveButton(m, cls, label) {
-  return el('button', { class: cls, title: 'Save to Downloads and show in the Finder', onclick: async (e) => {
+function saveButton(m, cls, label, key) {
+  return el('button', { class: cls, 'data-key': key, 'aria-keyshortcuts': key && spoken(key), title: 'Save to Downloads and show in the Finder', onclick: async (e) => {
     const b = e.currentTarget;
     b.disabled = true;
     try { await invoke('save_attachment', { messageId: m.id }); } catch (err) { b.after(el('div', { class: 'att', text: String(err) })); }
     b.disabled = false;
-  } }, label);
+  } }, label, key && kbd(key));
 }
 
 const playable = (m) => !!m.attachment && SOUNDS.includes((m.attachment.type || '').split(';')[0].trim());
@@ -346,9 +355,10 @@ function attachment(m) {
 
 async function copy(text, button) {
   await navigator.clipboard.writeText(text);
-  const label = button.textContent;
-  button.textContent = 'Copied';
-  setTimeout(() => { button.textContent = label; }, 1500);
+  const words = button.firstChild; // the key after it stays
+  const label = words.textContent;
+  words.textContent = 'Copied';
+  setTimeout(() => { words.textContent = label; }, 1500);
 }
 
 // What is written in a picture, below it. Long texts start with six lines; a
@@ -407,12 +417,12 @@ const viewer = (() => {
     img.setAttribute('src', mediaUrl(m));
     const ids = all();
     about.replaceChildren(el('b', { text: m.from === 'me' ? 'You' : m.from }), ' ' + new Date(m.at).toLocaleString([], { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) + (ids.length > 1 ? ` · ${ids.indexOf(id) + 1} of ${ids.length}` : ''));
-    const step = (by, label, key, sign) => el('button', { type: 'button', class: 'act', 'aria-label': label, title: `${label} (${key})`, disabled: !ids[ids.indexOf(id) + by], onclick: () => go(by) }, drawing(sign));
+    const step = (by, label, key, sign) => el('button', { type: 'button', class: 'act', 'aria-label': label, 'aria-keyshortcuts': by < 0 ? 'ArrowLeft' : 'ArrowRight', disabled: !ids[ids.indexOf(id) + by], onclick: () => go(by) }, drawing(sign), kbd(key));
     tools.replaceChildren(...[
       ids.length > 1 && step(-1, 'Previous picture', '←', 'previous'), ids.length > 1 && step(1, 'Next picture', '→', 'next'),
-      m.picture_text && el('button', { class: 'btn', type: 'button', text: 'Copy text', onclick: (e) => copy(m.picture_text, e.currentTarget) }),
-      saveButton(m, 'btn', 'Save'),
-      el('button', { class: 'act', type: 'button', 'aria-label': 'Close', title: 'Close (Esc)', onclick: () => box.close() }, drawing('close')),
+      m.picture_text && el('button', { class: 'btn', type: 'button', 'data-key': '⌘C', 'aria-keyshortcuts': 'Meta+C', onclick: (e) => copy(m.picture_text, e.currentTarget) }, 'Copy text', kbd('⌘C')),
+      saveButton(m, 'btn', 'Save', '⌘S'),
+      el('button', { class: 'act', type: 'button', 'aria-label': 'Close', 'aria-keyshortcuts': 'Escape', onclick: () => box.close() }, drawing('close'), kbd('esc')),
     ].filter(Boolean));
   }
   function go(by) {
@@ -430,6 +440,8 @@ const viewer = (() => {
   box.addEventListener('keydown', (e) => {
     const by = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
     if (by) { e.preventDefault(); go(by); }
+    const button = e.metaKey && tools.querySelector(`[data-key="${chord(e)}"]`);
+    if (button) { e.preventDefault(); button.click(); }
   });
   const middle = () => [(stage.scrollLeft + stage.clientWidth / 2) / img.offsetWidth, (stage.scrollTop + stage.clientHeight / 2) / img.offsetHeight];
   box.addEventListener('gesturestart', (e) => { e.preventDefault(); pinched = scale; });
@@ -508,7 +520,7 @@ function marked(text, fixes, onclick) {
 function quote(q) {
   const text = q.deleted ? 'Message deleted' : q.text;
   const from = q.from === 'me' ? 'You' : q.from || '';
-  return el('div', { class: 'quote' }, from + (text ? ': ' : ''), text ? drawing(q.kind) : null, text || '');
+  return el('button', { type: 'button', class: 'quote', title: 'Show the message', onclick: () => goTo(q.id) }, from + (text ? ': ' : ''), text ? drawing(q.kind) : null, text || (from ? '' : 'A message that isn’t here'));
 }
 
 // `goesOn`: the message before is from the same person, so a group shows
@@ -530,7 +542,7 @@ function bubble(m, goesOn) {
   if (unheard) b.append(el('div', { class: 'att', text: unheard }));
   if (m.reactions) b.append(el('div', { class: 'reacts', text: m.reactions.map((r) => r.emoji).join(' ') }));
   b.append(el('div', { class: 'meta', text: new Date(m.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + (m.edited ? ' · edited' : '') }));
-  return b;
+  return answerable(b, m);
 }
 
 // The first message you haven't seen: the line "New" stands above it as long
@@ -554,8 +566,11 @@ function withDays(msgs) {
   return out;
 }
 
-// Replies that were started, by chat: going to another chat keeps them.
-const drafts = new Map();
+// The open chat's messages that are loaded (state.messages), and a button for
+// more of them.
+function drawMessages() {
+  $('msgs').replaceChildren(...(state.more ? [el('div', { class: 'more' }, el('button', { class: 'btn', type: 'button', text: 'Older messages', onclick: loadOlder }))] : []), ...withDays(state.messages));
+}
 
 async function openChat(id, focus) {
   state.chat = id;
@@ -570,50 +585,31 @@ async function openChat(id, focus) {
   state.isGroup = c.kind === 'group';
   if (state.shown !== id || c.unread) state.newFrom = firstNew(data.messages, c.unread);
   state.shown = id;
-  const access = (state.status && state.status.agent_access) || { chats: [], networks: [] };
-  const shared = !access.chats.includes(id) && !access.networks.includes(c.network);
   const msgs = el('div', { class: 'msgs', id: 'msgs' });
-  if (data.more_before) msgs.append(el('div', { class: 'more' }, el('button', { class: 'btn', type: 'button', text: 'Older messages', onclick: () => loadOlder(data.messages) })));
-  msgs.append(...withDays(data.messages));
-  const box = el('textarea', { id: 'reply', placeholder: 'Reply on ' + netName(c.network), 'aria-label': 'Reply', oninput: () => drafts.set(id, box.value) });
-  box.value = drafts.get(id) || '';
-  const form = el('form', { class: 'compose', onsubmit: async (e) => {
-    e.preventDefault();
-    const text = box.value;
-    if (!text.trim()) return;
-    box.disabled = true;
-    try { await invoke('send', { chatId: id, text }); box.value = ''; drafts.delete(id); } catch (err) { form.before(el('div', { class: 'error', text: String(err) })); }
-    box.disabled = false; box.focus();
-  } }, box, el('button', { type: 'submit', text: 'Send' }));
-  box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); } });
   $('chat').replaceChildren(
     el('header', {},
       el('div', { class: 'whom' }, face('head ' + id, c.title, c.picture),
         el('div', {}, el('div', { class: 'title', text: c.title }),
           el('div', { class: 'sub', id: 'sub' }))),
-      el('div', { class: 'acts', id: 'acts' }),
-      el('div', { class: 'opts' }, segments('Workspace', SPACES, c.workspace, async (w) => {
-        if (w === c.workspace || !(await setSpace(id, w))) return;
-        const checked = state.review.get(id);
-        if (checked) state.review.set(id, { ...checked, workspace: w, decided: true });
-        openChat(id);
-        refresh();
-      }), el('label', {}, el('input', { type: 'checkbox', checked: shared, onchange: async (e) => {
-        await invoke('set_agent_access', { chatId: id, network: null, allowed: e.target.checked });
-        state.status = await invoke('status', { workspace: state.space });
-      } }), 'Agents may read'))),
-    msgs, form);
+      el('div', { class: 'acts', id: 'acts' })),
+    msgs, composer(c));
+  Object.assign(state, { messages: data.messages, more: data.more_before });
   drawHead(c);
-  const target = focus && document.getElementById('m-' + focus);
-  if (target) { target.scrollIntoView({ block: 'center' }); target.style.outline = '2px solid var(--accent)'; }
-  state.fresh = !target;
+  state.fresh = !focus;
   for (const e of ['wheel', 'pointerdown', 'keydown']) msgs.addEventListener(e, () => { state.fresh = false; }, { passive: true });
-  if (!target) toEnd(msgs);
-  state.stick = !target && msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 40;
+  state.stick = false;
+  drawMessages();
+  drawQuoted();
+  fit();
+  if (!focus) toEnd(msgs);
+  state.stick = !focus && msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 40;
   msgs.addEventListener('scroll', () => { state.stick = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 40; });
   const last = data.messages[data.messages.length - 1];
   if (last && c.unread) invoke('mark_read', { chatId: id, eventId: last.id }).catch(() => {});
   for (const r of document.querySelectorAll('.row')) r.setAttribute('aria-current', String(r.dataset.id === id));
+  // Write at once, unless a search is being read through.
+  if (!focus && document.activeElement !== $('q')) $('reply').focus({ preventScroll: true });
+  if (focus) await goTo(focus);
 }
 
 // To the last message. A chat just opened with more news than fit in the
@@ -636,20 +632,22 @@ async function refreshMessages() {
   if (!data) return;
   // What arrives while you look elsewhere is new; what you watch arrive isn't.
   if (data.chat.unread && !document.hasFocus()) state.newFrom = firstNew(data.messages, data.chat.unread);
-  msgs.replaceChildren(...(data.more_before ? [el('div', { class: 'more' }, el('button', { class: 'btn', type: 'button', text: 'Older messages', onclick: () => loadOlder(data.messages) }))] : []), ...withDays(data.messages));
+  Object.assign(state, { messages: data.messages, more: data.more_before });
+  drawMessages();
   msgs.scrollTop = msgs.scrollHeight;
   const last = data.messages[data.messages.length - 1];
   if (last && last.from !== 'me' && document.hasFocus()) invoke('mark_read', { chatId: state.chat, eventId: last.id }).catch(() => {});
 }
 
-async function loadOlder(current) {
-  const first = current[0];
+async function loadOlder() {
+  const [first] = state.messages, chat = state.chat;
   if (!first) return;
-  const data = await invoke('read_chat', { chatId: state.chat, before: new Date(first.at).getTime() });
-  const all = data.messages.concat(current);
+  const data = await invoke('read_chat', { chatId: chat, before: new Date(first.at).getTime() });
+  if (state.chat !== chat) return;
+  Object.assign(state, { messages: data.messages.concat(state.messages), more: data.more_before });
   const msgs = $('msgs');
   const h = msgs.scrollHeight;
-  msgs.replaceChildren(...(data.more_before ? [el('div', { class: 'more' }, el('button', { class: 'btn', type: 'button', text: 'Older messages', onclick: () => loadOlder(all) }))] : []), ...withDays(all));
+  drawMessages();
   msgs.scrollTop = msgs.scrollHeight - h;
 }
 
@@ -697,6 +695,8 @@ async function changed() {
   setTimeout(() => { busy = false; if (again) { again = false; changed(); } }, 2000);
 }
 listen('index-changed', changed);
+startKeys();
+addEventListener('resize', fit);
 setInterval(refreshAccounts, 30000);
 refreshAccounts();
 

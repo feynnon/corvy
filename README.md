@@ -44,6 +44,32 @@ The pictures of chats and people are the ones their app shows you. They come
 from the local server; initials stand in for chats that have none and for people
 who don't show theirs.
 
+## Keys
+
+Every button shows its key, and so does the menu bar. Hold ⌘ for a moment to see
+the rest, such as the numbers of the first nine chats.
+
+| | Key |
+|---|---|
+| Search | ⌘K |
+| Open one of the first nine chats | ⌘1 to ⌘9 |
+| Next chat, previous chat | ⌃⇥, ⌃⇧⇥ |
+| Write | ⌘R |
+| Send, new line | ↩, ⇧↩ |
+| Answer an earlier message, a later one, none | ⌘↑, ⌘↓, esc |
+| All chats, Needs reply, Unread, Official mail | ⇧⌘A, ⇧⌘R, ⇧⌘U, ⇧⌘O |
+| Work and Private, only Work, only Private | ⌥⌘1, ⌥⌘2, ⌥⌘3 |
+| Move the open chat to Work or Private | ⌥⌘M |
+| Show or hide the sidebar | ⌘B |
+
+Closing the window (⌘W) leaves Corvy running; a click in the Dock brings it back.
+
+## Answering one message
+
+Point at a message and press the arrow beside it, right-click it, or go up to it
+with ⌘↑. What you send then shows as a quote on the other side, on WhatsApp and
+Signal as anywhere else. A click on a quote shows the message it is about.
+
 ## Settle, snooze, mute, pin
 
 Point at a chat for the buttons, right-click it for all of them, or use the keys

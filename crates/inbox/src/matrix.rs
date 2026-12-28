@@ -101,17 +101,17 @@ impl Client {
 impl Client {
     /// Sends a plain-text message as the owner (the app only; the MCP server
     /// never sends). The bridge forwards it to the network.
-    pub fn send_text(&self, room: &str, text: &str, txn: &str) -> Result<Value> {
-        self.send(room, text, None, txn)
+    /// `reply_to` is the message it answers; the network shows it as a quote.
+    pub fn send_text(&self, room: &str, text: &str, reply_to: Option<&str>, txn: &str) -> Result<Value> {
+        self.send(room, text_message(text, None, reply_to), txn)
     }
 
     /// The same, with the text as HTML too (bold, lists).
-    pub fn send(&self, room: &str, text: &str, html: Option<&str>, txn: &str) -> Result<Value> {
-        let mut content = serde_json::json!({ "msgtype": "m.text", "body": text });
-        if let Some(h) = html {
-            content["format"] = "org.matrix.custom.html".into();
-            content["formatted_body"] = h.into();
-        }
+    pub fn send_html(&self, room: &str, text: &str, html: Option<&str>, txn: &str) -> Result<Value> {
+        self.send(room, text_message(text, html, None), txn)
+    }
+
+    fn send(&self, room: &str, content: Value, txn: &str) -> Result<Value> {
         let req = self.agent.put(&format!(
             "{}/_matrix/client/v3/rooms/{}/send/m.room.message/{}",
             self.hs,
@@ -130,6 +130,18 @@ impl Client {
         ));
         self.call(req, Some(serde_json::json!({ "m.fully_read": event, "m.read": event })))
     }
+}
+
+fn text_message(text: &str, html: Option<&str>, reply_to: Option<&str>) -> Value {
+    let mut content = serde_json::json!({ "msgtype": "m.text", "body": text });
+    if let Some(h) = html {
+        content["format"] = "org.matrix.custom.html".into();
+        content["formatted_body"] = h.into();
+    }
+    if let Some(id) = reply_to {
+        content["m.relates_to"] = serde_json::json!({ "m.in_reply_to": { "event_id": id } });
+    }
+    content
 }
 
 /// Attachments larger than this are not loaded.
@@ -200,5 +212,20 @@ fn bridge(port: u16, secret: &str, owner: &str, method: &str, path: &str) -> Res
         Ok(r) => Ok(r.into_json()?),
         Err(ureq::Error::Status(code, _)) => Err(anyhow!("bridge answered {code}")),
         Err(_) => Err(anyhow!("bridge not answering")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_answer_names_the_message_it_is_about() {
+        let plain = text_message("Hi", None, None);
+        assert_eq!(plain, serde_json::json!({ "msgtype": "m.text", "body": "Hi" }));
+        let answer = text_message("Yes", None, Some("$q:x"));
+        assert_eq!(answer["m.relates_to"]["m.in_reply_to"]["event_id"], "$q:x");
+        // Read back, it is the message and what it answers, nothing else.
+        assert_eq!(answer["body"], "Yes");
     }
 }
