@@ -4,7 +4,8 @@ Read this before you change how Corvy looks, moves or speaks. The same guide
 with live examples, in German: [`design/guide/corvy-design-guide.html`](../design/guide/corvy-design-guide.html).
 
 Colours, icon and network marks were chosen by the owner on 2026-12-28 and are in
-the app. The layout of the window is still open.
+the app. The layout of the window is still open: four versions are drawn
+([by day](../design/app/looks-day.webp), [by night](../design/app/looks-night.webp)).
 
 ## Character
 
@@ -56,6 +57,43 @@ space between them.
 ✓ outside 12, space 4, inside 8
 ✗ outside 12, inside 18
 
+## Elements
+
+[T3 Code](https://github.com/pingdotgg/t3code) (MIT) is the model for the parts of
+the window, not WhatsApp (the owner's decision, 2026-12-28). If a part isn't in this
+table, look it up there (`apps/web/src/components`) and take its shape and measures.
+Colours, gold, signs, icon and logos stay Corvy's.
+
+The parts come into the app together with the layout. Until then
+[`design/app/looks.css`](../design/app/looks.css) has them, and the app keeps the
+shapes described above.
+
+| Part | Shape |
+|---|---|
+| row of the list | a card with corners of 8, 8 from the edge and 2 from the next row, no line between rows |
+| heading of a group | 30 high, 12 in 500, `--muted`, no sign; its count and an arrow at the right |
+| new in a row | the golden eye and "2 new" under the time |
+| header | logo and network, a slash, the chat's name, the people; the buttons at the right |
+| messages | your own in a bubble, the others' without one, name and time above; the column is centred and at most 736 wide |
+| voice message | a card with play, the wave and the length, what was said below it |
+| answer field | one card with corners of 16: the words above, the buttons below, Send at the lower right |
+| menu | corners of 12, 4 inside; 32 for each line, with sign, name and key |
+| button | 28 high, corners of 8, 12 in 500, its key at the right |
+
+### Keys
+
+- Every button and every line of a menu that has a key shows it, written the way
+  macOS does: ⌃ ⌥ ⇧ ⌘ in this order, then the key, no plus. Return is ↩.
+- The cap is 18 high and at least 18 wide, corners of 4, 11 in 500, `--soft` on 8 %
+  of `--text`; on the blue button white on 20 % black. In `--muted` it had 3.8 to 1
+  on a pressed button.
+- [`app/ui/keys.js`](../app/ui/keys.js) is the only table of keys: buttons, menus and
+  the menu bar take them from there.
+- Where there is no room, as in All, Work, Private, the key shows while ⌘ is held.
+
+✓ Settle ⌘E
+✗ Settle (Cmd+E); a key that only the `title` knows
+
 ## Icon
 
 - The raven of [`design/icon/night.svg`](../design/icon/night.svg) stays as it
@@ -103,8 +141,7 @@ No state is told by colour alone, and none is faded out.
 
 - Signs are the `DRAWINGS` in `app/ui/app.js`: lines on a grid of 16, 1.3 wide,
   round ends, not filled. No emoji as a sign.
-- A button with only a sign is 30 by 30 and has an `aria-label`, and a `title` with
-  its shortcut.
+- A button with only a sign is 30 high and has an `aria-label` and a `title`.
 - At most one button in the window is filled blue. Others have an `--edge`.
 - The keyboard's place shows as a 2-point `--accent` ring, 2 points away.
 

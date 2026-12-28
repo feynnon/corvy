@@ -15,5 +15,8 @@ here are made up.
 - `network-mark/`: four ways to show which network a chat is on, instead of the
   coloured dot. `all.png` shows them side by side; A is in the app.
 - `app/`: `shoot.mjs` takes pictures of the real app with the made-up chats of
-  `people.mjs`, with another stylesheet on top if you like.
+  `people.mjs`, with another stylesheet on top if you like. `looks.mjs` draws the
+  whole window in four layouts, with parts after T3 Code (`looks.css`); see them in
+  `looks-day.webp` and `looks-night.webp`. `looks-boards.py` makes the boards for
+  the canvas.
 - `guide/`: the guide as a page with examples; `build.py` makes it.

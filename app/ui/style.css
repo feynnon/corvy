@@ -22,8 +22,7 @@ body { font: var(--size-text)/1.4 var(--font); color: var(--text); background: v
 .act .kind { width: 17px; height: 17px; }
 .tag { flex-shrink: 0; padding: 0 6px; border-radius: var(--r-tag); background: var(--chip); color: var(--soft); font-size: var(--size-tiny); line-height: 18px; }
 /* The key for a button, on the button (keys.js). */
-kbd { flex-shrink: 0; display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 4px; border-radius: var(--r-tag); background: color-mix(in srgb, currentColor 9%, transparent); color: var(--muted); font: var(--size-tiny)/1 var(--font); letter-spacing: .04em; white-space: nowrap; }
-[aria-current="true"] > kbd, .act:hover kbd, .btn:hover kbd { color: var(--soft); }
+kbd { flex-shrink: 0; display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 4px; border-radius: var(--r-tag); background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--soft); font: 500 var(--size-tiny)/1 var(--font); letter-spacing: .04em; white-space: nowrap; }
 kbd.fill { background: rgb(0 0 0 / .22); color: inherit; }
 /* Where there is no room for it, while ⌘ is held down. */
 kbd.hold { display: none; }

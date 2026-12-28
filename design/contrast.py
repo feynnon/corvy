@@ -7,9 +7,10 @@ import re
 import sys
 
 GROUNDS = ['bg', 'side', 'pane', 'hover', 'active']
+CAPS = [g + '+cap' for g in GROUNDS + ['bubble', 'chip']]  # a key's cap: 8 % of --text on the ground
 PAIRS = [  # ink, grounds, needs
     ('text', GROUNDS + ['bubble', 'chip', 'chip-on', 'hit'], 4.5),
-    ('soft', GROUNDS + ['bubble', 'chip'], 4.5),
+    ('soft', GROUNDS + ['bubble', 'chip'] + CAPS, 4.5),
     ('muted', GROUNDS + ['bubble'], 4.5),
     ('accent', GROUNDS + ['bubble'], 4.5),
     ('alert', ['bg', 'side', 'pane', 'bubble'], 4.5),
@@ -39,9 +40,16 @@ def modes(css):
     return {n: d or same for n, d, _, same in found}, {n: k or same for n, _, k, same in found}
 
 
+def ground(m, name):
+    name, cap = (name.split('+') + [''])[:2]
+    if not cap:
+        return m[name]
+    return '#' + ''.join(f"{round(int(m['text'][i:i + 2], 16) * .08 + int(m[name][i:i + 2], 16) * .92):02x}" for i in (1, 3, 5))
+
+
 def table(day, night):
     for ink, grounds, need in PAIRS:
-        worst = [min((ratio(m[ink], m[g]), g) for g in grounds) for m in (day, night)]
+        worst = [min((ratio(m[ink], ground(m, g)), g) for g in grounds) for m in (day, night)]
         yield ink, need, worst
 
 
