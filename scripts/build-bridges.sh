@@ -8,7 +8,7 @@
 #
 # Signal also needs libsignal, a Rust library: cmake, protoc and rustup.
 #
-# Usage: scripts/build-bridges.sh [whatsapp signal facebook instagram linkedin telegram]
+# Usage: scripts/build-bridges.sh [whatsapp signal facebook instagram slack linkedin telegram]
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 source "$here/scripts/lib.sh"

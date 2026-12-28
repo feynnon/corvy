@@ -13,7 +13,7 @@
                                       │
                          ┌────────────┴───────────┐
                      inbox mcp                  the app
-                   (agents, read-only)        (you, Tauri)
+                   (agents, no sending)        (you, Tauri)
 ```
 
 ## Processes (launchd, all bound to 127.0.0.1)
@@ -25,6 +25,7 @@
 | `org.local-inbox.mautrix-signal` | `mautrix-signal` | 29303 |
 | `org.local-inbox.mautrix-facebook` | `mautrix-facebook` | 29305 |
 | `org.local-inbox.mautrix-instagram` | `mautrix-instagram` | 29306 |
+| `org.local-inbox.mautrix-slack` | `mautrix-slack` | 29307 |
 | `org.local-inbox.index` | `inbox index` | none |
 
 `inbox mcp` is started by the agent's client over stdio and needs no port.
@@ -37,8 +38,8 @@
 | `~/Library/Application Support/local-inbox/tuwunel/` | server config and database |
 | `~/Library/Application Support/local-inbox/bridges/<name>/` | bridge config, registration, bridge database |
 | `~/Library/Application Support/local-inbox/appservices/` | registrations Tuwunel loads (`appservice_dir`) |
-| `~/Library/Application Support/local-inbox/index.sqlite` | the search index (WAL) |
-| `~/.config/local-inbox/` (700) | owner password and access token, registration token, double-puppet token |
+| `~/Library/Application Support/local-inbox/index.sqlite` | the search index (WAL), and which chats are work (the `workspaces` table: the one part a new sync can't bring back) |
+| `~/.config/local-inbox/` (700) | owner password and access token, registration token, double-puppet token; `work.md`: what counts as work for you |
 | `~/Library/Logs/local-inbox/` | logs |
 
 ## Matrix setup
@@ -58,9 +59,25 @@
 
 `inbox index` long-polls `/sync` as the owner and writes rooms, members and
 messages into SQLite, then pages back through each room's history with
-`/messages` until it reaches the start. Agents and the app read the index; only
-the indexer writes. If the indexer is not running, `inbox mcp` runs one sync
-pass itself before answering.
+`/messages` until it reaches the start. Agents and the app read the index; the
+only thing they write is a chat's workspace. If the indexer is not running,
+`inbox mcp` runs one sync pass itself before answering.
+
+The indexer has three more threads:
+
+- **Logins** (every 5 minutes): a notification when one has ended.
+- **Voice messages**: fetches the sound from the local server into a file only
+  the user can read, has it transcribed, deletes the file and stores the text
+  as the message's text (`events.body`), so search finds it. Failed ones are
+  tried five times. Deleting a message deletes its text.
+- **Sorting** (hourly, only if there are new chats, no meeting is being recorded
+  and a third of the memory is free): starts llama-server on a random local port
+  for some seconds and asks it, for each unsorted chat, work or private. It sees
+  the title, the people and the last 25 messages. A chat with fewer than five
+  messages is asked about again once it has ten.
+
+A label is `you` or `agent`. An agent's label never replaces yours, nor one you
+confirmed in the review.
 
 ## Updates
 

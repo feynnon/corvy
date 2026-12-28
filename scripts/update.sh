@@ -24,7 +24,7 @@ bump() {  # VAR REPO WHAT
   fi
 }
 bump TUWUNEL_VERSION matrix-construct/tuwunel tuwunel
-for r in linkedin whatsapp signal telegram meta; do
+for r in linkedin whatsapp signal telegram meta slack; do
   bump "MAUTRIX_$(echo $r | tr a-z A-Z)_VERSION" "mautrix/$r" "$r"
 done
 $check_only && exit 0
@@ -36,7 +36,7 @@ for c in "${changed[@]}"; do
       || "$here/scripts/build-tuwunel.sh"
     restart_agent tuwunel
   else
-    for b in linkedin whatsapp signal telegram facebook instagram; do
+    for b in linkedin whatsapp signal telegram facebook instagram slack; do
       [[ "$(repo_for "$b")" == "$c" && -x "$BIN/mautrix-$b" ]] || continue
       "$here/scripts/build-bridges.sh" "$b"
       [[ -f "$(plist_path "mautrix-$b")" ]] && restart_agent "mautrix-$b"

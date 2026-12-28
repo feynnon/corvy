@@ -1,0 +1,6 @@
+network:
+    # The full name first: display names are often nicknames.
+    displayname_template: '{{or .Profile.RealName .Profile.DisplayName .Name}}{{if .IsBot}} (bot){{end}}'
+    backfill:
+        # Every channel and direct message Slack lists for the account.
+        conversation_count: -1

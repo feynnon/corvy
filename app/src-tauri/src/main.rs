@@ -14,8 +14,8 @@ use tauri::{Emitter, Manager};
 
 use inbox::config::{self, AgentAccess, Owner};
 use inbox::matrix::Client;
-use inbox::query::{ChatFilter, Reader};
-use inbox::store::Store;
+use inbox::query::{ChatFilter, Reader, SearchFilter};
+use inbox::store::{Label, Store, Workspace};
 
 // Commands are `async` so they run off the main thread: a slow bridge or a
 // busy disk must not freeze the window.
@@ -32,10 +32,16 @@ fn with_reader<T>(f: impl FnOnce(&Reader) -> anyhow::Result<T>) -> Result<T, Str
     f(&r).map_err(err)
 }
 
+fn workspace_from(name: Option<String>) -> Result<Option<Workspace>, String> {
+    name.map(|n| n.parse()).transpose().map_err(err)
+}
+
 #[tauri::command(async)]
-fn list_chats(view: String, network: Option<String>, query: Option<String>) -> Res {
-    let mut f = ChatFilter { limit: 5000, network, query, ..Default::default() };
+fn list_chats(view: String, network: Option<String>, query: Option<String>, workspace: Option<String>) -> Res {
+    let workspace = workspace_from(workspace)?;
+    let mut f = ChatFilter { limit: 5000, network, query, workspace, ..Default::default() };
     match view.as_str() {
+        "review" => f.to_review = true,
         "reply" => f.needs_reply = true,
         "unread" => f.unread_only = true,
         "official" => f.networks = ["elster", "ba", "gmail"].map(String::from).to_vec(),
@@ -50,13 +56,32 @@ fn read_chat(chat_id: String, before: Option<i64>) -> Res {
 }
 
 #[tauri::command(async)]
-fn search(query: String) -> Res {
-    with_reader(|r| r.search(&query, None, None, None, None, 100))
+fn search(query: String, workspace: Option<String>) -> Res {
+    let workspace = workspace_from(workspace)?;
+    with_reader(|r| r.search(&query, &SearchFilter { workspace, limit: 100, ..Default::default() }))
+}
+
+/// The user puts a chat into a workspace; agents leave it there.
+#[tauri::command(async)]
+fn set_workspace(chat_id: String, workspace: String) -> Res {
+    let label = Label { workspace: workspace.parse().map_err(err)?, by_you: true, reason: None, sure: true, seen: None };
+    let store = Store::open(&config::index_path()).map_err(err)?;
+    store.set_workspace(&chat_id, &label).map_err(err)?;
+    Ok(Value::Null)
+}
+
+/// The user agrees with how agents sorted these chats.
+#[tauri::command(async)]
+fn confirm_workspaces(chat_ids: Vec<String>) -> Res {
+    let store = Store::open(&config::index_path()).map_err(err)?;
+    store.confirm_workspaces(&chat_ids).map_err(err)?;
+    Ok(Value::Null)
 }
 
 #[tauri::command(async)]
-fn status() -> Res {
-    let mut s = with_reader(|r| r.stats())?;
+fn status(workspace: Option<String>) -> Res {
+    let workspace = workspace_from(workspace)?;
+    let mut s = with_reader(|r| r.stats(workspace))?;
     s["agent_access"] = serde_json::to_value(AgentAccess::load()).map_err(err)?;
     Ok(s)
 }
@@ -288,6 +313,18 @@ fn self_check(app: tauri::AppHandle) {
               rows: document.querySelectorAll('.row').length, errors: document.querySelectorAll('.error').length, list: document.getElementById('chats').innerText.length, \
               foot: document.getElementById('foot').innerText, styled: getComputedStyle(document.querySelector('.app')).display, \
               size: [innerWidth, innerHeight], visible: document.visibilityState })";
+    // On a copy of the index it may also change something: it corrects the
+    // first chat in the review, then confirms the rest.
+    let js = if std::env::var_os("LOCAL_INBOX_DATA").is_some() {
+        format!(
+            "{{ const b = (s, t) => [...document.querySelectorAll(s)].find((x) => x.textContent.startsWith(t)); \
+             if (!document.querySelector('.checkhead')) b('#views button', 'Check sorting')?.click(); \
+             else if (!document.querySelector('.decided')) document.querySelector('.row.check button[aria-pressed=false]')?.click(); \
+             else document.querySelector('.checkhead .btn')?.click(); }} {js}"
+        )
+    } else {
+        js.to_string()
+    };
     std::thread::spawn(move || {
         let start = std::time::Instant::now();
         let mut shown = json!({});
@@ -295,7 +332,7 @@ fn self_check(app: tauri::AppHandle) {
         while start.elapsed() < Duration::from_secs(8) {
             let (tx, rx) = std::sync::mpsc::channel();
             if let Some(w) = app.get_webview_window("main") {
-                let _ = w.eval_with_callback(js, move |r| {
+                let _ = w.eval_with_callback(js.as_str(), move |r| {
                     let _ = tx.send(r);
                 });
             }
@@ -330,6 +367,8 @@ fn main() {
             list_chats,
             read_chat,
             search,
+            set_workspace,
+            confirm_workspaces,
             status,
             accounts,
             send,
@@ -343,6 +382,10 @@ fn main() {
             std::thread::spawn(move || responder.respond(picture(&path)));
         })
         .setup(|app| {
+            // Brings an index from an older version up to date.
+            if config::index_path().exists() {
+                let _ = Store::open(&config::index_path());
+            }
             watch(app.handle().clone());
             if let Some(w) = app.get_webview_window("main") {
                 // Tests (backstage) put the window on a hidden display before

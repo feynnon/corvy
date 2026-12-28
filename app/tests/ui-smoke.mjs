@@ -18,12 +18,16 @@ const out = process.env.OUT || (await mkdtemp(join(tmpdir(), 'inbox-ui-')));
 const calls = [];
 
 const ago = (min) => new Date(Date.now() - min * 60e3).toISOString();
-const chat = (id, title, network, kind, unread, min, text, from) => ({ chat_id: id, title, network, kind, unread, last_activity: ago(min), last_message: { from: from || title, text } });
+const chat = (id, title, network, kind, unread, min, text, from) => ({ chat_id: id, title, network, workspace: 'private', kind, unread, last_activity: ago(min), last_message: { from: from || title, text } });
 const CHATS = [
   chat('!jonas:x', 'Jonas Weber', 'linkedin', 'direct', 1, 5, "Perfect, I'll send an invite for Thursday 15:00."),
   chat('!fam:x', 'Family', 'whatsapp', 'group', 2, 180, 'Sunday 1 pm at ours?', 'Mum'),
   chat('!lea:x', 'Lea Krause', 'signal', 'direct', 0, 3000, 'see you there', 'me'),
 ];
+// Two chats an agent sorted, for the review.
+Object.assign(CHATS[0], { workspace: 'work', sorted_by_agent: { reason: 'Setting up a call about a contract', reviewed: false } });
+Object.assign(CHATS[2], { sorted_by_agent: { reason: 'Says too little to tell', reviewed: false } });
+const reviewing = () => CHATS.filter((c) => c.sorted_by_agent);
 const MESSAGES = [
   { id: '$1', from: 'Jonas Weber', at: ago(60), text: 'Do you have 20 minutes next week? Tuesday or Thursday? <b>not bold</b>' },
   { id: '$2', from: 'me', at: ago(40), text: 'Sounds good. Thursday 15:00?', reply_to: { id: '$1', from: 'Jonas Weber', text: 'Do you have 20 minutes…' } },
@@ -31,17 +35,22 @@ const MESSAGES = [
   { id: '$gone', from: 'Jonas Weber', at: ago(19), kind: 'image', attachment: { name: 'lost.png', type: 'image/png' } },
   { id: '$svg', from: 'Jonas Weber', at: ago(18), kind: 'image', attachment: { name: 'logo.svg', type: 'image/svg+xml' } },
   { id: '$pdf', from: 'Jonas Weber', at: ago(15), kind: 'file', attachment: { name: 'agenda.pdf', type: 'application/pdf' } },
+  { id: '$voice', from: 'Jonas Weber', at: ago(12), kind: 'audio', attachment: { name: 'Voice message.ogg', type: 'audio/ogg; codecs=opus' }, transcript: 'done', text: 'Hi, just calling about Thursday.' },
+  { id: '$new', from: 'Jonas Weber', at: ago(11), kind: 'audio', attachment: { name: 'Voice message.ogg', type: 'audio/ogg; codecs=opus' }, transcript: 'pending' },
   { id: '$3', from: 'Jonas Weber', at: ago(5), text: "Perfect, I'll send an invite for Thursday 15:00.", reactions: [{ emoji: '👍', from: 'me' }] },
 ];
 function made(cmd, args) {
   switch (cmd) {
     case 'status': return {
-      networks: CHATS.map((c) => ({ network: c.network, chats: 1, unread: c.unread, chats_still_loading_history: 0 })),
+      networks: CHATS.filter((c) => !args.workspace || c.workspace === args.workspace).map((c) => ({ network: c.network, chats: 1, unread: c.unread, chats_still_loading_history: 0 })),
+      workspaces: { work: 1, private: 2, to_review: reviewing().length },
       last_sync: ago(0), agent_access: { networks: [], chats: [] },
     };
     // Slower than anything else, as when the bridges have just started.
     case 'accounts': return new Promise((r) => setTimeout(r, 1500, { linkedin: { connected: true }, whatsapp: { connected: true }, signal: { connected: null }, instagram: { connected: null }, telegram: { connected: false } }));
-    case 'list_chats': return CHATS.filter((c) => (!args.network || c.network === args.network) && (!args.query || c.title.toLowerCase().includes(args.query.toLowerCase())));
+    case 'set_workspace': { const c = CHATS.find((x) => x.chat_id === args.chatId); c.workspace = args.workspace; delete c.sorted_by_agent; return null; }
+    case 'confirm_workspaces': args.chatIds.forEach((id) => { delete CHATS.find((x) => x.chat_id === id).sorted_by_agent; }); return null;
+    case 'list_chats': return CHATS.filter((c) => (args.view !== 'review' || c.sorted_by_agent) && (!args.workspace || c.workspace === args.workspace) && (!args.network || c.network === args.network) && (!args.query || c.title.toLowerCase().includes(args.query.toLowerCase())));
     case 'read_chat': return { chat: { ...CHATS.find((c) => c.chat_id === args.chatId), members: ['Jonas Weber'] }, messages: MESSAGES, more_before: false };
     case 'search': return [{ chat_id: '!jonas:x', message_id: '$3', chat: 'Jonas Weber', network: 'linkedin', from: 'Jonas Weber', at: ago(5), text: 'an invite for «Thursday» 15:00' }];
     case 'connect': return { network: args.bridge, ok: false, message: 'login window closed before the login finished' };
@@ -126,7 +135,9 @@ check((await page.locator('.msgs b').count()) === 0, 'message text is never pars
 if (!REAL) {
   await page.waitForTimeout(300);
   check((await page.locator('img.pic').count()) === 1, 'a picture shows inline; a missing one turns into a file');
-  check((await page.locator('.file').count()) === 3, 'SVGs and files are only offered for saving');
+  check((await page.locator('.file').count()) === 5, 'SVGs, files and sounds are only offered for saving');
+  check((await page.locator('#m-\\$voice').innerText()).includes('just calling about Thursday'), 'a voice message shows what was said');
+  check((await page.locator('#m-\\$new').innerText()).includes('Transcribing'), 'a new voice message says it is being transcribed');
   await page.locator('.file', { hasText: 'agenda.pdf' }).click();
   await page.waitForTimeout(200);
   check(calls.includes('save_attachment'), 'clicking a file saves it');
@@ -140,6 +151,37 @@ if (!REAL) {
   check((await page.locator('.notice.bad').innerText()).includes('closed before'), 'a failed login says why');
   await page.screenshot({ path: join(out, '4-login-failed.png') });
   await page.locator('.notice button').click();
+}
+
+if (!REAL) {
+  const names = () => page.locator('.row .name').allInnerTexts();
+  const space = (n) => page.locator('#spaces button', { hasText: n }).click();
+  await space('Work');
+  await page.waitForFunction(() => document.querySelectorAll('.row').length === 1);
+  check((await names()).join() === 'Jonas Weber', 'the work workspace shows only work chats');
+  await space('All');
+  await page.waitForFunction(() => document.querySelectorAll('.row').length === 3);
+  check((await page.locator('.tag').count()) === 1, 'work chats are marked when both workspaces show');
+
+  await page.locator('#views button', { hasText: 'Check sorting' }).click();
+  await page.waitForSelector('.row.check');
+  check((await names()).join() === 'Jonas Weber,Lea Krause', 'the review lists what an agent sorted, with why');
+  await page.screenshot({ path: join(out, '5-review.png') });
+  await page.locator('.row.check', { hasText: 'Lea Krause' }).getByRole('button', { name: 'Work', exact: true }).click();
+  await page.waitForSelector('.row.decided');
+  check(CHATS[2].workspace === 'work' && (await page.locator('.row.check').count()) === 2, 'one click corrects a chat; it stays visible for undoing');
+  await page.screenshot({ path: join(out, '6-corrected.png') });
+  await page.locator('.checkhead button').click();
+  await page.waitForFunction(() => !document.querySelector('.row.check'));
+  check(CHATS[0].workspace === 'work' && !reviewing().length, 'the rest is confirmed with one click');
+  await page.locator('#views button', { hasText: 'All chats' }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.row').length === 3);
+  check(!(await page.locator('#views').innerText()).includes('Check sorting'), 'with nothing to check, the review goes away');
+
+  await page.locator('.row', { hasText: 'Lea Krause' }).click();
+  await page.locator('#chat header').getByRole('button', { name: 'Private', exact: true }).click();
+  await page.waitForTimeout(200);
+  check(CHATS[2].workspace === 'private', 'a chat can be moved from its header');
 }
 
 await page.fill('#q', process.env.QUERY || 'thursday');

@@ -87,6 +87,7 @@ fn default_flow(bridge: &str) -> &'static str {
         "facebook" => "facebook",
         "instagram" => "instagram",
         "whatsapp" | "signal" | "telegram" => "qr",
+        "slack" => "token",
         _ => "",
     }
 }
@@ -140,6 +141,10 @@ pub fn run(bridge: &str, flow: Option<&str>) -> Result<()> {
                 let mut params = step["cookies"].clone();
                 if let Some(u) = fallback_url(bridge) {
                     params["fallback_url"] = json!(u);
+                }
+                if bridge == "slack" {
+                    // Google and Apple refuse to log in inside another app.
+                    params["hint"] = json!("Sign in with your email address and the code Slack sends you.");
                 }
                 let mut child = Command::new(helper()?)
                     .arg("cookies")

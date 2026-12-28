@@ -59,36 +59,38 @@ pub fn message_from(room: &str, ev: &Value) -> Option<Event> {
     if s(&rel["rel_type"]) == Some("m.replace") {
         e.replaces = s(&rel["event_id"]).map(String::from);
         let new = &content["m.new_content"];
-        e.body = s(&new["body"]).or(s(&content["body"])).map(String::from);
-        e.kind = kind_of(ty, s(&new["msgtype"]).or(s(&content["msgtype"])));
+        set_content(&mut e, ty, if new.is_object() { new } else { content });
         return Some(e);
     }
-    e.kind = kind_of(ty, s(&content["msgtype"]));
     e.reply_to = s(&rel["m.in_reply_to"]["event_id"]).map(String::from);
     if s(&rel["rel_type"]) == Some("m.thread") {
         e.thread_root = s(&rel["event_id"]).map(String::from);
     }
-    let body = s(&content["body"]).unwrap_or("");
-    e.body = Some(if e.reply_to.is_some() { strip_reply_fallback(body) } else { body.to_string() });
-    if matches!(e.kind.as_str(), "image" | "file" | "video" | "audio" | "sticker") {
-        e.media_url = s(&content["url"])
-            .or(s(&content["file"]["url"]))
-            .map(String::from);
-        e.mimetype = s(&content["info"]["mimetype"]).map(String::from);
-        // Since Matrix 1.10 `body` is the caption when `filename` is set.
-        match s(&content["filename"]) {
-            Some(f) if f != body => e.file_name = Some(f.to_string()),
-            Some(f) => {
-                e.file_name = Some(f.to_string());
-                e.body = None;
-            }
-            None => {
-                e.file_name = Some(body.to_string());
-                e.body = None;
-            }
-        }
+    set_content(&mut e, ty, content);
+    if e.reply_to.is_some() {
+        e.body = e.body.map(|b| strip_reply_fallback(&b));
     }
     Some(e)
+}
+
+/// What a message says: its kind, its text and its attachment.
+fn set_content(e: &mut Event, ty: &str, content: &Value) {
+    e.kind = kind_of(ty, s(&content["msgtype"]));
+    let body = s(&content["body"]).unwrap_or("");
+    e.body = Some(body.to_string());
+    if !matches!(e.kind.as_str(), "image" | "file" | "video" | "audio" | "sticker") {
+        return;
+    }
+    e.media_url = s(&content["url"])
+        .or(s(&content["file"]["url"]))
+        .map(String::from);
+    e.mimetype = s(&content["info"]["mimetype"]).map(String::from);
+    // Since Matrix 1.10 `body` is the caption when `filename` is set.
+    let name = s(&content["filename"]).unwrap_or(body);
+    e.file_name = Some(name.to_string());
+    if name == body {
+        e.body = None;
+    }
 }
 
 fn kind_of(ty: &str, msgtype: Option<&str>) -> String {

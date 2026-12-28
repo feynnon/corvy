@@ -1,5 +1,5 @@
-//! The local index: one SQLite file (WAL). Only the indexer writes to it;
-//! the MCP server and the app read.
+//! The local index: one SQLite file (WAL). The indexer writes the messages.
+//! The app and the MCP server read, and write only into `workspaces`.
 
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -65,6 +65,35 @@ CREATE TABLE IF NOT EXISTS reactions (
   ts INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS reactions_target ON reactions (target);
+
+CREATE INDEX IF NOT EXISTS events_audio ON events (ts) WHERE kind = 'audio';
+
+-- What was said in a voice message. The text itself goes into events.body,
+-- so chats, search and agents have it like any other message.
+CREATE TABLE IF NOT EXISTS transcripts (
+  event_id TEXT PRIMARY KEY,
+  done INTEGER NOT NULL DEFAULT 0,
+  tries INTEGER NOT NULL DEFAULT 0,
+  error TEXT,
+  at INTEGER NOT NULL
+);
+
+-- Which chats are work and which are private, as far as someone has said so.
+-- The one thing here that the networks can't give back: don't delete it.
+CREATE TABLE IF NOT EXISTS workspaces (
+  room_id TEXT PRIMARY KEY,
+  workspace TEXT NOT NULL CHECK (workspace IN ('work', 'private')),
+  -- 'you' or 'agent'; an agent never overrides you.
+  by TEXT NOT NULL CHECK (by IN ('you', 'agent')),
+  reason TEXT,
+  sure INTEGER NOT NULL DEFAULT 1,
+  -- How many messages the agent went by; NULL if it didn't say. A chat sorted
+  -- on hardly any is looked at again once there are more.
+  seen INTEGER,
+  -- You have seen an agent's choice and left it.
+  reviewed INTEGER NOT NULL DEFAULT 0,
+  at INTEGER NOT NULL
+);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
   body, content='events', content_rowid='rowid',
@@ -232,7 +261,64 @@ impl Store {
                 params![e.room_id, e.ts],
             )?;
         }
+        if n > 0 {
+            self.attach_late_media(e.replaces.as_deref().unwrap_or(&e.event_id))?;
+        }
         Ok(n > 0)
+    }
+
+    /// A bridge may first send "loading…" and add the picture or voice message
+    /// with an edit. The message then becomes that picture. Works in either
+    /// order, because history arrives newest first.
+    fn attach_late_media(&self, event_id: &str) -> Result<()> {
+        self.db.execute(
+            "UPDATE events SET (kind, body, media_url, file_name, mimetype) =
+               (SELECT x.kind, x.body, x.media_url, x.file_name, x.mimetype FROM events x
+                WHERE x.replaces = ?1 AND x.media_url IS NOT NULL ORDER BY x.ts DESC LIMIT 1)
+             WHERE event_id = ?1 AND media_url IS NULL AND redacted = 0
+               AND EXISTS (SELECT 1 FROM events x WHERE x.replaces = ?1 AND x.media_url IS NOT NULL)",
+            [event_id],
+        )?;
+        Ok(())
+    }
+
+    /// The next voice message without a transcript: its id and media address.
+    /// Newest first; one that failed is tried again later, five times in all.
+    pub fn next_voice_message(&self, now: i64) -> Result<Option<(String, String)>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT e.event_id, e.media_url FROM events e
+                 JOIN rooms r ON r.room_id = e.room_id AND r.network IS NOT NULL
+                 LEFT JOIN transcripts t ON t.event_id = e.event_id
+                 WHERE e.kind = 'audio' AND e.media_url IS NOT NULL AND e.redacted = 0 AND e.replaces IS NULL
+                   AND (t.event_id IS NULL OR (t.done = 0 AND t.tries < 5 AND t.at < ?1 - 900 * t.tries))
+                 ORDER BY e.ts DESC LIMIT 1",
+                [now],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    /// Keeps what was said, or why it couldn't be written down.
+    pub fn set_transcript(&self, event_id: &str, text: Result<&str, &str>, now: i64) -> Result<()> {
+        let tx = self.db.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO transcripts (event_id, done, tries, error, at) VALUES (?1, ?2, 1, ?3, ?4)
+             ON CONFLICT(event_id) DO UPDATE SET done = excluded.done, tries = tries + 1,
+               error = excluded.error, at = excluded.at",
+            params![event_id, text.is_ok() as i64, text.err(), now],
+        )?;
+        if let Ok(text) = text {
+            // Deleted while it was being transcribed: then nothing is kept.
+            tx.execute(
+                "UPDATE events SET body = CASE WHEN COALESCE(body, '') = '' THEN ?2 ELSE body || char(10) || ?2 END
+                 WHERE event_id = ?1 AND redacted = 0",
+                params![event_id, text],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn has_event(&self, event_id: &str) -> Result<bool> {
@@ -272,6 +358,165 @@ impl Store {
             [event_id],
         )?;
         self.db.execute("DELETE FROM reactions WHERE event_id = ?1", [event_id])?;
+        self.db.execute("DELETE FROM transcripts WHERE event_id = ?1", [event_id])?;
         Ok(())
+    }
+
+    /// Puts a chat into a workspace. Returns false, and changes nothing, if
+    /// `by` is an agent and the user has already decided this one.
+    pub fn set_workspace(&self, room: &str, l: &Label) -> Result<bool> {
+        Ok(self.db.execute(
+            "INSERT INTO workspaces (room_id, workspace, by, reason, sure, seen, reviewed, at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(room_id) DO UPDATE SET workspace = excluded.workspace, by = excluded.by,
+               reason = excluded.reason, sure = excluded.sure, seen = excluded.seen, reviewed = excluded.reviewed, at = excluded.at
+             WHERE excluded.by = 'you' OR (workspaces.by = 'agent' AND workspaces.reviewed = 0)",
+            params![
+                room,
+                l.workspace.as_str(),
+                if l.by_you { "you" } else { "agent" },
+                l.reason,
+                l.sure as i64,
+                l.seen,
+                l.by_you as i64,
+                chrono::Utc::now().timestamp()
+            ],
+        )? > 0)
+    }
+
+    /// The user has looked at these chats and agrees.
+    pub fn confirm_workspaces(&self, rooms: &[String]) -> Result<()> {
+        let tx = self.db.unchecked_transaction()?;
+        for room in rooms {
+            tx.execute("UPDATE workspaces SET reviewed = 1 WHERE room_id = ?1", [room])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Workspace {
+    Work,
+    Private,
+}
+
+impl Workspace {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Workspace::Work => "work",
+            Workspace::Private => "private",
+        }
+    }
+}
+
+impl std::str::FromStr for Workspace {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> Result<Workspace> {
+        match s.trim().to_lowercase().as_str() {
+            "work" => Ok(Workspace::Work),
+            "private" => Ok(Workspace::Private),
+            other => anyhow::bail!("workspace is work or private, not {other:?}"),
+        }
+    }
+}
+
+/// Who put a chat into which workspace, and why.
+#[derive(Debug, Clone)]
+pub struct Label {
+    pub workspace: Workspace,
+    pub by_you: bool,
+    pub reason: Option<String>,
+    pub sure: bool,
+    /// How many messages the choice rests on, if known.
+    pub seen: Option<i64>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store() -> (tempfile::TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let st = Store::open(&dir.path().join("i.sqlite")).unwrap();
+        st.ensure_room("!r:x", "join").unwrap();
+        st.set_room_field("!r:x", "network", Some("whatsapp")).unwrap();
+        (dir, st)
+    }
+
+    fn event(id: &str, kind: &str, body: &str, media: Option<&str>, replaces: Option<&str>) -> Event {
+        Event {
+            event_id: id.into(),
+            room_id: "!r:x".into(),
+            sender: "@a:x".into(),
+            ts: 1,
+            kind: kind.into(),
+            body: Some(body.into()),
+            media_url: media.map(String::from),
+            replaces: replaces.map(String::from),
+            ..Default::default()
+        }
+    }
+
+    fn found(st: &Store, word: &str) -> i64 {
+        st.db
+            .query_row("SELECT count(*) FROM events_fts WHERE events_fts MATCH ?1", [word], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_voice_message_is_transcribed_once_and_can_be_searched() {
+        let (_d, st) = store();
+        st.insert_event(&event("$v", "audio", "", Some("mxc://x/1"), None)).unwrap();
+        assert_eq!(st.next_voice_message(1000).unwrap().unwrap().0, "$v");
+        st.set_transcript("$v", Err("busy"), 1000).unwrap();
+        assert!(st.next_voice_message(1100).unwrap().is_none(), "not again at once");
+        assert!(st.next_voice_message(2000).unwrap().is_some(), "but later");
+        st.set_transcript("$v", Ok("bis Donnerstag"), 2000).unwrap();
+        assert!(st.next_voice_message(90_000).unwrap().is_none());
+        assert_eq!(found(&st, "donnerstag"), 1);
+        st.redact("$v").unwrap();
+        assert_eq!(found(&st, "donnerstag"), 0, "a deleted message takes its text along");
+        assert!(st.next_voice_message(90_000).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_voice_message_that_keeps_failing_is_left_alone() {
+        let (_d, st) = store();
+        st.insert_event(&event("$v", "audio", "", Some("mxc://x/1"), None)).unwrap();
+        for i in 1..=5 {
+            assert!(st.next_voice_message(i * 10_000).unwrap().is_some());
+            st.set_transcript("$v", Err("no speech"), i * 10_000).unwrap();
+        }
+        assert!(st.next_voice_message(i64::MAX).unwrap().is_none());
+    }
+
+    #[test]
+    fn media_that_arrives_with_an_edit_replaces_the_placeholder() {
+        let edit = event("$e", "audio", "", Some("mxc://x/1"), Some("$v"));
+        let first = event("$v", "notice", "Loading voice message", None, None);
+        for order in [[&first, &edit], [&edit, &first]] {
+            let (_d, st) = store();
+            for e in order {
+                st.insert_event(e).unwrap();
+            }
+            assert_eq!(st.next_voice_message(1).unwrap().unwrap(), ("$v".to_string(), "mxc://x/1".to_string()));
+            assert_eq!(found(&st, "loading"), 0);
+        }
+    }
+
+    #[test]
+    fn an_agent_does_not_override_the_user() {
+        let (_d, st) = store();
+        let label = |workspace, by_you| Label { workspace, by_you, reason: None, sure: true, seen: None };
+        assert!(st.set_workspace("!r:x", &label(Workspace::Work, false)).unwrap());
+        assert!(st.set_workspace("!r:x", &label(Workspace::Private, false)).unwrap(), "agents may correct agents");
+        assert!(st.set_workspace("!r:x", &label(Workspace::Work, true)).unwrap());
+        assert!(!st.set_workspace("!r:x", &label(Workspace::Private, false)).unwrap());
+
+        assert!(st.set_workspace("!s:x", &label(Workspace::Work, false)).unwrap());
+        st.confirm_workspaces(&["!s:x".into()]).unwrap();
+        assert!(!st.set_workspace("!s:x", &label(Workspace::Private, false)).unwrap(), "nor what the user confirmed");
+        assert!("Arbeit".parse::<Workspace>().is_err());
     }
 }

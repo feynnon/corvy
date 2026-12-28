@@ -13,6 +13,7 @@ port_for() {
   case "$1" in
     linkedin) echo 29301 ;; whatsapp) echo 29302 ;; signal) echo 29303 ;;
     telegram) echo 29304 ;; facebook) echo 29305 ;; instagram) echo 29306 ;;
+    slack) echo 29307 ;;
     *) echo "no port for $1" >&2; return 1 ;;
   esac
 }

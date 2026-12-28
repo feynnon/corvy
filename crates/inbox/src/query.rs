@@ -7,7 +7,7 @@ use rusqlite::{params, params_from_iter, types::Value as Sql, OptionalExtension}
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
-use crate::store::Store;
+use crate::store::{Store, Workspace};
 
 pub fn time(ts: i64) -> String {
     Local
@@ -52,8 +52,16 @@ const TITLE_SQL: &str = "COALESCE(r.name, (
       AND m.user_id != COALESCE(r.bridge_bot, '')), r.room_id)";
 
 /// The text a message shows: the newest edit's, if any.
-const BODY_SQL: &str = "COALESCE((SELECT x.body FROM events x WHERE x.replaces = e.event_id
+const BODY_SQL: &str = "COALESCE((SELECT NULLIF(x.body, '') FROM events x WHERE x.replaces = e.event_id
     ORDER BY x.ts DESC LIMIT 1), e.body)";
+
+/// A chat's workspace: what someone said, else what its network usually is.
+/// Needs `workspaces w` joined to `rooms r`.
+const WORKSPACE_SQL: &str = "COALESCE(w.workspace, CASE r.network WHEN 'slack' THEN 'work' ELSE 'private' END)";
+
+/// Chats an agent sorted and the user hasn't looked at: everything put into
+/// Work, and whatever it wasn't sure about.
+const TO_REVIEW_SQL: &str = "(w.by = 'agent' AND w.reviewed = 0 AND (w.workspace = 'work' OR w.sure = 0))";
 
 #[derive(Default)]
 pub struct ChatFilter {
@@ -64,8 +72,26 @@ pub struct ChatFilter {
     pub needs_reply: bool,
     pub query: Option<String>,
     pub unread_only: bool,
+    pub workspace: Option<Workspace>,
+    /// Only chats whose workspace the user should check.
+    pub to_review: bool,
+    /// Only chats nobody has sorted, on networks that hold both kinds, and
+    /// those sorted when they had hardly any messages.
+    pub unsorted: bool,
     pub limit: i64,
     pub offset: i64,
+}
+
+/// Where `search` looks.
+#[derive(Default)]
+pub struct SearchFilter<'a> {
+    pub network: Option<&'a str>,
+    pub workspace: Option<Workspace>,
+    pub chat: Option<&'a str>,
+    /// Epoch milliseconds.
+    pub after: Option<i64>,
+    pub before: Option<i64>,
+    pub limit: i64,
 }
 
 impl<'a> Reader<'a> {
@@ -93,8 +119,9 @@ impl<'a> Reader<'a> {
     pub fn list_chats(&self, f: &ChatFilter) -> Result<Value> {
         let mut sql = format!(
             "SELECT r.room_id, {TITLE_SQL}, r.network, r.is_dm, r.unread, r.last_ts,
-               (SELECT count(*) FROM members m WHERE m.room_id = r.room_id AND m.membership = 'join')
-             FROM rooms r
+               (SELECT count(*) FROM members m WHERE m.room_id = r.room_id AND m.membership = 'join'),
+               {WORKSPACE_SQL}, CASE WHEN {TO_REVIEW_SQL} THEN COALESCE(w.reason, '') END
+             FROM rooms r LEFT JOIN workspaces w ON w.room_id = r.room_id
              WHERE r.membership = 'join' AND r.is_space = 0 AND r.network IS NOT NULL"
         );
         let mut args: Vec<Sql> = vec![Sql::Text(self.owner.clone())];
@@ -108,6 +135,21 @@ impl<'a> Reader<'a> {
         if !f.networks.is_empty() {
             sql.push_str(&format!(" AND r.network IN ({})", vec!["?"; f.networks.len()].join(",")));
             args.extend(f.networks.iter().map(|n| Sql::Text(n.to_lowercase())));
+        }
+        if let Some(w) = f.workspace {
+            sql.push_str(&format!(" AND {WORKSPACE_SQL} = ?"));
+            args.push(Sql::Text(w.as_str().into()));
+        }
+        if f.to_review {
+            sql.push_str(&format!(" AND {TO_REVIEW_SQL}"));
+        }
+        if f.unsorted {
+            sql.push_str(
+                " AND r.network != 'slack' AND (w.room_id IS NULL
+                    OR (w.by = 'agent' AND w.reviewed = 0 AND w.workspace = 'private' AND w.seen < 5
+                        AND (SELECT count(*) FROM events e WHERE e.room_id = r.room_id AND e.replaces IS NULL
+                             AND e.kind != 'notice') >= 10))",
+            );
         }
         if f.needs_reply {
             sql.push_str(
@@ -133,24 +175,31 @@ impl<'a> Reader<'a> {
         // ?1 is the owner; the rest are positional after it.
         let sql = number_params(&sql);
         let mut st = self.store.db.prepare(&sql)?;
-        let rows: Vec<(String, String, String, i64, i64, Option<i64>, i64)> = st
+        let rows: Vec<(String, String, String, i64, i64, Option<i64>, i64, String, Option<String>)> = st
             .query_map(params_from_iter(args.iter()), |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
+                Ok((
+                    r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?,
+                ))
             })?
             .collect::<Result<_, _>>()?;
         let mut chats = Vec::new();
-        for (id, title, network, is_dm, unread, last_ts, members) in rows {
+        for (id, title, network, is_dm, unread, last_ts, members, workspace, review) in rows {
             let last = self.last_message(&id)?;
-            chats.push(json!({
+            let mut chat = json!({
                 "chat_id": id,
                 "title": title,
                 "network": network,
+                "workspace": workspace,
                 "kind": if is_dm == 1 { "direct" } else { "group" },
                 "members": members,
                 "unread": unread,
                 "last_activity": last_ts.map(time),
                 "last_message": last,
-            }));
+            });
+            if let Some(reason) = review {
+                chat["sorted_by_agent"] = json!({ "reason": reason, "reviewed": false });
+            }
+            chats.push(chat);
         }
         Ok(json!(chats))
     }
@@ -172,7 +221,12 @@ impl<'a> Reader<'a> {
             return Ok(Value::Null);
         };
         let names = self.names(room)?;
-        let text = body.or(file.map(|f| format!("[{kind}: {f}]"))).unwrap_or_default();
+        let body = body.filter(|b| !b.is_empty());
+        let text = match (kind.as_str(), body) {
+            ("audio", Some(b)) => format!("🎤 {b}"),
+            ("audio", None) => "🎤 Voice message".into(),
+            (_, b) => b.or(file.map(|f| format!("[{kind}: {f}]"))).unwrap_or_default(),
+        };
         Ok(json!({
             "from": self.who(&names, &sender),
             "at": time(ts),
@@ -181,19 +235,19 @@ impl<'a> Reader<'a> {
     }
 
     pub fn chat_info(&self, room: &str) -> Result<Value> {
-        let row: Option<(String, Option<String>, i64, i64, i64, Option<String>)> = self
+        let row: Option<(String, Option<String>, i64, i64, i64, Option<String>, String)> = self
             .store
             .db
             .query_row(
                 &number_params(&format!(
-                    "SELECT {TITLE_SQL}, r.network, r.is_dm, r.unread, r.history_complete, r.topic
-                     FROM rooms r WHERE r.room_id = ?"
+                    "SELECT {TITLE_SQL}, r.network, r.is_dm, r.unread, r.history_complete, r.topic, {WORKSPACE_SQL}
+                     FROM rooms r LEFT JOIN workspaces w ON w.room_id = r.room_id WHERE r.room_id = ?"
                 )),
                 params![self.owner, room],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
             )
             .optional()?;
-        let Some((title, network, is_dm, unread, complete, topic)) = row else {
+        let Some((title, network, is_dm, unread, complete, topic, workspace)) = row else {
             bail!("no chat {room:?}; list_chats gives the ids");
         };
         if self.blocked.hides(room, network.as_deref()) {
@@ -211,6 +265,7 @@ impl<'a> Reader<'a> {
             "chat_id": room,
             "title": title,
             "network": network,
+            "workspace": workspace,
             "kind": if is_dm == 1 { "direct" } else { "group" },
             "topic": topic,
             "unread": unread,
@@ -288,7 +343,7 @@ impl<'a> Reader<'a> {
     }
 
     fn message(&self, names: &HashMap<String, String>, id: &str) -> Result<Value> {
-        let (sender, ts, kind, body, file, mime, reply_to, redacted, edited): (
+        let (sender, ts, kind, body, file, mime, reply_to, redacted, edited, heard): (
             String,
             i64,
             String,
@@ -298,16 +353,19 @@ impl<'a> Reader<'a> {
             Option<String>,
             bool,
             bool,
+            Option<bool>,
         ) = self.store.db.query_row(
             &format!(
                 "SELECT e.sender, e.ts, e.kind, {BODY_SQL}, e.file_name, e.mimetype, e.reply_to, e.redacted,
-                   EXISTS(SELECT 1 FROM events x WHERE x.replaces = e.event_id)
+                   EXISTS(SELECT 1 FROM events x WHERE x.replaces = e.event_id AND x.media_url IS NULL),
+                   (SELECT t.done FROM transcripts t WHERE t.event_id = e.event_id)
                  FROM events e WHERE e.event_id = ?1"
             ),
             [id],
             |r| {
                 Ok((
                     r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?,
+                    r.get(9)?,
                 ))
             },
         )?;
@@ -323,8 +381,17 @@ impl<'a> Reader<'a> {
         if kind != "text" {
             m["kind"] = json!(kind);
         }
-        if let Some(b) = body {
+        if let Some(b) = body.filter(|b| !b.is_empty()) {
             m["text"] = json!(b);
+        }
+        if kind == "audio" {
+            // "done": `text` is what was said, written down by a computer.
+            m["transcript"] = json!(match heard {
+                Some(true) => "done",
+                Some(false) => "failed",
+                None if crate::sokki::transcriber().is_some() => "pending",
+                None => "none",
+            });
         }
         if let Some(f) = file {
             m["attachment"] = json!({ "name": f, "type": mime });
@@ -362,32 +429,29 @@ impl<'a> Reader<'a> {
         Ok(m)
     }
 
-    pub fn search(
-        &self,
-        query: &str,
-        network: Option<&str>,
-        room: Option<&str>,
-        after: Option<i64>,
-        before: Option<i64>,
-        limit: i64,
-    ) -> Result<Value> {
+    pub fn search(&self, query: &str, f: &SearchFilter) -> Result<Value> {
         let fts = fts_query(query);
         if fts.is_empty() {
             bail!("empty search");
         }
-        let mut sql = String::from(
+        let mut sql = format!(
             "SELECT COALESCE(e.replaces, e.event_id), e.room_id, e.sender, e.ts,
-               snippet(events_fts, 0, '«', '»', '…', 24)
+               snippet(events_fts, 0, '«', '»', '…', 24), {WORKSPACE_SQL}
              FROM events_fts JOIN events e ON e.rowid = events_fts.rowid
              JOIN rooms r ON r.room_id = e.room_id
+             LEFT JOIN workspaces w ON w.room_id = r.room_id
              WHERE events_fts MATCH ? AND e.redacted = 0 AND r.network IS NOT NULL",
         );
         let mut args: Vec<Sql> = vec![Sql::Text(fts)];
-        if let Some(n) = network {
+        if let Some(n) = f.network {
             sql.push_str(" AND r.network = ?");
             args.push(Sql::Text(n.to_lowercase()));
         }
-        if let Some(r) = room {
+        if let Some(w) = f.workspace {
+            sql.push_str(&format!(" AND {WORKSPACE_SQL} = ?"));
+            args.push(Sql::Text(w.as_str().into()));
+        }
+        if let Some(r) = f.chat {
             sql.push_str(" AND e.room_id = ?");
             args.push(Sql::Text(r.into()));
         }
@@ -399,25 +463,25 @@ impl<'a> Reader<'a> {
             sql.push_str(" AND e.room_id != ?");
             args.push(Sql::Text(c.clone()));
         }
-        if let Some(a) = after {
+        if let Some(a) = f.after {
             sql.push_str(" AND e.ts >= ?");
             args.push(Sql::Integer(a));
         }
-        if let Some(b) = before {
+        if let Some(b) = f.before {
             sql.push_str(" AND e.ts < ?");
             args.push(Sql::Integer(b));
         }
         sql.push_str(" ORDER BY e.ts DESC LIMIT ?");
-        args.push(Sql::Integer(limit.clamp(1, 100)));
+        args.push(Sql::Integer(f.limit.clamp(1, 100)));
         let mut st = self.store.db.prepare(&sql)?;
-        let rows: Vec<(String, String, String, i64, String)> = st
+        let rows: Vec<(String, String, String, i64, String, String)> = st
             .query_map(params_from_iter(args.iter()), |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
             })?
             .collect::<Result<_, _>>()?;
         let mut hits = Vec::new();
         let mut titles: HashMap<String, (String, Option<String>)> = HashMap::new();
-        for (id, room, sender, ts, snippet) in rows {
+        for (id, room, sender, ts, snippet, workspace) in rows {
             if !titles.contains_key(&room) {
                 let info = self.chat_info(&room)?;
                 titles.insert(
@@ -432,6 +496,7 @@ impl<'a> Reader<'a> {
                 "chat_id": room,
                 "chat": title,
                 "network": net,
+                "workspace": workspace,
                 "from": self.who(&names, &sender),
                 "at": time(ts),
                 "text": snippet,
@@ -440,17 +505,19 @@ impl<'a> Reader<'a> {
         Ok(json!(hits))
     }
 
-    pub fn stats(&self) -> Result<Value> {
-        let mut st = self.store.db.prepare(
-            "SELECT r.network, count(DISTINCT r.room_id),
-               (SELECT count(*) FROM events e JOIN rooms r2 ON r2.room_id = e.room_id
-                WHERE r2.network = r.network AND e.replaces IS NULL),
+    /// Counts per network, all together or for one workspace.
+    pub fn stats(&self, workspace: Option<Workspace>) -> Result<Value> {
+        let mut st = self.store.db.prepare(&format!(
+            "SELECT r.network, count(*),
+               sum((SELECT count(*) FROM events e WHERE e.room_id = r.room_id AND e.replaces IS NULL)),
                sum(r.history_complete = 0), sum(r.unread)
-             FROM rooms r WHERE r.membership = 'join' AND r.is_space = 0 AND r.network IS NOT NULL
-             GROUP BY r.network ORDER BY r.network",
-        )?;
+             FROM rooms r LEFT JOIN workspaces w ON w.room_id = r.room_id
+             WHERE r.membership = 'join' AND r.is_space = 0 AND r.network IS NOT NULL
+               AND (?1 IS NULL OR {WORKSPACE_SQL} = ?1)
+             GROUP BY r.network ORDER BY r.network"
+        ))?;
         let rows: Vec<Value> = st
-            .query_map([], |r| {
+            .query_map([workspace.map(Workspace::as_str)], |r| {
                 Ok(json!({
                     "network": r.get::<_, String>(0)?,
                     "chats": r.get::<_, i64>(1)?,
@@ -460,12 +527,23 @@ impl<'a> Reader<'a> {
                 }))
             })?
             .collect::<Result<_, _>>()?;
+        let (work, private, to_review): (i64, i64, i64) = self.store.db.query_row(
+            &format!(
+                "SELECT COALESCE(sum({WORKSPACE_SQL} = 'work'), 0), COALESCE(sum({WORKSPACE_SQL} = 'private'), 0),
+                   COALESCE(sum(COALESCE({TO_REVIEW_SQL}, 0)), 0)
+                 FROM rooms r LEFT JOIN workspaces w ON w.room_id = r.room_id
+                 WHERE r.membership = 'join' AND r.is_space = 0 AND r.network IS NOT NULL"
+            ),
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
         let synced: Option<i64> = self
             .store
             .get_state("synced_at")?
             .and_then(|s| s.parse().ok());
         Ok(json!({
             "networks": rows,
+            "workspaces": { "work": work, "private": private, "to_review": to_review },
             "last_sync": synced.map(|s| time(s * 1000)),
         }))
     }
@@ -545,10 +623,73 @@ mod tests {
         r.blocked.networks = vec!["linkedin".into()];
         r.blocked.chats = vec!["!wa:x".into()];
         assert_eq!(r.list_chats(&ChatFilter { limit: 10, ..Default::default() }).unwrap(), serde_json::json!([]));
-        assert_eq!(r.search("donnerstag", None, None, None, None, 10).unwrap(), serde_json::json!([]));
+        assert_eq!(r.search("donnerstag", &SearchFilter { limit: 10, ..Default::default() }).unwrap(), serde_json::json!([]));
         assert!(r.read_chat("!li:x", 10, None, None, None).is_err());
         r.blocked = Default::default();
-        assert_eq!(r.search("donnerstag", None, None, None, None, 10).unwrap().as_array().unwrap().len(), 2);
+        assert_eq!(r.search("donnerstag", &SearchFilter { limit: 10, ..Default::default() }).unwrap().as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn chats_are_private_unless_slack_or_someone_says_so() {
+        use crate::store::Label;
+        let (_d, st) = filled();
+        st.ensure_room("!sl:x", "join").unwrap();
+        st.set_room_field("!sl:x", "network", Some("slack")).unwrap();
+        let r = Reader { store: &st, owner: "@owner:x".into(), blocked: Default::default() };
+        let ids = |f: ChatFilter| -> Vec<String> {
+            let chats = r.list_chats(&ChatFilter { limit: 10, ..f }).unwrap();
+            chats.as_array().unwrap().iter().map(|c| c["chat_id"].as_str().unwrap().to_string()).collect()
+        };
+        let work = || ids(ChatFilter { workspace: Some(Workspace::Work), ..Default::default() });
+        let review = || ids(ChatFilter { to_review: true, ..Default::default() });
+        assert_eq!(work(), ["!sl:x"]);
+        assert_eq!(ids(ChatFilter { unsorted: true, ..Default::default() }), ["!li:x", "!wa:x"]);
+
+        let label = |workspace, by_you, sure| Label { workspace, by_you, reason: Some("because".into()), sure, seen: Some(2) };
+        st.set_workspace("!wa:x", &label(Workspace::Work, false, true)).unwrap();
+        st.set_workspace("!li:x", &label(Workspace::Private, false, true)).unwrap();
+        assert_eq!(work(), ["!wa:x", "!sl:x"]);
+        assert_eq!(review(), ["!wa:x"], "private and sure needs no look");
+        let hits = r.search("donnerstag", &SearchFilter { workspace: Some(Workspace::Work), limit: 10, ..Default::default() }).unwrap();
+        assert_eq!(hits.as_array().unwrap().len(), 1);
+        assert_eq!(hits[0]["workspace"], "work");
+        let s = r.stats(Some(Workspace::Work)).unwrap();
+        assert_eq!(s["networks"].as_array().unwrap().len(), 2);
+        assert_eq!(s["workspaces"], json!({ "work": 2, "private": 1, "to_review": 1 }));
+
+        let unsorted = || ids(ChatFilter { unsorted: true, ..Default::default() });
+        assert!(unsorted().is_empty());
+        for i in 0..10 {
+            let e = crate::store::Event { event_id: format!("$m{i}"), room_id: "!li:x".into(), sender: "@a:x".into(), kind: "text".into(), ..Default::default() };
+            st.insert_event(&e).unwrap();
+        }
+        assert_eq!(unsorted(), ["!li:x"], "sorted on two messages, now there are more");
+
+        st.set_workspace("!wa:x", &label(Workspace::Private, true, true)).unwrap();
+        assert_eq!(work(), ["!sl:x"]);
+        assert!(review().is_empty());
+        assert_eq!(r.chat_info("!wa:x").unwrap()["workspace"], "private");
+    }
+
+    #[test]
+    fn a_voice_message_reads_as_what_was_said() {
+        let (_d, st) = filled();
+        st.insert_event(&crate::store::Event {
+            event_id: "$v".into(), room_id: "!wa:x".into(), sender: "@a:x".into(), ts: 9, kind: "audio".into(),
+            body: Some(String::new()), media_url: Some("mxc://x/1".into()), file_name: Some("Voice message.ogg".into()),
+            ..Default::default()
+        }).unwrap();
+        let r = Reader { store: &st, owner: "@owner:x".into(), blocked: Default::default() };
+        let last = || {
+            let c = r.read_chat("!wa:x", 1, None, None, None).unwrap();
+            c["messages"][0].clone()
+        };
+        assert_ne!(last()["transcript"], "done");
+        assert_eq!(last()["text"], Value::Null);
+        st.set_transcript("$v", Ok("bis Donnerstag"), 1).unwrap();
+        assert_eq!((&last()["transcript"], &last()["text"]), (&json!("done"), &json!("bis Donnerstag")));
+        let chats = r.list_chats(&ChatFilter { limit: 1, ..Default::default() }).unwrap();
+        assert_eq!(chats[0]["last_message"]["text"], "🎤 bis Donnerstag");
     }
 
     #[test]

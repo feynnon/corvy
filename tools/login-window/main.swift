@@ -173,6 +173,7 @@ final class CookieLogin: NSObject, WKScriptMessageHandler, WKNavigationDelegate,
         ])
         window.contentView = box
         window.setContentSize(NSSize(width: 520, height: 780))
+        if let hint = params["hint"] as? String { status.stringValue = hint }
         window.delegate = closer
     }
 
@@ -245,7 +246,7 @@ final class CookieLogin: NSObject, WKScriptMessageHandler, WKNavigationDelegate,
             var out: [String: String] = [:]
             for f in self.fields {
                 for src in f.sources {
-                    if let v = self.value(src, cookies: cookies), !v.isEmpty, self.matches(f.pattern, v) {
+                    if let v = self.value(src, field: f.id, cookies: cookies), !v.isEmpty, self.matches(f.pattern, v) {
                         out[f.id] = v
                         break
                     }
@@ -294,7 +295,7 @@ final class CookieLogin: NSObject, WKScriptMessageHandler, WKNavigationDelegate,
         }
     }
 
-    func value(_ src: [String: Any], cookies: [HTTPCookie]) -> String? {
+    func value(_ src: [String: Any], field: String, cookies: [HTTPCookie]) -> String? {
         let name = src["name"] as? String ?? ""
         switch src["type"] as? String {
         case "cookie":
@@ -323,7 +324,8 @@ final class CookieLogin: NSObject, WKScriptMessageHandler, WKNavigationDelegate,
         case "local_storage":
             return nil
         case "special":
-            return special[name]
+            // The page script answers by field id.
+            return special[field] ?? special[name]
         default:
             return nil
         }

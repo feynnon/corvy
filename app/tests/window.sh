@@ -3,20 +3,27 @@
 # and after how many milliseconds. The headless test (ui-smoke.mjs) can't see
 # a window that stays empty.
 #
-#   app/tests/window.sh [--slow-bridges] [X,Y]
+#   app/tests/window.sh [--slow-bridges | --review COPY] [X,Y]
 #
 # --slow-bridges pauses the bridges meanwhile: chats must show all the same.
+# --review uses a folder with a copy of index.sqlite, corrects one sorted chat
+# there and confirms the rest, through the real window.
 # X,Y places the window, for example on a hidden display.
 set -euo pipefail
 here="$(cd "$(dirname "$0")/../.." && pwd)"
 app="${APP:-$here/target/release/bundle/macos/local-inbox.app}"
 out="$(mktemp -d)/self.json"
 slow=false; [[ "${1:-}" == "--slow-bridges" ]] && { slow=true; shift; }
+copy=""; [[ "${1:-}" == "--review" ]] && { copy="$2"; shift 2; }
 if $slow; then
   trap 'pkill -CONT -f "local-inbox/bin/mautrix-" || true' EXIT
   pkill -STOP -f "local-inbox/bin/mautrix-"
 fi
-open -g -n -W ${1:+--env "LOCAL_INBOX_WINDOW_AT=$1"} --env "LOCAL_INBOX_SELFTEST=$out" "$app"
+open -g -n -W ${1:+--env "LOCAL_INBOX_WINDOW_AT=$1"} ${copy:+--env "LOCAL_INBOX_DATA=$copy"} --env "LOCAL_INBOX_SELFTEST=$out" "$app"
 jq . "$out"
 jq -e '.ms_until_shown | .views < 2000 and .list < 3000' "$out" >/dev/null || { echo "FAIL: the window stayed empty too long" >&2; exit 1; }
+if [[ -n "$copy" ]]; then
+  sqlite3 -readonly "$copy/index.sqlite" "SELECT count(*) || ' corrected by hand' FROM workspaces WHERE by = 'you';
+    SELECT sum(reviewed) || ' reviewed, ' || sum(workspace = 'work' AND NOT reviewed) || ' left' FROM workspaces"
+fi
 echo ok

@@ -15,13 +15,24 @@ const NETWORKS = {
   elster: ['ELSTER', '#b45309'],
   ba: ['Arbeitsagentur', '#b45309'],
   gmail: ['Gmail', '#b91c1c'],
+  slack: ['Slack', '#7c3a78'],
 };
 const PICTURES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/heic'];
 const VIEWS = [['all', 'All chats'], ['reply', 'Needs reply'], ['unread', 'Unread'], ['official', 'Official mail']];
 const TINTS = ['#3d5a80', '#2f6f4f', '#6b4fa0', '#8a5a1c', '#7a3b52', '#3b6b75'];
 
-const state = { view: 'all', network: null, chat: null, query: '', status: null, accounts: {} };
+const SPACES = [['work', 'Work'], ['private', 'Private']];
+
+const state = { space: remembered('space'), review: new Map(), view: 'all', network: null, chat: null, query: '', status: null, accounts: {} };
 const $ = (id) => document.getElementById(id);
+
+// The workspace shown, across restarts: 'work', 'private' or null for both.
+function remembered(key) {
+  try { return localStorage.getItem(key) || null; } catch { return null; }
+}
+function remember(key, value) {
+  try { if (value) localStorage.setItem(key, value); else localStorage.removeItem(key); } catch { /* only a convenience */ }
+}
 
 function el(tag, props = {}, ...kids) {
   const e = document.createElement(tag);
@@ -55,16 +66,32 @@ function when(iso) {
   return d.toLocaleDateString([], { day: 'numeric', month: 'short' });
 }
 
+// Two or three choices side by side, one of them on.
+function segments(label, choices, now, pick) {
+  return el('div', { class: 'seg', role: 'group', 'aria-label': label },
+    choices.map(([id, text]) => el('button', { type: 'button', 'aria-pressed': String(id === now), text, onclick: () => pick(id) })));
+}
+
 // --- sidebar --------------------------------------------------------------
 
 function renderSide() {
   const s = state.status || { networks: [] };
   const unread = s.networks.reduce((a, n) => a + n.unread, 0);
   const chats = s.networks.reduce((a, n) => a + n.chats, 0);
-  $('views').replaceChildren(...VIEWS.map(([id, label]) => {
-    const n = id === 'all' ? el('span', { class: 'count', text: chats || '' })
+  const toReview = (s.workspaces || {}).to_review || 0;
+  $('spaces').replaceChildren(segments('Workspace', [[null, 'All'], ...SPACES], state.space, (id) => {
+    state.space = id;
+    remember('space', id);
+    if (state.view === 'review') state.view = 'all';
+    refresh();
+  }));
+  $('q').placeholder = 'Search ' + (state.space ? `${state.space} chats` : 'all chats');
+  const views = toReview || state.view === 'review' ? [...VIEWS, ['review', 'Check sorting']] : VIEWS;
+  $('views').replaceChildren(...views.map(([id, label]) => {
+    const n = id === 'review' ? el('span', { class: 'count', text: toReview || '' })
+      : id === 'all' ? el('span', { class: 'count', text: chats || '' })
       : id === 'unread' && unread ? el('span', { class: 'badge', text: unread }) : null;
-    return el('button', { 'aria-current': state.view === id && !state.network, onclick: () => { state.view = id; state.network = null; refresh(); } },
+    return el('button', { 'aria-current': state.view === id && !state.network, onclick: () => { state.view = id; state.network = null; state.review.clear(); refresh(); } },
       el('span', { text: label }), n);
   }));
   const blocked = new Set((s.agent_access || {}).networks || []);
@@ -113,9 +140,48 @@ function chatRow(c) {
   },
   el('div', { class: 'avatar', style: { background: tint(c.title) }, text: initials(c.title), 'aria-hidden': 'true' }),
   el('div', { class: 'body' },
-    el('div', { class: 'top' }, el('span', { class: 'name', text: c.title }), el('span', { class: 'time', text: when(c.last_activity) })),
+    el('div', { class: 'top' }, el('span', { class: 'name', text: c.title }),
+      !state.space && c.workspace === 'work' ? el('span', { class: 'tag', text: 'Work' }) : null,
+      el('span', { class: 'time', text: when(c.last_activity) })),
     el('div', { class: 'prev' }, el('span', { class: 'dot', style: { background: netColor(c.network), width: '6px', height: '6px' }, title: netName(c.network) }), el('span', { text })),
   ));
+}
+
+// --- workspaces -------------------------------------------------------------
+
+async function setSpace(chatId, workspace) {
+  try { await invoke('set_workspace', { chatId, workspace }); return true; } catch (e) { notice(String(e), true); return false; }
+}
+
+// Chats an agent put into Work or wasn't sure about. What you decide here
+// stays in the list, dimmed, until you leave it: a slip is easy to undo.
+function reviewRow(c) {
+  return el('div', { class: 'row check' + (c.decided ? ' decided' : ''), 'aria-current': state.chat === c.chat_id, 'data-id': c.chat_id },
+    el('button', { class: 'open', title: 'Open this chat', onclick: () => openChat(c.chat_id) },
+      el('div', { class: 'top' }, el('span', { class: 'name', text: c.title }),
+        el('span', { class: 'net' }, el('span', { class: 'dot', style: { background: netColor(c.network), width: '6px', height: '6px' } }), el('span', { class: 'time', text: netName(c.network) }))),
+      el('div', { class: 'why', text: (c.sorted_by_agent || {}).reason || '' })),
+    segments(`Workspace of ${c.title}`, SPACES, c.workspace, async (w) => {
+      if (!(await setSpace(c.chat_id, w))) return;
+      state.review.set(c.chat_id, { ...c, workspace: w, decided: true });
+      renderReview();
+      refreshStatus();
+      if (state.chat === c.chat_id) openChat(c.chat_id);
+    }));
+}
+
+function renderReview() {
+  const rows = [...state.review.values()];
+  const open = rows.filter((c) => !c.decided);
+  $('chats').replaceChildren(
+    el('div', { class: 'checkhead' },
+      el('div', { text: open.length ? 'Sorted automatically, on this Mac. Switch what is wrong; chats not listed here are private.' : 'Nothing left to check.' }),
+      open.length ? el('button', { class: 'btn', text: open.length === 1 ? 'This one is right' : `All ${open.length} are right`, onclick: async () => {
+        try { await invoke('confirm_workspaces', { chatIds: open.map((c) => c.chat_id) }); } catch (e) { notice(String(e), true); return; }
+        state.review.clear();
+        refresh();
+      } }) : null),
+    ...rows.map(reviewRow));
 }
 
 // «…» marks a search hit in the snippet; built as text nodes and <mark>s.
@@ -142,17 +208,25 @@ async function renderList() {
     if (query) {
       // Chats by name first, then messages that hold the words.
       const [chats, hits] = await Promise.all([
-        invoke('list_chats', { view: 'all', network: null, query }),
-        invoke('search', { query }).catch(() => []),
+        invoke('list_chats', { view: 'all', network: null, query, workspace: state.space }),
+        invoke('search', { query, workspace: state.space }).catch(() => []),
       ]);
       if (state.query !== query) return;
       const part = (title, rows) => rows.length ? [el('div', { class: 'part', text: title }), ...rows] : [];
       const all = [...part('Chats', chats.map(chatRow)), ...part('Messages', hits.map(hitRow))];
       $('chats').replaceChildren(...(all.length ? all : [el('div', { class: 'empty', style: { padding: '24px' }, text: 'Nothing found.' })]));
+    } else if (state.view === 'review') {
+      const chats = await invoke('list_chats', { view: 'review', network: null, query: null, workspace: null });
+      if (state.query || state.view !== 'review') return;
+      const now = new Set(chats.map((c) => c.chat_id));
+      for (const [id, c] of state.review) if (!c.decided && !now.has(id)) state.review.delete(id);
+      for (const c of chats) state.review.set(c.chat_id, c);
+      renderReview();
     } else {
-      const chats = await invoke('list_chats', { view: state.view, network: state.network, query: null });
-      if (state.query) return;
-      $('chats').replaceChildren(...(chats.length ? chats.map(chatRow) : [el('div', { class: 'empty', style: { padding: '24px' }, text: state.network || state.view !== 'all' ? 'No chats here.' : 'No chats yet. Connect an account on the left.' })]));
+      const asked = [state.view, state.network, state.space].join();
+      const chats = await invoke('list_chats', { view: state.view, network: state.network, query: null, workspace: state.space });
+      if (state.query || asked !== [state.view, state.network, state.space].join()) return;
+      $('chats').replaceChildren(...(chats.length ? chats.map(chatRow) : [el('div', { class: 'empty', style: { padding: '24px' }, text: state.network || state.space || state.view !== 'all' ? 'No chats here.' : 'No chats yet. Connect an account on the left.' })]));
     }
   } catch (e) {
     $('chats').replaceChildren(el('div', { class: 'error', text: String(e) }));
@@ -169,7 +243,7 @@ function attachment(m) {
     b.disabled = true;
     try { await invoke('save_attachment', { messageId: m.id }); } catch (err) { b.after(el('div', { class: 'att', text: String(err) })); }
     b.disabled = false;
-  } }, `${m.kind || 'file'} · ${m.attachment.name || 'attachment'}`);
+  } }, m.kind === 'audio' && /^voice message/i.test(m.attachment.name || 'voice message') ? '🎤 Voice message' : `${m.kind || 'file'} · ${m.attachment.name || 'attachment'}`);
   if (!PICTURES.includes(m.attachment.type)) return file();
   const img = el('img', { class: 'pic', src: 'media://localhost/' + encodeURIComponent(m.id), alt: m.attachment.name || 'picture', onclick: () => img.classList.toggle('big') });
   img.addEventListener('error', () => img.replaceWith(file()));
@@ -185,7 +259,9 @@ function bubble(m) {
   if (m.reply_to) b.append(el('div', { class: 'quote', text: (m.reply_to.from || '') + (m.reply_to.text ? ': ' + m.reply_to.text : '') }));
   if (m.deleted) b.append(el('span', { class: 'att', text: 'Message deleted' }));
   if (m.attachment) b.append(attachment(m));
-  if (m.text) b.append(document.createTextNode(m.text));
+  if (m.text) b.append(m.attachment ? el('div', { text: m.text }) : document.createTextNode(m.text));
+  const unheard = { pending: 'Transcribing…', failed: 'No transcript' }[m.transcript];
+  if (unheard) b.append(el('div', { class: 'att', text: unheard }));
   if (m.reactions) b.append(el('div', { class: 'reacts', text: m.reactions.map((r) => r.emoji).join(' ') }));
   b.append(el('div', { class: 'meta', text: new Date(m.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + (m.edited ? ' · edited' : '') }));
   return b;
@@ -232,10 +308,16 @@ async function openChat(id, focus) {
     el('header', {},
       el('div', {}, el('div', { class: 'title', text: c.title }),
         el('div', { class: 'sub', text: netName(c.network) + (c.kind === 'group' && c.members.length ? ` · ${c.members.length + 1} people` : '') })),
-      el('label', {}, el('input', { type: 'checkbox', checked: shared, onchange: async (e) => {
+      el('div', { class: 'opts' }, segments('Workspace', SPACES, c.workspace, async (w) => {
+        if (w === c.workspace || !(await setSpace(id, w))) return;
+        const checked = state.review.get(id);
+        if (checked) state.review.set(id, { ...checked, workspace: w, decided: true });
+        openChat(id);
+        refresh();
+      }), el('label', {}, el('input', { type: 'checkbox', checked: shared, onchange: async (e) => {
         await invoke('set_agent_access', { chatId: id, network: null, allowed: e.target.checked });
-        state.status = await invoke('status');
-      } }), 'Agents may read')),
+        state.status = await invoke('status', { workspace: state.space });
+      } }), 'Agents may read'))),
     msgs, form);
   const target = focus && document.getElementById('m-' + focus);
   if (target) { target.scrollIntoView({ block: 'center' }); target.style.outline = '2px solid var(--accent)'; }
@@ -279,10 +361,15 @@ async function loadOlder(current) {
 // take seconds to answer while they start.
 async function refresh() {
   renderSide();
-  await Promise.all([
-    renderList(),
-    invoke('status').then((s) => { state.status = s; }, () => { state.status = null; }).then(renderSide),
-  ]);
+  await Promise.all([renderList(), refreshStatus()]);
+}
+
+async function refreshStatus() {
+  const space = state.space;
+  const s = await invoke('status', { workspace: space }).catch(() => null);
+  if (space !== state.space) return; // switched meanwhile
+  state.status = s;
+  renderSide();
 }
 
 async function refreshAccounts() {

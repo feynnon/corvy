@@ -6,6 +6,8 @@ pub mod login;
 pub mod matrix;
 pub mod mcp;
 pub mod query;
+pub mod sokki;
+pub mod sorter;
 pub mod store;
 pub mod sync;
 
@@ -134,6 +136,7 @@ fn notify_ended(network: &str) {
         "instagram" => "Instagram",
         "signal" => "Signal",
         "telegram" => "Telegram",
+        "slack" => "Slack",
         other => other,
     };
     eprintln!("the {network} login has ended");
@@ -143,6 +146,77 @@ fn notify_ended(network: &str) {
         .arg(format!("{name} is logged out"))
         .arg("New messages no longer arrive. Open local-inbox and connect it again.")
         .output();
+}
+
+/// Writes down voice messages as they arrive, and the ones already there.
+pub fn transcribe_voice_messages() {
+    let wait = |s| std::thread::sleep(std::time::Duration::from_secs(s));
+    loop {
+        match transcribe_next() {
+            Ok(true) => {}
+            Ok(false) => wait(5),
+            Err(e) => {
+                eprintln!("voice messages: {e:#}");
+                wait(60);
+            }
+        }
+    }
+}
+
+/// Transcribes one voice message. False if there is none to do now.
+fn transcribe_next() -> anyhow::Result<bool> {
+    let store = Store::open(&config::index_path())?;
+    let now = || chrono::Utc::now().timestamp();
+    let Some((id, url)) = store.next_voice_message(now())? else { return Ok(false) };
+    let Some(program) = sokki::transcriber() else { return Ok(false) };
+    // Sokki would wait for the end of its meeting; so no message counts as
+    // failed because of a long one.
+    if sokki::in_meeting() {
+        return Ok(false);
+    }
+    let owner = Owner::load()?;
+    let sound = Client::new(&owner.homeserver, &owner.access_token).download(&url);
+    let text = sound.and_then(|bytes| {
+        let file = config::data_dir().join("voice.tmp");
+        write_private(&file, &bytes)?;
+        let text = sokki::transcribe(&program, &file);
+        let _ = std::fs::remove_file(&file);
+        text
+    });
+    match text {
+        Ok(t) => store.set_transcript(&id, Ok(&t), now())?,
+        Err(e) => {
+            eprintln!("a voice message could not be transcribed: {e:#}");
+            store.set_transcript(&id, Err(&format!("{e:#}")), now())?;
+        }
+    }
+    Ok(true)
+}
+
+/// Writes a file only the user can read.
+fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let _ = std::fs::remove_file(path);
+    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?.write_all(bytes)
+}
+
+/// Sorts chats that turned up since the last look into work and private. Once
+/// an hour, because each time loads a language model for a few seconds.
+pub fn sort_new_chats() {
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(3600));
+        if sokki::Model::installed().is_none() || sokki::in_meeting() || !sokki::memory_free() {
+            continue;
+        }
+        let Ok(owner) = Owner::load() else { continue };
+        // A new account brings hundreds of chats: a part each hour.
+        match sorter::sort(&owner.user_id, 100, |_, _| {}) {
+            Ok((0, 0)) => {}
+            Ok((work, private)) => eprintln!("sorted new chats: {work} work, {private} private"),
+            Err(e) => eprintln!("sorting new chats failed: {e:#}"),
+        }
+    }
 }
 
 #[cfg(test)]

@@ -3,8 +3,9 @@
 
     tests/login-window.py PATH_TO_inbox-login-window
 
-The window stays off-screen (INBOX_LOGIN_HIDDEN=1). Three cases: headers come
-from a hidden frame; headers come only from the second page; a popup opens.
+The window stays off-screen (INBOX_LOGIN_HIDDEN=1). Four cases: headers come
+from a hidden frame; headers come only from the second page; a popup opens;
+the page's own script finds a token after the login (Slack).
 """
 import http.server, json, os, subprocess, sys, threading, time
 
@@ -27,6 +28,7 @@ class Site(http.server.BaseHTTPRequestHandler):
             "/preload/": FRAME,
             "/groups/": FRAME,
             "/popup": "<script>window.close()</script>",
+            "/signin": "<script>setTimeout(()=>{localStorage.token='xoxc-1';location='/client'},2500)</script>",
         }
         body = page.get(self.path) or page.get(self.path.split("?")[0], "ok")
         if self.path == "/login?popup":
@@ -65,7 +67,28 @@ def run(window, base, case):
     return ok
 
 
+def run_token(window, base):
+    """The script waits on the login page, which then goes away, and answers
+    by field id, not by the name of its source."""
+    params = {
+        "url": f"{base}/signin",
+        "hint": "Sign in with your email address.",
+        "extract_js": "(window.p ??= new Promise((done) => setInterval(() => localStorage.token && done({ auth_token: localStorage.token }), 300)))\n",
+        "fields": [
+            {"id": "auth_token", "required": True, "pattern": "^xoxc-.+$", "sources": [{"type": "special", "name": "some.other.name"}]},
+            {"id": "cookie_token", "required": True, "sources": [{"type": "cookie", "name": "JSESSIONID", "cookie_domain": "127.0.0.1"}]},
+        ],
+    }
+    p = subprocess.run([window, "cookies"], input=json.dumps(params), capture_output=True, text=True,
+                       timeout=60, env={**os.environ, "INBOX_LOGIN_HIDDEN": "1"})
+    ok = p.returncode == 0 and json.loads(p.stdout or "{}") == {"auth_token": "xoxc-1", "cookie_token": "secret-value"}
+    print(f"{'ok  ' if ok else 'FAIL'} token")
+    if not ok:
+        print(p.returncode, p.stderr)
+    return ok
+
+
 srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 base = f"http://127.0.0.1:{srv.server_port}"
-sys.exit(0 if all([run(sys.argv[1], base, c) for c in ("frame", "bare", "popup")]) else 1)
+sys.exit(0 if all([run(sys.argv[1], base, c) for c in ("frame", "bare", "popup")] + [run_token(sys.argv[1], base)]) else 1)

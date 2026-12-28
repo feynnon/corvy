@@ -3,19 +3,23 @@
 *Working name.* All your messages in one place, **on your own Mac**, readable by
 you and by your AI agents. Nothing passes through anyone else's cloud.
 
-- **Chats:** WhatsApp, Signal, Messenger, Instagram. LinkedIn and Telegram work
+- **Chats:** WhatsApp, Signal, Slack, Messenger, Instagram. LinkedIn and Telegram work
   too, but are not installed by default ([why](docs/research/2026-12-28-telegram.md)).
 - **Official mail** (planned): ELSTER, Bundesagentur für Arbeit and Gmail, each
   shown as a chat.
+- **Voice messages as text**, written down on this Mac.
+- **Two workspaces, Work and Private.** Chats are sorted for you, on this Mac;
+  you correct what is wrong with one click.
 - **For you:** a native Mac app (Rust/Tauri).
-- **For agents:** a read-only [MCP](https://modelcontextprotocol.io) server.
+- **For agents:** an [MCP](https://modelcontextprotocol.io) server. Agents read
+  and sort; they can't send.
 
 It is a thin layer on top of well-maintained open-source parts, run unchanged:
 
 | Part | What | Upstream |
 |---|---|---|
 | Matrix server | stores every chat locally | [Tuwunel](https://github.com/matrix-construct/tuwunel) (Rust) |
-| Bridges | connect each network to Matrix | [mautrix](https://github.com/mautrix) whatsapp, signal, meta (Go) |
+| Bridges | connect each network to Matrix | [mautrix](https://github.com/mautrix) whatsapp, signal, slack, meta (Go) |
 | **Ours:** `inbox` | indexer + MCP server | `crates/` (Rust) |
 | **Ours:** app | the inbox window | `app/` (Rust/Tauri) |
 | **Ours:** connectors | ELSTER, BA, Gmail as bridges (planned) | `connectors/` (Go, mautrix-go `bridgev2`) |
@@ -30,6 +34,28 @@ network that decides whether agents may read it.
 cd app/src-tauri && bunx @tauri-apps/cli@2 build --bundles app
 ```
 
+## Voice messages
+
+`inbox index` writes down what is said in every voice message, so it shows in
+the chat, in search and for agents. It uses the speech recognition of
+[Sokki](https://sokki.org) if that is installed. Another program works too: set
+`LOCAL_INBOX_TRANSCRIBER` to one that prints the text when called as
+`PROGRAM transcribe FILE`. Without either, voice messages stay sound files.
+
+## Work and Private
+
+Slack is work, everything else private, unless someone says otherwise:
+
+- **You**, with the Work/Private switch in a chat. Nobody overrides that.
+- **A language model on this Mac.** New chats are sorted about once an hour
+  (`inbox sort` does it at once). It uses the model Sokki brings, or your own
+  (`LOCAL_INBOX_LLAMA_SERVER`, `LOCAL_INBOX_MODEL`). Say what counts as work for
+  you in `~/.config/local-inbox/work.md`.
+- **Your agents**, with `set_workspace`.
+
+What a model or an agent put into Work, or wasn't sure about, waits under
+**Check sorting** in the app, with the reason.
+
 ## Logging in
 
 `inbox login` talks to the bridge's own login API on 127.0.0.1 and opens one
@@ -37,7 +63,7 @@ small native window: the network's real login page in a private web view
 (nothing stored on disk; the session cookies go straight to the local bridge),
 or a QR code for WhatsApp. No copying cookies out of browser devtools.
 
-## Agents (MCP, read-only)
+## Agents (MCP)
 
 | Tool | What |
 |---|---|
@@ -45,6 +71,9 @@ or a QR code for WhatsApp. No copying cookies out of browser devtools.
 | `read_chat` | messages of a chat; `before`/`after` a time or `around` a message |
 | `search` | full-text search; words match their beginnings (`steuer` → `Steuerbescheid`) |
 | `status` | connected accounts, counts, last sync |
+| `set_workspace` | put a chat into work or private; the only tool that changes anything |
+
+`list_chats` and `search` take `workspace` to see only work or only private.
 
 ## Principles
 
@@ -57,7 +86,7 @@ or a QR code for WhatsApp. No copying cookies out of browser devtools.
   repo carries no patches.
 - **Native, no Docker.** Everything runs as plain macOS processes under
   `launchd`.
-- **Read-only for agents** to start with.
+- **Agents can't send.** They read, and they may sort chats into workspaces.
 
 ## Status
 
@@ -76,7 +105,7 @@ inbox=~/Library/Application\ Support/local-inbox/bin/inbox
 "$inbox" login signal      # the same in Signal → Linked devices
 "$inbox" status
 
-# More networks: facebook, instagram, linkedin (login window), telegram (QR code,
+# More networks: slack, facebook, instagram, linkedin (login window), telegram (QR code,
 # needs your own API key, see scripts/install.sh).
 scripts/install.sh instagram && "$inbox" login instagram
 scripts/remove-bridge.sh instagram      # and off again
@@ -89,7 +118,7 @@ Data lives in `~/Library/Application Support/local-inbox/`, secrets in
 
 ## A word on terms of service
 
-WhatsApp and LinkedIn do not allow third-party clients. Using a bridge can get an
+WhatsApp, Slack and LinkedIn do not allow third-party clients like these. Using a bridge can get an
 account restricted. That is true for every multi-network inbox; decide for
 yourself.
 

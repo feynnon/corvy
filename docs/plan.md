@@ -27,7 +27,8 @@ be installed by hand.
       libolm, which Homebrew dropped.
 - [x] launchd agents, localhost only, one owner account, double puppeting.
 - [x] `inbox index`: syncs the owner's rooms into a local SQLite index (FTS5).
-- [x] `inbox mcp`: read-only MCP server (list chats, read a chat, search).
+- [x] `inbox mcp`: MCP server (list chats, read a chat, search; since 2026-12-28 also
+      `set_workspace`, still no sending).
 - [x] `inbox login`: native login window (LinkedIn web login, WhatsApp QR) over the bridges' provisioning API.
 - [x] Login window hardened (2026-12-25): paste works (Edit menu), popups open,
       a login the bridge has forgotten (30 minutes) is started again, a second
@@ -43,7 +44,7 @@ be installed by hand.
 - [x] Tauri app (`app/`) in direction A on the same index: views (all, needs
       reply, unread, official mail), networks, chat list, chat view, search
       with highlighted hits, live updates from the indexer, connect buttons.
-- [x] Replies and read markers (the app only; MCP stays read-only).
+- [x] Replies and read markers (the app only; agents can't send).
 - [x] "Agents may read" per chat and per network (`agent-access.json`); the MCP
       server leaves those chats out of every answer.
 - [x] Pictures inline (the app's own `media://` protocol); other files are saved
@@ -56,12 +57,18 @@ be installed by hand.
 - [x] WhatsApp connected; people show with the names from your own contacts.
       Channels, status updates and Meta's bot stay out.
 - [x] Signal connected (2026-12-28).
-- [ ] Messenger, Instagram: installed, each needs a login.
+- [ ] Messenger, Instagram, Slack: installed, each needs a login.
+- [x] Voice messages are transcribed on this Mac (2026-12-28, with Sokki). Old ones
+      whose sound the phone no longer has can't be: WhatsApp doesn't deliver them.
+- [x] Workspaces Work and Private (2026-12-28): Slack is work, the rest private;
+      a local model sorts exceptions, the app has a review for them. Numbers:
+      `research/2026-12-28-sorting-chats.md`.
 
 ### 4. Official mail
 - [ ] BA (Bundesagentur für Arbeit): Postfach via login with a stored TOTP secret.
 - [ ] ELSTER: ElsterDatenabholung via ERiC (macOS build of ERiC).
 - [ ] Gmail (one private account), read via the Gmail API with a local OAuth client.
+      Private by default; single senders or threads become work the same way chats do.
 
 Each connector is a small Go bridge on mautrix-go `bridgev2`, so it shows up as
 chats in the same inbox and the same MCP.

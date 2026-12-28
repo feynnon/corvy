@@ -1,6 +1,6 @@
 [package]
 name = "inbox"
-description = "local-inbox: index your bridged chats locally and serve them to agents over MCP (read-only)"
+description = "local-inbox: index your bridged chats locally and serve them to agents over MCP"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
