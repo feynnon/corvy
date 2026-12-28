@@ -137,7 +137,7 @@ fn confirm_workspaces(chat_ids: Vec<String>) -> Res {
 fn status(workspace: Option<String>) -> Res {
     let workspace = workspace_from(workspace)?;
     let mut s = with_reader(|r| r.stats(workspace))?;
-    s["agent_access"] = serde_json::to_value(AgentAccess::load()).map_err(err)?;
+    s["agent_access"] = serde_json::to_value(AgentAccess::load().ok()).map_err(err)?;
     s["ask_claude"] = json!(config::Settings::load().ask_claude);
     s["can_tidy"] = json!(sokki::tidier().is_some());
     Ok(s)
@@ -338,7 +338,7 @@ fn open_help(what: String) -> Res {
 /// Shares (or stops sharing) a chat or a whole network with agents.
 #[tauri::command(async)]
 fn set_agent_access(chat_id: Option<String>, network: Option<String>, allowed: bool) -> Res {
-    let mut a = AgentAccess::load();
+    let mut a = AgentAccess::load().map_err(|e| format!("{e:#}"))?;
     let (list, key) = match (chat_id, network) {
         (Some(c), _) => (&mut a.chats, c),
         (None, Some(n)) => (&mut a.networks, n),

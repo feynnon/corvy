@@ -507,17 +507,24 @@ impl<'a> Reader<'a> {
             m["edited"] = json!(true);
         }
         if let Some(r) = reply_to {
-            let quoted: Option<(String, Option<String>, String, Option<String>, bool)> = self
+            let quoted: Option<(String, Option<String>, String, Option<String>, bool, String, Option<String>)> = self
                 .store
                 .db
                 .query_row(
                     &format!(
-                        "SELECT e.sender, {BODY_SQL}, e.kind, e.file_name, e.redacted FROM events e WHERE e.event_id = ?1"
+                        "SELECT e.sender, {BODY_SQL}, e.kind, e.file_name, e.redacted, e.room_id,
+                           (SELECT r.network FROM rooms r WHERE r.room_id = e.room_id)
+                         FROM events e WHERE e.event_id = ?1"
                     ),
                     [&r],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?)),
                 )
                 .optional()?;
+            // Networks let people quote one chat in another, also one that is
+            // kept from agents.
+            let quoted = quoted
+                .filter(|q| !self.blocked.hides(&q.5, q.6.as_deref()))
+                .map(|(sender, body, kind, file, redacted, ..)| (sender, body, kind, file, redacted));
             m["reply_to"] = match quoted {
                 Some((s, _, _, _, true)) => json!({ "id": r, "from": self.who(members, &s), "deleted": true }),
                 Some((s, b, kind, file, false)) => {
@@ -646,18 +653,20 @@ impl<'a> Reader<'a> {
     /// Counts per network, all together or for one workspace. `unread` leaves
     /// out muted, snoozed and settled chats.
     pub fn stats(&self, workspace: Option<Workspace>) -> Result<Value> {
+        let shown = "r.membership = 'join' AND r.is_space = 0 AND r.network IS NOT NULL
+               AND r.network NOT IN (SELECT value FROM json_each(?3)) AND r.room_id NOT IN (SELECT value FROM json_each(?4))";
+        let (networks, chats) = (json!(self.blocked.networks).to_string(), json!(self.blocked.chats).to_string());
         let mut st = self.store.db.prepare(&format!(
             "SELECT r.network, count(*),
                sum((SELECT count(*) FROM events e WHERE e.room_id = r.room_id AND e.replaces IS NULL)),
                sum(r.history_complete = 0), sum(CASE WHEN {} IN ('pinned', 'active') THEN r.unread ELSE 0 END)
              FROM rooms r LEFT JOIN workspaces w ON w.room_id = r.room_id LEFT JOIN places p ON p.room_id = r.room_id
-             WHERE r.membership = 'join' AND r.is_space = 0 AND r.network IS NOT NULL
-               AND (?2 IS NULL OR {WORKSPACE_SQL} = ?2)
+             WHERE {shown} AND (?2 IS NULL OR {WORKSPACE_SQL} = ?2)
              GROUP BY r.network ORDER BY r.network",
             state_sql(now())
         ))?;
         let rows: Vec<Value> = st
-            .query_map(params![self.owner, workspace.map(Workspace::as_str)], |r| {
+            .query_map(params![self.owner, workspace.map(Workspace::as_str), networks, chats], |r| {
                 Ok(json!({
                     "network": r.get::<_, String>(0)?,
                     "chats": r.get::<_, i64>(1)?,
@@ -672,9 +681,9 @@ impl<'a> Reader<'a> {
                 "SELECT COALESCE(sum({WORKSPACE_SQL} = 'work'), 0), COALESCE(sum({WORKSPACE_SQL} = 'private'), 0),
                    COALESCE(sum(COALESCE({TO_REVIEW_SQL}, 0)), 0)
                  FROM rooms r LEFT JOIN workspaces w ON w.room_id = r.room_id
-                 WHERE r.membership = 'join' AND r.is_space = 0 AND r.network IS NOT NULL"
+                 WHERE {shown}"
             ),
-            [],
+            params![self.owner, None::<&str>, networks, chats],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
         let synced: Option<i64> = self
@@ -802,7 +811,19 @@ mod tests {
         assert_eq!(r.list_chats(&ChatFilter { limit: 10, ..Default::default() }).unwrap(), serde_json::json!([]));
         assert_eq!(r.search("donnerstag", &SearchFilter { limit: 10, ..Default::default() }).unwrap(), serde_json::json!([]));
         assert!(r.read_chat("!li:x", 10, None, None, None).is_err());
+        // Answered privately on WhatsApp, a message of one chat is quoted in another.
+        r.blocked = crate::config::AgentAccess { networks: vec![], chats: vec!["!wa:x".into()] };
+        st.insert_event(&crate::store::Event {
+            event_id: "$quotes".into(), room_id: "!li:x".into(), sender: "@linkedin_a:x".into(), ts: 3, kind: "text".into(),
+            body: Some("About that".into()), reply_to: Some("$whatsapp".into()), ..Default::default()
+        }).unwrap();
+        let said = r.read_chat("!li:x", 10, None, None, None).unwrap().to_string();
+        assert!(said.contains("About that") && !said.contains("passt"), "{said}");
+        let counted = r.stats(None).unwrap();
+        assert_eq!(counted["networks"].as_array().unwrap().len(), 1, "{counted}");
+        assert_eq!(counted["workspaces"]["private"], 1, "{counted}");
         r.blocked = Default::default();
+        assert!(r.read_chat("!li:x", 10, None, None, None).unwrap().to_string().contains("passt"));
         assert_eq!(r.search("donnerstag", &SearchFilter { limit: 10, ..Default::default() }).unwrap().as_array().unwrap().len(), 2);
     }
 

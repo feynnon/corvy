@@ -108,11 +108,19 @@ impl AgentAccess {
         data_dir().join("agent-access.json")
     }
 
-    pub fn load() -> AgentAccess {
-        std::fs::read_to_string(Self::path())
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default()
+    /// Without the file nothing is hidden. A file that can't be read is an
+    /// error: agents then get nothing, rather than what the user hid.
+    pub fn load() -> Result<AgentAccess> {
+        Self::read(&Self::path())
+    }
+
+    fn read(path: &std::path::Path) -> Result<AgentAccess> {
+        let broken = || format!("{} can't be read, so it is unknown what agents may see", path.display());
+        match std::fs::read_to_string(path) {
+            Ok(text) => serde_json::from_str(&text).with_context(broken),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(AgentAccess::default()),
+            Err(e) => Err(e).with_context(broken),
+        }
     }
 
     pub fn save(&self) -> Result<()> {
@@ -126,5 +134,23 @@ impl AgentAccess {
     pub fn hides(&self, chat: &str, network: Option<&str>) -> bool {
         self.chats.iter().any(|c| c == chat)
             || network.is_some_and(|n| self.networks.iter().any(|x| x == n))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_broken_list_of_hidden_chats_is_an_error_and_not_an_empty_one() {
+        let path = std::env::temp_dir().join(format!("local-inbox-access-{}.json", std::process::id()));
+        assert!(AgentAccess::read(&path).unwrap().networks.is_empty());
+        std::fs::write(&path, r#"{"networks":["signal"]}"#).unwrap();
+        assert!(AgentAccess::read(&path).unwrap().hides("!a:x", Some("signal")));
+        for broken in ["", r#"{"networks":["signal"]"#, r#"{"networks":"signal"}"#] {
+            std::fs::write(&path, broken).unwrap();
+            assert!(AgentAccess::read(&path).is_err(), "{broken:?}");
+        }
+        std::fs::remove_file(&path).unwrap();
     }
 }

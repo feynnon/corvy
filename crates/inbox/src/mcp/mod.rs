@@ -86,7 +86,8 @@ impl Tools {
         let asked = a["user_asked"].as_bool().unwrap_or(false);
         let store = Store::open(&config::index_path()).map_err(|e| e.to_string())?;
         // Also refuses chats that are kept from agents.
-        let r = Reader { store: &store, owner: self.owner.user_id.clone(), blocked: config::AgentAccess::load(), pictures: false };
+        let blocked = config::AgentAccess::load().map_err(|e| format!("{e:#}"))?;
+        let r = Reader { store: &store, owner: self.owner.user_id.clone(), blocked, pictures: false };
         r.chat_info(chat).map_err(|e| e.to_string())?;
         let label = Label { workspace, by_you: asked, reason: str_arg(a, "reason").map(String::from), sure: true, seen: None };
         if !store.set_workspace(chat, &label).map_err(|e| e.to_string())? {
@@ -97,12 +98,8 @@ impl Tools {
 
     fn call(&self, name: &str, a: &Value) -> Result<Value, String> {
         let store = self.reader_store()?;
-        let r = Reader {
-            store: &store,
-            owner: self.owner.user_id.clone(),
-            blocked: config::AgentAccess::load(),
-            pictures: false,
-        };
+        let blocked = config::AgentAccess::load().map_err(|e| format!("{e:#}"))?;
+        let r = Reader { store: &store, owner: self.owner.user_id.clone(), blocked, pictures: false };
         let e = |e: anyhow::Error| e.to_string();
         match name {
             "list_chats" => r
@@ -147,6 +144,9 @@ impl Tools {
             "status" => {
                 let mut s = r.stats(None).map_err(e)?;
                 s["accounts"] = crate::accounts(&self.owner);
+                if let Some(all) = s["accounts"].as_object_mut() {
+                    all.retain(|network, _| !r.blocked.networks.contains(network));
+                }
                 Ok(s)
             }
             _ => unreachable!(),
