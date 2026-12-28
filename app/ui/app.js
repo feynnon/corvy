@@ -99,6 +99,8 @@ const DRAWINGS = {
   reply: 'M6.6 3.2L2.4 7l4.2 3.8V8.6c3.6 0 5.8 1.1 7 3.8 0-4.4-2.6-7-7-7z',
   copy: 'M6 5.6h6.4a1 1 0 0 1 1 1V13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6.6a1 1 0 0 1 1-1zM3.6 10.6H3.4a1 1 0 0 1-1-1V3.2a1 1 0 0 1 1-1h6.4a1 1 0 0 1 1 1v.2',
   save: 'M8 2.4v7.4M4.9 6.9L8 10l3.1-3.1M2.8 13.2h10.4',
+  play: 'M5.4 3.4v9.2L12.8 8z',
+  pause: 'M5.4 3.6v8.8M10.6 3.6v8.8',
   previous: 'M9.8 3.4L5.2 8l4.6 4.6',
   next: 'M6.2 3.4L10.8 8l-4.6 4.6',
 };
@@ -329,13 +331,9 @@ const playable = (m) => !!m.attachment && SOUNDS.includes((m.attachment.type || 
 const players = new Map();
 function player(m, file) {
   if (players.has(m.id)) return players.get(m.id);
-  const a = el('audio', { controls: true, preload: 'metadata', 'aria-label': 'Voice message', src: mediaUrl(m) });
-  a.addEventListener('play', () => {
-    for (const p of players.values()) if (p !== a) p.pause();
-    players.set(m.id, a);
-  });
-  a.addEventListener('error', () => { players.delete(m.id); a.replaceWith(file()); });
-  return a;
+  const box = sound({ src: mediaUrl(m), label: 'Voice message', failed: () => { players.delete(m.id); box.replaceWith(file()); } });
+  box.audio.addEventListener('play', () => players.set(m.id, box));
+  return box;
 }
 
 // Pictures show and sounds play in the chat; anything else is saved to

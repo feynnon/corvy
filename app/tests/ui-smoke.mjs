@@ -119,8 +119,9 @@ const FACES = { 'mxc://x/1': portrait([196, 120, 82]), 'mxc://x/2': portrait([92
 const SCREENSHOT = portrait([120, 132, 160], 1500);
 const asked = [];
 
-// Four seconds of silence.
+// Four seconds: two of silence, two of a tone.
 const SOUND = Buffer.alloc(44 + 32000, 0x80);
+for (let i = 16000; i < 32000; i++) SOUND[44 + i] = 128 + Math.round(90 * Math.sin(i / 3));
 SOUND.write('RIFF', 0); SOUND.writeUInt32LE(36 + 32000, 4); SOUND.write('WAVEfmt ', 8); SOUND.writeUInt32LE(16, 16);
 SOUND.writeUInt16LE(1, 20); SOUND.writeUInt16LE(1, 22); SOUND.writeUInt32LE(8000, 24); SOUND.writeUInt32LE(8000, 28);
 SOUND.writeUInt16LE(1, 32); SOUND.writeUInt16LE(8, 34); SOUND.write('data', 36); SOUND.writeUInt32LE(32000, 40);
@@ -204,6 +205,8 @@ await page.addInitScript(() => {
     if (this instanceof HTMLAudioElement && n === 'src') return attr.call(this, n, String(v).replace('media://localhost', '/media'));
     return attr.call(this, n, v);
   };
+  const get = window.fetch;
+  window.fetch = (a, ...b) => get(String(a).replace('media://localhost', '/media'), ...b);
 });
 await page.goto(url);
 await page.waitForSelector('.row', { timeout: 10000 });
@@ -281,14 +284,42 @@ if (!REAL) {
   check((await page.locator('#m-\\$voice').innerText()).includes('just calling about Thursday'), 'a voice message shows what was said');
   const voice = page.locator('#m-\\$voice');
   const playing = () => page.evaluate(() => { const a = document.querySelector('audio'); return { on: !a.paused, at: a.currentTime, seconds: a.duration }; });
-  await page.evaluate(() => { const a = document.querySelector('audio'); a.muted = true; return a.play(); });
+  await voice.scrollIntoViewIfNeeded();
+  await page.waitForFunction(() => document.querySelector('.sound .time').textContent === '0:04');
+  const bars = await page.waitForFunction(() => [...waves.values()].find((w) => w.bars?.length)?.bars).then((b) => b.jsonValue());
+  check(bars.length === 44 && Math.max(...bars.slice(0, 21)) === 0 && Math.min(...bars.slice(23)) > 0.9, 'its wave is the real one: flat where it is silent, high where it is loud');
+  await page.evaluate(() => { document.querySelector('audio').muted = true; });
+  await voice.getByRole('button', { name: 'Play' }).click();
   await page.waitForFunction(() => document.querySelector('audio').currentTime > 0.2);
   check((await playing()).seconds === 4, 'a voice message plays in the chat');
   await page.evaluate(() => refreshMessages());
   await page.waitForTimeout(300);
   const after = await playing();
   check(after.on && after.at > 0.3, 'and goes on playing when a new message arrives');
-  await page.evaluate(() => document.querySelector('audio').pause());
+  await voice.screenshot({ path: join(out, '6-sound.png') });
+  await voice.getByRole('button', { name: 'Pause' }).click();
+  await page.waitForFunction(() => document.querySelector('audio').paused);
+  const spot = voice.getByRole('slider', { name: 'Position' });
+  const wide = await spot.boundingBox();
+  await spot.click({ position: { x: wide.width * 0.75, y: 10 } });
+  check(Math.abs((await playing()).at - 3) < 0.2 && !(await playing()).on, 'a click into the wave goes there');
+  await spot.press('ArrowLeft');
+  check((await playing()).at === 0 && (await spot.getAttribute('aria-valuetext')) === '0:00 of 0:04', 'an arrow key goes back five seconds');
+  const other = await page.evaluate(async () => {
+    const [src, a] = ['media://localhost/recording/' + encodeURIComponent('$voice'), document.querySelector('.msg audio')];
+    const box = sound({ src, label: 'Your recording' });
+    document.getElementById('toast').append(box);
+    box.audio.muted = true;
+    await a.play(); await box.audio.play();
+    const alone = a.paused && !box.audio.paused;
+    hush();
+    const quiet = box.audio.paused;
+    await new Promise((r) => setTimeout(r, 600));
+    const drawn = waves.get(src).bars?.length;
+    box.remove();
+    return { alone, quiet, drawn };
+  });
+  check(other.alone && other.quiet && other.drawn === 44, 'a recording plays in the same way, one sound at a time');
   await voice.getByText('Original').click();
   await page.waitForFunction(() => document.getElementById('m-$voice').innerText.includes('um hi'));
   check(!(await voice.innerText()).includes('the agenda'), 'a tidied voice message can show the words as heard');

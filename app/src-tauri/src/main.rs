@@ -304,6 +304,8 @@ fn media(path: &str, range: Option<&str>) -> tauri::http::Response<Vec<u8>> {
         .header("Content-Type", mime)
         .header("X-Content-Type-Options", "nosniff")
         .header("Cache-Control", "private, max-age=86400")
+        // The window reads a sound itself to draw its wave.
+        .header("Access-Control-Allow-Origin", "tauri://localhost")
         .header("Accept-Ranges", "bytes");
     match range.map(|r| part(r, bytes.len())) {
         None => reply.body(bytes),
@@ -433,6 +435,7 @@ fn self_check(app: tauri::AppHandle) {
               texts: document.querySelectorAll('.read').length, \
               pictures: [...document.querySelectorAll('img.pic')].map((i) => i.naturalWidth), \
               sounds: [...document.querySelectorAll('audio')].map((a) => ({ seconds: Math.round(a.duration), played: a.currentTime > 0, error: a.error?.code })), \
+              waves: [...document.querySelectorAll('.sound audio')].map((a) => wave(a.getAttribute('src')).bars?.length), \
               originals: document.querySelectorAll('.small[aria-pressed=true]').length, \
               files: document.querySelectorAll('.file').length, views: document.querySelectorAll('#views button').length, \
               networks: [...document.querySelectorAll('#networks button')].map((b) => b.innerText.trim()), \

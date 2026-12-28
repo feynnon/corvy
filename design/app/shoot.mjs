@@ -30,10 +30,12 @@ const answers = {
   chat: ({ chatId }) => ({ ...CHATS.find((c) => c.chat_id === chatId), members: MEMBERS[chatId] || [] }),
   read_chat: (a) => ({ chat: answers.chat(a), messages: MESSAGES[a.chatId] || [], more_before: false }),
 };
-const silence = Buffer.alloc(44 + 8000 * 9, 0x80);
-silence.write('RIFF', 0); silence.writeUInt32LE(silence.length - 8, 4); silence.write('WAVEfmt ', 8); silence.writeUInt32LE(16, 16);
-silence.writeUInt16LE(1, 20); silence.writeUInt16LE(1, 22); silence.writeUInt32LE(8000, 24); silence.writeUInt32LE(8000, 28);
-silence.writeUInt16LE(1, 32); silence.writeUInt16LE(8, 34); silence.write('data', 36); silence.writeUInt32LE(silence.length - 44, 40);
+// Nine seconds that rise and fall like someone talking.
+const voice = Buffer.alloc(44 + 8000 * 9, 0x80);
+for (let i = 0; i < 8000 * 9; i++) voice[44 + i] = 128 + Math.round(100 * Math.abs(Math.sin(i / 2900) * Math.cos(i / 7300 + 1)) ** 1.4 * Math.sin(i / 3));
+voice.write('RIFF', 0); voice.writeUInt32LE(voice.length - 8, 4); voice.write('WAVEfmt ', 8); voice.writeUInt32LE(16, 16);
+voice.writeUInt16LE(1, 20); voice.writeUInt16LE(1, 22); voice.writeUInt32LE(8000, 24); voice.writeUInt32LE(8000, 28);
+voice.writeUInt16LE(1, 32); voice.writeUInt16LE(8, 34); voice.write('data', 36); voice.writeUInt32LE(voice.length - 44, 40);
 
 const stub = `window.__TAURI__ = { core: { invoke: (cmd, args) => fetch('/invoke', { method: 'POST', body: JSON.stringify({ cmd, args: args || {} }) }).then((r) => r.json()) }, event: { listen: async () => () => {} } };
 localStorage.setItem('groups', ${JSON.stringify(process.env.GROUPS ?? 'snoozed')});`;
@@ -49,9 +51,9 @@ const server = createServer(async (req, res) => {
   if (url.startsWith('/media/')) {
     const m = Object.values(MESSAGES).flat().find((x) => x.id === url.slice(7));
     if (m.kind === 'image') { res.setHeader('content-type', 'image/svg+xml'); return res.end(PICTURES.note); }
-    const [from, to] = (req.headers.range || 'bytes=0-').slice(6).split('-').map((n) => (n ? Number(n) : silence.length - 1));
-    res.writeHead(206, { 'content-type': 'audio/wav', 'accept-ranges': 'bytes', 'content-range': `bytes ${from}-${to}/${silence.length}` });
-    return res.end(silence.subarray(from, to + 1));
+    const [from, to] = (req.headers.range || 'bytes=0-').slice(6).split('-').map((n) => (n ? Number(n) : voice.length - 1));
+    res.writeHead(206, { 'content-type': 'audio/wav', 'accept-ranges': 'bytes', 'content-range': `bytes ${from}-${to}/${voice.length}` });
+    return res.end(voice.subarray(from, to + 1));
   }
   if (url === '/stub.js') { res.setHeader('content-type', 'text/javascript'); return res.end(stub); }
   if (url === '/favicon.ico') return res.end();
@@ -75,6 +77,8 @@ await page.addInitScript(() => {
     if (this instanceof HTMLImageElement && n === 'src') return set.call(this, to);
     return attr.call(this, n, n === 'src' ? to : v);
   };
+  const get = window.fetch;
+  window.fetch = (a, ...b) => get(String(a).replace('media://localhost', '/media'), ...b);
 });
 await page.goto(`http://127.0.0.1:${server.address().port}/`);
 if (look) await page.addStyleTag({ content: await readFile(look, 'utf8') });

@@ -75,7 +75,7 @@ shapes described above.
 | new in a row | the golden eye and "2 new" under the time |
 | header | logo and network, a slash, the chat's name, the people; the buttons at the right |
 | messages | your own in a bubble, the others' without one, name and time above; the column is centred and at most 736 wide |
-| voice message | a card with play, the wave and the length, what was said below it |
+| voice message | a card with play, the wave and the length, what was said below it. The wave is read from the sound; one that can't be read has a line, never a made-up wave (`app/ui/sound.js`) |
 | answer field | one card with corners of 16: the words above, the buttons below, Send at the lower right |
 | menu | corners of 12, 4 inside; 32 for each line, with sign, name and key |
 | button | 28 high, corners of 8, 12 in 500, its key at the right |
@@ -140,7 +140,7 @@ No state is told by colour alone, and none is faded out.
 ## Signs and buttons
 
 - Signs are the `DRAWINGS` in `app/ui/app.js`: lines on a grid of 16, 1.3 wide,
-  round ends, not filled. No emoji as a sign.
+  round ends, not filled; only play is, as everywhere. No emoji as a sign.
 - A button with only a sign is 30 high and has an `aria-label` and a `title`.
 - At most one button in the window is filled blue. Others have an `--edge`.
 - The keyboard's place shows as a 2-point `--accent` ring, 2 points away.
