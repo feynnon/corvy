@@ -82,6 +82,10 @@ fn send(chat_id: String, text: String) -> Res {
 
 #[tauri::command(async)]
 fn mark_read(chat_id: String, event_id: String) -> Res {
+    // The window test opens real chats; the other side must not see that.
+    if std::env::var_os("LOCAL_INBOX_SELFTEST").is_some() {
+        return Ok(Value::Null);
+    }
     let owner = Owner::load().map_err(err)?;
     let client = Client::new(&owner.homeserver, &owner.access_token);
     client.mark_read(&chat_id, &event_id).map_err(err)
@@ -275,12 +279,13 @@ fn watch(app: tauri::AppHandle) {
 fn self_check(app: tauri::AppHandle) {
     let Some(file) = std::env::var_os("LOCAL_INBOX_SELFTEST") else { return };
     // Opens the first chat, so its messages and pictures are checked too.
+    // Only counts come back, never what a chat says.
     let js = "document.querySelector('.msg') || document.querySelector('.row')?.click(); \
               JSON.stringify({ messages: document.querySelectorAll('.msg').length, \
               pictures: [...document.querySelectorAll('img.pic')].map((i) => i.naturalWidth), \
-              files: [...document.querySelectorAll('.file')].map((f) => f.innerText), views: document.querySelectorAll('#views button').length, \
+              files: document.querySelectorAll('.file').length, views: document.querySelectorAll('#views button').length, \
               networks: [...document.querySelectorAll('#networks button')].map((b) => b.innerText.trim()), \
-              rows: document.querySelectorAll('.row').length, list: document.getElementById('chats').innerText.slice(0, 200), \
+              rows: document.querySelectorAll('.row').length, errors: document.querySelectorAll('.error').length, list: document.getElementById('chats').innerText.length, \
               foot: document.getElementById('foot').innerText, styled: getComputedStyle(document.querySelector('.app')).display, \
               size: [innerWidth, innerHeight], visible: document.visibilityState })";
     std::thread::spawn(move || {
@@ -304,7 +309,7 @@ fn self_check(app: tauri::AppHandle) {
             let ms = start.elapsed().as_millis() as u64;
             for (what, there) in [
                 ("views", page["views"].as_u64() > Some(0)),
-                ("list", page["list"].as_str().is_some_and(|t| !t.is_empty())),
+                ("list", page["list"].as_u64() > Some(0)),
                 ("networks", page["networks"].as_array().is_some_and(|n| !n.is_empty())),
             ] {
                 if there && shown[what].is_null() {

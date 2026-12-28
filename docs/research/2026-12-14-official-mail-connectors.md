@@ -38,7 +38,7 @@ would Go call ERiC? Which steps must a human do?
     `Datenarten/ElsterDatenabholung/…/ElsterDatenabholung-v32.pdf` with sample XML.
   - The headers are platform-neutral (`platform.h` already has `MAC_OS_X` and `__aarch64__` branches), so they can be
     reused for cgo. The libraries have to come from the macOS jar.
-  - `ug-abschluss/tools/elster/eric.py` uses Python ctypes against the Linux `.so` in a `linux/amd64` Docker
+  - An earlier script of ours uses Python ctypes against the Linux `.so` in a `linux/amd64` Docker
     container. On macOS that means Rosetta emulation and Docker; the Darwin package removes both.
 - **Datenabholung with a .pfx: yes.** The handbook (ch. 9.2) says the Datenabholung supports "Mein ELSTER-Portalzertifikate
   (POZ)", which includes the *Zertifikatsdatei* (.pfx, "SoftPSE"), and client-generated certificates (CEZ).
@@ -51,7 +51,7 @@ would Go call ERiC? Which steps must a human do?
     connector must confirm reliably, idempotently and only after the data is stored locally.
   - Test database: Testmerker `700000001` (handbook tables 9-4/9-5). haben reports that the server rejects the
     general Testmerker `700000004` for the Postfach.
-  - Not yet proven end to end: no account that receives notices, and no PIN (same caveat as the ug-abschluss note).
+  - Not yet proven end to end: no account that receives notices, and no PIN.
 - **Go integration.** There is no Go wrapper: GitHub search finds nothing for `EricBearbeiteVorgang` or `libericapi`
   in Go. Options:
   1. **cgo + dlopen (recommended):** a small C shim that `dlopen`s `libericapi.dylib` and `libotto.dylib` with
@@ -83,8 +83,7 @@ would Go call ERiC? Which steps must a human do?
 2. Have a Mein ELSTER account that receives the notices, with **login option "Zertifikatsdatei"**. If the account uses
    ElsterSecure or the eID, add a certificate file via *Mein Benutzerkonto → Login-Optionen / Zertifikat wechseln*;
    ELSTER posts the activation data. The .pfx is valid 3 years and is renewed from an e-mail link.
-3. Agree to electronic delivery (elektronische Bekanntgabe) in Mein ELSTER (the default from 2027-01-01, see the
-   ug-abschluss note).
+3. Agree to electronic delivery (elektronische Bekanntgabe) in Mein ELSTER (the default from 2027-01-01).
 4. Store the .pfx and its PIN in the macOS Keychain for the connector. Never in the repo or in env files.
 5. If Gatekeeper blocks the unsigned dylibs, clear quarantine (`xattr -dr com.apple.quarantine <dir>`).
 
@@ -93,7 +92,6 @@ would Go call ERiC? Which steps must a human do?
 - ERiC 44.3.6.0 Entwicklerhandbuch: `~/.local/share/eric/doku/ERiC-44.3.6.0/Dokumentation/ERiC-Entwicklerhandbuch.pdf`
   (2.4.3, 2.4.4.4, 3.1.4, 3.1.6, 4.2.3, 5.3.3.3, 9.2, 10.4)
 - ElsterDatenabholung spec v32 (23.04.2026): `…/Dokumentation/Datenarten/ElsterDatenabholung/Dokumentation/ElsterDatenabholung-v32.pdf`
-- Prior note: `~/PycharmProjects/ug-abschluss/docs/research/2026-12-14-elster-datenabholung.md`
 - https://www.elster.de/elsterweb/infoseite/entwickler
 - https://github.com/Speicherstadt/haben, https://github.com/capocasa/viking, https://github.com/rechtlogisch/cotto,
   https://github.com/quambene/eric-rs, https://github.com/dischmidt/elsterctl, https://github.com/mpm/liberic-ruby

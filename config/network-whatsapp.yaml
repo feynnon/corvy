@@ -1,5 +1,8 @@
 network:
     os_name: local-inbox
+    # The name in your own contacts first. Upstream leaves it out, because a
+    # bridge can have several users; here there is one.
+    displayname_template: '{{or .FullName .BusinessName .PushName .Phone .RedactedPhone "Unknown user"}}'
     history_sync:
         max_initial_conversations: -1
         request_full_sync: true

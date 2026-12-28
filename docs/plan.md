@@ -33,13 +33,13 @@ be installed by hand.
       a login the bridge has forgotten (30 minutes) is started again, a second
       page when the first one doesn't send every header. Test: `tests/login-window.py`.
 - [x] Smoke test: message → Tuwunel → index → MCP `search`.
-- [ ] End to end: an agent reads a real WhatsApp message (needs the QR scan).
+- [x] End to end (2026-12-28): an agent reads real WhatsApp messages over MCP.
 - [x] A macOS notification when a login has ended, and `status` no longer calls it
       connected (the bridges keep listing it, see
       `research/2026-12-28-session-lifetimes.md`).
 
 ### 2. The app
-- [x] Four design directions drawn; A (three panes) recommended. Waiting for Robin's pick.
+- [x] Four design directions drawn; A (three panes) recommended. The app stays with A.
 - [x] Tauri app (`app/`) in direction A on the same index: views (all, needs
       reply, unread, official mail), networks, chat list, chat view, search
       with highlighted hits, live updates from the indexer, connect buttons.
@@ -51,10 +51,10 @@ be installed by hand.
 - [x] The app says how a login ended.
 - [x] The window draws at once and doesn't wait for the bridges (before, slow
       bridges left it empty). Test in the real window: `app/tests/window.sh`.
-- [ ] Restyle to the picked direction.
 
 ### 3. More chats
-- [ ] Signal, Messenger, Instagram: configs and build ready, each needs a login.
+- [x] WhatsApp connected; people show with the names from your own contacts.
+- [ ] Signal, Messenger, Instagram: installed, each needs a login.
 
 ### 4. Official mail
 - [ ] BA (Bundesagentur für Arbeit): Postfach via login with a stored TOTP secret.

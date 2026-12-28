@@ -268,13 +268,12 @@ impl<'a> Indexer<'a> {
             let chunk = page["chunk"].as_array().cloned().unwrap_or_default();
             let tx = self.store.db.unchecked_transaction()?;
             let mut hit_known = false;
-            for ev in &chunk {
+            // Old state, such as a name someone had back then, must not replace
+            // what the sync said is current.
+            for ev in chunk.iter().filter(|ev| ev.get("state_key").is_none()) {
                 if !self.apply_timeline(room, ev)? {
                     hit_known = true;
                 }
-            }
-            for ev in page["state"].as_array().into_iter().flatten() {
-                self.apply_state(room, ev)?;
             }
             tx.commit()?;
             match s(&page["end"]) {
