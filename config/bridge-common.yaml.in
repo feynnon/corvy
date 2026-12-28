@@ -1,4 +1,4 @@
-# Settings local-inbox sets for every mautrix bridge. On first start the bridge
+# Settings Corvy sets for every mautrix bridge. On first start the bridge
 # merges this with its own defaults and writes the full file back.
 homeserver:
     address: http://127.0.0.1:29300

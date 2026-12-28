@@ -1,4 +1,4 @@
-//! local-inbox: index bridged chats from a local Matrix server and read them.
+//! Corvy: index bridged chats from a local Matrix server and read them.
 #![allow(clippy::type_complexity)]
 
 pub mod config;
@@ -146,7 +146,7 @@ fn notify_ended(network: &str) {
     let _ = std::process::Command::new("/usr/bin/osascript")
         .args(["-e", "on run a", "-e", "display notification (item 2 of a) with title (item 1 of a)", "-e", "end run"])
         .arg(format!("{name} is logged out"))
-        .arg("New messages no longer arrive. Open local-inbox and connect it again.")
+        .arg("New messages no longer arrive. Open Corvy and connect it again.")
         .output();
 }
 

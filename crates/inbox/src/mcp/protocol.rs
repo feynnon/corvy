@@ -53,7 +53,7 @@ fn failure(code: i64, message: impl Into<String>) -> Failure {
 }
 
 fn server_info() -> Value {
-    json!({ "name": "local-inbox", "title": "local-inbox", "version": env!("CARGO_PKG_VERSION") })
+    json!({ "name": "local-inbox", "title": "Corvy", "version": env!("CARGO_PKG_VERSION") })
 }
 
 fn supported() -> Vec<&'static str> {
@@ -191,7 +191,7 @@ fn request(
             let called = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 tools.call(name, arguments, &client)
             }))
-            .unwrap_or_else(|_| Some(Err("local-inbox failed on this request (a bug).".into())));
+            .unwrap_or_else(|_| Some(Err("Corvy failed on this request (a bug).".into())));
             match called {
                 None => return Err(failure(INVALID_PARAMS, format!("unknown tool {name:?}"))),
                 Some(Ok(v)) => json!({

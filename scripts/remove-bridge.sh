@@ -16,7 +16,7 @@ if [[ -x "$BIN/inbox" ]] && "$BIN/inbox" status | jq -e --arg b "$b" '.accounts[
   exit 1
 fi
 launchctl bootout "gui/$(id -u)/$LABEL_PREFIX.mautrix-$b" 2>/dev/null || true
-trash="$HOME/.Trash/local-inbox $b $(date +%Y-%m-%d\ %H.%M.%S)"
+trash="$HOME/.Trash/Corvy $b $(date +%Y-%m-%d\ %H.%M.%S)"
 mkdir -p -m 700 "$trash"
 for f in "$(plist_path "mautrix-$b")" "$DATA/bridges/$b" "$DATA/appservices/$b.yaml" "$BIN/mautrix-$b" "$SECRETS/provisioning-$b"; do
   [[ -e "$f" ]] && mv "$f" "$trash/"

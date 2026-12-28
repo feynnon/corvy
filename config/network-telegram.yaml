@@ -3,7 +3,7 @@ network:
     api_id: @TELEGRAM_API_ID@
     api_hash: @TELEGRAM_API_HASH@
     device_info:
-        device_model: local-inbox
+        device_model: Corvy
     sync:
         # Chats to create at login (newest first). Upstream default is 15.
         update_limit: 200

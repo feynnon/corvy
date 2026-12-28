@@ -32,7 +32,7 @@ $check_only && exit 0
 
 for c in "${changed[@]}"; do
   if [[ "$c" == tuwunel ]]; then
-    ~/.local/bin/build-slot run --name "local-inbox: update tuwunel" -- "$here/scripts/build-tuwunel.sh" 2>/dev/null \
+    ~/.local/bin/build-slot run --name "Corvy: update tuwunel" -- "$here/scripts/build-tuwunel.sh" 2>/dev/null \
       || "$here/scripts/build-tuwunel.sh"
     restart_agent tuwunel
   else

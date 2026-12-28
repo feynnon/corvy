@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install or repair local-inbox on this Mac: build what is missing, write the
+# Install or repair Corvy on this Mac: build what is missing, write the
 # configs (never overwriting existing ones), create the secrets, load the
 # launchd agents and create the owner account.
 #
@@ -89,4 +89,4 @@ done
 agent index "$BIN/inbox" index
 
 echo
-echo "local-inbox is running. Connect an account: \"$BIN/inbox\" login ${bridges[0]}"
+echo "Corvy is running. Connect an account: \"$BIN/inbox\" login ${bridges[0]}"

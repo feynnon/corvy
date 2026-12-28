@@ -1,5 +1,5 @@
 {
-  "name": "local-inbox-app",
+  "name": "corvy-app",
   "private": true,
   "license": "AGPL-3.0-or-later",
   "scripts": { "test:ui": "node tests/ui-smoke.mjs" },

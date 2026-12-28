@@ -50,7 +50,7 @@ pub fn provisioning_secret(bridge: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// The bridges local-inbox knows, named after their network, and the port
+/// The bridges Corvy knows, named after their network, and the port
 /// each listens on. Same list as `port_for` in `scripts/lib.sh`.
 pub const BRIDGES: [(&str, u16); 7] = [
     ("linkedin", 29301),

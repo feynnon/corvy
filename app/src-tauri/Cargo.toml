@@ -1,13 +1,13 @@
 [package]
-name = "local-inbox-app"
-description = "local-inbox: the inbox window"
+name = "corvy-app"
+description = "Corvy: the window"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
 [[bin]]
-name = "local-inbox"
+name = "corvy"
 path = "src/main.rs"
 
 [build-dependencies]

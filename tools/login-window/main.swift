@@ -55,7 +55,7 @@ func installMenu() {
         item.submenu = menu
         bar.addItem(item)
     }
-    add("local-inbox", [("Quit", #selector(NSApplication.terminate(_:)), "q")])
+    add("Corvy", [("Quit", #selector(NSApplication.terminate(_:)), "q")])
     add("Edit", [
         ("Undo", Selector(("undo:")), "z"), ("Redo", Selector(("redo:")), "Z"),
         ("Cut", #selector(NSText.cut(_:)), "x"), ("Copy", #selector(NSText.copy(_:)), "c"),
@@ -106,7 +106,7 @@ final class Popup: NSObject, NSWindowDelegate {
     let web: WKWebView
     init(_ web: WKWebView) {
         self.web = web
-        window = makeWindow(title: "local-inbox: log in", size: NSSize(width: 480, height: 640))
+        window = makeWindow(title: "Corvy: log in", size: NSSize(width: 480, height: 640))
         window.isReleasedWhenClosed = false
         window.contentView = web
         super.init()
@@ -146,7 +146,7 @@ final class CookieLogin: NSObject, WKScriptMessageHandler, WKNavigationDelegate,
         // A current Safari: some sites serve less to unknown browsers.
         web.customUserAgent = (params["user_agent"] as? String)
             ?? "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Safari/605.1.15"
-        window = makeWindow(title: "local-inbox: log in", size: NSSize(width: 520, height: 760))
+        window = makeWindow(title: "Corvy: log in", size: NSSize(width: 520, height: 760))
         super.init()
         config.userContentController.add(self, name: "capture")
         config.userContentController.addUserScript(
@@ -340,7 +340,7 @@ final class QRWindow {
     let closer = Closer()
 
     init(title: String) {
-        window = makeWindow(title: "local-inbox", size: NSSize(width: 420, height: 500))
+        window = makeWindow(title: "Corvy", size: NSSize(width: 420, height: 500))
         let label = NSTextField(wrappingLabelWithString: title)
         label.alignment = .center
         label.font = .systemFont(ofSize: 14)

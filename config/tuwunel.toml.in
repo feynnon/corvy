@@ -1,4 +1,4 @@
-# Tuwunel for local-inbox. Written by scripts/install.sh; @VARS@ are filled in.
+# Tuwunel for Corvy. Written by scripts/install.sh; @VARS@ are filled in.
 # Only what differs from Tuwunel's defaults (see tuwunel-example.toml upstream).
 
 [global]

@@ -12,7 +12,7 @@
 # OPEN=CHAT_ID opens that chat instead of the first; its sounds play muted.
 set -euo pipefail
 here="$(cd "$(dirname "$0")/../.." && pwd)"
-app="${APP:-$here/target/release/bundle/macos/local-inbox.app}"
+app="${APP:-$here/target/release/bundle/macos/Corvy.app}"
 out="$(mktemp -d)/self.json"
 slow=false; [[ "${1:-}" == "--slow-bridges" ]] && { slow=true; shift; }
 copy=""; [[ "${1:-}" == "--review" ]] && { copy="$2"; shift 2; }

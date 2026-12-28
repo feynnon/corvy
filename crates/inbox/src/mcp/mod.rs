@@ -12,7 +12,7 @@ use crate::query::{parse_time, ChatFilter, Reader, SearchFilter};
 use crate::store::{Label, Store, Workspace};
 
 const INSTRUCTIONS: &str = "\
-local-inbox holds the user's chats from WhatsApp, Signal and other networks, \
+Corvy holds the user's chats from WhatsApp, Signal and other networks, \
 copied to this computer. Nothing is sent: apart from set_workspace, these \
 tools only read.
 - Start with list_chats (newest first) or search. read_chat reads one chat; \
@@ -61,7 +61,7 @@ impl Tools {
     fn reader_store(&self) -> Result<Store, String> {
         let path = config::index_path();
         if !path.exists() {
-            return Err("The index does not exist yet; is local-inbox installed? (scripts/install.sh)".into());
+            return Err("The index does not exist yet; is Corvy installed? (scripts/install.sh)".into());
         }
         // Sync once if the indexer isn't running, so answers are fresh.
         crate::ensure_fresh(&self.owner);

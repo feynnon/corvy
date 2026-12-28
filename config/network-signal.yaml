@@ -1,6 +1,6 @@
 network:
     # The name Signal shows under Settings → Linked devices.
-    device_name: local-inbox
+    device_name: Corvy
     # Your own names for people first. Upstream leaves them out, because a
     # bridge can have several users; here there is one.
     displayname_template: '{{or .Nickname .ContactName .ProfileName .PhoneNumber .Username "Unknown user"}}'

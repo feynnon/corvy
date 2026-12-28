@@ -1,7 +1,9 @@
-# local-inbox
+<img src="app/ui/corvy.svg" width="128" alt="">
 
-*Working name.* All your messages in one place, **on your own Mac**, readable by
-you and by your AI agents. Nothing passes through anyone else's cloud.
+# Corvy
+
+*Dark wings, your words.* All your messages in one place, **on your own Mac**,
+readable by you and by your AI agents. Nothing passes through anyone else's cloud.
 
 - **Chats:** WhatsApp, Signal, Slack, Messenger, Instagram. LinkedIn and Telegram work
   too, but are not installed by default ([why](docs/research/2026-12-28-telegram.md)).
@@ -162,6 +164,9 @@ scripts/remove-bridge.sh instagram      # and off again
 
 claude mcp add -s user local-inbox -- "$HOME/Library/Application Support/local-inbox/bin/inbox" mcp
 ```
+
+The folders, the background services and the MCP server are called `local-inbox`,
+as the project was before it became Corvy.
 
 Data lives in `~/Library/Application Support/local-inbox/`, secrets in
 `~/.config/local-inbox/` (mode 600), logs in `~/Library/Logs/local-inbox/`.

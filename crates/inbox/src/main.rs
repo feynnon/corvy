@@ -8,7 +8,7 @@ use inbox::store::{Label, Store, Workspace};
 use inbox::sync::Indexer;
 
 const HELP: &str = "\
-local-inbox: your chats, on this Mac
+Corvy: your chats, on this Mac
 
   inbox index                  Keep the index in sync (launchd runs this)
   inbox index --once           One sync pass, then exit

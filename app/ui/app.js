@@ -327,7 +327,7 @@ function attachment(m) {
   if (playable(m)) return player(m, file);
   if (!PICTURES.includes(m.attachment.type)) return file();
   const img = el('img', { class: 'pic', src: mediaUrl(m), alt: m.attachment.name || 'picture' });
-  const open = el('button', { class: 'open', type: 'button', 'aria-label': 'Show the picture large', onclick: () => viewer.open(m.id) }, img);
+  const open = el('button', { class: 'enlarge', type: 'button', 'aria-label': 'Show the picture large', onclick: () => viewer.open(m.id) }, img);
   pictures.set(m.id, m);
   img.addEventListener('error', () => open.replaceWith(file()));
   // The chat stays at the bottom while its pictures load.
@@ -537,6 +537,9 @@ function withDays(msgs) {
   return out;
 }
 
+// Replies that were started, by chat: going to another chat keeps them.
+const drafts = new Map();
+
 async function openChat(id, focus) {
   state.chat = id;
   let data;
@@ -553,13 +556,14 @@ async function openChat(id, focus) {
   const msgs = el('div', { class: 'msgs', id: 'msgs' });
   if (data.more_before) msgs.append(el('div', { class: 'more' }, el('button', { text: 'Older messages', onclick: () => loadOlder(data.messages) })));
   msgs.append(...withDays(data.messages));
-  const box = el('textarea', { id: 'reply', placeholder: 'Reply on ' + netName(c.network), 'aria-label': 'Reply' });
+  const box = el('textarea', { id: 'reply', placeholder: 'Reply on ' + netName(c.network), 'aria-label': 'Reply', oninput: () => drafts.set(id, box.value) });
+  box.value = drafts.get(id) || '';
   const form = el('form', { class: 'compose', onsubmit: async (e) => {
     e.preventDefault();
     const text = box.value;
     if (!text.trim()) return;
     box.disabled = true;
-    try { await invoke('send', { chatId: id, text }); box.value = ''; } catch (err) { form.before(el('div', { class: 'error', text: String(err) })); }
+    try { await invoke('send', { chatId: id, text }); box.value = ''; drafts.delete(id); } catch (err) { form.before(el('div', { class: 'error', text: String(err) })); }
     box.disabled = false; box.focus();
   } }, box, el('button', { type: 'submit', text: 'Send' }));
   box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); } });

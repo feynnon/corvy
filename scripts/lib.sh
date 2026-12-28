@@ -127,7 +127,7 @@ register_owner() {
   session="$(curl -sS -X POST "$HS/_matrix/client/v3/register" -H 'Content-Type: application/json' \
     -d '{"username":"owner","password":"x"}' | jq -r '.session // empty')"
   reply="$(jq -n --arg p "$password" --arg t "$token" --arg s "$session" \
-    '{username:"owner", password:$p, initial_device_display_name:"local-inbox",
+    '{username:"owner", password:$p, initial_device_display_name:"Corvy",
       auth:{type:"m.login.registration_token", token:$t, session:$s}}' |
     curl -sS -X POST "$HS/_matrix/client/v3/register" -H 'Content-Type: application/json' -d @-)"
   if ! jq -e '.access_token' >/dev/null <<<"$reply"; then

@@ -345,8 +345,18 @@ await page.screenshot({ path: join(out, '3-search.png') });
 
 await page.fill('#q', '');
 await page.waitForTimeout(400);
+const heading = () => page.locator('#chat .title').innerText();
+const [before, to] = [await heading(), await page.locator('.row .name').first().innerText()];
 await page.locator('.row').first().click();
+await page.waitForFunction((t) => document.querySelector('#chat .title')?.textContent === t, to);
 await page.fill('#reply', 'test reply');
+if (!REAL && before !== to) {
+  for (const t of [before, to]) {
+    await page.locator('.row', { hasText: t }).click();
+    await page.waitForFunction((x) => document.querySelector('#chat .title')?.textContent === x, t);
+  }
+  check((await page.inputValue('#reply')) === 'test reply', 'a started reply is still there after a look at another chat');
+}
 await page.press('#reply', 'Enter');
 for (let i = 0; i < 30 && !calls.includes('send'); i++) await page.waitForTimeout(100);
 check(calls.includes('send'), 'Enter sends the reply');

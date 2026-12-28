@@ -1,5 +1,5 @@
 network:
-    os_name: local-inbox
+    os_name: Corvy
     # The name in your own contacts first. Upstream leaves it out, because a
     # bridge can have several users; here there is one.
     displayname_template: '{{or .FullName .BusinessName .PushName .Phone .RedactedPhone "Unknown user"}}'

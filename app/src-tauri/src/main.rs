@@ -355,7 +355,7 @@ fn save_attachment(message_id: String) -> Res {
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&p) {
             Ok(mut f) => {
                 // Mark first: the file is never there without the mark.
-                let stamp = format!("0081;{:x};local-inbox;", chrono::Utc::now().timestamp());
+                let stamp = format!("0081;{:x};Corvy;", chrono::Utc::now().timestamp());
                 let _ = Command::new("/usr/bin/xattr").args(["-w", "com.apple.quarantine", &stamp]).arg(&p).status();
                 f.write_all(&bytes).map_err(err)?;
                 break p;
@@ -397,14 +397,18 @@ fn watch(app: tauri::AppHandle) {
 /// how long after the start it first showed it, to FILE and quits.
 fn self_check(app: tauri::AppHandle) {
     let Some(file) = std::env::var_os("LOCAL_INBOX_SELFTEST") else { return };
-    // Opens the first chat (or LOCAL_INBOX_OPEN), so its messages, pictures
-    // and sounds are checked too. Sounds play muted. Only counts come back,
-    // never what a chat says.
+    // Opens the first chat (or LOCAL_INBOX_OPEN) and its first picture, so
+    // messages, pictures and sounds are checked too. Sounds play muted. Only counts come back,
+    // never what a chat says. In a block, because it runs many times over.
     let open = json!(std::env::var("LOCAL_INBOX_OPEN").ok());
-    let js = "if (!document.querySelector('.msg')) { const c = OPEN; c ? openChat(c) : document.querySelector('.row')?.click(); } \
+    let js = "{ if (!document.querySelector('.msg')) { const c = OPEN; c ? openChat(c) : document.querySelector('.row')?.click(); } \
               for (const a of document.querySelectorAll('audio')) if (a.paused && !a.currentTime) { a.muted = true; a.play().catch(() => {}); } \
               document.querySelector('.small[aria-pressed=false]')?.click(); \
+              if (!viewer.box.open) document.querySelector('.enlarge')?.click(); \
+              const large = viewer.box.querySelector('img'); \
               JSON.stringify({ messages: document.querySelectorAll('.msg').length, \
+              large: { picture: [large.offsetWidth, large.offsetHeight], room: [large.parentElement.clientWidth, large.parentElement.clientHeight] }, \
+              texts: document.querySelectorAll('.read').length, \
               pictures: [...document.querySelectorAll('img.pic')].map((i) => i.naturalWidth), \
               sounds: [...document.querySelectorAll('audio')].map((a) => ({ seconds: Math.round(a.duration), played: a.currentTime > 0, error: a.error?.code })), \
               originals: document.querySelectorAll('.small[aria-pressed=true]').length, \
@@ -413,7 +417,7 @@ fn self_check(app: tauri::AppHandle) {
               faces: ((all) => ({ rows: all.filter((i) => i.closest('.row')).length, shown: all.filter((i) => i.naturalWidth).length, chat: all.filter((i) => i.closest('#chat') && i.naturalWidth).length }))([...document.querySelectorAll('.avatar img')]), \
               rows: document.querySelectorAll('.row').length, errors: document.querySelectorAll('.error').length, list: document.getElementById('chats').innerText.length, \
               foot: document.getElementById('foot').innerText, styled: getComputedStyle(document.querySelector('.app')).display, \
-              size: [innerWidth, innerHeight], visible: document.visibilityState })"
+              size: [innerWidth, innerHeight], visible: document.visibilityState }) }"
         .replace("OPEN", &open.to_string());
     // On a copy of the index it may also change something: it corrects the
     // first chat in the review, then confirms the rest.
