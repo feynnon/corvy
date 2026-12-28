@@ -123,6 +123,10 @@ pub fn tidy(program: &Path, raw: &str, people: &[String], ask_claude: bool) -> R
         command.args(["--names", &people.join(", ")]);
     }
     let answer: Value = serde_json::from_str(&run(&mut command, raw)?).context("the answer is no JSON")?;
+    // Tidied, but not checked to the end: the caller tries again later.
+    if let Some(e) = answer["web_error"].as_str() {
+        bail!("the check for misheard words stopped: {e}");
+    }
     let text = answer["text"].as_str().context("the answer has no text")?.trim().to_string();
     // It takes words out, but not half of them: then something was lost.
     if words(&text) * 2 < words(raw) {
@@ -303,6 +307,8 @@ mod tests {
         assert_eq!(text, "wort ".repeat(40).trim());
         assert_eq!((fixes[0].state, fixes[1].state), (FixState::Done, FixState::Maybe));
         assert!(tidy(&good, &long, &people, true).is_err(), "Claude is asked only with --web");
+        let unchecked = script(dir.path(), r#"printf '{"text": "%s", "web_error": "limit"}' "$(cat)""#);
+        assert!(tidy(&unchecked, &long, &[], true).unwrap_err().to_string().contains("limit"));
         let lossy = script(dir.path(), "cat >/dev/null; echo '{\"text\": \"only this\"}'");
         assert!(tidy(&lossy, &long, &[], false).is_err());
         assert_eq!(tidy(&lossy, "bis gleich", &[], false).unwrap().0, "bis gleich", "short ones stay as they are");
