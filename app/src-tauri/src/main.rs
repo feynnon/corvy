@@ -410,6 +410,7 @@ fn self_check(app: tauri::AppHandle) {
               originals: document.querySelectorAll('.small[aria-pressed=true]').length, \
               files: document.querySelectorAll('.file').length, views: document.querySelectorAll('#views button').length, \
               networks: [...document.querySelectorAll('#networks button')].map((b) => b.innerText.trim()), \
+              faces: ((all) => ({ rows: all.filter((i) => i.closest('.row')).length, shown: all.filter((i) => i.naturalWidth).length, chat: all.filter((i) => i.closest('#chat') && i.naturalWidth).length }))([...document.querySelectorAll('.avatar img')]), \
               rows: document.querySelectorAll('.row').length, errors: document.querySelectorAll('.error').length, list: document.getElementById('chats').innerText.length, \
               foot: document.getElementById('foot').innerText, styled: getComputedStyle(document.querySelector('.app')).display, \
               size: [innerWidth, innerHeight], visible: document.visibilityState })"
