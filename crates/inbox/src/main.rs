@@ -132,6 +132,8 @@ fn run() -> Result<()> {
             println!("{} pictures read", inbox::read_waiting_pictures()?);
             Ok(())
         }
+        // Started by `pictures` and `index`, in a sandbox (ocr.rs).
+        "picture-text" => inbox::ocr::read_stdin(),
         "sort" => {
             let limit = args.get(1).map(|n| n.parse()).transpose()?.unwrap_or(usize::MAX);
             let (work, private) = inbox::sorter::sort(&Owner::load()?.user_id, limit, |i, n| eprintln!("{i} of {n}"))?;

@@ -2,6 +2,7 @@
 #![allow(clippy::type_complexity)]
 
 pub mod config;
+pub mod kinds;
 pub mod login;
 pub mod matrix;
 pub mod mcp;
@@ -222,6 +223,7 @@ fn transcribe_next() -> anyhow::Result<bool> {
     let owner = Owner::load()?;
     let sound = Client::new(&owner.homeserver, &owner.access_token).download(&url);
     let text = sound.and_then(|bytes| {
+        anyhow::ensure!(kinds::is_sound(&bytes), "not a sound file");
         let file = config::data_dir().join("voice.tmp");
         write_private(&file, &bytes)?;
         let text = sokki::transcribe(&program, &file);
@@ -238,9 +240,19 @@ fn transcribe_next() -> anyhow::Result<bool> {
     Ok(true)
 }
 
+/// Whether pictures can be read here. If not they wait: none is ever opened
+/// without the sandbox.
+fn can_read_pictures() -> anyhow::Result<()> {
+    if cfg!(target_os = "macos") { ocr::check(&std::env::current_exe()?) } else { Ok(()) }
+}
+
 /// Reads the text in pictures as they arrive, and in the ones already there.
 pub fn read_pictures() {
     let wait = |s| std::thread::sleep(std::time::Duration::from_secs(s));
+    while let Err(e) = can_read_pictures() {
+        eprintln!("pictures are not read: {e:#}");
+        wait(3600);
+    }
     loop {
         match read_next_picture() {
             // Half a second of work each: leaves room for everything else.
@@ -256,6 +268,7 @@ pub fn read_pictures() {
 
 /// Reads the pictures that are waiting now, then returns how many.
 pub fn read_waiting_pictures() -> anyhow::Result<usize> {
+    can_read_pictures()?;
     let mut n = 0;
     while read_next_picture()? {
         n += 1;
@@ -271,8 +284,10 @@ fn read_next_picture() -> anyhow::Result<bool> {
     let store = Store::open(&config::index_path())?;
     let now = || jiff::Timestamp::now().as_second();
     let Some((id, url)) = store.next_picture(now())? else { return Ok(false) };
+    let me = std::env::current_exe()?;
     let owner = Owner::load()?;
-    let text = Client::new(&owner.homeserver, &owner.access_token).download(&url).and_then(|bytes| ocr::text_in(&bytes));
+    let text =
+        Client::new(&owner.homeserver, &owner.access_token).download(&url).and_then(|bytes| ocr::text_in(&me, &bytes));
     match text {
         Ok(t) => store.set_picture_text(&id, Ok(&t), now())?,
         Err(e) => {

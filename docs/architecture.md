@@ -94,13 +94,16 @@ The indexer has four more threads:
   With `ask_claude` in `settings.json` (the switch in the app), it is `--web`
   instead: the user's Claude Code checks the text. Where that fails, the message
   is tidied here and checked later. Deleting a message deletes all of it.
-- **Pictures** (JPEG, PNG, GIF, WebP, HEIC): has Vision
+- **Pictures** (JPEG, PNG, GIF, WebP, HEIC, told by their content): has Vision
   (`VNRecognizeTextRequest`, German and English) find the lines of text, joins
   the ones that were only wrapped and keeps the result in `picture_texts`, apart
   from the caption. It has its own full-text index, `picture_texts_fts`; `search`
-  asks both. Lines Vision is less than 45 % sure of are dropped. About 0.14 s
-  per picture on an M-series Mac. Failed ones are tried three times. Deleting a
-  message deletes the text.
+  asks both. Lines Vision is less than 45 % sure of are dropped. Each picture is
+  read in a process of its own (`inbox picture-text`) that `sandbox-exec` keeps
+  from files, the network and other programs; that takes about a second on an
+  M-series Mac. The indexer first reads a made-up picture that way. If that
+  fails, it says so in its log and leaves pictures alone. Failed ones are tried
+  three times. Deleting a message deletes the text.
 - **Sorting** (hourly, only if there are new chats, no meeting is being recorded
   and a third of the memory is free): starts llama-server on a random local port
   for some seconds and asks it, for each unsorted chat, work or private. It sees

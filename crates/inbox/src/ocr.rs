@@ -1,7 +1,17 @@
 //! Reads the text in a picture with Vision, the text recognition that is part
 //! of macOS. Nothing leaves this Mac, and nothing has to be installed.
+//!
+//! Pictures are read in a process of their own that can reach nothing:
+//! `inbox picture-text`, in a sandbox without files, network or other
+//! programs. Where that doesn't work, they are left out.
 
-use anyhow::Result;
+use anyhow::{bail, ensure, Context, Result};
+use std::io::{Read, Write};
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use crate::kinds;
 
 /// A line of text as Vision found it. Sizes are parts of the picture's width
 /// or height; `top` counts from the top edge.
@@ -14,9 +24,94 @@ pub struct Line {
     pub height: f64,
 }
 
-/// The text in a picture, empty if there is none.
-pub fn text_in(picture: &[u8]) -> Result<String> {
-    Ok(put_together(&lines(picture)?))
+/// What the process may do: load itself and what belongs to macOS, and use
+/// the chips Vision computes on. DIR is the program's folder, whose name
+/// macOS looks up; what is in it stays closed. IOSurfaceAccelerator makes
+/// pictures larger and smaller: without it, small print is missed. The chip
+/// that unpacks JPEGs isn't needed. IOAccelerator is the graphics chip of an
+/// Intel Mac, AppleParavirt that of a virtual one.
+const SANDBOX: &str = r#"(version 1)
+(deny default (with no-report))
+(import "system.sb")
+(allow process-exec (literal (param "ME")))
+(allow file-read* (literal (param "ME")) (literal (param "DIR"))
+  (subpath "/System") (subpath "/usr/lib") (subpath "/usr/share") (subpath "/Library/Apple"))
+(allow iokit-open-user-client
+  (iokit-connection "IOAccelerator")
+  (iokit-user-client-class "IOSurfaceRootUserClient" "IOSurfaceAcceleratorClient" "AGXDeviceUserClient"
+    "AppleParavirtDeviceUserClient" "H11ANEInDirectPathClient"))
+(allow mach-lookup (global-name "com.apple.appleneuralengine"))
+"#;
+
+/// Longest one picture may take; most take a second.
+const TIMEOUT: Duration = Duration::from_secs(60);
+/// More text than this is in no picture.
+const MAX_TEXT: u64 = 1 << 20;
+
+/// `program` in the sandbox. It gets no environment either.
+pub fn in_sandbox(program: &Path) -> Result<Command> {
+    let program = program.canonicalize()?;
+    let mut me = std::ffi::OsString::from("ME=");
+    me.push(&program);
+    let mut dir = std::ffi::OsString::from("DIR=");
+    dir.push(program.parent().context("a program without a folder")?);
+    let mut command = Command::new("/usr/bin/sandbox-exec");
+    command.args(["-p", SANDBOX, "-D"]).arg(me).arg("-D").arg(dir).arg(program).env_clear().current_dir("/");
+    Ok(command)
+}
+
+/// The text in a picture, empty if there is none. `program` is `inbox`.
+pub fn text_in(program: &Path, picture: &[u8]) -> Result<String> {
+    ensure!(kinds::is_picture(picture), "not a JPEG, PNG, GIF, WebP or HEIC");
+    let mut child = in_sandbox(program)?
+        .arg("picture-text")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let (mut stdin, stdout) = (child.stdin.take().context("no stdin")?, child.stdout.take().context("no stdout")?);
+    std::thread::scope(|s| {
+        s.spawn(move || stdin.write_all(picture));
+        let text = s.spawn(move || {
+            let mut text = Vec::new();
+            stdout.take(MAX_TEXT).read_to_end(&mut text).map(|_| text)
+        });
+        let start = Instant::now();
+        let ended = loop {
+            match child.try_wait()? {
+                Some(status) => break status,
+                None if start.elapsed() > TIMEOUT => {
+                    child.kill()?;
+                    child.wait()?;
+                    bail!("the picture took too long to read");
+                }
+                None => std::thread::sleep(Duration::from_millis(20)),
+            }
+        };
+        ensure!(ended.success(), "the picture can't be read ({ended})");
+        let text = text.join().map_err(|_| anyhow::anyhow!("reading stopped"))??;
+        Ok(String::from_utf8_lossy(&text).into_owned())
+    })
+}
+
+/// Whether pictures can be read in the sandbox on this Mac. With a right
+/// missing, on a chip or a macOS nobody tried, Vision finds no text and says
+/// nothing; so it reads a made-up picture first.
+pub fn check(program: &Path) -> Result<()> {
+    let text = text_in(program, include_bytes!("../tests/screenshot.png"))?;
+    ensure!(text.contains("Paket kommt am Freitag"), "Vision finds no text in the sandbox on this Mac");
+    Ok(())
+}
+
+/// `inbox picture-text`: the text of the picture on stdin, on stdout.
+pub fn read_stdin() -> Result<()> {
+    // The sandbox hides that there is a folder with the users in it.
+    let hidden = std::fs::metadata("/Users").is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
+    ensure!(hidden, "pictures are only read in the sandbox");
+    let mut picture = Vec::new();
+    std::io::stdin().read_to_end(&mut picture)?;
+    print!("{}", put_together(&lines(&picture)?));
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -151,17 +246,5 @@ mod tests {
         assert_eq!(put_together(&[line("Il", 0.4, 0.42, 0.5)]), "");
         assert_eq!(put_together(&[]), "");
         assert_eq!(put_together(&[line("EXIT", 0.4, 0.42, 0.5)]), "EXIT");
-    }
-
-    /// Vision itself, on a made-up screenshot.
-    #[test]
-    #[cfg(target_os = "macos")]
-    fn a_screenshot_is_read_and_a_broken_picture_is_an_error() {
-        let text = text_in(include_bytes!("../tests/screenshot.png")).unwrap();
-        assert_eq!(
-            text,
-            "Dein Paket kommt am Freitag\n\nWir haben deine Bestellung heute verschickt. Sie kommt am Freitag zwischen 8 und 12 Uhr. Für die Übergabe brauchst du nur deinen Namen.\n\nJacke, Größe M\n59,90 €"
-        );
-        assert!(text_in(b"not a picture").is_err());
     }
 }
