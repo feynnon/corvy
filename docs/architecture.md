@@ -49,8 +49,8 @@
   machine). Federation off. Registration needs a token and is only used once,
   for the owner account `@owner:inbox.localhost`.
 - Rooms are unencrypted: the bridges store the networks' messages in plaintext
-  in their own databases anyway, and plaintext keeps the indexer simple. The
-  disk is protected by FileVault.
+  in their own databases anyway, and plaintext keeps the indexer simple. On a
+  Mac that is off, only FileVault protects them, if it is turned on.
 - Double puppeting through an extra appservice registration, so messages you
   send from your phone appear as yours, not as a bridge ghost.
 - Bridge rooms carry the `m.bridge` state event; the indexer reads the network

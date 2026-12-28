@@ -177,7 +177,7 @@ function renderSide() {
   }));
   const loading = s.networks.reduce((a, n) => a + n.chats_still_loading_history, 0);
   $('foot').replaceChildren(...[
-    el('label', { class: 'ask', title: 'Your Claude Code finds misheard words in voice messages and looks names up on the web. The text of voice messages and the names in the chat then go to Anthropic.' },
+    el('label', { class: 'ask', title: 'Your Claude Code finds misheard words in voice messages and looks names up on the web. The text of voice messages, the names in the chat and the words in Sokki\'s dictionary then go to Anthropic.' },
       el('input', { type: 'checkbox', id: 'ask-claude', checked: !!s.ask_claude, onchange: async (e) => {
         const on = e.target.checked;
         try { await invoke('set_ask_claude', { on }); } catch (err) { notice(String(err), true); }
