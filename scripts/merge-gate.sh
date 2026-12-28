@@ -7,7 +7,7 @@ set -uo pipefail
 cd "$(git rev-parse --show-toplevel)"
 base="${1:-origin/main}"
 export PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:/opt/homebrew/bin:$HOME/.bun/bin:$PATH"
-failed=()
+failed=() unchecked=0
 run() {  # NAME COMMAND...
   local name="$1" out; shift
   printf '%-34s' "$name"
@@ -27,6 +27,10 @@ run "nothing private, in any commit" scripts/privacy-check.sh "$base"
 run "commit authors" authors
 run "lints" cargo clippy --workspace --all-targets -- -D warnings
 run "tests" cargo test --workspace
+# Without network nobody can look. That stops no merge, but it is said.
+printf '%-34s' "no known holes"
+if out=$(scripts/holes.sh 2>&1); then echo ok; elif [[ $? == 3 ]]; then echo "NOT CHECKED"; echo "$out" | sed 's/^/  /'; unchecked=1
+else echo FAIL; echo "$out" | tail -40 | sed 's/^/  /'; failed+=("no known holes"); fi
 run "colours have enough contrast" python3 design/contrast.py
 if [[ -d app/node_modules ]]; then
   run "window, by day" ui light
@@ -35,4 +39,5 @@ else
   run "window" bash -c 'echo "no app/node_modules: cd app && bun install"; exit 1'
 fi
 if (( ${#failed[@]} )); then echo "not ready: ${failed[*]}" >&2; exit 1; fi
+if (( unchecked )); then echo "ready to merge, but nobody looked for known holes: run scripts/holes.sh later"; exit 0; fi
 echo "ready to merge"

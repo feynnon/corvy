@@ -35,11 +35,15 @@ cargo test --workspace
 cd app && bun install && node tests/ui-smoke.mjs   # the window in headless WebKit; SCHEME=dark, OUT=folder for pictures
 app/tests/window.sh 6000,6000                      # the built app, off the screen
 scripts/merge-gate.sh                              # all of it, before a merge
+scripts/holes.sh                                   # known holes in our libraries; --all: in the bridges too
 ```
 
 A change to the window comes with a check in `ui-smoke.mjs`; one to the index
 with a test beside the code. Every button that has a key shows it, from the
 table in `keys.js`.
+
+`holes.sh` needs `cargo install --locked cargo-deny`. If it finds something: update
+the library. An exception goes into `deny.toml`, with its reason.
 
 ## Changes
 

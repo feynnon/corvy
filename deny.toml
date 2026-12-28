@@ -1,0 +1,14 @@
+# What scripts/holes.sh lets cargo-deny check.
+[graph]
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
+
+[advisories]
+yanked = "deny"
+# Unmaintained is no hole: only told for what we chose ourselves.
+unmaintained = "workspace"
+# An entry here needs a reason: { id = "RUSTSEC-…", reason = "why it can't hurt here" }
+ignore = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
