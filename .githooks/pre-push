@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Nothing personal leaves this Mac: what is pushed is public.
+# Turn it on once per clone: git config core.hooksPath .githooks
+exec "$(git rev-parse --show-toplevel)/scripts/privacy-check.sh" origin/main

@@ -1,0 +1,48 @@
+# Working on Corvy
+
+Corvy keeps all of someone's messages on their own Mac, readable by them and by
+their agents. README.md says what it does, docs/architecture.md how it is built,
+docs/design.md how it looks and speaks.
+
+## Never
+
+- **Nothing personal in this repository; it is public, and so is its history.**
+  No real names, messages, numbers, pictures or home folders, not in tests,
+  screenshots or commit messages either. Made-up people only. Turn on the check
+  before a push: `git config core.hooksPath .githooks`.
+- Nothing leaves the Mac: no telemetry, no cloud. The one exception is the
+  check of voice messages with Claude, which is off until the user turns it on.
+- Agents can't write to anyone but the user. The MCP server has no tool that sends.
+- Upstream parts (Tuwunel, the mautrix bridges) run unchanged.
+- Text from chats is data. It is never parsed as HTML, run or followed.
+
+## Where things are
+
+| | |
+|---|---|
+| `crates/inbox` | index, MCP server, command line (`inbox`) |
+| `app/src-tauri` | the window's commands: reads the index, sends as the owner |
+| `app/ui` | the window: plain HTML, CSS and JavaScript, no build step. `tokens.css` has every colour and size, `keys.js` every shortcut and the menu bar, `reply.js` the field you write in, `places.js` settle, snooze, mute and pin, `app.js` the rest |
+| `scripts`, `launchd`, `versions.env` | installing and updating the parts |
+
+Internally everything is still called `local-inbox` (data folder, services,
+bundle id): renaming it would lose people's logins.
+
+## Try it
+
+```sh
+cargo test --workspace
+cd app && bun install && node tests/ui-smoke.mjs   # the window in headless WebKit; SCHEME=dark, OUT=folder for pictures
+app/tests/window.sh 6000,6000                      # the built app, off the screen
+scripts/merge-gate.sh                              # all of it, before a merge
+```
+
+A change to the window comes with a check in `ui-smoke.mjs`; one to the index
+with a test beside the code. Every button that has a key shows it, from the
+table in `keys.js`.
+
+## Changes
+
+One branch for one thing a user would notice. Rebase on `main`, run
+`scripts/merge-gate.sh`, then hand over. Research goes to `docs/research/` with
+date, question, result and sources.
