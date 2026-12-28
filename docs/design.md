@@ -3,10 +3,8 @@
 Read this before you change how Corvy looks, moves or speaks. The same guide
 with live examples, in German: [`design/guide/corvy-design-guide.html`](../design/guide/corvy-design-guide.html).
 
-Draft 1, 2026-12-28. Three choices are still open and the owner's: the ground of the
-icon, the network mark, and the layout of the app. Until then the examples show
-the recommended ones (moon; logo on the picture; today's layout), and
-`app/ui/style.css` does not follow this guide yet.
+Colours, icon and network marks were chosen by the owner on 2026-12-28 and are in
+the app. The layout of the window is still open.
 
 ## Character
 
@@ -22,7 +20,7 @@ A raven brings the messages home and then gets out of the way.
 
 ## Colour
 
-[`design/tokens.css`](../design/tokens.css) is the only source: names, day and
+[`app/ui/tokens.css`](../app/ui/tokens.css) is the only source: names, day and
 night values, and what each is for. Use the variables, never a hex value in a
 rule.
 
@@ -49,10 +47,10 @@ Sentence case everywhere. Times and counts use `tabular-nums`. Outside the app
 
 ## Space and corners
 
-Space comes in 4, 8, 12, 16 and 24. A row in the list is 64 high: 12 above and
+Space comes in 4, 8, 12, 16 and 24; buttons that belong together stand 2 apart. A row in the list is 64 high: 12 above and
 below a picture of 40, 16 at the sides. Corners: 4 tags, 6 a button inside a
 group, 8 buttons, fields and pictures, 12 what floats, 16 messages, round for
-faces and counts. Something inside something else has the outer corner minus the
+faces and counts. Fields and Send are 40 high. Something inside something else has the outer corner minus the
 space between them.
 
 ✓ outside 12, space 4, inside 8
@@ -68,14 +66,16 @@ space between them.
 - 8 % of the tile stays free on every side.
 - Up to 32 points it has a drawing of its own (`NAME-small.svg`): seven areas, a
   larger eye, 5 % free, nothing else in the picture.
-- `design/icon/draw.py` draws both, `design/icon/icns.sh` packs them. Do not use
+- The ground is the moon: `design/icon/moon.svg` and `moon-small.svg`, drawn by
+  `design/icon/draw.py`. `design/icon/install.sh moon` puts them into the app. Do not use
   `tauri icon` for the `.icns`: macOS 26 puts its small sizes on a grey plate
   ([why](research/2026-12-28-macos-small-icons.md)).
 
 ## Networks
 
 The network's own logo, unchanged and in its own colour, 18 across, at the lower
-right of the picture, 2 of ground around it (`design/logos/*-mark.svg`). The name
+right of the picture, 2 of ground around it (`app/ui/networks/`, made by
+`design/logos/marks.py`). A network without a logo there shows its first letter. The name
 is written out in the header of the open chat and in the mark's `title`. The
 logos say which network a chat is on and nothing else.
 
@@ -88,7 +88,8 @@ No state is told by colour alone, and none is faded out.
 
 | State | How it shows |
 |---|---|
-| unread | name in 600, and the golden eye at the end of the row |
+| unread | name and text in 600 and `--text`, and the golden eye at the end of the row |
+| new in the open chat | a line in `--new-line` with "New" in gold above the first message you haven't seen; it stays while the chat is open |
 | open | `--active` across the row, no stripe at its side |
 | under the pointer | `--hover`, and the buttons at the right |
 | snoozed | in the group Snoozed, with the time it returns instead of its own |
@@ -135,8 +136,7 @@ it does, and the message after it uses the same word. Words from the inside
 
 ## Trying something out
 
-`node design/app/shoot.mjs OUT.png LOOK.css` takes a picture of the real app with
-made-up chats and a stylesheet on top (`python3 design/app/look.py > LOOK.css`
-gives the look of this guide). `python3 design/guide/build.py` builds the page
+`node design/app/shoot.mjs OUT.png [LOOK.css]` takes a picture of the real app with
+made-up chats, with another stylesheet on top if you like. `python3 design/guide/build.py` builds the page
 with the examples. Names, pictures and messages in here are made up; keep it so,
 the repository is public.

@@ -44,8 +44,22 @@ async function put(ids, how) {
   try { before = await invoke('put', { chatIds: ids, how }); } catch (e) { notice(String(e), true); return; }
   const what = PUTS[how.do].done + (how.until ? ' ' + until(how.until) : '');
   toast(ids.length > 1 ? `${ids.length} chats: ${what.toLowerCase()}` : what, before);
+  await leave(ids);
   refresh();
   refreshHead();
+}
+
+// The rows slide out and the ones below close up. In a search they stay.
+async function leave(ids) {
+  const now = getComputedStyle(document.documentElement);
+  const duration = parseFloat(now.getPropertyValue('--leave')) * (/\ds$/.test(now.getPropertyValue('--leave')) ? 1000 : 1);
+  if (state.query || !duration) return;
+  for (const r of document.querySelectorAll('#chats .row')) {
+    if (!ids.includes(r.dataset.id)) continue;
+    r.style.overflow = 'hidden';
+    r.animate([{ height: r.offsetHeight + 'px' }, { height: 0, transform: 'translateX(24px)', opacity: 0 }], { duration, easing: now.getPropertyValue('--ease'), fill: 'forwards' });
+  }
+  await new Promise((done) => setTimeout(done, duration));
 }
 
 // Five seconds to take it back, with the button or ⌘Z.

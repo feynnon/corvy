@@ -13,12 +13,11 @@ DESIGN = HERE.parent
 sys.path.insert(0, str(DESIGN))
 from contrast import modes, table  # noqa: E402
 
-css = (DESIGN / 'tokens.css').read_text()
+css = (DESIGN.parent / 'app/ui/tokens.css').read_text()
 day, night = modes(css)
 KIND = {'webp': 'image/webp', 'png': 'image/png', 'woff2': 'font/woff2'}
 data = lambda p: f'data:{KIND[p.suffix[1:]]};base64,' + base64.b64encode(p.read_bytes()).decode()
-vars_of = lambda m: '; '.join(f'--{k}: {v}' for k, v in m.items())
-tokens = css + f'\n.day {{ {vars_of(day)} }}\n.night {{ {vars_of(night)} }}\n'
+tokens = css + '\n.day { color-scheme: light }\n.night { color-scheme: dark }\n'
 
 drawings = dict(re.findall(r"^  (\w+): '(M[^']+)'", (DESIGN.parent / 'app/ui/app.js').read_text(), re.M))
 drawings = {k: re.sub(r'(\d)\.(\d+)', r'\1.\2', v) for k, v in drawings.items()}
@@ -39,7 +38,7 @@ def inline(path, size, cls=''):
     return s.replace('<svg ', f'<svg class="{cls}" width="{size}" height="{size}" aria-hidden="true" ', 1)
 
 
-mark = lambda n, cls='mark', size=18: inline(DESIGN / 'logos' / f'{n}-mark.svg', size, cls)
+mark = lambda n, cls='mark', size=18: inline(DESIGN.parent / 'app/ui/networks' / f'{n}.svg', size, cls)
 
 # --- people, as in people.mjs ---------------------------------------------------
 js = (DESIGN / 'app/people.mjs').read_text()
@@ -69,11 +68,11 @@ states = (row('ben', cls='new', end=EYE) + row('jonas', cls='on') + row('hills',
 
 # --- colours -------------------------------------------------------------------------
 worst = {ink: w for ink, _, w in table(day, night)}
-ABOUT = re.findall(r'^  --([\w-]+): #[0-9a-f]{6};(?:\s*/\* (.+?) \*/)?', css.split('@media')[0], re.M)
+ABOUT = re.findall(r'^  --([\w-]+): (?:light-dark\(#|#)[^;]+;(?:\s*/\* (.+?) \*/)?', css, re.M)
 GERMAN = {'side': 'linke Spalte', 'bg': 'Liste, Menüs', 'pane': 'hinter den Nachrichten', 'bubble': 'was andere schreiben', 'me': 'was du schreibst, der eine blaue Knopf', 'hover': 'unter dem Zeiger',
-          'active': 'der offene Chat', 'chip': 'Schildchen, gedrückte Knöpfe', 'text': 'Namen, Nachrichten', 'soft': 'zweite Zeile, Zeichen', 'muted': 'Uhrzeiten, Zahlen, Hinweise', 'me-text': 'deine Nachrichten',
+          'active': 'der offene Chat', 'chip': 'Schildchen, Knopfgruppen', 'chip-on': 'der gedrückte Knopf darin', 'text': 'Namen, Nachrichten', 'soft': 'zweite Zeile, Zeichen', 'muted': 'Uhrzeiten, Zahlen, Hinweise', 'me-text': 'deine Nachrichten',
           'me-soft': 'Uhrzeit in deinen Nachrichten', 'line': 'zwischen Flächen', 'edge': 'Rand von Feldern', 'accent': 'was man anklicken kann, Tastatur-Ring', 'new': 'neu für dich, sonst nichts',
-          'new-text': 'Zahl auf Gold', 'alert': 'etwas ging schief', 'hit': 'gefundenes Wort'}
+          'new-line': 'Linie über neuen Nachrichten', 'new-text': 'Zahl auf Gold', 'alert': 'etwas ging schief', 'hit': 'gefundenes Wort'}
 sw = lambda c: f'<span class="sw-in"><span class="sw" style="--c: {c}"></span></span><code>{c}</code>'
 de = lambda r: f'{r:.1f}'.replace('.', ',')
 colours = '<tr><th>Name</th><th>Nacht</th><th>Tag</th><th>wofür</th><th>Kontrast<br>Nacht, Tag</th></tr>'
@@ -118,7 +117,7 @@ measure = f'''<svg viewBox="0 0 520 176" style="width:100%;max-width:720px;margi
 LABELS = {'settle': 'Settle', 'front': 'Bring back', 'snooze': 'Snooze', 'mute': 'Mute', 'unmute': 'Unmute', 'pin': 'Pin', 'unpin': 'Unpin', 'image': 'Photo', 'video': 'Video', 'audio': 'Voice message', 'sticker': 'Sticker', 'location': 'Location', 'file': 'File'}
 FILL = {
     'FONT': data(HERE / 'geologica-sharp.woff2'), 'TOKENS': tokens, 'HERO': hero, 'YES': YES, 'NO': NO, 'COLOURS': colours, 'MEASURE': measure, 'CLEAR': clear, 'NOTS': nots, 'STATES': states,
-    'MARKS': ''.join(f'<figure>{mark(n, "", 44)}<figcaption>{t}</figcaption></figure>' for n, t in [('whatsapp', 'WhatsApp'), ('signal', 'Signal'), ('slack', 'Slack'), ('messenger', 'Messenger'), ('instagram', 'Instagram')]),
+    'MARKS': ''.join(f'<figure>{mark(n, "", 44)}<figcaption>{t}</figcaption></figure>' for n, t in [('whatsapp', 'WhatsApp'), ('signal', 'Signal'), ('slack', 'Slack'), ('facebook', 'Messenger'), ('instagram', 'Instagram')]),
     'GLYPHS': ''.join(f'<div>{K(k)}{t}</div>' for k, t in LABELS.items()),
     'DEMO': ''.join(row(w, acts=acts('settle')) for w in ('jonas', 'lea', 'hills')),
     'MUTED yes': group('mute', 'Muted', 1, quiet('1 unread')) + row('neigh'),

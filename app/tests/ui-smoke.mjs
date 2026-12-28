@@ -176,7 +176,7 @@ const server = createServer(async (req, res) => {
   try {
     let data = await readFile(join(ui, file));
     if (file === 'index.html') data = Buffer.from(String(data).replace('<script src="app.js">', '<script src="__stub.js"></script><script src="app.js">'));
-    res.setHeader('content-type', file.endsWith('.js') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : 'text/html');
+    res.setHeader('content-type', file.endsWith('.js') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : file.endsWith('.svg') ? 'image/svg+xml' : 'text/html');
     res.end(data);
   } catch { res.statusCode = 404; res.end(); }
 }).listen(0, '127.0.0.1');
@@ -187,6 +187,8 @@ const browser = await webkit.launch();
 const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, colorScheme: process.env.SCHEME || 'light' });
 const errors = [];
 page.on('pageerror', (e) => errors.push(String(e)));
+const missing = [];
+page.on('response', (r) => { if (r.status() >= 400 && !r.url().includes('/media/')) missing.push(r.url()); });
 let failed = false;
 const check = (ok, what) => { console.log((ok ? 'ok   ' : 'FAIL ') + what); if (!ok) failed = true; };
 
@@ -212,6 +214,10 @@ if (!REAL) {
   check((await row('Family').locator('.prev').innerText()).replace(/\s+/g, ' ').trim() === 'Paula: Photo' && (await row('Family').locator('[data-kind=image]').count()) === 1, 'a picture shows in the list as "Photo" with a camera, and who sent it');
   check((await row('Jonas').locator('.avatar').innerText()) === 'JW' && (await row('Lea').locator('.avatar').innerText()) === 'LK', 'without a picture, or one that is missing, the initials show');
   check((await page.evaluate(() => ['🏡 Family & friends', 'Ada ❤️', '❤️', '+49 1', 'Emmi & Jakob'].map(initials).join())) === 'FF,A,#,#,EJ', 'emoji and signs are never cut in half for initials');
+  check((await row('Family').locator('.eye').count()) === 1 && (await row('Lea').locator('.eye').count()) === 0, 'an unread chat has a golden eye, a read one none');
+  const logos = await page.evaluate(() => [...document.querySelectorAll('.row .network')].map((n) => [n.getAttribute('aria-label'), getComputedStyle(n).backgroundImage.replace(/.*networks\//, '').replace('")', ''), n.textContent]));
+  check(JSON.stringify(logos) === JSON.stringify([['LinkedIn', 'none', 'L'], ['WhatsApp', 'whatsapp.svg', ''], ['Signal', 'signal.svg', '']]), 'the logo of its network is on each picture, or a letter');
+  check(!missing.length, 'every file the window asks for is there' + (missing.length ? ': ' + missing : ''));
   const before = asked.length;
   await page.evaluate(() => renderList());
   await page.waitForTimeout(200);
@@ -227,6 +233,10 @@ if (!REAL) {
   check((await page.locator('#chat header .avatar img').count()) === 1, 'the open chat shows its picture at the top');
   await page.waitForTimeout(200);
   await page.screenshot({ path: join(out, '1b-group.png') });
+  check((await page.locator('.new + .msg').getAttribute('id')) === 'm-$g3' && (await page.locator('.new').count()) === 1, 'a line stands above the first message you have not seen');
+  await page.evaluate(() => refreshMessages());
+  await page.waitForTimeout(200);
+  check((await page.locator('.new').count()) === 1, 'and stays while the chat is open');
 }
 
 await page.locator('.row').first().click();
@@ -286,9 +296,10 @@ if (!REAL) {
   await voice.getByText('1 put right, 1 unsure').click();
   await page.screenshot({ path: join(out, '6-fixes.png') });
   await voice.getByText('Undo').click();
+  const marks = (t) => page.waitForFunction((x) => [...document.querySelectorAll('[id="m-$voice"] mark')].map((e) => e.textContent).join() === x, t, { timeout: 5000 }).then(() => true, () => false);
+  await marks('agenda');
   await voice.getByText('Use', { exact: true }).click();
-  await page.waitForFunction(() => document.getElementById('m-$voice').innerText.match(/Thirsty[^]*addenda/));
-  check((await voice.locator('mark').allInnerTexts()).join() === 'addenda', 'one is taken back, the other one taken');
+  check((await marks('addenda')) && (await voice.innerText()).includes('Thirsty'), 'one is taken back, the other one taken');
   check(await page.locator('#ask-claude').isChecked() === false, 'nothing goes to Claude unless the user turns it on');
   await page.locator('#ask-claude').click();
   await page.waitForFunction(() => document.getElementById('foot').innerText.includes('also with Claude'));
@@ -413,6 +424,10 @@ if (!REAL) {
   CHATS.find((c) => c.title.startsWith('Yoga')).unread = 4;
   await refreshed();
   check((await group('muted').innerText()).includes('1 unread') && (await row('Yoga').count()) === 0, 'a muted chat stays in its group when something arrives');
+  await group('muted').click();
+  await row('Yoga').waitFor();
+  check((await row('Yoga').locator('.eye').count()) === 0 && !(await row('Yoga').getAttribute('class')).includes('unread'), 'and is not marked as new there');
+  await group('muted').click();
 
   await row('Nadia Vogt').click({ button: 'right' });
   await page.screenshot({ path: join(out, '6-menu.png') });

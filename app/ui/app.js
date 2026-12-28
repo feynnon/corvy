@@ -6,17 +6,10 @@ const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args);
 const listen = (ev, f) => window.__TAURI__.event.listen(ev, f);
 
 const NETWORKS = {
-  linkedin: ['LinkedIn', '#2457c5'],
-  whatsapp: ['WhatsApp', '#1f8a4c'],
-  signal: ['Signal', '#5b5bd6'],
-  telegram: ['Telegram', '#2a8bb8'],
-  instagram: ['Instagram', '#b8327a'],
-  facebook: ['Messenger', '#3b5bd6'],
-  elster: ['ELSTER', '#b45309'],
-  ba: ['Arbeitsagentur', '#b45309'],
-  gmail: ['Gmail', '#b91c1c'],
-  slack: ['Slack', '#7c3a78'],
+  linkedin: 'LinkedIn', whatsapp: 'WhatsApp', signal: 'Signal', telegram: 'Telegram', instagram: 'Instagram',
+  facebook: 'Messenger', elster: 'ELSTER', ba: 'Arbeitsagentur', gmail: 'Gmail', slack: 'Slack',
 };
+const LOGOS = ['whatsapp', 'signal', 'slack', 'facebook', 'instagram']; // in networks/, shown by style.css
 const PICTURES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/heic'];
 const SOUNDS = ['audio/ogg', 'audio/opus', 'audio/mpeg', 'audio/mp4', 'audio/m4a', 'audio/x-m4a', 'audio/aac', 'audio/wav', 'audio/webm'];
 const VIEWS = [['all', 'All chats'], ['reply', 'Needs reply'], ['unread', 'Unread'], ['official', 'Official mail']];
@@ -48,8 +41,10 @@ function el(tag, props = {}, ...kids) {
   return e;
 }
 
-const netName = (n) => (NETWORKS[n] || [n || 'Other'])[0];
-const netColor = (n) => (NETWORKS[n] || [0, '#777'])[1];
+const netName = (n) => NETWORKS[n] || n || 'Other';
+// The network's own logo; its first letter while there is no logo. `named`:
+// the name stands next to it.
+const logo = (n, named) => el('span', { class: 'network', 'data-network': n, title: named ? null : netName(n), role: named ? null : 'img', 'aria-label': named ? null : netName(n), 'aria-hidden': named ? 'true' : null, text: LOGOS.includes(n) ? '' : netName(n)[0] });
 // The first letters of two words; emoji, signs and numbers don't count.
 function initials(s) {
   const w = (s || '').replace(/\(.*?\)/g, '').match(/\p{L}[\p{L}\p{N}]*/gu) || [];
@@ -97,6 +92,9 @@ const DRAWINGS = {
   unmute: 'M4.3 6.2a3.7 3.7 0 0 1 7.4 0c0 3.5 1.5 4.6 1.5 4.6H2.8s1.5-1.1 1.5-4.6M6.8 13.2a1.4 1.4 0 0 0 2.4 0',
   pin: 'M5.7 1.8h4.6l-.6 4.3 2.5 2.7H3.8l2.5-2.7zM8 8.8v5.4',
   unpin: 'M5.7 1.8h4.6l-.6 4.3 2.5 2.7H3.8l2.5-2.7zM8 8.8v5.4M2.4 2l11.2 12',
+  close: 'M4 4l8 8M12 4l-8 8',
+  previous: 'M9.8 3.4L5.2 8l4.6 4.6',
+  next: 'M6.2 3.4L10.8 8l-4.6 4.6',
 };
 function drawing(kind) {
   if (!DRAWINGS[kind]) return null;
@@ -158,7 +156,7 @@ function renderSide() {
     const acc = state.accounts[n];
     const row = s.networks.find((x) => x.network === n);
     return el('button', { 'aria-current': state.network === n, title: blocked.has(n) ? 'Hidden from agents' : '', onclick: () => { state.network = n; state.view = 'all'; refresh(); } },
-      el('span', { class: 'net' }, el('span', { class: 'dot', style: { background: netColor(n) } }), el('span', { text: netName(n) })),
+      el('span', { class: 'net' }, logo(n, true), el('span', { text: netName(n) })),
       acc && acc.connected === null && !row
         ? el('span', { class: 'count', text: '…', title: 'Not answering yet' })
         : acc && acc.connected === false
@@ -190,7 +188,7 @@ async function connect(n) {
 
 function notice(text, bad) {
   $('notice').replaceChildren(el('div', { class: bad ? 'notice bad' : 'notice', role: 'status' }, el('span', { text }),
-    el('button', { 'aria-label': 'Dismiss', text: '×', onclick: () => $('notice').replaceChildren() })));
+    el('button', { class: 'act', type: 'button', 'aria-label': 'Dismiss', title: 'Dismiss', onclick: () => $('notice').replaceChildren() }, drawing('close'))));
 }
 
 // --- chat list --------------------------------------------------------------
@@ -202,17 +200,18 @@ function chatRow(c, anywhere) {
   // In a group, who wrote it; the notices of a bridge have no author.
   const from = last.kind === 'notice' || !text ? '' : last.from === 'me' ? 'You: ' : c.kind === 'group' && last.from ? firstName(last.from) + ': ' : '';
   const away = anywhere && { snoozed: 'snooze', muted: 'mute', settled: 'settle' }[c.state];
-  return el('div', { class: 'row' + (c.unread ? ' unread' : ''), 'aria-current': state.chat === c.chat_id, 'data-id': c.chat_id, 'data-state': c.state || 'active', oncontextmenu: (e) => chatMenu(c, e) },
+  const unread = c.unread && c.state !== 'muted';
+  return el('div', { class: 'row' + (unread ? ' unread' : ''), 'aria-current': state.chat === c.chat_id, 'data-id': c.chat_id, 'data-state': c.state || 'active', oncontextmenu: (e) => chatMenu(c, e) },
     el('button', { class: 'main', type: 'button', onclick: () => openChat(c.chat_id) },
-      face('row ' + c.chat_id, c.title, c.picture),
+      el('div', { class: 'portrait' }, face('row ' + c.chat_id, c.title, c.picture), logo(c.network)),
       el('div', { class: 'body' },
         el('div', { class: 'top' }, el('span', { class: 'name', text: c.title }),
           c.woke_at ? el('span', { class: 'tag', text: 'Snooze over' }) : null,
           !state.space && c.workspace === 'work' ? el('span', { class: 'tag', text: 'Work' }) : null,
           away ? drawing(away) : null,
           el('span', { class: 'time', text: c.snoozed_until ? until(c.snoozed_until, true) : when(c.woke_at || c.last_activity) })),
-        el('div', { class: 'prev' }, el('span', { class: 'dot', style: { background: netColor(c.network), width: '6px', height: '6px' }, title: netName(c.network) }),
-          from ? el('span', { class: 'from', text: from }) : null, drawing(last.kind), el('span', { class: 'text', text })))),
+        el('div', { class: 'prev' }, from ? el('span', { class: 'from', text: from }) : null, drawing(last.kind), el('span', { class: 'text', text }),
+          unread ? el('span', { class: 'eye', role: 'img', 'aria-label': 'Unread', title: `${c.unread} unread` }) : null))),
     rowActs(c));
 }
 
@@ -223,12 +222,12 @@ async function setSpace(chatId, workspace) {
 }
 
 // Chats an agent put into Work or wasn't sure about. What you decide here
-// stays in the list, dimmed, until you leave it: a slip is easy to undo.
+// stays in the list, ticked, until you leave it: a slip is easy to undo.
 function reviewRow(c) {
   return el('div', { class: 'row check' + (c.decided ? ' decided' : ''), 'aria-current': state.chat === c.chat_id, 'data-id': c.chat_id },
     el('button', { class: 'open', title: 'Open this chat', onclick: () => openChat(c.chat_id) },
-      el('div', { class: 'top' }, el('span', { class: 'name', text: c.title }),
-        el('span', { class: 'net' }, el('span', { class: 'dot', style: { background: netColor(c.network), width: '6px', height: '6px' } }), el('span', { class: 'time', text: netName(c.network) }))),
+      el('div', { class: 'top' }, el('span', { class: 'name', text: c.title }), c.decided ? drawing('settle') : null,
+        el('span', { class: 'net' }, logo(c.network, true), el('span', { class: 'time', text: netName(c.network) }))),
       el('div', { class: 'why', text: (c.sorted_by_agent || {}).reason || '' })),
     segments(`Workspace of ${c.title}`, SPACES, c.workspace, async (w) => {
       if (!(await setSpace(c.chat_id, w))) return;
@@ -264,10 +263,10 @@ function snippet(text) {
 
 function hitRow(h) {
   return el('div', { class: 'row' }, el('button', { class: 'main', type: 'button', onclick: () => openChat(h.chat_id, h.message_id) },
-    face('hit ' + h.message_id, h.chat, h.picture),
+    el('div', { class: 'portrait' }, face('hit ' + h.message_id, h.chat, h.picture), logo(h.network)),
     el('div', { class: 'body' },
       el('div', { class: 'top' }, el('span', { class: 'name', text: h.chat }), el('span', { class: 'time', text: when(h.at) })),
-      el('div', { class: 'prev' }, el('span', { class: 'dot', style: { background: netColor(h.network), width: '6px', height: '6px' } }),
+      el('div', { class: 'prev' },
         el('span', { class: 'text' }, document.createTextNode((h.from === 'me' ? 'You' : h.from) + ': '), h.in_picture ? drawing('image') : null, snippet(h.text))))));
 }
 
@@ -283,7 +282,7 @@ async function renderList() {
       if (state.query !== query || state.dragging) return;
       const part = (title, rows) => rows.length ? [el('div', { class: 'part', text: title }), ...rows] : [];
       const all = [...part('Chats', chats.map((c) => chatRow(c, true))), ...part('Messages', hits.map(hitRow))];
-      $('chats').replaceChildren(...(all.length ? all : [el('div', { class: 'empty', style: { padding: '24px' }, text: 'Nothing found.' })]));
+      $('chats').replaceChildren(...(all.length ? all : [el('div', { class: 'empty', text: 'Nothing found.' })]));
     } else if (state.view === 'review') {
       const chats = await invoke('list_chats', { view: 'review', network: null, query: null, workspace: null });
       if (state.query || state.view !== 'review') return;
@@ -295,7 +294,7 @@ async function renderList() {
       const asked = [state.view, state.network, state.space].join();
       const chats = await invoke('list_chats', { view: state.view, network: state.network, query: null, workspace: state.space });
       if (state.query || asked !== [state.view, state.network, state.space].join() || state.dragging) return;
-      $('chats').replaceChildren(...(chats.length ? grouped(chats) : [el('div', { class: 'empty', style: { padding: '24px' }, text: state.network || state.space || state.view !== 'all' ? 'No chats here.' : 'No chats yet. Connect an account on the left.' })]));
+      $('chats').replaceChildren(...(chats.length ? grouped(chats) : [el('div', { class: 'empty', text: state.network || state.space || state.view !== 'all' ? 'No chats here.' : 'No chats yet. Connect an account on the left.' })]));
     }
   } catch (e) {
     $('chats').replaceChildren(el('div', { class: 'error', text: String(e) }));
@@ -333,7 +332,7 @@ function player(m, file) {
 // Pictures show and sounds play in the chat; anything else is saved to
 // Downloads and shown in the Finder, never opened from here.
 function attachment(m) {
-  const file = () => saveButton(m, 'file', m.kind === 'audio' && /^voice message/i.test(m.attachment.name || 'voice message') ? '🎤 Voice message' : `${m.kind || 'file'} · ${m.attachment.name || 'attachment'}`);
+  const file = () => saveButton(m, 'file', [drawing(m.kind) || drawing('file'), m.kind === 'audio' && /^voice message/i.test(m.attachment.name || 'voice message') ? 'Voice message' : m.attachment.name || 'Attachment']);
   if (playable(m)) return player(m, file);
   if (!PICTURES.includes(m.attachment.type)) return file();
   const img = el('img', { class: 'pic', src: mediaUrl(m), alt: m.attachment.name || 'picture' });
@@ -341,7 +340,7 @@ function attachment(m) {
   pictures.set(m.id, m);
   img.addEventListener('error', () => open.replaceWith(file()));
   // The chat stays at the bottom while its pictures load.
-  img.addEventListener('load', () => { const box = $('msgs'); if (box && state.stick) box.scrollTop = box.scrollHeight; });
+  img.addEventListener('load', () => { const box = $('msgs'); if (box && (state.stick || state.fresh)) toEnd(box); });
   return open;
 }
 
@@ -408,12 +407,12 @@ const viewer = (() => {
     img.setAttribute('src', mediaUrl(m));
     const ids = all();
     about.replaceChildren(el('b', { text: m.from === 'me' ? 'You' : m.from }), ' ' + new Date(m.at).toLocaleString([], { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) + (ids.length > 1 ? ` · ${ids.indexOf(id) + 1} of ${ids.length}` : ''));
-    const step = (by, label, sign) => el('button', { type: 'button', 'aria-label': label, disabled: !ids[ids.indexOf(id) + by], onclick: () => go(by), text: sign });
+    const step = (by, label, key, sign) => el('button', { type: 'button', class: 'act', 'aria-label': label, title: `${label} (${key})`, disabled: !ids[ids.indexOf(id) + by], onclick: () => go(by) }, drawing(sign));
     tools.replaceChildren(...[
-      ids.length > 1 && step(-1, 'Previous picture', '←'), ids.length > 1 && step(1, 'Next picture', '→'),
-      m.picture_text && el('button', { type: 'button', text: 'Copy text', onclick: (e) => copy(m.picture_text, e.currentTarget) }),
-      saveButton(m, '', 'Save'),
-      el('button', { type: 'button', text: 'Close', onclick: () => box.close() }),
+      ids.length > 1 && step(-1, 'Previous picture', '←', 'previous'), ids.length > 1 && step(1, 'Next picture', '→', 'next'),
+      m.picture_text && el('button', { class: 'btn', type: 'button', text: 'Copy text', onclick: (e) => copy(m.picture_text, e.currentTarget) }),
+      saveButton(m, 'btn', 'Save'),
+      el('button', { class: 'act', type: 'button', 'aria-label': 'Close', title: 'Close (Esc)', onclick: () => box.close() }, drawing('close')),
     ].filter(Boolean));
   }
   function go(by) {
@@ -516,7 +515,7 @@ function quote(q) {
 // their name and picture there.
 function bubble(m, goesOn) {
   const me = m.from === 'me';
-  const b = el('div', { class: 'msg ' + (me ? 'me' : 'them') + (state.isGroup && !me ? ' faced' : ''), id: 'm-' + m.id });
+  const b = el('div', { class: 'msg ' + (me ? 'me' : 'them') + (state.isGroup && !me ? ' faced' : '') + (goesOn ? ' again' : ''), id: 'm-' + m.id });
   if (!me && state.isGroup && !goesOn) b.append(face('msg ' + m.id, m.from, m.picture), el('div', { class: 'who', text: m.from }));
   if (m.reply_to) b.append(quote(m.reply_to));
   if (m.deleted) b.append(el('span', { class: 'att', text: 'Message deleted' }));
@@ -534,12 +533,20 @@ function bubble(m, goesOn) {
   return b;
 }
 
+// The first message you haven't seen: the line "New" stands above it as long
+// as the chat stays open.
+function firstNew(msgs, unread) {
+  const theirs = msgs.filter((m) => m.from !== 'me');
+  return unread ? (theirs[theirs.length - unread] || theirs[0] || {}).id : null;
+}
+
 function withDays(msgs) {
   const out = [];
   let day = '', before = null;
   for (const m of msgs) {
     const d = new Date(m.at).toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
     if (d !== day) { out.push(el('div', { class: 'day', text: d })); day = d; before = null; }
+    if (m.id === state.newFrom) { out.push(el('div', { class: 'new', role: 'separator' }, el('span', { text: 'New' }))); before = null; }
     const who = m.from + ' ' + (m.picture || '');
     out.push(bubble(m, before === who));
     before = who;
@@ -561,10 +568,12 @@ async function openChat(id, focus) {
   }
   const c = data.chat;
   state.isGroup = c.kind === 'group';
+  if (state.shown !== id || c.unread) state.newFrom = firstNew(data.messages, c.unread);
+  state.shown = id;
   const access = (state.status && state.status.agent_access) || { chats: [], networks: [] };
   const shared = !access.chats.includes(id) && !access.networks.includes(c.network);
   const msgs = el('div', { class: 'msgs', id: 'msgs' });
-  if (data.more_before) msgs.append(el('div', { class: 'more' }, el('button', { text: 'Older messages', onclick: () => loadOlder(data.messages) })));
+  if (data.more_before) msgs.append(el('div', { class: 'more' }, el('button', { class: 'btn', type: 'button', text: 'Older messages', onclick: () => loadOlder(data.messages) })));
   msgs.append(...withDays(data.messages));
   const box = el('textarea', { id: 'reply', placeholder: 'Reply on ' + netName(c.network), 'aria-label': 'Reply', oninput: () => drafts.set(id, box.value) });
   box.value = drafts.get(id) || '';
@@ -597,12 +606,22 @@ async function openChat(id, focus) {
   drawHead(c);
   const target = focus && document.getElementById('m-' + focus);
   if (target) { target.scrollIntoView({ block: 'center' }); target.style.outline = '2px solid var(--accent)'; }
-  else msgs.scrollTop = msgs.scrollHeight;
-  state.stick = !target;
+  state.fresh = !target;
+  for (const e of ['wheel', 'pointerdown', 'keydown']) msgs.addEventListener(e, () => { state.fresh = false; }, { passive: true });
+  if (!target) toEnd(msgs);
+  state.stick = !target && msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 40;
   msgs.addEventListener('scroll', () => { state.stick = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 40; });
   const last = data.messages[data.messages.length - 1];
   if (last && c.unread) invoke('mark_read', { chatId: id, eventId: last.id }).catch(() => {});
   for (const r of document.querySelectorAll('.row')) r.setAttribute('aria-current', String(r.dataset.id === id));
+}
+
+// To the last message. A chat just opened with more news than fit in the
+// window starts where they start.
+function toEnd(msgs) {
+  msgs.scrollTop = msgs.scrollHeight;
+  const news = state.fresh && msgs.querySelector('.new');
+  if (news && news.getBoundingClientRect().top < msgs.getBoundingClientRect().top + 16) news.scrollIntoView({ block: 'start' });
 }
 
 // New messages while a chat is open: redraw the messages only, so a reply
@@ -612,9 +631,12 @@ async function refreshMessages() {
   if (!msgs || !state.chat) return;
   const atBottom = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 40;
   if (!atBottom) return;
+  state.fresh = false;
   const data = await invoke('read_chat', { chatId: state.chat, before: null }).catch(() => null);
   if (!data) return;
-  msgs.replaceChildren(...(data.more_before ? [el('div', { class: 'more' }, el('button', { text: 'Older messages', onclick: () => loadOlder(data.messages) }))] : []), ...withDays(data.messages));
+  // What arrives while you look elsewhere is new; what you watch arrive isn't.
+  if (data.chat.unread && !document.hasFocus()) state.newFrom = firstNew(data.messages, data.chat.unread);
+  msgs.replaceChildren(...(data.more_before ? [el('div', { class: 'more' }, el('button', { class: 'btn', type: 'button', text: 'Older messages', onclick: () => loadOlder(data.messages) }))] : []), ...withDays(data.messages));
   msgs.scrollTop = msgs.scrollHeight;
   const last = data.messages[data.messages.length - 1];
   if (last && last.from !== 'me' && document.hasFocus()) invoke('mark_read', { chatId: state.chat, eventId: last.id }).catch(() => {});
@@ -627,7 +649,7 @@ async function loadOlder(current) {
   const all = data.messages.concat(current);
   const msgs = $('msgs');
   const h = msgs.scrollHeight;
-  msgs.replaceChildren(...(data.more_before ? [el('div', { class: 'more' }, el('button', { text: 'Older messages', onclick: () => loadOlder(all) }))] : []), ...withDays(all));
+  msgs.replaceChildren(...(data.more_before ? [el('div', { class: 'more' }, el('button', { class: 'btn', type: 'button', text: 'Older messages', onclick: () => loadOlder(all) }))] : []), ...withDays(all));
   msgs.scrollTop = msgs.scrollHeight - h;
 }
 

@@ -58,7 +58,7 @@ const server = createServer(async (req, res) => {
   const file = url === '/' ? 'index.html' : url.slice(1);
   let data = await readFile(join(app, 'ui', file), 'utf8');
   if (file === 'index.html') data = data.replace('<script src="places.js">', '<script src="stub.js"></script><script src="places.js">');
-  res.setHeader('content-type', { js: 'text/javascript', css: 'text/css', html: 'text/html' }[file.split('.').pop()]);
+  res.setHeader('content-type', { js: 'text/javascript', css: 'text/css', html: 'text/html', svg: 'image/svg+xml' }[file.split('.').pop()]);
   res.end(data);
 }).listen(0, '127.0.0.1');
 await new Promise((r) => server.once('listening', r));

@@ -1,5 +1,4 @@
-"""Checks the colours of tokens.css against WCAG 2.2 AA and prints the table for
-docs/design.md. Text needs 4.5 to 1; edges and marks that carry meaning, 3 to 1.
+"""Checks the colours of app/ui/tokens.css against WCAG 2.2 AA and prints a table. Text needs 4.5 to 1; edges and marks that carry meaning, 3 to 1.
 
     python3 design/contrast.py [FILE.css]
 """
@@ -9,7 +8,7 @@ import sys
 
 GROUNDS = ['bg', 'side', 'pane', 'hover', 'active']
 PAIRS = [  # ink, grounds, needs
-    ('text', GROUNDS + ['bubble', 'chip', 'hit'], 4.5),
+    ('text', GROUNDS + ['bubble', 'chip', 'chip-on', 'hit'], 4.5),
     ('soft', GROUNDS + ['bubble', 'chip'], 4.5),
     ('muted', GROUNDS + ['bubble'], 4.5),
     ('accent', GROUNDS + ['bubble'], 4.5),
@@ -17,6 +16,7 @@ PAIRS = [  # ink, grounds, needs
     ('me-text', ['me'], 4.5),
     ('me-soft', ['me'], 4.5),
     ('new-text', ['new'], 4.5),
+    ('new-line', ['pane'], 3),
     ('edge', ['bg', 'side', 'pane'], 3),
     ('me', ['pane'], 3),
 ]
@@ -34,10 +34,9 @@ def ratio(a, b):
 
 
 def modes(css):
-    colours = lambda s: dict(re.findall(r'--([\w-]+):\s*(#[0-9a-f]{6})', s))
-    day, night = css.split('prefers-color-scheme: dark')
-    day = colours(day)
-    return day, {**day, **colours(night)}
+    """The colours by day and by night, by name."""
+    found = re.findall(r'--([\w-]+): (?:light-dark\((#[0-9a-f]{6}), (#[0-9a-f]{6})\)|(#[0-9a-f]{6}));', css)
+    return {n: d or same for n, d, _, same in found}, {n: k or same for n, _, k, same in found}
 
 
 def table(day, night):
@@ -47,7 +46,7 @@ def table(day, night):
 
 
 if __name__ == '__main__':
-    css = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else pathlib.Path(__file__).parent / 'tokens.css').read_text()
+    css = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else pathlib.Path(__file__).parent.parent / 'app/ui/tokens.css').read_text()
     day, night = modes(css)
     bad = False
     print('| Colour | needs | day, worst case | night, worst case |\n|---|---|---|---|')
