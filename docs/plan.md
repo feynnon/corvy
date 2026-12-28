@@ -9,6 +9,9 @@ for agents. Everything runs on one Mac; nothing goes through a third-party
 cloud (that is why Beeper is out: its login and sync go through Beeper's
 servers).
 
+Priority (2026-12-28): the messages lying on this Mac for agents to read is
+what matters; the window stays thin.
+
 ## Phases
 
 ### 1. Core: server, first two bridges, MCP
@@ -26,6 +29,8 @@ servers).
       page when the first one doesn't send every header. Test: `tests/login-window.py`.
 - [x] Smoke test: message → Tuwunel → index → MCP `search`.
 - [ ] End to end: an agent reads a real LinkedIn message (needs the LinkedIn login).
+- [ ] Local notification when a login has ended (LinkedIn ends sessions silently, see
+      `research/2026-12-28-session-lifetimes.md`).
 
 ### 2. The app
 - [x] Four design directions drawn; A (three panes) recommended. Waiting for Robin's pick.
