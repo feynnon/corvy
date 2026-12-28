@@ -77,6 +77,7 @@ shapes described above.
 | messages | your own in a bubble, the others' without one, name and time above; the column is centred and at most 736 wide |
 | voice message | a card with play, the wave and the length, what was said below it. The wave is read from the sound; one that can't be read has a line, never a made-up wave (`app/ui/sound.js`) |
 | answer field | one card with corners of 16: the words above, the buttons below, Send at the lower right |
+| recording | in the answer field above the words: a dot in `--alert` with the word Recording, the time, the level; then the player with "With text" ([four versions](../design/voice/voice-day.webp), A is built) |
 | menu | corners of 12, 4 inside; 32 for each line, with sign, name and key |
 | button | 28 high, corners of 8, 12 in 500, its key at the right |
 

@@ -191,7 +191,15 @@ impl<'a> Indexer<'a> {
                 Ok(true)
             }
             _ => match message_from(room, ev) {
-                Some(e) => self.store.insert_event(&e),
+                Some(e) => {
+                    let new = self.store.insert_event(&e)?;
+                    // Only the user's own app may say what was said.
+                    let said = s(&ev["content"][crate::voice::SAID]).filter(|_| new && e.sender == self.owner && e.kind == "audio");
+                    if let Some(text) = said {
+                        self.store.set_said(&e.event_id, text, jiff::Timestamp::now().as_second())?;
+                    }
+                    Ok(new)
+                }
                 None => Ok(true),
             },
         }
@@ -544,6 +552,23 @@ mod tests {
             "content":{"msgtype":"m.image","body":"look at this","filename":"a.jpg","url":"mxc://x/z"}});
         let e = message_from("!r:x", &ev).unwrap();
         assert_eq!(e.body.as_deref(), Some("look at this"));
+    }
+
+    #[test]
+    fn a_voice_message_from_here_brings_its_words() {
+        let (_d, st) = store();
+        let ix = Indexer { store: &st, owner: "@owner:x".into() };
+        st.ensure_room("!r:x", "join").unwrap();
+        st.set_room_field("!r:x", "network", Some("whatsapp")).unwrap();
+        let voice = |id: &str, sender: &str| json!({"type":"m.room.message","event_id":id,"sender":sender,"origin_server_ts":1,
+            "content":{"msgtype":"m.audio","body":"Voice message.ogg","filename":"Voice message.ogg","url":"mxc://x/y","org.local-inbox.said":"On my way"}});
+        let body = |id: &str| st.db.query_row("SELECT body FROM events WHERE event_id = ?1", [id], |r| r.get::<_, Option<String>>(0)).unwrap();
+        ix.apply_timeline("!r:x", &voice("$mine", "@owner:x")).unwrap();
+        assert_eq!(body("$mine").as_deref(), Some("On my way"));
+        assert!(st.next_voice_message(90_000).unwrap().is_none());
+        ix.apply_timeline("!r:x", &voice("$theirs", "@a:x")).unwrap();
+        assert_eq!(body("$theirs"), None, "others can't say what is heard in theirs");
+        assert_eq!(st.next_voice_message(90_000).unwrap().unwrap().0, "$theirs");
     }
 
     #[test]

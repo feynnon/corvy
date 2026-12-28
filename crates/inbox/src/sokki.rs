@@ -69,11 +69,14 @@ pub fn memory_free() -> bool {
 /// Longest one run may take. Long voice messages take seconds.
 const TIMEOUT: Duration = Duration::from_secs(1800);
 
+/// The error when there is nothing to write down.
+pub const NO_SPEECH: &str = "no speech found";
+
 /// What is said in a sound file.
 pub fn transcribe(program: &Path, file: &Path) -> Result<String> {
     let text = run(Command::new(program).arg("transcribe").arg(file), "")?;
     if text.is_empty() {
-        bail!("no speech found");
+        bail!(NO_SPEECH);
     }
     Ok(text)
 }

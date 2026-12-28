@@ -39,6 +39,7 @@
 | `~/Library/Application Support/local-inbox/bridges/<name>/` | bridge config, registration, bridge database |
 | `~/Library/Application Support/local-inbox/appservices/` | registrations Tuwunel loads (`appservice_dir`) |
 | `~/Library/Application Support/local-inbox/index.sqlite` | the search index (WAL), and what only you can say: which chats are work (`workspaces`) and which are settled, snoozed, muted or pinned (`places`). A new sync can't bring those two tables back |
+| `~/Library/Application Support/local-inbox/recordings/` (700) | voice messages not sent yet: `ID.wav`, and `ID.json` with their chat and text. Deleted when sent or discarded, else at the first start after a week |
 | `~/.config/local-inbox/` (700) | owner password and access token, registration token, double-puppet token; `work.md`: what counts as work for you |
 | `~/Library/Logs/local-inbox/` | logs |
 
@@ -112,6 +113,25 @@ The indexer has four more threads:
 
 A label is `you` or `agent`. An agent's label never replaces yours, nor one you
 confirmed in the review.
+
+## Recording and dictating
+
+The app records, not the web view: `recorder.rs` runs one `AVAudioRecorder` on a
+thread of its own (48 kHz, one channel, WAV) and sends the window the time and the
+level 20 times a second (event `recording`). Closing the window, quitting and going
+to another chat end a recording; none is lost. `sokki transcribe` writes it down,
+then `sokki cleanup --local` tidies it, never with Claude.
+
+`voice::send` encodes the recording for the network, puts it on the Matrix server
+(`Client::upload`, which takes any file) and sends an `m.audio` message with the
+voice marker, the length and the waveform. The transaction ids come from the
+recording's id, so trying again sends nothing twice. What was said is also in the
+message as `org.local-inbox.said`. The indexer takes the text from there, only in
+your own messages, instead of having it written down again. Bridges ignore the key.
+[What each bridge needs](research/2026-12-28-sending-voice-messages.md).
+
+`LOCAL_INBOX_MICROPHONE=FILE` lets a sound file speak instead, for tests;
+`denied` is a microphone Corvy may not use.
 
 ## Updates
 

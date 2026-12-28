@@ -564,13 +564,14 @@ impl Store {
     /// Keeps what was said, or why it couldn't be written down.
     pub fn set_transcript(&self, event_id: &str, text: Result<&str, &str>, now: i64) -> Result<()> {
         let tx = self.db.unchecked_transaction()?;
-        tx.execute(
+        let new = tx.execute(
             "INSERT INTO transcripts (event_id, done, tries, error, at, raw) VALUES (?1, ?2, 1, ?3, ?4, ?5)
              ON CONFLICT(event_id) DO UPDATE SET done = excluded.done, tries = tries + 1,
-               error = excluded.error, at = excluded.at, raw = excluded.raw",
+               error = excluded.error, at = excluded.at, raw = excluded.raw WHERE done = 0",
             params![event_id, text.is_ok() as i64, text.err(), now, text.ok()],
         )?;
-        if let Ok(text) = text {
+        // The user may have said meanwhile what the words are (`set_said`).
+        if let (Ok(text), 1..) = (text, new) {
             // Deleted while it was being transcribed: then nothing is kept.
             tx.execute(
                 "UPDATE events SET body = CASE WHEN COALESCE(body, '') = '' THEN ?2 ELSE body || char(10) || ?2 END
@@ -579,6 +580,19 @@ impl Store {
             )?;
         }
         tx.commit()?;
+        Ok(())
+    }
+
+    /// The words of a voice message the user recorded here. They saw them before
+    /// it was sent, so nothing writes them down again or changes them.
+    pub fn set_said(&self, event_id: &str, text: &str, now: i64) -> Result<()> {
+        let there = self.db.execute("UPDATE events SET body = ?2 WHERE event_id = ?1 AND redacted = 0", params![event_id, text])?;
+        if there > 0 {
+            self.db.execute(
+                "INSERT OR REPLACE INTO transcripts (event_id, done, at, raw, tidied, shown) VALUES (?1, 1, ?3, ?2, 2, ?2)",
+                params![event_id, text, now],
+            )?;
+        }
         Ok(())
     }
 
@@ -892,6 +906,20 @@ mod tests {
         st.redact("$v").unwrap();
         assert_eq!(found(&st, "donnerstag"), 0, "a deleted message takes its text along");
         assert!(st.next_voice_message(90_000).unwrap().is_none());
+    }
+
+    #[test]
+    fn the_users_own_words_are_not_written_down_again() {
+        let (_d, st) = store();
+        st.insert_event(&event("$v", "audio", "", Some("mxc://x/1"), None)).unwrap();
+        st.set_said("$v", "Bis Donnerstag!", 1000).unwrap();
+        assert!(st.next_voice_message(90_000).unwrap().is_none() && st.next_untidied(2, 90_000).unwrap().is_none());
+        // It was being written down at that moment.
+        st.set_transcript("$v", Ok("ähm bis donnerstag"), 1001).unwrap();
+        let body: String = st.db.query_row("SELECT body FROM events WHERE event_id = '$v'", [], |r| r.get(0)).unwrap();
+        assert_eq!(body, "Bis Donnerstag!");
+        st.set_said("$gone", "Bis Donnerstag!", 1000).unwrap();
+        assert!(st.heard("$gone").unwrap().is_none());
     }
 
     #[test]

@@ -10,9 +10,11 @@ pub mod note;
 pub mod ocr;
 pub mod query;
 pub mod sokki;
+pub mod sound;
 pub mod sorter;
 pub mod store;
 pub mod sync;
+pub mod voice;
 
 use serde_json::{json, Value};
 

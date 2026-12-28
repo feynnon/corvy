@@ -12,6 +12,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateSync, crc32 } from 'node:zlib';
 import { webkit } from 'playwright-core';
+import { SPEECH, recorder, voice } from './voice.mjs';
 
 const ui = join(dirname(fileURLToPath(import.meta.url)), '..', 'ui');
 const inbox = process.env.INBOX_BIN || join(homedir(), 'Library/Application Support/local-inbox/bin/inbox');
@@ -88,7 +89,7 @@ function made(cmd, args) {
     case 'set_ask_claude': asks = args.on; return null;
     case 'heard': return 'um hi just calling about Thursday';
     case 'connect': return { network: args.bridge, ok: false, message: 'login window closed before the login finished' };
-    default: return {};
+    default: return recorder(cmd, args).then((r) => (r === undefined ? {} : r));
   }
 }
 const REAL = process.env.REAL === '1';
@@ -126,9 +127,25 @@ SOUND.write('RIFF', 0); SOUND.writeUInt32LE(36 + 32000, 4); SOUND.write('WAVEfmt
 SOUND.writeUInt16LE(1, 20); SOUND.writeUInt16LE(1, 22); SOUND.writeUInt32LE(8000, 24); SOUND.writeUInt32LE(8000, 28);
 SOUND.writeUInt16LE(1, 32); SOUND.writeUInt16LE(8, 34); SOUND.write('data', 36); SOUND.writeUInt32LE(32000, 40);
 
+// Each call has to fit its command in main.rs: the name, no argument it doesn't
+// know, none missing. Tauri says so only when the button is pressed.
+const rust = await readFile(join(ui, '..', 'src-tauri', 'src', 'main.rs'), 'utf8');
+const listed = rust.slice(rust.indexOf('generate_handler!['), rust.indexOf('])', rust.indexOf('generate_handler![')));
+const COMMANDS = Object.fromEntries([...rust.matchAll(/#\[tauri::command[^\]]*\]\s*(?:async )?fn (\w+)\(([^)]*)\)/g)]
+  .filter(([, name]) => new RegExp(`\\b${name}\\b`).test(listed))
+  .map(([, name, args]) => [name, [...args.matchAll(/(\w+): (Option)?/g)].filter(([, a]) => a !== 'app').map(([, a, optional]) => [a.replace(/_(\w)/g, (_, c) => c.toUpperCase()), !!optional])]));
+const wrong = new Set();
+function fits(cmd, args) {
+  const takes = COMMANDS[cmd];
+  if (!takes) { wrong.add(`there is no ${cmd}`); return; }
+  for (const k of Object.keys(args)) if (!takes.some(([a]) => a === k)) wrong.add(`${cmd} has no ${k}`);
+  for (const [a, optional] of takes) if (!optional && args[a] == null) wrong.add(`${cmd} needs ${a}`);
+}
+
 const cli = (...a) => JSON.parse(execFileSync(inbox, a, { encoding: 'utf8' }));
 function answer(cmd, args) {
   calls.push(cmd);
+  fits(cmd, args);
   if (cmd === 'send') sent.push(args);
   if (!REAL) return made(cmd, args);
   switch (cmd) {
@@ -137,6 +154,7 @@ function answer(cmd, args) {
     case 'list_chats': return cli('chats', ...(args.network ? [args.network] : []));
     case 'read_chat': return cli('read', args.chatId, '80');
     case 'search': return cli('search', ...args.query.split(/\s+/));
+    case 'recordings': return [];
     default: return {}; // send, mark_read, set_agent_access, connect: recorded only
   }
 }
@@ -144,7 +162,7 @@ function answer(cmd, args) {
 const stub = `window.__TAURI__ = {
   core: { invoke: (cmd, args) => fetch('/invoke', { method: 'POST', body: JSON.stringify({ cmd, args: args || {} }) })
     .then(async (r) => { const j = await r.json(); if (!r.ok) throw j.error; return j; }) },
-  event: { listen: async () => () => {} },
+  event: { listen: async (name, f) => { (window.__heard ||= {})[name] = f; return () => {}; } },
 };`;
 
 const server = createServer(async (req, res) => {
@@ -155,10 +173,11 @@ const server = createServer(async (req, res) => {
     try { res.end(JSON.stringify(await answer(cmd, args))); } catch (e) { res.statusCode = 500; res.end(JSON.stringify({ error: String(e) })); }
     return;
   }
-  if (req.url.endsWith(encodeURIComponent('$voice'))) {
-    const [from, to] = (req.headers.range || 'bytes=0-').slice(6).split('-').map((n) => (n ? Number(n) : SOUND.length - 1));
-    res.writeHead(206, { 'content-type': 'audio/wav', 'accept-ranges': 'bytes', 'content-range': `bytes ${from}-${to}/${SOUND.length}` });
-    return res.end(SOUND.subarray(from, to + 1));
+  const sound = req.url.endsWith(encodeURIComponent('$voice')) ? SOUND : req.url.startsWith('/media/recording') ? SPEECH : null;
+  if (sound) {
+    const [from, to] = (req.headers.range || 'bytes=0-').slice(6).split('-').map((n) => (n ? Number(n) : sound.length - 1));
+    res.writeHead(206, { 'content-type': 'audio/wav', 'accept-ranges': 'bytes', 'content-range': `bytes ${from}-${to}/${sound.length}` });
+    return res.end(sound.subarray(from, to + 1));
   }
   if (req.url.startsWith('/media/picture')) {
     const mxc = decodeURIComponent(req.url.slice('/media/'.length)).slice('picture/'.length);
@@ -189,7 +208,7 @@ const browser = await webkit.launch();
 const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, colorScheme: process.env.SCHEME || 'light' });
 page.setDefaultTimeout(8000);
 const errors = [];
-page.on('pageerror', (e) => errors.push(String(e)));
+page.on('pageerror', (e) => { errors.push(String(e)); if (process.env.DEBUG) console.log(e); });
 const missing = [];
 page.on('response', (r) => { if (r.status() >= 400 && !r.url().includes('/media/')) missing.push(r.url()); });
 let failed = false;
@@ -500,6 +519,8 @@ if (!REAL) {
   await page.fill('#reply', '');
   check((await box()).h === one.h, 'and is small again when empty');
 
+  await voice({ page, check, out, open: async (name) => { await page.locator('#chats .row', { hasText: name }).locator('.main').click(); await title(name); } });
+
   // Settle, snooze, mute, pin.
   for (const [i, name] of ['Mira Sommer', 'Book club', 'Tom Berger', 'Yoga on Mondays', 'Nadia Vogt'].entries()) CHATS.push(chat(`!more${i}:x`, name, i % 2 ? 'whatsapp' : 'signal', 'direct', 0, 5000 + i, 'See you then!'));
   CHATS[1].state = 'pinned';
@@ -576,6 +597,7 @@ if (!REAL) {
   await page.waitForSelector('.group');
   check((await group('muted').getAttribute('aria-expanded')) === 'true' && (await group('settled').getAttribute('aria-expanded')) === 'false', 'open groups stay open after a restart');
 }
+check(!wrong.size && Object.keys(COMMANDS).length > 25, `what the window asks for fits the app's ${Object.keys(COMMANDS).length} commands` + (wrong.size ? ': ' + [...wrong].join(', ') : ''));
 check(errors.length === 0, 'no page errors' + (errors.length ? ': ' + errors.join('; ') : ''));
 
 await browser.close();

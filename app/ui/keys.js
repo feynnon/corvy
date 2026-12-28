@@ -30,6 +30,8 @@ const COMMANDS = {
   reply: { key: '⌘R', menu: 'Reply', can: () => !!$('reply'), run: () => $('reply').focus() },
   earlier: { key: '⌘↑', menu: 'Quote Earlier Message', can: () => !!$('reply'), run: () => quoteStep(-1) },
   later: { key: '⌘↓', menu: 'Quote Later Message', can: () => quoted.has(state.chat), run: () => quoteStep(1) },
+  voice: { key: '⌘D', menu: 'Record Voice Message', can: () => canRecord(), run: () => record(false) },
+  dictate: { key: '⇧⌘D', menu: 'Dictate', can: () => canRecord(), run: () => record(true) },
   settle: { key: '⌘E', menu: 'Settle', ...onChat('⌘E') },
   snooze: { key: '⌘S', menu: 'Snooze…', ...onChat('⌘S') },
   mute: { key: '⇧⌘M', menu: 'Mute', ...onChat('⇧⌘M') },
@@ -137,7 +139,7 @@ async function menuBar() {
     sub('File', 'CloseWindow'),
     sub('Edit', 'Undo', 'Redo', 'Separator', 'Cut', 'Copy', 'Paste', 'SelectAll', 'Separator', 'search'),
     sub('View', 'all', 'toreply', 'unread', 'official', 'Separator', 'space-all', 'space-work', 'space-private', 'Separator', 'sidebar', 'Fullscreen'),
-    sub('Chat', 'reply', 'earlier', 'later', 'Separator', 'settle', 'snooze', 'mute', 'pin', 'move', 'Separator', 'next', 'previous'),
+    sub('Chat', 'reply', 'earlier', 'later', 'Separator', 'voice', 'dictate', 'Separator', 'settle', 'snooze', 'mute', 'pin', 'move', 'Separator', 'next', 'previous'),
     windows,
   ]) });
   await bar.setAsAppMenu();
@@ -154,7 +156,7 @@ function menuFor(c) {
   say('mute', has('unmute') ? 'Unmute' : 'Mute');
   say('pin', has('unpin') ? 'Unpin' : 'Pin');
   say('move', c && c.workspace === 'work' ? 'Move to Private' : 'Move to Work');
-  for (const id of ['reply', 'earlier', 'later']) inMenu[id]?.setEnabled(!!c);
+  for (const id of ['reply', 'earlier', 'later', 'voice', 'dictate']) inMenu[id]?.setEnabled(!!c);
 }
 
 function startKeys() {
