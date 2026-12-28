@@ -1,0 +1,47 @@
+cask "corvy" do
+  arch arm: "Apple-silicon", intel: "Intel"
+
+  version "@VERSION@"
+  sha256 arm:   "@SHA_ARM@",
+         intel: "@SHA_INTEL@"
+
+  url "https://github.com/feynnon/corvy/releases/download/v#{version}/Corvy-#{arch}.dmg"
+  name "Corvy"
+  desc "Inbox for WhatsApp, Signal and other chats, kept locally for you and your agents"
+  homepage "https://github.com/feynnon/corvy"
+
+  livecheck do
+    url :url
+    strategy :github_latest
+  end
+
+  auto_updates true
+  depends_on macos: :sequoia
+
+  app "Corvy.app"
+  binary "#{appdir}/Corvy.app/Contents/Helpers/inbox", target: "corvy"
+
+  # The background services are not stopped here, because this also runs at
+  # every upgrade: they notice themselves that the app was replaced or is gone.
+  uninstall quit: "org.local-inbox.inbox"
+
+  zap launchctl: [
+        "org.local-inbox.index",
+        "org.local-inbox.mautrix-facebook",
+        "org.local-inbox.mautrix-instagram",
+        "org.local-inbox.mautrix-signal",
+        "org.local-inbox.mautrix-slack",
+        "org.local-inbox.mautrix-whatsapp",
+        "org.local-inbox.tuwunel",
+      ],
+      trash:     [
+        "~/.config/local-inbox",
+        "~/Library/Application Support/local-inbox",
+        "~/Library/Caches/org.local-inbox.inbox",
+        "~/Library/HTTPStorages/org.local-inbox.inbox",
+        "~/Library/Logs/local-inbox",
+        "~/Library/Preferences/org.local-inbox.inbox.plist",
+        "~/Library/Saved Application State/org.local-inbox.inbox.savedState",
+        "~/Library/WebKit/org.local-inbox.inbox",
+      ]
+end

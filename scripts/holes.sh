@@ -23,6 +23,8 @@ libraries() {
   local out
   if ! command -v cargo-deny >/dev/null; then
     not_checked "Corvy's libraries. cargo-deny is missing: cargo install --locked cargo-deny"
+  elif ! out="$(cargo fetch --locked 2>&1)"; then
+    not_checked "Corvy's libraries. They didn't load: $(tail -1 <<<"$out")"
   elif ! out="$(cargo deny fetch db 2>&1)"; then
     not_checked "Corvy's libraries. The list of known holes didn't load (no network?): $(tail -1 <<<"$out")"
   elif out="$(cargo deny --offline check advisories sources 2>&1)"; then

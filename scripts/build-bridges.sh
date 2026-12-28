@@ -8,6 +8,8 @@
 #
 # Signal also needs libsignal, a Rust library: cmake, protoc and rustup.
 #
+# LICENSES=FOLDER also writes down the licences of what is inside.
+#
 # Usage: scripts/build-bridges.sh [whatsapp signal facebook instagram slack linkedin telegram]
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
@@ -41,11 +43,15 @@ for b in "${bridges[@]}"; do
   if [[ "$b" == signal ]]; then
     git -C "$src" submodule update -q --init --depth 1
     lib="$src/pkg/libsignalgo/libsignal"
-    (cd "$lib" && RUSTFLAGS="-Ctarget-feature=-crt-static" cargo build --locked -p libsignal-ffi --profile=release)
+    (cd "$lib" && CARGO_TARGET_DIR="$lib/target" RUSTFLAGS="-Ctarget-feature=-crt-static ${RUSTFLAGS:-}" cargo build --locked -p libsignal-ffi --profile=release)
     cp -f "$lib/target/release/libsignal_ffi.a" "$src/"
   fi
-  (cd "$src" && LIBRARY_PATH="$src:${LIBRARY_PATH:-}" BINARY_NAME="$cmd" go tool maubuild -tags goolm)
+  (cd "$src" && LIBRARY_PATH="$src:${LIBRARY_PATH:-}" BINARY_NAME="$cmd" go tool maubuild -tags goolm -trimpath)
   install -m 755 "$src/$cmd" "$bin_dir/$name"
+  if [[ -n "${LICENSES:-}" ]]; then
+    python3 "$here/scripts/licenses.py" go "$src" "./cmd/$cmd" goolm > "$LICENSES/$name.json"
+    [[ "$b" == signal ]] && python3 "$here/scripts/licenses.py" cargo "$lib/Cargo.toml" libsignal-ffi > "$LICENSES/libsignal.json"
+  fi
   [[ "$b" == signal ]] && rm -rf "$src/pkg/libsignalgo/libsignal/target"
   echo "$name $tag -> $bin_dir/$name"
 done

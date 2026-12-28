@@ -14,7 +14,10 @@
 # OPEN=settings opens the settings and prints how each is set.
 set -euo pipefail
 here="$(cd "$(dirname "$0")/../.." && pwd)"
-app="${APP:-$here/target/release/bundle/macos/Corvy.app}"
+# From tauri build, or else from scripts/build-app.sh.
+app="$here/target/release/bundle/macos/Corvy.app"
+[[ -d "$app" ]] || app="$here/build/$(uname -m)/Corvy.app"
+app="${APP:-$app}"
 out="$(mktemp -d)/self.json"
 slow=false; [[ "${1:-}" == "--slow-bridges" ]] && { slow=true; shift; }
 copy=""; [[ "${1:-}" == "--review" ]] && { copy="$2"; shift 2; }

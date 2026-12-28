@@ -2,6 +2,8 @@
 # Build Tuwunel (the Matrix server) from an upstream release tag, unchanged.
 # Tuwunel publishes no macOS binaries, so we compile it here.
 #
+# LICENSES=FOLDER also writes down the licences of what is inside.
+#
 # Usage: scripts/build-tuwunel.sh [tag]     (default: the tag pinned in versions.env)
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
@@ -34,6 +36,10 @@ cd "$src"
 CARGO_TARGET_DIR="$target" cargo build --release --locked \
   --no-default-features --features "$(IFS=,; echo "${features[*]}")"
 
+if [[ -n "${LICENSES:-}" ]]; then
+  python3 "$here/scripts/licenses.py" cargo "$src/Cargo.toml" tuwunel \
+    --no-default-features --features "$(IFS=,; echo "${features[*]}")" > "$LICENSES/tuwunel.json"
+fi
 mkdir -p "$bin_dir"
 install -m 755 "$target/release/tuwunel" "$bin_dir/tuwunel"
 echo "tuwunel $tag -> $bin_dir/tuwunel"
