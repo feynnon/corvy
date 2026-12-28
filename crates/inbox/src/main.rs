@@ -13,7 +13,7 @@ local-inbox: your chats, on this Mac
   inbox index                  Keep the index in sync (launchd runs this)
   inbox index --once           One sync pass, then exit
   inbox mcp                    Read-only MCP server on stdio (agents start this)
-  inbox login BRIDGE [--flow F] Connect an account (linkedin, whatsapp, …)
+  inbox login BRIDGE [--flow F] Connect an account (whatsapp, signal, …)
   inbox status                 Accounts, chats, messages, last sync
   inbox chats [NETWORK]        Recent chats
   inbox read CHAT_ID [N]       The last N messages of a chat
@@ -88,6 +88,9 @@ fn run() -> Result<()> {
 
 fn index(once: bool) -> Result<()> {
     let store = Store::open(&config::index_path())?;
+    if !once {
+        std::thread::spawn(inbox::watch_logins);
+    }
     let mut backoff = 1;
     let mut more = true;
     loop {

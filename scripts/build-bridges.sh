@@ -8,7 +8,7 @@
 #
 # Signal also needs libsignal, a Rust library: cmake, protoc and rustup.
 #
-# Usage: scripts/build-bridges.sh [linkedin whatsapp signal telegram facebook instagram]
+# Usage: scripts/build-bridges.sh [whatsapp signal facebook instagram linkedin telegram]
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 source "$here/scripts/lib.sh"
@@ -17,7 +17,7 @@ src_root="${LOCAL_INBOX_SRC:-$HOME/.cache/local-inbox/src}"
 bin_dir="$BIN"
 mkdir -p "$bin_dir" "$src_root"
 bridges=("$@")
-[[ ${#bridges[@]} -eq 0 ]] && bridges=(linkedin whatsapp)
+[[ ${#bridges[@]} -eq 0 ]] && bridges=(whatsapp signal)
 
 command -v go >/dev/null || { echo "needs Go: brew install go" >&2; exit 1; }
 

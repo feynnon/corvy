@@ -12,6 +12,11 @@ servers).
 Priority (2026-12-28): the messages lying on this Mac for agents to read is
 what matters; the window stays thin.
 
+Left out (2026-12-28): LinkedIn (sessions end without notice, account risk) and
+TK (a new SMS code for every login). Telegram isn't connected either, see
+`research/2026-12-28-telegram.md`. The LinkedIn and Telegram bridges can still
+be installed by hand.
+
 ## Phases
 
 ### 1. Core: server, first two bridges, MCP
@@ -28,8 +33,9 @@ what matters; the window stays thin.
       a login the bridge has forgotten (30 minutes) is started again, a second
       page when the first one doesn't send every header. Test: `tests/login-window.py`.
 - [x] Smoke test: message → Tuwunel → index → MCP `search`.
-- [ ] End to end: an agent reads a real LinkedIn message (needs the LinkedIn login).
-- [ ] Local notification when a login has ended (LinkedIn ends sessions silently, see
+- [ ] End to end: an agent reads a real WhatsApp message (needs the QR scan).
+- [x] A macOS notification when a login has ended, and `status` no longer calls it
+      connected (the bridges keep listing it, see
       `research/2026-12-28-session-lifetimes.md`).
 
 ### 2. The app
@@ -49,12 +55,10 @@ what matters; the window stays thin.
 
 ### 3. More chats
 - [ ] Signal, Messenger, Instagram: configs and build ready, each needs a login.
-- [ ] Telegram: also needs your own API key (https://my.telegram.org/apps).
 
 ### 4. Official mail
 - [ ] BA (Bundesagentur für Arbeit): Postfach via login with a stored TOTP secret.
 - [ ] ELSTER: ElsterDatenabholung via ERiC (macOS build of ERiC).
-- [ ] TK: no TOTP (SMS code per login, research 2026-12-14). First version: TK's "new letter" emails via the Gmail connector, PDF on demand.
 - [ ] Gmail (one private account), read via the Gmail API with a local OAuth client.
 
 Each connector is a small Go bridge on mautrix-go `bridgev2`, so it shows up as

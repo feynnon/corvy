@@ -38,7 +38,7 @@ fn list_chats(view: String, network: Option<String>, query: Option<String>) -> R
     match view.as_str() {
         "reply" => f.needs_reply = true,
         "unread" => f.unread_only = true,
-        "official" => f.networks = ["elster", "ba", "tk", "gmail"].map(String::from).to_vec(),
+        "official" => f.networks = ["elster", "ba", "gmail"].map(String::from).to_vec(),
         _ => {}
     }
     with_reader(|r| r.list_chats(&f))

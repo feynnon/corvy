@@ -14,7 +14,6 @@ const NETWORKS = {
   facebook: ['Messenger', '#3b5bd6'],
   elster: ['ELSTER', '#b45309'],
   ba: ['Arbeitsagentur', '#b45309'],
-  tk: ['TK', '#b45309'],
   gmail: ['Gmail', '#b91c1c'],
 };
 const PICTURES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/heic'];
@@ -78,7 +77,7 @@ function renderSide() {
       acc && acc.connected === null && !row
         ? el('span', { class: 'count', text: '…', title: 'Not answering yet' })
         : acc && acc.connected === false
-        ? el('span', { class: 'count', text: 'connect', onclick: (e) => { e.stopPropagation(); connect(n); } })
+        ? el('span', { class: 'count', text: acc.login_ended ? 'connect again' : 'connect', onclick: (e) => { e.stopPropagation(); connect(n); } })
         : el('span', { class: 'count', text: row ? row.chats : '' }));
   }));
   const loading = s.networks.reduce((a, n) => a + n.chats_still_loading_history, 0);

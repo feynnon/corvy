@@ -1,10 +1,10 @@
 # Architecture
 
 ```
- LinkedIn   WhatsApp   …          ELSTER  BA  TK  Gmail
-    │          │                     │     │   │    │
- mautrix-   mautrix-              our bridgev2 connectors (Go)
- linkedin   whatsapp                 │
+ WhatsApp   Signal   …            ELSTER   BA   Gmail
+    │          │                     │      │     │
+ mautrix-   mautrix-              our bridgev2 connectors (Go, planned)
+ whatsapp   signal                   │
     └──────────┴─── appservice API ──┘
                        │
                  Tuwunel (Matrix server, 127.0.0.1:29300)
@@ -21,8 +21,10 @@
 | Label | Binary | Port |
 |---|---|---|
 | `org.local-inbox.tuwunel` | `tuwunel` | 29300 |
-| `org.local-inbox.mautrix-linkedin` | `mautrix-linkedin` | 29301 |
 | `org.local-inbox.mautrix-whatsapp` | `mautrix-whatsapp` | 29302 |
+| `org.local-inbox.mautrix-signal` | `mautrix-signal` | 29303 |
+| `org.local-inbox.mautrix-facebook` | `mautrix-facebook` | 29305 |
+| `org.local-inbox.mautrix-instagram` | `mautrix-instagram` | 29306 |
 | `org.local-inbox.index` | `inbox index` | none |
 
 `inbox mcp` is started by the agent's client over stdio and needs no port.

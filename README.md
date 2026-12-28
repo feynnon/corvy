@@ -3,9 +3,10 @@
 *Working name.* All your messages in one place, **on your own Mac**, readable by
 you and by your AI agents. Nothing passes through anyone else's cloud.
 
-- **Chats:** LinkedIn, WhatsApp, Signal, Telegram, Messenger, Instagram.
-- **Official mail** (German authorities and providers): ELSTER, Bundesagentur
-  für Arbeit, Techniker Krankenkasse, and Gmail, each shown as a chat.
+- **Chats:** WhatsApp, Signal, Messenger, Instagram. LinkedIn and Telegram work
+  too, but are not installed by default ([why](docs/research/2026-12-28-telegram.md)).
+- **Official mail** (planned): ELSTER, Bundesagentur für Arbeit and Gmail, each
+  shown as a chat.
 - **For you:** a native Mac app (Rust/Tauri).
 - **For agents:** a read-only [MCP](https://modelcontextprotocol.io) server.
 
@@ -14,10 +15,10 @@ It is a thin layer on top of well-maintained open-source parts, run unchanged:
 | Part | What | Upstream |
 |---|---|---|
 | Matrix server | stores every chat locally | [Tuwunel](https://github.com/matrix-construct/tuwunel) (Rust) |
-| Bridges | connect each network to Matrix | [mautrix](https://github.com/mautrix) linkedin, whatsapp, signal, telegram, meta (Go) |
+| Bridges | connect each network to Matrix | [mautrix](https://github.com/mautrix) whatsapp, signal, meta (Go) |
 | **Ours:** `inbox` | indexer + MCP server | `crates/` (Rust) |
 | **Ours:** app | the inbox window | `app/` (Rust/Tauri) |
-| **Ours:** connectors | ELSTER, BA, TK, Gmail as bridges | `connectors/` (Go, mautrix-go `bridgev2`) |
+| **Ours:** connectors | ELSTER, BA, Gmail as bridges (planned) | `connectors/` (Go, mautrix-go `bridgev2`) |
 
 ## The app
 
@@ -68,16 +69,17 @@ Early. See [docs/plan.md](docs/plan.md) for what works and what is next, and
 ```sh
 brew install go            # bridges and connectors
 # Rust via rustup (https://rustup.rs)
-scripts/install.sh         # build Tuwunel + bridges, write configs, start launchd agents
+brew install cmake protobuf             # for Signal
+scripts/install.sh         # build Tuwunel + WhatsApp and Signal, write configs, start launchd agents
 inbox=~/Library/Application\ Support/local-inbox/bin/inbox
-"$inbox" login linkedin    # a login window opens; log in there
 "$inbox" login whatsapp    # a QR code opens; scan it in WhatsApp → Linked devices
+"$inbox" login signal      # the same in Signal → Linked devices
 "$inbox" status
 
-# More networks: signal (QR code), facebook, instagram (login window).
-brew install cmake protobuf             # only Signal needs these
-scripts/install.sh signal instagram && "$inbox" login signal
-# telegram also needs your own API key, see scripts/install.sh
+# More networks: facebook, instagram, linkedin (login window), telegram (QR code,
+# needs your own API key, see scripts/install.sh).
+scripts/install.sh instagram && "$inbox" login instagram
+scripts/remove-bridge.sh instagram      # and off again
 
 claude mcp add -s user local-inbox -- "$HOME/Library/Application Support/local-inbox/bin/inbox" mcp
 ```
@@ -87,7 +89,7 @@ Data lives in `~/Library/Application Support/local-inbox/`, secrets in
 
 ## A word on terms of service
 
-LinkedIn and WhatsApp do not allow third-party clients. Using a bridge can get an
+WhatsApp and LinkedIn do not allow third-party clients. Using a bridge can get an
 account restricted. That is true for every multi-network inbox; decide for
 yourself.
 

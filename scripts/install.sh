@@ -3,14 +3,14 @@
 # configs (never overwriting existing ones), create the secrets, load the
 # launchd agents and create the owner account.
 #
-# Usage: scripts/install.sh [bridge …]     (default: linkedin whatsapp)
+# Usage: scripts/install.sh [bridge …]     (default: whatsapp signal)
 # Re-running is safe.
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 source "$here/scripts/lib.sh"
 
 bridges=("$@")
-[[ ${#bridges[@]} -eq 0 ]] && bridges=(linkedin whatsapp)
+[[ ${#bridges[@]} -eq 0 ]] && bridges=(whatsapp signal)
 
 for b in "${bridges[@]}"; do
   port_for "$b" >/dev/null
