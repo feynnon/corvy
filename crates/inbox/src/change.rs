@@ -87,10 +87,10 @@ the window, and a chat they have decided themselves stays where it is.",
         name: "spaces",
         words: "[add NAME]",
         does: "The spaces that chats are in; make, rename or delete one",
-        options: &[("user-asked", "", "The user said so: needed to rename or delete one"), JSON, HIDDEN],
+        options: &[("user-asked", "", "The user said so: needed to rename or delete one, and for one they deleted to come back"), JSON, HIDDEN],
         answer: "\
 spaces                   which there are, with their chats and unread messages
-spaces add NAME          a new one, or one that was deleted, with its chats
+spaces add NAME          a new one; one that was deleted comes back with its chats
 spaces rename NAME NEW   its chats stay in it
 spaces delete NAME       its chats are in Private then; Private itself stays
 A name of several words is put in quotes. For programs, Work and Private are
@@ -166,7 +166,7 @@ fn set(g: &Given, r: &Reader) -> Result<String> {
         Some(other) => bail!("{name} is on or off, not {other:?}"),
     };
     let did = to.map(|to| settings::set(r.store, &what, to, By::Command)).transpose()?;
-    let is = if what.get()? { "on" } else { "off" };
+    let is = if what.get(r.store)? { "on" } else { "off" };
     // A network without chats or an account isn't in the list.
     let now = settings::list(r)?.0.into_iter().find(|s| s["name"] == name);
     let now = now.unwrap_or_else(|| json!({ "name": name, "on": is == "on", "protects_you": true }));
@@ -238,7 +238,7 @@ fn spaces(g: &Given, store: &Store, owner: &Owner) -> Result<String> {
             return Ok(lines.collect::<Vec<_>>().join("\n"));
         }
         ["add", name] => {
-            let s = store.add_space(name)?;
+            let s = store.add_space(name, g.has("user-asked"))?;
             format!("“{}” is a space now.", s.name) + &back(&format!("delete {} --user-asked", quoted(&s.name)))
         }
         ["rename", name, new] => {
@@ -250,8 +250,8 @@ fn spaces(g: &Given, store: &Store, owner: &Owner) -> Result<String> {
         ["delete", name] => {
             the_users()?;
             let s = r.space(name)?;
-            store.delete_space(&s.id)?;
-            format!("“{}” is deleted; its chats are in Private now.", s.name) + &back(&format!("add {}", quoted(&s.name)))
+            settings::set(store, &What::Space(s.id.clone()), false, By::Command)?;
+            format!("“{}” is deleted; its chats are in Private now. The window tells the user.", s.name) + &back(&format!("add {} --user-asked", quoted(&s.name)))
         }
         _ => return Err(g.usage()),
     };

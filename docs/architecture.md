@@ -205,10 +205,19 @@ For a chat in another space it keeps the one of these two the chat was in before
 `workspaces.space` has the other space. That one counts while `space_at` is the same as
 `at`. An older Corvy writes `at` and doesn't know `space_at`: so what it sets later is
 the newer choice, and wins. Both columns and the table are added when the index is
-opened (`add_missing` in `store.rs`); nothing in it is rewritten.
+opened (`add_missing` in `store.rs`); nothing in it is rewritten. Times are in seconds:
+what an older Corvy sets in the very second in which this one put the chat into a space
+doesn't count. That takes both running at once.
 
 A deleted space stays in the table (`gone`), and its chats keep pointing at it but count
-as private. So Undo, or a new space with that name, brings them back.
+as private. So Undo, or a new space with that name, brings them back. Another one can't be
+given that name while there are such chats: they would be lost. On the command line
+making it again needs `--user-asked`, because it was the user who deleted it.
+
+A space in which every chat is kept from agents isn't listed for them, also if the user
+has left those chats: its name would say something about them. It can still show when
+someone makes or renames one: that a name is taken is said about hidden and deleted
+spaces, too, because two of one name would be worse.
 
 ## Settings
 
@@ -240,7 +249,8 @@ since does nothing: the user hasn't seen the new one.
 `change.rs` has the commands, also those for one chat (`mute`, `pin`, `snooze`,
 `settle`, `workspace`, `agents`), and `spaces` to make, rename and delete them. They call
 what the window calls, and no network hears of it. Renaming and deleting a space need
-`--user-asked`. Spaces in which every chat is kept from agents aren't listed. About a hidden chat they answer as about one that doesn't exist, too.
+`--user-asked`, and a deleted one is noted like a setting (`changed:space:ID`) until the
+user presses Undo or OK. About a hidden chat they answer as about one that doesn't exist.
 Only `agents CHAT on` finds one, by its id or whole name, and then the window tells
 the user; that several have the name isn't said without `--include-hidden`. There is no
 MCP tool for any of this but `set_workspace`: an agent without a shell can't change what

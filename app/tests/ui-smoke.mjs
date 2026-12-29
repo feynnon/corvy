@@ -22,6 +22,7 @@ const ui = join(dirname(fileURLToPath(import.meta.url)), '..', 'ui');
 const inbox = process.env.INBOX_BIN || join(homedir(), 'Library/Application Support/local-inbox/bin/inbox');
 const out = process.env.OUT || (await mkdtemp(join(tmpdir(), 'inbox-ui-')));
 const calls = [], sent = [];
+const latest = {}; // command → what it was last called with
 
 const ago = (min) => new Date(Date.now() - min * 60e3).toISOString();
 const chat = (id, title, network, kind, unread, min, text, from) => ({ chat_id: id, title, network, workspace: 'private', kind, unread, last_activity: ago(min), last_message: { from: from || title, text } });
@@ -157,6 +158,7 @@ function fits(cmd, args) {
 const cli = (...a) => JSON.parse(execFileSync(inbox, a, { encoding: 'utf8' }));
 function answer(cmd, args) {
   calls.push(cmd);
+  latest[cmd] = args;
   fits(cmd, args);
   if (cmd === 'send') sent.push(args);
   if (!REAL) return made(cmd, args);
@@ -442,7 +444,7 @@ if (!REAL) {
   await page.locator('#notice button').click();
 }
 
-if (!REAL) await settingUp({ page, check, out, calls, accounts, kept });
+if (!REAL) await settingUp({ page, check, out, calls, latest, accounts, kept });
 
 if (!REAL) {
   const names = () => page.locator('.row .name').allInnerTexts();
@@ -535,7 +537,7 @@ if (!REAL) {
   Object.assign(CHATS[2], { title, workspace: 'private', state: undefined, snoozed_until: undefined });
   await page.evaluate(() => refresh().then(() => openChat('!lea:x')));
   await says('');
-  await filtering({ page, check, out, chats: CHATS });
+  await filtering({ page, check, out, chats: CHATS, calls, latest });
 }
 
 await page.fill('#q', process.env.QUERY || 'thursday');

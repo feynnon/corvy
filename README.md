@@ -192,8 +192,9 @@ a cross, and holds while you search.
 
 A chat is in one space. **Work** and **Private** are there from the start. Make your
 own with **New space…** in the filter, or while you move a chat (⌥⌘M). A right click on
-a space in the filter renames or deletes it; its chats go to Private then, and
-**Undo** brings them back. Private can be renamed, but not deleted.
+a space in the filter renames or deletes it; its chats go to Private then. **Undo**
+brings it back with them, and so does a new space of the same name later. Private can
+be renamed, but not deleted.
 
 At first Slack is work and everything else private, unless someone says otherwise:
 
@@ -247,6 +248,10 @@ corvy workspace "Ada Lovelace" Climbing
 corvy chats --space Climbing              # also for contacts, search and status
 ```
 
+An agent is told to rename or delete a space, or to bring back one you deleted, only if
+you ask for it. If a command deletes one, the window says so below the list, with
+**Undo**.
+
 To get the command `corvy`, press **Set up** at the top of the settings. That puts a
 link into `~/.local/bin` and needs no password.
 
@@ -274,8 +279,9 @@ or a QR code for WhatsApp. No copying cookies out of browser devtools. In the ap
 After **Keep from agents** in a chat's menu, agents can't list, read or find that
 chat. **Let agents read it** in the same place takes it back.
 
-`list_chats`, `list_contacts` and `search` take `workspace` to see only one space;
-`status` lists them.
+`list_chats`, `list_contacts` and `search` take `workspace` to see only one space.
+`status` lists them: agents see what your spaces are called, except for one in which you
+keep every chat from them.
 Each chat has a `state` (pinned, active, snoozed, muted, settled); `in_front`
 leaves out what you put away.
 

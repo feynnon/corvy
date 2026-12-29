@@ -151,6 +151,39 @@ mod tests {
     }
 
     #[test]
+    fn only_what_nobody_sorted_is_sorted_and_nothing_without_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("i.sqlite")).unwrap();
+        for room in ["!new:x", "!few:x", "!club:x"] {
+            store.ensure_room(room, "join").unwrap();
+            store.set_room_field(room, "network", Some("signal")).unwrap();
+            for n in 0..12 {
+                let event = crate::store::Event {
+                    event_id: format!("${room}{n}"), room_id: room.into(), sender: "@a:x".into(), ts: n, kind: "text".into(),
+                    body: Some("hello".into()), ..Default::default()
+                };
+                store.insert_event(&event).unwrap();
+            }
+        }
+        // Both by an agent that had seen hardly anything of them yet.
+        store.add_space("Club", false).unwrap();
+        for (room, space) in [("!few:x", PRIVATE), ("!club:x", "club")] {
+            store.set_workspace(room, &Label { workspace: space.into(), by_you: false, reason: None, sure: true, seen: Some(2) }).unwrap();
+        }
+        let r = Reader { store: &store, owner: "@owner:x".into(), blocked: Default::default(), pictures: false };
+        let todo = || {
+            let mut all = unsorted(&r).unwrap();
+            all.sort();
+            all
+        };
+        assert_eq!(todo(), ["!few:x", "!new:x"], "a space of the user's own is no guess to look at again");
+        store.delete_space(WORK).unwrap();
+        assert!(todo().is_empty());
+        store.restore_space(WORK).unwrap();
+        assert_eq!(todo().len(), 2);
+    }
+
+    #[test]
     fn notes_are_added_only_if_there_are_any() {
         assert!(!system_prompt("  \n").contains("says about"));
         assert!(system_prompt("Example GmbH is my company").ends_with("Example GmbH is my company"));

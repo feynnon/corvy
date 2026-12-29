@@ -914,6 +914,10 @@ impl Store {
         self.spaces_where("NOT gone")
     }
 
+    pub fn deleted_spaces(&self) -> Result<Vec<Space>> {
+        self.spaces_where("gone")
+    }
+
     fn spaces_where(&self, which: &str) -> Result<Vec<Space>> {
         let mut st = self.db.prepare(&format!("SELECT id, name FROM spaces WHERE {which} ORDER BY place, rowid"))?;
         let all = st.query_map([], |r| Ok(Space { id: r.get(0)?, name: r.get(1)? }))?.collect::<Result<_, _>>()?;
@@ -940,20 +944,34 @@ impl Store {
     }
 
     /// Makes a space. One of that name that was deleted comes back, with the
-    /// chats that weren't put elsewhere since.
-    pub fn add_space(&self, name: &str) -> Result<Space> {
+    /// chats that weren't put elsewhere since: that takes `again`, because the
+    /// user deleted it.
+    pub fn add_space(&self, name: &str, again: bool) -> Result<Space> {
         let tx = rusqlite::Transaction::new_unchecked(&self.db, rusqlite::TransactionBehavior::Immediate)?;
         let name = self.free_name(name, None)?;
         let id = name.to_lowercase();
-        let before = self.spaces_where("gone")?.into_iter().find(|s| s.id == id || s.name.to_lowercase() == id);
+        // Work can be deleted under the name of another that is, too: then the
+        // one that always had this name.
+        let called = |s: &Space| s.id == id || s.name.to_lowercase() == id;
+        let before = self.deleted_spaces()?.into_iter().filter(called).min_by_key(|s| s.id != id);
+        if let Some(s) = before.as_ref().filter(|_| !again) {
+            bail!("the user deleted “{}”; it comes back, with its chats, only if they ask for it (--user-asked)", s.name);
+        }
         let id = before.map_or(id, |s| s.id);
         tx.execute(
             "INSERT INTO spaces (id, name, place) VALUES (?1, ?2, (SELECT COALESCE(max(place), 0) + 1 FROM spaces))
              ON CONFLICT(id) DO UPDATE SET name = excluded.name, place = excluded.place, gone = 0",
             [&id, &name],
         )?;
+        self.no_longer_deleted(&id)?;
         tx.commit()?;
         Ok(Space { id, name })
+    }
+
+    /// What the window says about the end of a space is no news any more.
+    fn no_longer_deleted(&self, id: &str) -> Result<()> {
+        self.db.execute("DELETE FROM state WHERE key = ?1", [crate::settings::noted_space(id)])?;
+        Ok(())
     }
 
     /// Its chats stay in it.
@@ -968,10 +986,13 @@ impl Store {
             if is_built_in(&new) {
                 bail!("“{name}” was deleted; make it again instead");
             }
-            // One of that name that was deleted is forgotten now, and where
-            // its chats were as well.
+            // One of that name that was deleted would be forgotten, and with it
+            // which chats were in it.
+            if tx.query_row("SELECT EXISTS (SELECT 1 FROM workspaces WHERE space = ?1 AND space_at = at)", [&new], |r| r.get(0))? {
+                bail!("“{name}” was deleted, and could not come back with its chats any more; make it again, or take another name");
+            }
             tx.execute("DELETE FROM spaces WHERE id = ?1 AND gone", [&new])?;
-            tx.execute("UPDATE workspaces SET workspace = 'private', space = NULL, space_at = NULL WHERE space = ?1 AND space_at = at", [&new])?;
+            self.no_longer_deleted(&new)?;
             tx.execute("UPDATE workspaces SET space = ?2 WHERE space = ?1 AND space_at = at", [id, &new])?;
         }
         tx.execute("UPDATE spaces SET id = ?2, name = ?3 WHERE id = ?1", [id, &new, &name])?;
@@ -988,7 +1009,7 @@ impl Store {
     }
 
     pub fn restore_space(&self, id: &str) -> Result<()> {
-        if let Some(s) = self.spaces_where("gone")?.iter().find(|s| s.id == id) {
+        if let Some(s) = self.deleted_spaces()?.iter().find(|s| s.id == id) {
             self.free_name(&s.name, None)?;
         }
         self.set_gone(id, false)
@@ -1004,11 +1025,14 @@ impl Store {
     /// Puts a chat into a space. Returns false, and changes nothing, if
     /// `by` is an agent and the user has already decided this one.
     pub fn set_workspace(&self, room: &str, l: &Label) -> Result<bool> {
+        // At once: a space that is renamed in between has another id, and the
+        // chat would be in none.
+        let tx = rusqlite::Transaction::new_unchecked(&self.db, rusqlite::TransactionBehavior::Immediate)?;
         if !self.spaces()?.iter().any(|s| s.id == l.workspace) {
             bail!("there is no space {:?}", l.workspace);
         }
         let made = !is_built_in(&l.workspace);
-        Ok(self.db.execute(
+        let done = tx.execute(
             "INSERT INTO workspaces (room_id, workspace, space, space_at, by, reason, sure, seen, reviewed, at)
              VALUES (?1, CASE WHEN ?9 THEN COALESCE((SELECT workspace FROM workspaces WHERE room_id = ?1),
                  (SELECT 'work' FROM rooms WHERE room_id = ?1 AND network = 'slack'), 'private') ELSE ?2 END,
@@ -1027,7 +1051,9 @@ impl Store {
                 jiff::Timestamp::now().as_second(),
                 made
             ],
-        )? > 0)
+        )?;
+        tx.commit()?;
+        Ok(done > 0)
     }
 
     /// Which chats are muted on their network: these and no others.
@@ -1478,10 +1504,10 @@ mod tests {
         }
         let names = || st.spaces().unwrap().into_iter().map(|s| s.name).collect::<Vec<_>>();
         assert_eq!(names(), ["Work", "Private"]);
-        let club = st.add_space("  Climbing \n club ").unwrap();
+        let club = st.add_space("  Climbing \n club ", true).unwrap();
         assert_eq!((club.id.as_str(), club.name.as_str()), ("climbing club", "Climbing club"));
         for no in ["", " \n", "climbing CLUB", "work", "Private", &"x".repeat(31)] {
-            assert!(st.add_space(no).is_err(), "{no:?}");
+            assert!(st.add_space(no, true).is_err(), "{no:?}");
         }
         st.set_workspace("!a:x", &by_the_user("climbing club")).unwrap();
         st.set_workspace("!b:x", &by_the_user("climbing club")).unwrap();
@@ -1490,7 +1516,7 @@ mod tests {
         let id = st.rename_space("climbing club", "ÜBUNG").unwrap().id;
         assert_eq!(id, "übung");
         assert_eq!(sorted(&st), in_spaces(&[("!a:x", "übung"), ("!b:x", "übung"), ("!c:x", "work")]));
-        assert!(st.add_space("Übung").is_err(), "the same name with a big ü");
+        assert!(st.add_space("Übung", true).is_err(), "the same name with a big ü");
         assert_eq!(st.rename_space("übung", "Übung").unwrap().name, "Übung");
 
         // Deleted by mistake: Undo, or making it again, brings its chats back.
@@ -1501,26 +1527,77 @@ mod tests {
         assert_eq!(names(), ["Work", "Private", "Übung"]);
         st.delete_space("übung").unwrap();
         st.set_workspace("!b:x", &by_the_user(WORK)).unwrap();
-        st.add_space("Übung").unwrap();
+        st.add_space("Übung", true).unwrap();
         assert_eq!(sorted(&st), in_spaces(&[("!a:x", "übung"), ("!b:x", "work"), ("!c:x", "work")]));
 
-        // The name of a deleted one is free: its chats stay private.
+        // Whoever isn't the user can't bring it back, and another can't take
+        // its name: its chats would never find back to it.
         st.delete_space("übung").unwrap();
-        st.add_space("Family").unwrap();
+        st.add_space("Family", false).unwrap();
         st.set_workspace("!c:x", &by_the_user("family")).unwrap();
+        let private = in_spaces(&[("!a:x", "private"), ("!b:x", "work"), ("!c:x", "family")]);
+        assert!(st.add_space("ÜBUNG", false).unwrap_err().to_string().contains("--user-asked"));
+        assert!(st.rename_space("family", "Übung").unwrap_err().to_string().contains("make it again"));
+        assert_eq!(sorted(&st), private);
+        // Unless there are none.
+        st.set_workspace("!a:x", &by_the_user(PRIVATE)).unwrap();
         st.rename_space("family", "Übung").unwrap();
         assert_eq!(sorted(&st), in_spaces(&[("!a:x", "private"), ("!b:x", "work"), ("!c:x", "übung")]));
+
+        // It can't come back while another has its name.
+        st.delete_space("übung").unwrap();
+        st.rename_space(PRIVATE, "Übung").unwrap();
+        assert!(st.restore_space("übung").unwrap_err().to_string().contains("already"));
+        assert_eq!((names(), sorted(&st)[2].1.as_str()), (vec!["Work".to_string(), "Übung".into()], PRIVATE));
+        st.rename_space(PRIVATE, "Private").unwrap();
+        st.restore_space("übung").unwrap();
+        assert_eq!(sorted(&st)[2].1, "übung");
 
         // Work and Private keep what agents call them.
         assert_eq!(st.rename_space(PRIVATE, "Home").unwrap().id, PRIVATE);
         assert_eq!(st.rename_space(WORK, "Office").unwrap().id, WORK);
-        assert!(st.add_space("Work").is_err() && st.rename_space("übung", "private").is_err());
+        assert!(st.add_space("Work", true).is_err() && st.rename_space("übung", "private").is_err());
         assert!(st.delete_space(PRIVATE).is_err());
         st.delete_space(WORK).unwrap();
         assert!(st.rename_space("übung", "Work").is_err());
-        assert_eq!(st.add_space("office").unwrap().id, WORK);
+        assert_eq!(st.add_space("office", true).unwrap().id, WORK);
         assert_eq!(names(), ["Home", "Übung", "office"]);
         assert_eq!(sorted(&st)[1].1, WORK);
+
+        // Two deleted ones of one name: first the one that always had it, also
+        // if it was made after the other.
+        st.delete_space("übung").unwrap();
+        st.add_space("Übung", true).unwrap();
+        assert_eq!(names(), ["Home", "office", "Übung"]);
+        st.delete_space("übung").unwrap();
+        st.rename_space(WORK, "Übung").unwrap();
+        st.delete_space(WORK).unwrap();
+        assert_eq!(st.add_space("übung", true).unwrap().id, "übung");
+        assert_eq!(st.add_space("Work", true).unwrap().id, WORK);
+        assert_eq!(sorted(&st), in_spaces(&[("!a:x", "private"), ("!b:x", "work"), ("!c:x", "übung")]));
+    }
+
+    /// The window renames a space at the moment an agent puts a chat into it.
+    #[test]
+    fn a_chat_is_never_put_into_a_space_that_was_renamed_meanwhile() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("i.sqlite");
+        let st = Store::open(&path).unwrap();
+        st.ensure_room("!a:x", "join").unwrap();
+        st.set_room_field("!a:x", "network", Some("signal")).unwrap();
+        st.add_space("Climbing", false).unwrap();
+        // As in `rename_space`, up to the moment before it is written.
+        let renaming = rusqlite::Transaction::new_unchecked(&st.db, rusqlite::TransactionBehavior::Immediate).unwrap();
+        renaming.execute("UPDATE spaces SET id = 'boulders', name = 'Boulders' WHERE id = 'climbing'", []).unwrap();
+        let other = std::thread::spawn(move || Store::open_read(&path).and_then(|_| {
+            let other = Store { db: Connection::open(&path)? };
+            other.db.busy_timeout(std::time::Duration::from_secs(10))?;
+            other.set_workspace("!a:x", &by_the_user("climbing"))
+        }));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        renaming.commit().unwrap();
+        assert!(other.join().unwrap().unwrap_err().to_string().contains("no space"));
+        assert_eq!(st.db.query_row("SELECT count(*) FROM workspaces", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
     }
 
     /// Someone may go back to the Corvy they had: it doesn't know the user's
@@ -1546,7 +1623,7 @@ mod tests {
         }
         st.set_room_field("!c:x", "network", Some("slack")).unwrap();
         assert_eq!(sorted(&st), in_spaces(&[("!a:x", "work"), ("!b:x", "private"), ("!c:x", "work")]));
-        st.add_space("Club").unwrap();
+        st.add_space("Club", true).unwrap();
         for room in ["!a:x", "!b:x", "!c:x"] {
             st.set_workspace(room, &by_the_user("club")).unwrap();
         }

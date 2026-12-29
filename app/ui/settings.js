@@ -221,7 +221,7 @@ const settingsPage = (() => {
 
   const mark = () => $('settings').setAttribute('aria-current', String(now.open));
 
-  // --- what a command let others see --------------------------------------------------
+  // --- what a command let others see, or deleted ----------------------------------------
 
   async function answer(key, note, undo) {
     try { await invoke('answer_change', { key, note, undo }); } catch (e) { notice(String(e), true); }
@@ -235,7 +235,7 @@ const settingsPage = (() => {
     const by = 'on the command line, by an agent or by you.';
     fill($('told'), JSON.stringify(all), () => all.map((n) => el('div', { class: 'told' }, el('b', { text: n.title }),
       el('span', { text: [n.means, n.until ? `From ${clock(n.at)} to ${clock(n.until)}. Changed ${by}` : `Changed ${dayAndTime(n.at)} ${by}`].filter(Boolean).join(' ') }),
-      el('div', {}, ...(n.until ? [button('OK', () => answer(n.key, n.note, false))] : [button('Undo', () => answer(n.key, n.note, true)), button('Keep it', () => answer(n.key, n.note, false))])))));
+      el('div', {}, ...(n.until ? [button('OK', () => answer(n.key, n.note, false))] : [button('Undo', () => answer(n.key, n.note, true)), button(n.key.startsWith('space:') ? 'OK' : 'Keep it', () => answer(n.key, n.note, false))])))));
   }
   const clock = (iso) => (new Date(iso).toDateString() === new Date().toDateString() ? '' : new Date(iso).toLocaleDateString([], { day: 'numeric', month: 'long' }) + ', ') + new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 

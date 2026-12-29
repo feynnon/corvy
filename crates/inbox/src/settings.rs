@@ -5,7 +5,7 @@
 //!
 //! What a command changed is noted in the index until the user has seen it in
 //! the window. Whatever a command turns on that lets others see more is always
-//! noted, whoever turned it off before.
+//! noted, whoever turned it off before. So is the end of a space.
 //!
 //! What stands with one chat (muted, pinned, its workspace) is not in here:
 //! change.rs has commands for it.
@@ -19,7 +19,7 @@ use crate::config::{self, AgentAccess, Settings};
 use crate::network_name;
 use crate::query::{time, Reader};
 use crate::sokki;
-use crate::store::Store;
+use crate::store::{Store, PRIVATE};
 
 pub struct Switch {
     /// What it is called on the command line.
@@ -90,6 +90,8 @@ pub const SWITCHES: [Switch; 4] = [
 const AGENTS: &str = "agents.";
 /// Before the id of a chat, in notes only.
 const CHAT: &str = "chat:";
+/// Before the id of a space, in notes only.
+const SPACE: &str = "space:";
 
 /// Something that is on or off.
 #[derive(Clone)]
@@ -99,6 +101,8 @@ pub enum What {
     Network(String),
     /// … or one chat.
     Chat(String),
+    /// Whether a space is there, or was deleted.
+    Space(String),
 }
 
 /// Who changes it.
@@ -140,6 +144,7 @@ impl What {
             What::Switch(s) => s.name.into(),
             What::Network(n) => format!("{AGENTS}{n}"),
             What::Chat(id) => format!("{CHAT}{id}"),
+            What::Space(id) => format!("{SPACE}{id}"),
         }
     }
 
@@ -147,6 +152,9 @@ impl What {
     pub fn from_key(key: &str) -> Result<What> {
         if let Some(id) = key.strip_prefix(CHAT) {
             return Ok(What::Chat(id.into()));
+        }
+        if let Some(id) = key.strip_prefix(SPACE) {
+            return Ok(What::Space(id.into()));
         }
         if let Some(n) = key.strip_prefix(AGENTS) {
             return Ok(What::Network(n.into()));
@@ -156,20 +164,21 @@ impl What {
 
     /// Whether on lets someone see more than off.
     fn guarded(&self) -> bool {
-        !matches!(self, What::Switch(Switch { guard: None, .. }))
+        !matches!(self, What::Switch(Switch { guard: None, .. }) | What::Space(_))
     }
 
     /// How it is now. Reads only the file it is in, so that a broken one
     /// doesn't stand in the way of what is in the other.
-    pub fn get(&self) -> Result<bool> {
+    pub fn get(&self, store: &Store) -> Result<bool> {
         Ok(match self {
             What::Switch(s) => *(s.field)(&mut Settings::load_strictly()?),
             What::Network(n) => !AgentAccess::load()?.networks.contains(n),
             What::Chat(id) => !AgentAccess::load()?.chats.contains(id),
+            What::Space(id) => store.spaces()?.iter().any(|s| s.id == *id),
         })
     }
 
-    fn write(&self, on: bool) -> Result<()> {
+    fn write(&self, store: &Store, on: bool) -> Result<()> {
         let hide = |list: &mut Vec<String>, key: &String| {
             list.retain(|x| x != key);
             if !on {
@@ -181,11 +190,14 @@ impl What {
             *(s.field)(&mut settings) = on;
             return settings.save();
         }
+        if let What::Space(id) = self {
+            return if on { store.restore_space(id) } else { store.delete_space(id) };
+        }
         let mut access = AgentAccess::load()?;
         match self {
             What::Network(n) => hide(&mut access.networks, n),
             What::Chat(id) => hide(&mut access.chats, id),
-            What::Switch(_) => {}
+            What::Switch(_) | What::Space(_) => {}
         }
         access.save()
     }
@@ -198,6 +210,11 @@ impl What {
 /// Where the index keeps a note.
 fn noted(key: &str) -> String {
     format!("changed:{key}")
+}
+
+/// The same for a space that was deleted.
+pub(crate) fn noted_space(id: &str) -> String {
+    noted(&What::Space(id.into()).key())
 }
 
 /// What to note after a command changed something from `was` to `on`.
@@ -238,7 +255,7 @@ pub fn set(store: &Store, what: &What, on: bool, by: By) -> Result<bool> {
 
 /// The same for someone who holds the lock.
 fn change(store: &Store, what: &What, on: bool, by: By) -> Result<bool> {
-    let was = what.get()?;
+    let was = what.get(store)?;
     if was == on {
         return Ok(false);
     }
@@ -252,7 +269,7 @@ fn change(store: &Store, what: &What, on: bool, by: By) -> Result<bool> {
     if note.is_some() {
         remember(store, what, note.as_ref())?;
     }
-    let done = what.write(on);
+    let done = what.write(store, on);
     if let Err(e) = done {
         if note.is_some() {
             remember(store, what, before.as_ref())?;
@@ -262,7 +279,7 @@ fn change(store: &Store, what: &What, on: bool, by: By) -> Result<bool> {
     if note.is_none()
         && let Err(e) = remember(store, what, None)
     {
-        what.write(was)?;
+        what.write(store, was)?;
         return Err(e);
     }
     if matches!(what, What::Switch(Switch { name: "voice-check", .. })) && on {
@@ -315,11 +332,20 @@ pub fn page_seen(store: &Store, shown: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// What a command let others see, until the user has answered to it.
+/// What a command let others see, and the spaces it deleted, until the user has
+/// answered to it.
 pub fn notices(r: &Reader) -> Result<Vec<Value>> {
     let mut out = vec![];
     for (key, n) in notes(r.store)? {
         let Ok(what) = What::from_key(&key) else { continue };
+        if let What::Space(id) = &what {
+            if let Some(gone) = r.store.deleted_spaces()?.iter().find(|s| s.id == *id) {
+                let private = r.store.spaces()?.into_iter().find(|s| s.id == PRIVATE).map(|s| s.name).unwrap_or_default();
+                let (title, means) = (format!("“{}” was deleted", gone.name), format!("Its chats are in {private} now."));
+                out.push(json!({ "key": key, "title": title, "means": means, "at": time(n.at), "until": null, "note": n.token() }));
+            }
+            continue;
+        }
         if !what.guarded() || n.was {
             continue;
         }
@@ -334,6 +360,7 @@ pub fn notices(r: &Reader) -> Result<Vec<Value>> {
                 let title = r.chat_info(id).ok().and_then(|c| c["title"].as_str().map(|t| format!("“{t}”")));
                 (reads(title.as_deref().unwrap_or("a chat")), "")
             }
+            What::Space(_) => continue,
         };
         out.push(json!({ "key": key, "title": title, "means": means, "at": time(n.at), "until": n.until.map(time), "note": n.token() }));
     }

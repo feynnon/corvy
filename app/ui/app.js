@@ -259,10 +259,14 @@ function spaceMenu(id, e) {
   const at = spot(e), name = spaceName(id);
   menu(at, name, [
     { text: 'Rename…', run: () => askName(at, `Rename ${name}`, name, 'Rename', async (to) => {
+      const shown = state.space === id;
       let now;
       try { now = await invoke('rename_space', { id, name: to }); } catch (err) { notice(String(err), true); return; }
-      Object.assign(spaces().find((s) => s.id === id), now);
-      if (state.space === id) state.space = now.id;
+      // The window may have heard of it before this answer came: then it has
+      // the new name, and no filter for the old one.
+      const before = spaces().find((s) => s.id === id);
+      if (before) Object.assign(before, now);
+      if (shown && (state.space === id || !state.space)) state.space = now.id;
       state.review.clear();
       refresh();
     }) },
@@ -788,11 +792,13 @@ async function refreshStatus() {
   const s = await invoke('status').catch(() => null);
   if (!s) return; // what was last known stays
   state.status = s;
-  if (names() !== named) {
+  // The filter's menu may have been open since before a space went.
+  const lost = state.space && !spaces().some((x) => x.id === state.space);
+  if (lost) state.space = null;
+  if (lost || names() !== named) {
     // The spaces are others than those that were drawn, also when a command
     // changed them.
     named = names();
-    if (!spaces().some((x) => x.id === state.space)) state.space = null;
     renderList();
     refreshHead();
     menuBar.again();

@@ -128,7 +128,7 @@ decision, 2026-12-29). Colours, gold, signs, icon and logos stay Corvy's.
 | menu of a chat | the same behind "…" and under a right click on the header or a row. Each line says what it does and, in `--muted` at the right, how it is now: "Unpin · Pinned", "Move to… · In Private", "Keep from agents · They may read". A second click on "…" closes it. "Move to…" opens a second menu in the same place, with every space and its number, and New space… |
 | settings | the bar below the list: 32 high, with sign, word and key, `--active` while they are open. On the page a heading of 13 in 600 over each card; in the card a row for each setting, its name in 500, below it in `--muted` what it does and what leaves this Mac |
 | switch | 28 × 16, white on `--edge` when off and on `--me` when on, with a thin edge in `--accent`. It works at once, there is no Save. A setting that is on but can't work has a button in its place that helps ("Get Sokki") |
-| changed by a command | in the settings, "Changed … on the command line" and Undo below that row. If it lets others see more, also a card with a line in `--accent` below the list, with Undo and Keep it, until the user has answered |
+| changed by a command | in the settings, "Changed … on the command line" and Undo below that row. If it lets others see more, also a card with a line in `--accent` below the list, with Undo and Keep it, until the user has answered. The same for a space it deleted, with Undo and OK |
 | button | 28 high, corners of 8, 12 in 500, a `--line` around it, its key at the right |
 
 ### Keys

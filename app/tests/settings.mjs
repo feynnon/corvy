@@ -36,7 +36,7 @@ export function setting(cmd, args) {
   }
 }
 
-export async function settingUp({ page, check, out, calls, accounts, kept }) {
+export async function settingUp({ page, check, out, calls, latest, accounts, kept }) {
   const bar = page.locator('#settings'), box = page.getByRole('region', { name: 'Settings' });
   const row = (id) => box.locator(`[data-id="${id}"]`), knob = (id) => row(id).getByRole('switch');
   const on = (id) => knob(id).getAttribute('aria-checked').then((v) => v === 'true');
@@ -181,6 +181,14 @@ export async function settingUp({ page, check, out, calls, accounts, kept }) {
   await told.getByRole('button', { name: 'Undo' }).click();
   await page.waitForFunction(() => !document.querySelector('.told'));
   check(!find('voice-check').on, 'it is taken back with one click');
+  await byCommand(() => { it.told = [{ key: 'space:climbing', title: '“Climbing” was deleted', means: 'Its chats are in Private now.', at, until: null, note: '8' }]; });
+  await told.getByText('“Climbing” was deleted').waitFor();
+  check((await told.getByRole('button').allInnerTexts()).join() === 'Undo,OK' && /Its chats are in Private now\. Changed at/.test(await told.innerText()), 'so is a space that a command deleted');
+  await page.screenshot({ path: join(out, '4-told-space.png') });
+  await told.getByRole('button', { name: 'Undo' }).click();
+  await page.waitForFunction(() => !document.querySelector('.told'));
+  const { key, note, undo } = latest.answer_change;
+  check(key === 'space:climbing' && note === '8' && undo === true, 'and its Undo asks for it back');
 
   // What is on but can't happen says so, and what helps.
   Object.assign(find('voice-text'), { waits: 'Needs Sokki, a free app.', helps: 'get-sokki' });

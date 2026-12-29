@@ -858,22 +858,24 @@ impl<'a> Reader<'a> {
 
     /// The spaces in their order, with how many chats are in each, and how many
     /// unread messages, as in `stats`. Leaves out a space the user made if all
-    /// its chats are kept from agents: its name would say something about them.
+    /// its chats are kept from agents: its name would say something about them,
+    /// also after the user has left them.
     fn counted_spaces(&self) -> Result<Vec<(Space, i64, i64)>> {
         let mut st = self.store.db.prepare(&format!(
             "SELECT {WORKSPACE_SQL}, r.network, r.room_id,
-               CASE WHEN r.unread > 0 AND {} IN ('pinned', 'active') THEN r.unread ELSE 0 END
-             FROM rooms r LEFT JOIN workspaces w ON w.room_id = r.room_id LEFT JOIN places p ON p.room_id = r.room_id
-             WHERE {A_CHAT_SQL}",
+               CASE WHEN {A_CHAT_SQL} THEN CASE WHEN r.unread > 0 AND {} IN ('pinned', 'active') THEN r.unread ELSE 0 END END
+             FROM rooms r LEFT JOIN workspaces w ON w.room_id = r.room_id LEFT JOIN places p ON p.room_id = r.room_id",
             state_sql(now())
         ))?;
-        let chats: Vec<(String, String, String, i64)> =
+        // Each room with its unread messages, None if it isn't in the list.
+        let rooms: Vec<(String, Option<String>, String, Option<i64>)> =
             st.query_map([&self.owner], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?;
         let counted = self.store.spaces()?.into_iter().filter_map(|s| {
             let (hidden, seen): (Vec<_>, Vec<_>) =
-                chats.iter().filter(|c| c.0 == s.id).partition(|(_, network, room, _)| self.blocked.hides(room, Some(network)));
-            let shown = s.id == WORK || s.id == PRIVATE || hidden.is_empty() || !seen.is_empty();
-            shown.then(|| (s, seen.len() as i64, seen.iter().map(|c| c.3).sum()))
+                rooms.iter().filter(|r| r.0 == s.id).partition(|(_, network, room, _)| self.blocked.hides(room, network.as_deref()));
+            let chats: Vec<i64> = seen.iter().filter_map(|r| r.3).collect();
+            let shown = s.id == WORK || s.id == PRIVATE || hidden.is_empty() || !chats.is_empty();
+            shown.then(|| (s, chats.len() as i64, chats.iter().sum()))
         });
         Ok(counted.collect())
     }
@@ -1066,7 +1068,7 @@ mod tests {
         assert_eq!(counted["networks"].as_array().unwrap().len(), 1, "{counted}");
         assert_eq!(counted["workspaces"][1]["chats"], 1, "{counted}");
         // A space's name says something about the chats in it.
-        st.add_space("Secret club").unwrap();
+        st.add_space("Secret club", true).unwrap();
         let names = |r: &Reader| r.spaces().unwrap().as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
         assert_eq!(names(&r), ["Work", "Private", "Secret club"]);
         let label = crate::store::Label { workspace: "secret club".into(), by_you: true, reason: None, sure: true, seen: None };
@@ -1076,6 +1078,14 @@ mod tests {
         assert_eq!(no, "there is no space \"Secret club\"; there are Work, Private");
         st.set_workspace("!li:x", &label).unwrap();
         assert_eq!(names(&r), ["Work", "Private", "Secret club"]);
+        // Nor does it show once the user has left the hidden chat, or while it
+        // isn't known which network one is on.
+        st.set_workspace("!li:x", &crate::store::Label { workspace: PRIVATE.into(), ..label.clone() }).unwrap();
+        for (leave, network) in [("leave", Some("whatsapp")), ("join", None)] {
+            st.db.execute("UPDATE rooms SET membership = ?1, network = ?2 WHERE room_id = '!wa:x'", rusqlite::params![leave, network]).unwrap();
+            assert_eq!(names(&r), ["Work", "Private"], "{leave} {network:?}");
+        }
+        st.db.execute("UPDATE rooms SET network = 'whatsapp' WHERE room_id = '!wa:x'", []).unwrap();
         r.blocked = Default::default();
         assert!(r.read_chat("!li:x", 10, None, None, None).unwrap().to_string().contains("passt"));
         assert_eq!(r.search("donnerstag", &SearchFilter { limit: 10, ..Default::default() }).unwrap().as_array().unwrap().len(), 2);
@@ -1134,7 +1144,7 @@ mod tests {
             r.list_chats(&f).unwrap().as_array().unwrap().iter().map(|c| c["chat_id"].as_str().unwrap().to_string()).collect()
         };
         let label = |id: &str, by_you| Label { workspace: id.into(), by_you, reason: Some("because".into()), sure: true, seen: Some(2) };
-        st.add_space("Böse Überraschung").unwrap();
+        st.add_space("Böse Überraschung", true).unwrap();
         let id = r.space(" BÖSE überraschung ").unwrap().id;
         st.set_workspace("!li:x", &label(&id, false)).unwrap();
         assert_eq!((of(&id), of(PRIVATE)), (vec!["!li:x".to_string()], vec!["!wa:x".to_string()]));

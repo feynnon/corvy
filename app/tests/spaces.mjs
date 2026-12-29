@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 const every = [{ id: 'work', name: 'Work' }, { id: 'private', name: 'Private' }];
 const there = () => every.filter((s) => !s.gone);
+let slow = 0; // ms until the window hears that a space was renamed
 const called = (name) => there().find((s) => s.name.toLowerCase() === name.toLowerCase());
 
 // A chat with the space it is in: Private, if its own was deleted.
@@ -30,14 +31,15 @@ export function space(cmd, args, chats) {
       if (other && other !== s) throw `there is a space “${other.name}” already`;
       const id = ['work', 'private'].includes(s.id) ? s.id : args.name.toLowerCase();
       for (const c of chats) if (c.workspace === s.id) c.workspace = id;
-      return Object.assign(s, { id, name: args.name });
+      const now = { ...Object.assign(s, { id, name: args.name }) };
+      return slow ? new Promise((r) => setTimeout(r, slow, now)) : now;
     }
     case 'delete_space': every.find((s) => s.id === args.id).gone = args.on; return null;
     default: return undefined;
   }
 }
 
-export async function filtering({ page, check, out, chats }) {
+export async function filtering({ page, check, out, chats, calls, latest }) {
   const flat = (all) => all.map((t) => t.replace(/\s+/g, ' ').trim()).join();
   const names = () => page.locator('#chats .row .name').allInnerTexts().then(flat);
   const shows = (want) => page.waitForFunction((x) => [...document.querySelectorAll('#chats .row .name')].map((n) => n.textContent).join() === x, want, { timeout: 3000 }).then(() => true, () => false);
@@ -78,7 +80,8 @@ export async function filtering({ page, check, out, chats }) {
   check((await page.locator('#q').getAttribute('placeholder')) === 'Search in Work', 'the search says where it looks');
   await page.fill('#q', 'thursday');
   await page.locator('.hit').first().waitFor();
-  check((await page.locator('.hit').count()) === 2, 'messages are found there');
+  const { view, network, workspace } = latest.search;
+  check((await page.locator('.hit').count()) === 2 && view === 'unread' && !network && workspace === 'work', 'messages are found there, and nowhere else');
   await page.fill('#q', 'family');
   await page.getByText('Nothing found here.').waitFor();
   await page.screenshot({ path: join(out, '4-nothing-here.png') });
@@ -121,6 +124,11 @@ export async function filtering({ page, check, out, chats }) {
   check(await says('Climbing') && lea.workspace === 'climbing' && (await page.locator('.toast span').first().innerText()) === 'Moved to Climbing' && (await tags()) === 'Work,Climbing', 'the header and the list say where it is');
   await page.keyboard.press('Meta+z');
   check(await says('') && lea.workspace === 'private', '⌘Z takes it back');
+  const moves = () => calls.filter((c) => c === 'set_workspace').length, before = moves();
+  await page.keyboard.press('Alt+Meta+m');
+  await page.keyboard.press('2');
+  await page.waitForTimeout(200);
+  check(moves() === before + 1 && latest.set_workspace.workspace === 'private' && !(await page.locator('.toast').count()), 'where it is already is an answer too, that agents keep to');
   await page.keyboard.press('Alt+Meta+m');
   await page.keyboard.press('n');
   await page.keyboard.type('Bo <b>&</b> Co');
@@ -174,6 +182,28 @@ export async function filtering({ page, check, out, chats }) {
   space('rename_space', { id: 'climbing', name: 'Boulders' }, chats);
   await page.evaluate(() => changed());
   check(await says('Boulders') && await shows(all) && (await tags()) === 'Work,Boulders', 'what a command renames is drawn anew');
+  // Also with the filter open: its lines are from before.
+  await filter();
+  space('rename_space', { id: 'boulders', name: 'Climbing' }, chats);
+  await page.evaluate(() => refreshStatus());
+  await line('Boulders').click();
+  check(await shows(all) && !(await page.locator('.chip').count()), 'a space that is gone leaves no empty list behind');
+  await page.keyboard.press('Escape');
+  // The window hears of its own renaming before the answer is there.
+  await page.keyboard.press('Alt+Meta+4');
+  await shows('Lea Krause');
+  await spaceMenu('Climbing');
+  await item('Rename…').click();
+  await page.keyboard.type('Boulders');
+  slow = 400;
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(150);
+  await page.evaluate(() => refreshStatus());
+  await page.waitForTimeout(400);
+  slow = 0;
+  check(await shows('Lea Krause') && (await chips()) === 'Boulders', 'renaming keeps the filter, whoever is first with the news');
+  await page.keyboard.press('Shift+Meta+a');
+  await shows(all);
   space('rename_space', { id: 'boulders', name: 'Climbing' }, chats);
   space('delete_space', { id: 'bo <b>&</b> co', on: true }, chats);
   lea.workspace = 'private';

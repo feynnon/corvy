@@ -97,11 +97,17 @@ fn read_chat(chat_id: String, before: Option<i64>) -> Res {
     with_reader(|r| r.read_chat(&chat_id, 80, before, None, None))
 }
 
-/// Messages with these words, in the chats the filter lets through.
+/// Messages with these words, in the chats the filter lets through. While it
+/// isn't on, also in those the user has left: the list doesn't have them.
 #[tauri::command(async)]
 fn search(query: String, view: String, network: Option<String>, workspace: Option<String>) -> Res {
-    let within = filter(&view, network, workspace);
-    with_reader(|r| r.search(&query, &SearchFilter { within: Some(&within), limit: 100, ..Default::default() }))
+    with_reader(|r| find(r, &query, &view, network, workspace))
+}
+
+fn find(r: &Reader, query: &str, view: &str, network: Option<String>, workspace: Option<String>) -> anyhow::Result<Value> {
+    let on = view != "all" || network.is_some() || workspace.is_some();
+    let within = on.then(|| filter(view, network, workspace));
+    r.search(query, &SearchFilter { within: within.as_ref(), limit: 100, ..Default::default() })
 }
 
 /// The user puts a chat into a space; agents leave it there.
@@ -118,7 +124,7 @@ fn set_workspace(chat_id: String, workspace: String) -> Res {
 #[tauri::command(async)]
 fn add_space(name: String) -> Res {
     let store = Store::open(&config::index_path()).map_err(err)?;
-    serde_json::to_value(store.add_space(&name).map_err(err)?).map_err(err)
+    serde_json::to_value(store.add_space(&name, true).map_err(err)?).map_err(err)
 }
 
 #[tauri::command(async)]
@@ -129,8 +135,9 @@ fn rename_space(id: String, name: String) -> Res {
 
 #[tauri::command(async)]
 fn delete_space(id: String, on: bool) -> Res {
+    use inbox::settings::{set, By, What};
     let store = Store::open(&config::index_path()).map_err(err)?;
-    if on { store.delete_space(&id) } else { store.restore_space(&id) }.map_err(err)?;
+    set(&store, &What::Space(id), !on, By::Window).map_err(err)?;
     Ok(Value::Null)
 }
 
@@ -188,7 +195,7 @@ fn confirm_workspaces(chat_ids: Vec<String>) -> Res {
 fn status() -> Res {
     let mut s = with_reader(|r| r.stats(None))?;
     s["agent_access"] = serde_json::to_value(AgentAccess::load().ok()).map_err(err)?;
-    // What a command let others see, until the user has answered to it.
+    // What a command let others see or deleted, until the user has answered.
     s["notices"] = json!(with_reader(inbox::settings::notices).unwrap_or_default());
     Ok(s)
 }
@@ -710,6 +717,34 @@ mod tests {
             assert!(String::from_utf8_lossy(&mark.stdout).starts_with("0081;"), "{mark:?}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A search without a filter finds what was said in chats the user has left.
+    #[test]
+    fn messages_are_found_where_the_filter_looks() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = Store::open(&dir.path().join("i.sqlite")).unwrap();
+        let ix = inbox::sync::Indexer { store: &st, owner: "@owner:x".into() };
+        let room = |net: &str| json!({
+            "state": {"events": [{"type":"m.bridge","state_key":"b","content":{"protocol":{"id":net}}},
+                {"type":"m.room.member","state_key":format!("@{net}_ada:x"),"content":{"membership":"join","displayname":"Ada Example"}}]},
+            "timeline": {"events": [{"type":"m.room.message","event_id":format!("${net}"),"sender":format!("@{net}_ada:x"),
+                "origin_server_ts":1_700_000_000_000i64,"content":{"msgtype":"m.text","body":"hello"}}]}
+        });
+        ix.apply_sync(&json!({"next_batch":"s","rooms":{"join":{"!here:x": room("signal"), "!slack:x": room("slack"), "!left:x": room("whatsapp")}}})).unwrap();
+        st.db.execute("UPDATE rooms SET membership = 'leave' WHERE room_id = '!left:x'", []).unwrap();
+        let r = Reader { store: &st, owner: "@owner:x".into(), blocked: Default::default(), pictures: false };
+        let found = |view: &str, network: Option<&str>, space: Option<&str>| -> Vec<String> {
+            let hits = find(&r, "hello", view, network.map(Into::into), space.map(Into::into)).unwrap();
+            let mut chats: Vec<String> = hits.as_array().unwrap().iter().map(|h| h["chat_id"].as_str().unwrap().into()).collect();
+            chats.sort();
+            chats
+        };
+        assert_eq!(found("all", None, None), ["!here:x", "!left:x", "!slack:x"]);
+        assert_eq!(found("all", None, Some("work")), ["!slack:x"]);
+        assert_eq!(found("all", Some("signal"), None), ["!here:x"]);
+        assert_eq!(found("reply", None, None), ["!here:x", "!slack:x"]);
+        assert!(found("reply", Some("signal"), Some("work")).is_empty());
     }
 
     #[test]

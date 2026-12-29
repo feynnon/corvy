@@ -235,9 +235,8 @@ function moveMenu(c, from) {
   ]);
 }
 
+// Also where it is already: then the user has said so, and agents leave it there.
 async function moveTo(c, to) {
-  // Where it is already: in the review that says it is right there.
-  if (to === c.workspace && !state.review.has(c.chat_id)) return;
   const move = async (workspace) => {
     await invoke('set_workspace', { chatId: c.chat_id, workspace });
     const checked = state.review.get(c.chat_id);

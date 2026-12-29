@@ -475,7 +475,7 @@ fn spaces_are_made_and_used_from_the_command_line_and_back() {
     let name = "Bo's $HOME & club";
     undo(&run(&["spaces", "add", name]).unwrap());
     assert_eq!(names(), ["Work", "Private"]);
-    run(&["spaces", "add", name]).unwrap();
+    run(&["spaces", "add", name, "--user-asked"]).unwrap();
     assert_eq!(names(), ["Work", "Private", name]);
     assert!(run(&["spaces", "add", "WORK"]).unwrap_err().contains("already"));
 
@@ -505,6 +505,32 @@ fn spaces_are_made_and_used_from_the_command_line_and_back() {
         assert_eq!((names().contains(&name.to_string()), is_in().as_str()), (true, "bo's $home & club"));
     }
     assert!(run(&["spaces", "delete", "private", "--user-asked"]).unwrap_err().contains("stays"));
+
+    // One they deleted comes back only if they ask, too: whoever adds it.
+    assert_eq!(notices(dir.path(), &store), Vec::<Value>::new(), "what was taken back is no news");
+    run(&["spaces", "delete", name, "--user-asked"]).unwrap();
+    assert!(run(&["spaces", "add", "BO'S $home & club"]).unwrap_err().contains("--user-asked"));
+    assert_eq!((names().len(), is_in().as_str()), (2, "private"));
+
+    // The window says that it is gone, also after the settings were open.
+    look_at_the_page(dir.path(), &store);
+    let said = notices(dir.path(), &store);
+    assert_eq!((said.len(), &said[0]["title"], &said[0]["means"]), (1, &json!(format!("“{name}” was deleted")), &json!("Its chats are in Private now.")));
+    assert!(answer(dir.path(), &store, &said[0], true));
+    assert_eq!((names().contains(&name.to_string()), is_in().as_str()), (true, "bo's $home & club"));
+    run(&["spaces", "delete", name, "--user-asked"]).unwrap();
+    let said = notices(dir.path(), &store);
+    assert!(answer(dir.path(), &store, &said[0], false));
+    assert_eq!((names().len(), notices(dir.path(), &store).len()), (2, 0));
+    // What the user does in the window needs none.
+    let space = What::Space("bo's $home & club".into());
+    in_window(dir.path(), || {
+        settings::set(&store, &space, true, By::Window).unwrap();
+        settings::set(&store, &space, false, By::Window).unwrap();
+        assert!(settings::set(&store, &What::Space("private".into()), false, By::Window).is_err());
+    });
+    assert_eq!(notices(dir.path(), &store).len(), 0);
+    run(&["spaces", "add", name, "--user-asked"]).unwrap();
 
     // Its only chat is kept from agents: then so is its name.
     run(&["agents", "!chess:x", "off"]).unwrap();
