@@ -76,10 +76,14 @@ export async function settingUp({ page, check, out, calls, latest, accounts, kep
   await page.screenshot({ path: join(out, '4-settings.png') });
 
   // A switch, with the pointer and with the keyboard, which stays on it.
+  // It moves at once, before the app has heard of it, so wait for that too.
+  const heard = async (n) => { for (let i = 0; i < 100 && count('set_setting') < n; i++) await page.waitForTimeout(20); };
   await knob('sort-chats').click();
   await page.waitForFunction(() => document.querySelector('[data-id="sort-chats"] .switch').ariaChecked === 'false');
+  await heard(1);
   await knob('sort-chats').focus();
   await page.keyboard.press('Space');
+  await heard(2);
   await page.waitForFunction(() => document.activeElement.matches('[data-id="sort-chats"] .switch[aria-checked=true]'));
   check(count('set_setting') === 2 && find('sort-chats').on, 'a switch works with a click and with the space bar, and keeps the keyboard');
   it.broken = 'the disk is full';

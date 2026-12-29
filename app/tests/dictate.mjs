@@ -91,10 +91,14 @@ export async function dictate({ page, check, out, sent, open }) {
   check((await field()) === 'a link', 'and an ordinary paste stays one');
 
   // Nothing was said.
+  // Two questions right after each other can overtake one another on their way here.
+  const heard = async (n) => { for (let i = 0; i < 100 && sokki.asked.length < n; i++) await wait(20); };
   await wait(500);
   await page.keyboard.press('Meta+d');
+  await heard(1);
   await listens(true);
   await page.keyboard.press('Meta+d');
+  await heard(2);
   await listens(false);
   await page.keyboard.press('Meta+d');
   check(await asked([true, false, true]), 'if no words come, you can start again at once');
