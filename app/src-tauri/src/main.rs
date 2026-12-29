@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 #[cfg(target_os = "macos")]
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tauri::{Emitter, Manager};
 
@@ -330,13 +330,54 @@ fn download(m: &Media) -> anyhow::Result<Vec<u8>> {
     Client::new(&owner.homeserver, &owner.access_token).download(&m.url)
 }
 
-/// What the window shows or plays inline: pictures and sounds. Everything
-/// else is a file. app.js has the same list.
-const INLINE: [&str; 14] = [
+/// What the window shows or plays inline: pictures, sounds and videos.
+/// Everything else is a file. app.js has the same list.
+const INLINE: [&str; 17] = [
     "image/jpeg", "image/png", "image/gif", "image/webp", "image/heic",
     "audio/ogg", "audio/opus", "audio/mpeg", "audio/mp4", "audio/m4a", "audio/x-m4a", "audio/aac", "audio/wav",
     "audio/webm",
+    "video/mp4", "video/quicktime", "video/webm",
 ];
+
+type Played = Arc<OnceLock<Option<Arc<Vec<u8>>>>>;
+/// How much of what was played last stays in memory.
+const PLAYED: usize = 64 << 20;
+
+/// The file of a sound or a video. A player asks for it in many parts, several
+/// at the same time, and the server only has it as a whole: so it is fetched
+/// once, and the last ones stay for a while.
+fn played(m: &Media) -> Option<Arc<Vec<u8>>> {
+    static KEPT: Mutex<Vec<(String, Played)>> = Mutex::new(Vec::new());
+    let file = {
+        let mut kept = KEPT.lock().ok()?;
+        let known = kept.iter().position(|(url, _)| *url == m.url).map(|i| kept.remove(i).1);
+        let file = known.unwrap_or_default();
+        kept.push((m.url.clone(), file.clone()));
+        file
+    };
+    let bytes = file.get_or_init(|| download(m).ok().map(Arc::new)).clone();
+    if let Ok(mut kept) = KEPT.lock() {
+        keep(&mut kept, PLAYED);
+    }
+    bytes
+}
+
+/// Forgets what couldn't be fetched, and the oldest beyond `most` bytes. The
+/// newest always stays, however large.
+fn keep(kept: &mut Vec<(String, Played)>, most: usize) {
+    let mut sum = 0;
+    let mut newest = true;
+    kept.reverse();
+    kept.retain(|(_, file)| match file.get() {
+        None => true, // on its way
+        Some(None) => false,
+        Some(Some(bytes)) => {
+            sum += bytes.len();
+            std::mem::take(&mut newest) || sum <= most
+        }
+    });
+    kept.reverse();
+}
 
 /// `media://localhost/picture/<mxc address>`: the small picture of a chat or
 /// a person. An address always means the same picture, so they are kept.
@@ -368,8 +409,8 @@ fn picture(mxc: &str) -> tauri::http::Response<Vec<u8>> {
     .unwrap_or_default()
 }
 
-/// `media://localhost/<message id>`: a message's picture or sound, for
-/// `<img>` and `<audio>`. Players ask for a sound in ranges.
+/// `media://localhost/<message id>`: a message's picture, sound or video, for
+/// `<img>`, `<audio>` and `<video>`. Players ask for ranges.
 fn media(path: &str, range: Option<&str>) -> tauri::http::Response<Vec<u8>> {
     let id = percent_decode(path.trim_start_matches('/'));
     if let Some(mxc) = id.strip_prefix("picture/") {
@@ -391,7 +432,8 @@ fn media(path: &str, range: Option<&str>) -> tauri::http::Response<Vec<u8>> {
         // "audio/ogg; codecs=opus"
         let base = m.mime.split(';').next().unwrap_or("").trim();
         let mime = INLINE.into_iter().find(|t| *t == base)?;
-        Some((download(&m).ok()?, mime))
+        let bytes = if mime.starts_with("image/") { Arc::new(download(&m).ok()?) } else { played(&m)? };
+        Some((bytes, mime))
     });
     let reply = tauri::http::Response::builder();
     let Some((bytes, mime)) = found else { return reply.status(404).body(Vec::new()).unwrap_or_default() };
@@ -403,7 +445,7 @@ fn media(path: &str, range: Option<&str>) -> tauri::http::Response<Vec<u8>> {
         .header("Access-Control-Allow-Origin", "tauri://localhost")
         .header("Accept-Ranges", "bytes");
     match range.map(|r| part(r, bytes.len())) {
-        None => reply.body(bytes),
+        None => reply.body(Arc::unwrap_or_clone(bytes)),
         Some(Some((from, to))) => reply
             .status(206)
             .header("Content-Range", format!("bytes {from}-{to}/{}", bytes.len()))
@@ -515,19 +557,25 @@ fn watch(app: tauri::AppHandle) {
 fn self_check(app: tauri::AppHandle) {
     let Some(file) = std::env::var_os("LOCAL_INBOX_SELFTEST") else { return };
     // Opens the first chat (or LOCAL_INBOX_OPEN; `settings` opens those) and its first picture, so
-    // messages, pictures and sounds are checked too. Sounds play muted. Only counts come back,
+    // messages, pictures, sounds and a video are checked too. They play muted. Only counts come back,
     // never what a chat says. In a block, because it runs many times over.
     let open = json!(std::env::var("LOCAL_INBOX_OPEN").ok());
     let js = "{ if (OPEN === 'settings') { if (!settingsPage.isOpen()) settingsPage.open(); } \
               else if (!document.querySelector('.msg')) { const c = OPEN; c ? openChat(c) : document.querySelector('.row .main')?.click(); } \
               for (const a of document.querySelectorAll('audio')) if (a.paused && !a.currentTime) { a.muted = true; a.play().catch(() => {}); } \
               document.querySelector('.small[aria-pressed=false]')?.click(); \
-              if (!viewer.box.open) document.querySelector('.enlarge')?.click(); \
-              const large = viewer.box.querySelector('img'); \
+              const film0 = () => { const f = document.querySelector('.film'); if (!f || window.filmTried) return window.filmTried; \
+                const v = window.filmTried = el('video', { src: mediaUrl(toRead.get(f)) }); v.muted = true; \
+                v.addEventListener('loadedmetadata', () => { v.currentTime = v.duration * 0.6; }); v.addEventListener('seeked', () => { v.wound = true; v.play(); }, { once: true }); return v; }; \
+              if (!viewer.box?.open) document.querySelector('.enlarge:has(.pic)')?.click(); \
+              const large = viewer.box?.querySelector('.on img'); \
               JSON.stringify({ messages: document.querySelectorAll('.msg').length, \
-              large: { picture: [large.offsetWidth, large.offsetHeight], room: [large.parentElement.clientWidth, large.parentElement.clientHeight] }, \
+              large: large && { picture: [large.offsetWidth, large.offsetHeight], room: [large.parentElement.clientWidth, large.parentElement.clientHeight], which: viewer.box.innerText.match(/\\d+ of \\d+/)?.[0] }, \
               texts: document.querySelectorAll('.read').length, \
               pictures: [...document.querySelectorAll('img.pic')].map((i) => i.naturalWidth), \
+              albums: [...document.querySelectorAll('.album')].map((a) => a.querySelectorAll('.tile').length + (a.querySelector('.rest')?.textContent || '')), \
+              films: [...document.querySelectorAll('.film')].map((f) => f.querySelector('canvas')?.width || 0), \
+              film: ((v) => v && ({ seconds: Math.round(v.duration), at: Math.round(v.currentTime), wound: v.wound, ready: v.readyState, net: v.networkState, error: v.error?.code }))(film0()), \
               sounds: [...document.querySelectorAll('audio')].map((a) => ({ seconds: Math.round(a.duration), played: a.currentTime > 0, error: a.error?.code })), \
               waves: [...document.querySelectorAll('.sound audio')].map((a) => wave(a.getAttribute('src')).bars?.length), \
               originals: document.querySelectorAll('.small[aria-pressed=true]').length, \
@@ -757,6 +805,22 @@ mod tests {
             assert_eq!(part(no, 10), None, "{no}");
         }
         assert_eq!(part("bytes=0-", 0), None);
+    }
+
+    #[test]
+    fn what_was_played_last_stays_and_what_failed_does_not() {
+        let file = |len: usize| Played::from(OnceLock::from(Some(Arc::new(vec![0; len]))));
+        let left = |sizes: &[usize]| {
+            let mut kept: Vec<_> = sizes.iter().map(|n| (n.to_string(), file(*n))).collect();
+            keep(&mut kept, 10);
+            kept.into_iter().map(|(name, _)| name).collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(left(&[5, 4, 1]), "5 4 1");
+        assert_eq!(left(&[5, 4, 2]), "4 2", "the oldest goes first");
+        assert_eq!(left(&[3, 99]), "99", "one always stays, or each part would fetch it again");
+        let mut kept = vec![("failed".to_string(), Played::from(OnceLock::from(None))), ("coming".to_string(), Played::default())];
+        keep(&mut kept, 10);
+        assert_eq!(kept.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["coming"], "it is tried again");
     }
 
     /// Every range there is of short files, and the largest numbers: what comes

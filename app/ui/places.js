@@ -167,7 +167,7 @@ function menu(at, name, rows, opener) {
     : !r ? el('hr')
     : el('button', { type: 'button', role: r.on === undefined ? 'menuitem' : 'menuitemradio', 'aria-checked': r.on === undefined ? null : String(r.on), 'data-id': r.id, 'data-key': r.key, title: r.about, 'aria-keyshortcuts': r.key && spoken(r.key), 'aria-disabled': r.off && 'true', onclick: () => { if (r.off) return; closeMenu(); r.run(); }, oncontextmenu: r.more || (() => {}) },
       r.on ? drawing('copied') : r.on === false ? el('span', { class: 'slot' }) : r.sign instanceof Element ? r.sign : r.sign ? drawing(r.sign) : null, el('span', { text: r.text }), r.hint ? el('span', { class: r.go ? 'hint go' : 'hint', text: r.hint }) : null, r.key ? kbd(r.key) : null))));
-  document.body.append(box);
+  (document.querySelector('dialog[open]') || document.body).append(box); // a picture that is shown large covers everything else
   const { left, right, top } = spot(at);
   box.style.left = Math.max(8, Math.min(left ?? right - box.offsetWidth, innerWidth - box.offsetWidth - 8)) + 'px';
   box.style.top = Math.max(8, Math.min(top, innerHeight - box.offsetHeight - 8)) + 'px';

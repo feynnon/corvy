@@ -11,6 +11,7 @@ const NETWORKS = {
 };
 const LOGOS = ['whatsapp', 'signal', 'slack', 'facebook', 'instagram']; // in networks/, shown by style.css
 const PICTURES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/heic'];
+const FILMS = ['video/mp4', 'video/quicktime', 'video/webm'];
 const SOUNDS = ['audio/ogg', 'audio/opus', 'audio/mpeg', 'audio/mp4', 'audio/m4a', 'audio/x-m4a', 'audio/aac', 'audio/wav', 'audio/webm'];
 const VIEWS = [['reply', 'Needs reply'], ['unread', 'Unread'], ['official', 'Official mail']];
 const TINTS = ['#3d5a80', '#2f6f4f', '#6b4fa0', '#8a5a1c', '#7a3b52', '#3b6b75'];
@@ -412,8 +413,6 @@ function saveButton(m, cls, label, key) {
   } }, label, key && kbd(key));
 }
 
-const playable = (m) => !!m.attachment && SOUNDS.includes((m.attachment.type || '').split(';')[0].trim());
-
 // Sounds that were started: a redraw puts the same player back, so it goes on.
 const players = new Map();
 function player(m, file) {
@@ -428,18 +427,29 @@ function stay() {
   const box = $('msgs');
   if (box && (state.stick || state.fresh)) toEnd(box);
 }
+// And where it was, when something at its upper edge gets another height.
+function inPlace(e, change) {
+  const box = $('msgs'), bubble = e.closest('.msg'), was = bubble?.getBoundingClientRect();
+  change();
+  if (was && was.top < box.getBoundingClientRect().top) box.scrollTop += bubble.getBoundingClientRect().bottom - was.bottom;
+  stay();
+}
 
-// Pictures show and sounds play in the chat; anything else is saved to
-// Downloads and shown in the Finder, never opened from here.
+const typeOf = (m) => (m.attachment?.type || '').split(';')[0].trim();
+const playable = (m) => SOUNDS.includes(typeOf(m));
+const isFilm = (m) => FILMS.includes(typeOf(m));
+
+// Pictures and videos show and sounds play in the chat; anything else is saved
+// to Downloads and shown in the Finder, never opened from here.
 function attachment(m) {
   const file = () => saveButton(m, 'file', [drawing(m.kind) || drawing('file'), m.kind === 'audio' && /^voice message/i.test(m.attachment.name || 'voice message') ? 'Voice message' : m.attachment.name || 'Attachment']);
   if (playable(m)) return player(m, file);
-  if (!PICTURES.includes(m.attachment.type)) return file();
-  const img = el('img', { class: 'pic', src: mediaUrl(m), alt: m.attachment.name || 'picture' });
-  const open = el('button', { class: 'enlarge', type: 'button', 'aria-label': 'Show the picture large', onclick: () => viewer.open(m.id) }, img);
+  if (!(isFilm(m) ? !unplayable(m) : PICTURES.includes(m.attachment.type))) return file();
+  const what = isFilm(m) ? look(m) : el('img', { class: 'pic', src: mediaUrl(m), alt: m.attachment.name || 'picture' });
+  const open = el('button', { class: 'enlarge', type: 'button', 'aria-label': isFilm(m) ? 'Play the video' : 'Show the picture large', onclick: () => viewer.open(m.id) }, what);
   pictures.set(m.id, m);
-  img.addEventListener('error', () => { open.replaceWith(file()); stay(); });
-  img.addEventListener('load', stay);
+  what.addEventListener('error', () => { if (!open.isConnected) return; pictures.delete(m.id); inPlace(open, () => open.replaceWith(file())); });
+  what.addEventListener('load', stay);
   return open;
 }
 
@@ -475,78 +485,6 @@ function pictureText(m) {
   if (m.picture_text.length < 20) return [text];
   return [text, el('div', { class: 'under' }, more, copyButton(m))];
 }
-
-// A picture as large as the window. A click shows it in its own size, right
-// where the click was; pinching zooms. Arrow keys go on to the chat's other
-// pictures, Esc closes.
-const pictures = new Map();
-const viewer = (() => {
-  let m, fit = 1, scale = 1, pinched;
-  const img = el('img');
-  const stage = el('div', { class: 'stage' }, img);
-  const about = el('div', { class: 'about' });
-  const tools = el('div', { class: 'tools' });
-  const box = el('dialog', { class: 'viewer', 'aria-label': 'Picture' }, el('div', { class: 'bar' }, about, tools), stage);
-  document.body.append(box);
-
-  const own = () => Math.max(1, fit * 2);
-  // `x`, `y`: the spot of the picture (0 to 1) that stays in the middle.
-  function draw(to, x = 0.5, y = 0.5) {
-    scale = to;
-    img.style.width = img.naturalWidth * scale + 'px';
-    img.classList.toggle('near', scale > fit * 1.01);
-    stage.scrollLeft = x * img.offsetWidth - stage.clientWidth / 2;
-    stage.scrollTop = y * img.offsetHeight - stage.clientHeight / 2;
-  }
-  function whole() {
-    if (!img.naturalWidth) return;
-    // Small pictures grow at most to twice their size.
-    fit = Math.min(stage.clientWidth / img.naturalWidth, stage.clientHeight / img.naturalHeight, 2);
-    draw(fit);
-  }
-  const all = () => [...document.querySelectorAll('#msgs img.pic')].map((i) => i.closest('.msg').id.slice(2));
-  function show(id) {
-    m = pictures.get(id);
-    img.style.width = '';
-    img.alt = m.attachment.name || 'picture';
-    img.setAttribute('src', mediaUrl(m));
-    const ids = m.waits ? [] : all();
-    about.replaceChildren(...(m.waits ? [el('b', { text: m.attachment.name })] : [el('b', { text: m.from === 'me' ? 'You' : m.from }), ' ' + new Date(m.at).toLocaleString([], { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) + (ids.length > 1 ? ` · ${ids.indexOf(id) + 1} of ${ids.length}` : '')]));
-    const step = (by, label, key, sign) => el('button', { type: 'button', class: 'act', 'aria-label': label, 'aria-keyshortcuts': by < 0 ? 'ArrowLeft' : 'ArrowRight', disabled: !ids[ids.indexOf(id) + by], onclick: () => go(by) }, drawing(sign), kbd(key));
-    tools.replaceChildren(...[
-      ids.length > 1 && step(-1, 'Previous picture', '←', 'previous'), ids.length > 1 && step(1, 'Next picture', '→', 'next'),
-      m.picture_text && copyButton(m, '⌘C'),
-      !m.waits && saveButton(m, 'btn', 'Save', '⌘S'),
-      el('button', { class: 'act', type: 'button', 'aria-label': 'Close', 'aria-keyshortcuts': 'Escape', onclick: () => box.close() }, drawing('close'), kbd('esc')),
-    ].filter(Boolean));
-  }
-  function go(by) {
-    const ids = m.waits ? [] : all();
-    const next = ids[ids.indexOf(m.id) + by];
-    if (next) show(next);
-  }
-  img.addEventListener('load', whole);
-  img.addEventListener('click', (e) => {
-    if (scale > fit * 1.01) return draw(fit);
-    const r = img.getBoundingClientRect();
-    draw(own(), (e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
-  });
-  stage.addEventListener('click', (e) => { if (e.target === stage) box.close(); });
-  box.addEventListener('keydown', (e) => {
-    const by = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
-    if (by) { e.preventDefault(); go(by); }
-    const button = e.metaKey && tools.querySelector(`[data-key="${chord(e)}"]`);
-    if (button) { e.preventDefault(); button.click(); }
-  });
-  const middle = () => [(stage.scrollLeft + stage.clientWidth / 2) / img.offsetWidth, (stage.scrollTop + stage.clientHeight / 2) / img.offsetHeight];
-  box.addEventListener('gesturestart', (e) => { e.preventDefault(); pinched = scale; });
-  box.addEventListener('gesturechange', (e) => { e.preventDefault(); draw(Math.min(Math.max(pinched * e.scale, fit), own() * 3), ...middle()); });
-  addEventListener('resize', () => { if (box.open) whole(); });
-  const open = (id) => { box.showModal(); show(id); whole(); };
-  // One that waits in the field you write in (files.js) has no message yet.
-  const waiting = (id, name) => { pictures.set(id, { id, waits: true, attachment: { name } }); open(id); pictures.delete(id); };
-  return { open, waiting, box };
-})();
 
 // Transcripts: the text with the words that were put right marked in it, and
 // the words as they were heard. A marked word opens and closes the list of
@@ -622,14 +560,20 @@ function quote(q) {
   return el('button', { type: 'button', class: 'quote', title: 'Show the message', onclick: () => goTo(q.id) }, from + (text ? ': ' : ''), text ? drawing(q.kind) : null, text || (from ? '' : 'A message that isn’t here'));
 }
 
+// The bubble itself: whose it is, and what it answers.
 // `goesOn`: right after another one from the same person, whose name and face
 // stand there. `named`: more people than one write here, so it says who.
-function bubble(m, goesOn, named) {
+function frame(m, goesOn, named, answers) {
   const me = m.from === 'me';
-  const time = el('span', { class: 'meta', text: new Date(m.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + (m.edited ? ', edited' : '') });
   const b = el('div', { class: 'msg ' + (me ? 'me' : 'them') + (goesOn ? ' again' : ''), id: 'm-' + m.id, role: 'group', 'aria-label': me ? 'You' : m.from });
   if (!me && !goesOn && named) b.append(face('msg ' + m.id, m.from, m.picture || (state.isGroup ? null : state.info.picture)), el('div', { class: 'who', text: m.from }));
-  if (m.reply_to) b.append(quote(m.reply_to));
+  if (answers) b.append(quote(answers));
+  return b;
+}
+const timeOf = (m) => el('span', { class: 'meta', text: new Date(m.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + (m.edited ? ', edited' : '') });
+
+function bubble(m, goesOn, named) {
+  const b = frame(m, goesOn, named, m.reply_to);
   if (m.deleted) b.append(el('span', { class: 'att', text: 'Message deleted' }));
   if (m.attachment) b.append(attachment(m));
   if (m.text && m.transcript) b.append(...transcript(m));
@@ -637,7 +581,7 @@ function bubble(m, goesOn, named) {
   if (m.picture_text) b.append(...pictureText(m));
   const unheard = { pending: 'Transcribing…', failed: 'No transcript' }[m.transcript];
   if (unheard) b.append(el('div', { class: 'att', text: unheard }));
-  b.append(reacts(m), time);
+  b.append(reacts(m), timeOf(m));
   return answerable(b, m);
 }
 
@@ -658,13 +602,14 @@ function onlyWriter(msgs) {
 function withDays(msgs) {
   const out = [], only = onlyWriter(msgs);
   let day = '', before = null, at = 0;
-  for (const m of msgs) {
+  for (const parts of gathered(msgs)) {
+    const [m] = parts;
     const d = new Date(m.at).toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
     if (d !== day) { out.push(el('div', { class: 'day', text: d })); day = d; before = null; }
-    if (m.id === state.newFrom) { out.push(el('div', { class: 'new', role: 'separator' }, el('span', { text: 'New' }))); before = null; }
-    const who = m.from + ' ' + (m.picture || ''), now = new Date(m.at).getTime();
-    out.push(bubble(m, before === who && now - at < 10 * 60e3, m.from !== only));
-    [before, at] = [who, now];
+    if (parts.some((p) => p.id === state.newFrom)) { out.push(el('div', { class: 'new', role: 'separator' }, el('span', { text: 'New' }))); before = null; }
+    const who = m.from + ' ' + (m.picture || ''), goesOn = before === who && sentAt(m) - at < 10 * 60e3;
+    out.push(parts.length > 1 ? album(parts, goesOn, m.from !== only) : bubble(m, goesOn, m.from !== only));
+    [before, at] = [who, sentAt(parts.at(-1))];
   }
   return out;
 }
@@ -672,8 +617,10 @@ function withDays(msgs) {
 // The open chat's messages that are loaded (state.messages), and a button for
 // more of them.
 function drawMessages() {
+  pictures.clear();
   $('msgs').classList.toggle('faces', !onlyWriter(state.messages));
   $('msgs').replaceChildren(...(state.more ? [el('div', { class: 'more' }, el('button', { class: 'btn', type: 'button', text: 'Older messages', onclick: loadOlder }))] : []), ...withDays(state.messages));
+  frameQuoted();
 }
 
 const grip = () => el('div', { class: 'grip', 'data-tauri-drag-region': true });
@@ -696,6 +643,7 @@ async function openChat(id, focus) {
   const c = data.chat;
   state.isGroup = c.kind === 'group';
   if (state.shown !== id || c.unread) state.newFrom = firstNew(data.messages, c.unread);
+  if (state.shown !== id) looks.clear();
   state.shown = id;
   const msgs = el('div', { class: 'msgs', id: 'msgs' });
   $('chat').replaceChildren(

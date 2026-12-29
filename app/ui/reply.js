@@ -60,17 +60,25 @@ function composer(c) {
 // --- answering one message ----------------------------------------------------
 
 function answerTo(m) {
+  viewer.close();
   if (m) quoted.set(state.shown, m); else quoted.delete(state.shown);
   drawQuoted();
   fit();
   $('reply')?.focus({ preventScroll: true });
 }
 
+// Where a message is in the window: its bubble, or its picture in an album.
+const standsAt = (id) => $('m-' + id)?.closest('.tile, .msg');
+
 // Above the field: what is being answered. In the chat: a frame around it.
+function frameQuoted() {
+  const m = quoted.get(state.shown);
+  for (const b of document.querySelectorAll('#msgs .quoted')) b.classList.remove('quoted');
+  if (m) standsAt(m.id)?.classList.add('quoted');
+}
 function drawQuoted() {
   const m = quoted.get(state.shown);
-  for (const b of document.querySelectorAll('.msg.quoted')) b.classList.remove('quoted');
-  if (m) $('m-' + m.id)?.classList.add('quoted');
+  frameQuoted();
   $('quoted')?.replaceChildren(...(m ? [
     el('div', { class: 'quote' }, el('b', { text: m.from === 'me' ? 'You' : m.from }), el('span', {}, ...said(m))),
     el('button', { type: 'button', class: 'act', 'aria-label': 'Answer no message in particular', title: 'Don’t quote (esc)', 'aria-keyshortcuts': 'Escape', onclick: () => answerTo(null) }, drawing('close'), kbd('esc')),
@@ -84,7 +92,7 @@ const said = (m) => [drawing(m.kind), m.text ? m.text.replace(/\s+/g, ' ') : (m.
 function quoteStep(by) {
   const all = [...document.querySelectorAll('#msgs .msg')].filter((b) => quotable(messages.get(b)));
   const now = quoted.get(state.shown);
-  const at = now ? all.findIndex((b) => messages.get(b).id === now.id) : all.length;
+  const at = now ? all.indexOf(standsAt(now.id)?.closest('.msg')) : all.length;
   if (at < 0 || (by < 0 && !all[at + by])) return;
   const next = all[at + by];
   answerTo(next ? messages.get(next) : null);
@@ -97,32 +105,42 @@ let selected = '';
 addEventListener('pointerdown', () => { selected = String(getSelection()).trim(); }, true);
 
 function answerable(b, m) {
+  asks(b, m);
+  if (!quotable(m)) return b;
+  if (reactable(m)) b.append(reactButton(b, m));
+  b.append(el('button', { type: 'button', class: 'answer', tabindex: '-1', 'aria-label': 'Reply to this message', title: 'Reply to this message', onclick: () => answerTo(m) }, el('span', { class: 'act' }, drawing('reply'))));
+  return b;
+}
+
+// Only the menu: also on each picture of an album.
+function asks(b, m) {
   messages.set(b, m);
   if (!quotable(m)) return b;
-  if (quoted.get(state.shown)?.id === m.id) b.classList.add('quoted');
-  if (reactable(m)) b.append(reactButton(b, m));
-  if (menuAbout?.id === b.id) b.classList.add(...menuAbout.look);
-  b.append(el('button', { type: 'button', class: 'answer', tabindex: '-1', 'aria-label': 'Reply to this message', title: 'Reply to this message', onclick: () => answerTo(m) }, el('span', { class: 'act' }, drawing('reply'))));
+  if (b.id && menuAbout?.id === b.id) b.classList.add(...menuAbout.look);
   b.addEventListener('contextmenu', (e) => {
-    if (selected || e.target.closest('audio, a')) return; // the system's own menu: Copy, Look Up
+    if (selected || e.defaultPrevented || e.target.closest('audio, a')) return; // the system's own menu: Copy, Look Up
     e.preventDefault();
     getSelection().removeAllRanges();
-    menu(spot(e), 'Message', [
-      reactable(m) && emojiBar(m, spot(e)),
-      { text: 'Reply', key: COMMANDS.reply.key, sign: 'reply', run: () => answerTo(m) },
-      m.text && { text: 'Copy text', key: '⌘C', sign: 'copy', run: () => navigator.clipboard.writeText(m.text).catch((x) => notice(String(x), true)) },
-      m.attachment && { text: 'Save', key: '⌘S', sign: 'save', run: async () => { try { await invoke('save_attachment', { messageId: m.id }); } catch (x) { notice(String(x), true); } } },
-    ].filter(Boolean));
+    messageMenu(m, spot(e));
   });
   return b;
+}
+
+function messageMenu(m, at) {
+  menu(at, 'Message', [
+    reactable(m) && emojiBar(m, at),
+    { text: 'Reply', key: COMMANDS.reply.key, sign: 'reply', run: () => answerTo(m) },
+    m.text && { text: 'Copy text', key: '⌘C', sign: 'copy', run: () => navigator.clipboard.writeText(m.text).catch((x) => notice(String(x), true)) },
+    m.attachment && { text: 'Save', key: '⌘S', sign: 'save', run: async () => { try { await invoke('save_attachment', { messageId: m.id }); } catch (x) { notice(String(x), true); } } },
+  ].filter(Boolean));
 }
 
 // To a message, loading older ones on the way: the one a quote is about, or
 // one that was found.
 async function goTo(id) {
   for (let i = 0; !$('m-' + id) && state.more && i < 12; i++) await loadOlder();
-  for (const b of document.querySelectorAll('.msg.found')) b.classList.remove('found');
-  const b = $('m-' + id);
+  for (const b of document.querySelectorAll('#msgs .found')) b.classList.remove('found');
+  const b = standsAt(id);
   if (!b) { notice('That message is too far back to show it here.'); return; }
   b.scrollIntoView({ block: 'center' });
   b.classList.add('found');

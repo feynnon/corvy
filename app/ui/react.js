@@ -98,9 +98,11 @@ async function refreshReactions() {
 
 // --- below the message ----------------------------------------------------------------
 
-// The different emojis, the most frequent first, and how many there are.
-function reacts(m) {
-  const all = reactionsOf(m), kinds = new Map();
+// The different emojis, the most frequent first, and how many there are. Of an
+// album, the ones on all its pictures together.
+const reactionsIn = (ms) => ms.flatMap((m) => reactionsOf(m).map((r) => ({ ...r, m })));
+function reacts(...ms) {
+  const all = reactionsIn(ms), kinds = new Map();
   if (!all.length) return el('span', { class: 'reacted' });
   for (const r of all) {
     const kind = kinds.get(plain(r.emoji)) || { emoji: r.emoji, n: 0 };
@@ -110,26 +112,34 @@ function reacts(m) {
   const names = all.slice(0, 12).map((r) => `${r.from === 'me' ? 'You' : r.from} ${glyph(r.emoji).textContent}`);
   if (all.length > names.length) names.push(`and ${all.length - names.length} more`);
   return el('span', { class: 'reacted' }, el('button', { type: 'button', class: 'reacts' + (all.some((r) => r.from === 'me') ? ' mine' : ''), 'aria-haspopup': 'menu',
-    'aria-label': 'Reactions: ' + most.slice(0, 6).map((k) => (k.n > 1 ? `${k.n} times ` : '') + glyph(k.emoji).textContent).join(', '), title: names.join('\n'), onclick: (e) => reactedMenu(m, edgeOf(e.currentTarget, m)) },
+    'aria-label': 'Reactions: ' + most.slice(0, 6).map((k) => (k.n > 1 ? `${k.n} times ` : '') + glyph(k.emoji).textContent).join(', '), title: names.join('\n'), onclick: (e) => reactedMenu(ms, edgeOf(e.currentTarget, ms[0])) },
   most.slice(0, 5).map((k) => glyph(k.emoji)), all.length > 1 ? el('span', { class: 'n', text: all.length }) : null));
 }
 
 function drawReactions(id) {
-  const m = state.messages.find((x) => x.id === id), old = $('m-' + id)?.querySelector('.reacted');
+  viewer.about(id);
+  const m = state.messages.find((x) => x.id === id), b = standsAt(id)?.closest('.msg'), old = b?.querySelector('.reacted');
   if (!m || !old) return;
-  const inside = old.contains(document.activeElement);
-  const now = reacts(m);
+  const focused = old.contains(document.activeElement);
+  const now = reacts(...inside(b));
   old.replaceWith(now);
-  if (inside) (now.querySelector('button') || $('reply'))?.focus({ preventScroll: true });
+  if (focused) (now.querySelector('button') || $('reply'))?.focus({ preventScroll: true });
   stay();
 }
 
-// Everyone's, yours first with the way to take it back.
-function reactedMenu(m, at) {
-  const all = reactionsOf(m), mine = all.filter((r) => r.from === 'me'), can = reactable(m);
+// Everyone's, yours first with the way to take it back. In an album also which
+// picture it is on.
+function reactedMenu(ms, at) {
+  const all = reactionsIn(ms), mine = all.filter((r) => r.from === 'me');
   menu(at, 'Reactions', [
-    ...mine.map((r, i) => ({ text: 'You', sign: glyph(r.emoji), hint: can && 'Take back', go: true, key: can && !i ? '⌫' : null, off: !can, run: () => give(m, r.emoji) })),
-    ...all.filter((r) => r.from !== 'me').map((r) => ({ text: r.from, sign: glyph(r.emoji), off: true })),
+    ...mine.map((r, i) => {
+      const can = reactable(r.m), on = whichOf(r.m, ms);
+      return { text: on ? `You, ${on.toLowerCase()}` : 'You', sign: glyph(r.emoji), hint: can && 'Take back', go: true, key: can && !i ? '⌫' : null, off: !can, run: () => give(r.m, r.emoji) };
+    }),
+    ...all.filter((r) => r.from !== 'me').map((r) => {
+      const on = whichOf(r.m, ms);
+      return { text: r.from, sign: glyph(r.emoji), hint: on, off: !on, run: () => viewer.open(r.m.id, ms.filter(shareable)) };
+    }),
   ]);
 }
 
@@ -171,7 +181,8 @@ function emojiBar(m, at) {
 // The bar of a message in the window. `framed`: opened with the keyboard, so the
 // message it is about has a frame.
 function reactTo(b, thing, framed) {
-  const m = messages.get(b);
+  // The one being answered may be a picture behind the one that has the frame.
+  const m = framed && b.matches('.quoted') ? latest(quoted.get(state.shown)) : messages.get(b);
   if (framed) b.scrollIntoView({ block: 'nearest' });
   const at = edgeOf(thing || b.querySelector('.reacts') || b, m);
   menu(at, 'React', [emojiBar(m, at)]);
@@ -199,7 +210,8 @@ const reactButton = (b, m) => el('button', { type: 'button', class: 'react', tab
 function reactTarget() {
   const all = [...document.querySelectorAll('#msgs .msg')];
   const them = all.filter((b) => messages.get(b).from !== 'me' && quotable(messages.get(b)));
-  return [all.find((b) => b.matches('.quoted')), all.find((b) => b.matches(':hover')), them.at(-1)].find((b) => b && reactable(messages.get(b)));
+  const under = [...document.querySelectorAll('#msgs :is(.msg, .tile[id]):hover')].at(-1);
+  return [document.querySelector('#msgs .quoted'), under, them.at(-1)].find((b) => b && reactable(messages.get(b)));
 }
 
 // --- all emojis ------------------------------------------------------------------------
@@ -225,7 +237,7 @@ function findEmojis(typed) {
 }
 
 function allEmojis(m, at) {
-  const b = $('m-' + m.id), framed = b?.classList.contains('framed');
+  const b = standsAt(m.id), framed = b?.classList.contains('framed');
   const field = el('input', { type: 'search', placeholder: 'Search emojis', 'aria-label': 'Search emojis', autocomplete: 'off' });
   const list = el('div', { class: 'every' });
   const name = el('span'), foot = el('div', { class: 'about', 'aria-hidden': 'true' }, name, kbd('↩'));

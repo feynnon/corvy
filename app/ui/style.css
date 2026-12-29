@@ -281,6 +281,27 @@ kbd.hold { display: none; }
 .msg:has(> .enlarge) { max-width: min(75%, 428px); }
 .enlarge { all: unset; display: block; width: fit-content; max-width: 420px; margin: 4px -8px; border-radius: var(--r-float); cursor: zoom-in; }
 .msg > .enlarge:first-child { margin-top: -4px; }
+/* A video: its first picture with a triangle, and how long it is. */
+.film .plays { position: absolute; inset: 0; margin: auto; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; background: var(--shade); color: #fff; }
+.film .plays .kind { width: 18px; height: 18px; fill: currentColor; }
+.film .how { position: absolute; left: 8px; bottom: 8px; padding: 0 6px; border-radius: 999px; background: var(--shade); color: #fff; font-size: var(--size-tiny); line-height: 16px; font-variant-numeric: tabular-nums; }
+.enlarge .film { position: relative; display: block; min-width: 96px; border-radius: var(--r-float); background: var(--chip); overflow: hidden; }
+.enlarge .film:not(:has(canvas)) { width: 240px; height: 180px; } /* until it is read */
+.enlarge .film canvas { display: block; max-width: 100%; max-height: 320px; margin: auto; }
+/* Several shared together: one square of up to four, 2 apart, as in WhatsApp. It has
+   its size before the pictures are there, so nothing jumps. */
+.msg.album { width: 328px; box-sizing: border-box; padding-inline: 12px; }
+.album .tiles { display: grid; grid: 1fr 1fr / 1fr 1fr; gap: 2px; aspect-ratio: 1; margin: 4px -8px; border-radius: var(--r-float); overflow: hidden; white-space: normal; user-select: none; }
+.album .tiles:first-child { margin-top: -4px; }
+.album .tiles[data-n="2"] { grid: 1fr / 1fr 1fr; aspect-ratio: 2; }
+.album .tiles[data-n="3"] .tile:first-child { grid-row: span 2; }
+.album .tile { all: unset; position: relative; display: grid; place-items: center; min-width: 0; min-height: 0; background: var(--chip); color: var(--soft); overflow: hidden; cursor: zoom-in; }
+.album .tile :is(img, canvas) { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.album .tile > .kind { width: 20px; height: 20px; }
+.album .tile .rest { position: absolute; inset: 0; display: grid; place-items: center; background: var(--shade); color: #fff; font-size: var(--size-count); font-weight: 500; }
+.album .tile:has(.rest) :is(.plays, .how) { display: none; }
+/* The frame of one picture lies on it, over the others at its side. */
+.album .tile:is(:focus-visible, .quoted, .found, .framed)::after { content: ''; position: absolute; inset: 0; border: 3px solid var(--accent); box-shadow: inset 0 0 0 1px var(--pane); }
 .msg .read { max-width: 60ch; color: var(--soft); font-size: var(--size-small); }
 .msg.me .read { color: var(--me-soft); }
 .msg .read.folded { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden; }
@@ -370,6 +391,19 @@ form.compose:focus-within { border-color: var(--accent); }
 .viewer .about b { color: var(--text); font-weight: 600; margin-right: 4px; }
 .viewer .tools { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .viewer .tools .att { max-width: 240px; color: var(--alert); }
-.viewer .stage { flex: 1; margin: 0 12px 12px; min-height: 0; overflow: auto; display: flex; }
-.viewer .stage img { display: block; flex-shrink: 0; margin: auto; cursor: zoom-in; -webkit-user-drag: none; }
-.viewer .stage img.near { cursor: zoom-out; }
+.viewer .given { margin-left: 8px; }
+.viewer .given .glyph { vertical-align: bottom; }
+/* Side by side, one at a time: the system's own way of pushing them aside. What is
+   loaded into one while they move must not touch the others (contain), or the system
+   starts anew from where it is and goes two on. */
+.viewer .stage { flex: 1; min-height: 0; display: flex; overflow: auto hidden; scroll-snap-type: x mandatory; overscroll-behavior: contain; scrollbar-width: none; }
+.viewer .stage::-webkit-scrollbar { display: none; }
+.viewer .slide { flex: 0 0 100%; contain: strict; display: flex; flex-direction: column; scroll-snap-align: start; scroll-snap-stop: always; }
+.viewer .room { flex: 1; min-height: 0; margin: 0 12px 12px; display: flex; overflow: auto; }
+.viewer .room.near { overscroll-behavior: contain; }
+.viewer .room > * { display: block; flex-shrink: 0; margin: auto; }
+.viewer .room :is(img, video):not([style]) { max-width: 100%; max-height: 100%; }
+.viewer .room img { cursor: zoom-in; -webkit-user-drag: none; }
+.viewer .room.near img { cursor: zoom-out; }
+.viewer .room .att { color: var(--soft); }
+.viewer .words { flex-shrink: 0; align-self: center; max-width: 72ch; max-height: 25vh; margin: 0 20px 16px; overflow-y: auto; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }

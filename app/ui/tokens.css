@@ -37,6 +37,7 @@
   --new-text: #171a30;                       /* on it, and the ring around it */
   --alert: light-dark(#b3372a, #ff9c8c);     /* something went wrong */
   --hit: light-dark(#d5dbff, #414c9c);       /* a word that was found */
+  --shade: rgb(0 0 0 / .55);                 /* on a picture, below white */
 
   /* Type: the system's own, four sizes; 400 for text, 500 for names
      and buttons, 600 for what is unread or open. */
@@ -46,6 +47,7 @@
   --size-small: 12px;   /* times, hints, group headings */
   --size-tiny: 11px;    /* inside a message, tags; nothing is smaller */
   --size-emoji: 20px;   /* an emoji to pick: a picture, not text */
+  --size-count: 24px;   /* how many more pictures there are, on the last one */
 
   /* Corners: a thing inside another has the outer corner minus the space. */
   --r-tag: 4px;

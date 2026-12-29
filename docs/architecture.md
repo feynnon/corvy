@@ -87,6 +87,16 @@ a chat's in `rooms.avatar`, a person's in `members.avatar`. The app asks the
 server for a 96-pixel version (`media://localhost/picture/<address>`) and keeps
 those in memory. Agents don't get the addresses.
 
+A message's own picture, sound or video is `media://localhost/<message id>`. A player
+asks for it in parts, but the server only gives whole files, so the last ones it asked
+for stay in memory, up to 64 MB. A video is read once it can be seen: for its first
+picture, as the bridges send none.
+
+Several pictures shared together are several messages, in the index and for agents. No
+bridge says which belong together, so only the window puts them into one album, by who
+sent them and when (`app/ui/album.js`, [research](research/2026-12-29-albums.md)). For
+that it gets the time to the millisecond, and of a deleted picture that it was one.
+
 A reaction is an `m.reaction` event, and taking it back is a redaction of it
 (`react.rs`). Only the app can do either: a reaction is a message in your name, so
 there is no MCP tool and no command for it. Which ones a chat takes is said by its

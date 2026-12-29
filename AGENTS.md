@@ -22,7 +22,7 @@ docs/design.md how it looks and speaks.
 |---|---|
 | `crates/inbox` | index, MCP server, command line (`inbox`) |
 | `app/src-tauri` | the window's commands: reads the index, sends as the owner; `attach.rs` takes files that are dropped, pasted or picked |
-| `app/ui` | the window: plain HTML, CSS and JavaScript, no build step. `tokens.css` has every colour and size, `keys.js` every shortcut and the menu bar, `reply.js` the field you write in, `files.js` the files in it, `dictate.js` dictating with Sokki, `sound.js` the player for voice messages, `places.js` settle, snooze, mute and pin, `settings.js` the settings, `app.js` the rest |
+| `app/ui` | the window: plain HTML, CSS and JavaScript, no build step. `tokens.css` has every colour and size, `keys.js` every shortcut and the menu bar, `reply.js` the field you write in, `files.js` the files in it, `dictate.js` dictating with Sokki, `sound.js` the player for voice messages, `album.js` pictures shared together and how a video looks, `viewer.js` a picture as large as the window, `places.js` settle, snooze, mute and pin, `settings.js` the settings, `app.js` the rest |
 | `crates/inbox/src/settings.rs` | every setting, in one list: the window, the command line and its help are made from it. `change.rs` has the commands, `terminal.rs` sets up the command `corvy` |
 | `scripts`, `versions.env` | installing and updating the parts, and the launchd services that keep them running |
 

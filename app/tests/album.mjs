@@ -1,0 +1,304 @@
+// The part of ui-smoke.mjs about pictures that were shared together: a stand-in
+// for their files and what has to hold in the window.
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
+const film = await readFile(new URL('../../crates/inbox/tests/film-h264.mov', import.meta.url));
+const SKIES = [['#f6d7b0', '#e58f6b', '#6d4a63', '#3b2b45'], ['#bfe0f2', '#7fb4d6', '#4b7a68', '#2f5247'], ['#efe3f6', '#b9a3d8', '#6a5a94', '#40386a'], ['#ffe9c2', '#f3bd6b', '#a3643c', '#5b3a2a'], ['#cfeee0', '#86c8ad', '#3f7f77', '#24504f']];
+const wanted = []; // the files the window asked for
+let held = null; // while set, pictures wait for it
+
+// A made-up view with a number in it; every third one stands upright.
+function view(n) {
+  const [top, low, far, near] = SKIES[n % SKIES.length], [w, h] = n % 3 ? [1600, 1200] : [1200, 1600];
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><defs><linearGradient id="g" x2="0" y2="1"><stop stop-color="${top}"/><stop offset="1" stop-color="${low}"/></linearGradient></defs><rect width="${w}" height="${h}" fill="url(#g)"/><circle cx="${w * (0.25 + (n % 4) * 0.17)}" cy="${h * 0.32}" r="90" fill="#fff" opacity=".8"/><path d="M0 ${h * 0.62}Q${w * 0.25} ${h * 0.42} ${w * 0.5} ${h * 0.6}T${w} ${h * 0.55}V${h}H0z" fill="${far}"/><path d="M0 ${h * 0.8}Q${w * 0.35} ${h * 0.62} ${w * 0.66} ${h * 0.78}T${w} ${h * 0.74}V${h}H0z" fill="${near}"/></svg>`;
+}
+
+/** Answers for `media://localhost/<id>`: $s7 is a view, $v7 a video, the ones with "gone" are missing. */
+export async function shared(id, req, res) {
+  const [, kind, n, gone] = /^\$(s|v)(\d+)(gone)?$/.exec(id) || [];
+  if (!kind) return false;
+  wanted.push(id);
+  if (gone) { res.statusCode = 404; res.end(); return true; }
+  if (kind === 's') {
+    await held;
+    res.setHeader('content-type', 'image/svg+xml');
+    res.end(view(Number(n)));
+    return true;
+  }
+  const [from, to] = (req.headers.range || 'bytes=0-').slice(6).split('-').map((x) => (x ? Number(x) : film.length - 1));
+  res.writeHead(206, { 'content-type': 'video/quicktime', 'accept-ranges': 'bytes', 'content-range': `bytes ${from}-${to}/${film.length}` });
+  res.end(film.subarray(from, to + 1));
+  return true;
+}
+
+export async function sharing({ page, check, out, sent, answers, family, open }) {
+  const start = new Date(Date.now() - 36e5).setMilliseconds(0);
+  // As the app gives them: the time in seconds, and in milliseconds beside it.
+  const at = (s, more) => ({ at: new Date(start + Math.floor(s) * 1000).toISOString(), ts: start + Math.round(s * 1000), ...more });
+  const photo = (n, s, more) => ({ id: '$s' + n, from: 'Paula Weber', kind: 'image', attachment: { name: `IMG_${n}.jpg`, type: 'image/jpeg' }, ...at(s, more) });
+  const video = (n, s, more) => ({ id: '$v' + n, from: 'Paula Weber', kind: 'video', attachment: { name: `VID_${n}.mp4`, type: 'video/mp4' }, ...at(s, more) });
+  const text = (id, s, t, more) => ({ id, from: 'Paula Weber', text: t, ...at(s, more) });
+  const some = (from, n, s, more) => Array.from({ length: n }, (_, i) => photo(from + i, s + i, more));
+  let messages = [], older = [];
+  answers.set(family.chat_id, ({ before }) => ({ chat: { ...family, unread: 0, members: ['Paula Weber', 'Ben Weber'] }, messages: before ? older : messages, more_before: !before && older.length > 0 }));
+  // The chat as if it had just been opened with these messages.
+  const show = async (...all) => {
+    messages = all.flat();
+    await open('Jonas');
+    await open('Family');
+    await page.waitForFunction((id) => !!document.getElementById('m-' + id), messages.at(-1).id);
+  };
+  // What stands in the chat: "4 of 7" for an album, the id of any other message.
+  const chat = () => page.evaluate(() => [...document.querySelectorAll('#msgs .msg')].map((b) => (b.matches('.album') ? `${b.querySelectorAll('.tile').length} of ${b.querySelector('.tile').ariaLabel.match(/of (\d+)/)[1]}` : b.id.slice(2))).join(', '));
+  const tiles = page.locator('#msgs .tile');
+  const boxes = () => tiles.evaluateAll((all) => { const g = all[0].parentElement.getBoundingClientRect(); return all.map((t) => { const r = t.getBoundingClientRect(); return [r.left - g.left, r.top - g.top, r.width, r.height].map((x) => Math.round(x / g.width * 10)).join(' '); }).join(', '); });
+  const loaded = () => page.waitForFunction(() => [...document.querySelectorAll('#msgs .tile img')].every((i) => i.naturalWidth));
+  const about = async () => (await page.locator('.viewer .about').innerText()).replace(/\s+/g, ' ');
+  const count = async () => /(\d+ of \d+)/.exec(await about())?.[1];
+  const becomes = (n) => page.waitForFunction((n) => document.querySelector('.viewer .about').innerText.includes(n), n, { timeout: 3000 }).then(() => true, () => false);
+  const shown = () => page.evaluate(() => { const [stage, on] = ['.stage', '.slide.on'].map((s) => document.querySelector('.viewer ' + s).getBoundingClientRect()); return Math.abs(stage.left - on.left) < 1; });
+  const shot = (name) => page.screenshot({ path: join(out, name) });
+  const menu = () => page.locator('.menu [role=menuitem] > span:not(.hint)').allInnerTexts();
+  await page.setViewportSize({ width: 1280, height: 800 });
+
+  // --- the grid
+
+  await show(some(1, 2, 0));
+  check((await chat()) === '2 of 2' && (await boxes()) === '0 0 5 5, 5 0 5 5', 'two pictures shared together stand side by side');
+  await show(some(1, 3, 0));
+  check((await chat()) === '3 of 3' && (await boxes()) === '0 0 5 10, 5 0 5 5, 5 5 5 5', 'of three the first is as high as the two others');
+  await show(some(1, 4, 0));
+  check((await chat()) === '4 of 4' && (await boxes()) === '0 0 5 5, 5 0 5 5, 0 5 5 5, 5 5 5 5' && !(await page.locator('.rest').count()), 'four are a square');
+  held = new Promise((r) => { held = null; setTimeout(r, 400); });
+  await show(some(1, 7, 0));
+  const early = await page.locator('.album').boundingBox();
+  await loaded();
+  const late = await page.locator('.album').boundingBox();
+  check(JSON.stringify(early) === JSON.stringify(late) && late.width === 328, 'the album has its size before its pictures are there');
+  check((await chat()) === '4 of 7' && (await page.locator('.rest').innerText()) === '+3' && (await tiles.last().getAttribute('aria-label')) === 'Photo 4 of 7, and 3 more', 'of seven the last one says that there are three more');
+  const edge = await page.evaluate(() => { const r = (s) => document.querySelector(s).getBoundingClientRect(), [b, g] = [r('.album'), r('.album .tiles')]; return [g.left - b.left, b.right - g.right].map(Math.round).join(); });
+  check(edge === '4,4', 'it fills its bubble but for 4 at the sides ' + edge);
+  await shot('12-album.png');
+  const same = await page.evaluate(async () => { const was = [...document.querySelectorAll('.tile img')]; await refreshMessages(); const is = [...document.querySelectorAll('.tile img')]; return was[0].isConnected && was.every((i, k) => i === is[k]); });
+  check(same, 'a new message leaves the pictures as they are, nothing flickers');
+  await show(some(1, 5, 0, { from: 'me' }));
+  check((await chat()) === '4 of 5' && (await page.locator('.msg.me.album').count()) === 1, 'your own pictures are one thing too');
+  await page.setViewportSize({ width: 760, height: 480 });
+  check(await page.evaluate(() => { const m = document.getElementById('msgs'), r = document.querySelector('.album').getBoundingClientRect(); return m.scrollWidth <= m.clientWidth && r.width <= m.clientWidth * 0.75; }), 'it fits the smallest window');
+  await page.setViewportSize({ width: 1280, height: 800 });
+
+  // --- what belongs together
+
+  await show(photo(1, 0), photo(2, 9), photo(3, 30));
+  check((await chat()) === '2 of 2, $s3', 'a picture half a minute later stands on its own');
+  await show(photo(1, 0), photo(2, 1, { from: 'Ben Weber' }), photo(3, 2, { from: 'Ben Weber' }));
+  check((await chat()) === '$s1, 2 of 2', 'and so does one from somebody else');
+  await show(photo(1, 0), text('$t1', 1, 'Look!'), photo(2, 2), photo(3, 3));
+  check((await chat()) === '$s1, $t1, 2 of 2', 'words in between part them');
+  await show(photo(1, 0, { text: 'Look!' }), photo(2, 1), photo(3, 2, { text: 'And this' }), photo(4, 3));
+  check((await chat()) === '2 of 2, 2 of 2' && (await page.locator('.album .words').allInnerTexts()).join() === 'Look!,And this', 'an album has one text, below it; a second text starts another');
+  await show(photo(1, 0.123), photo(2, 0.123, { text: 'One' }), photo(3, 0.123, { text: 'Two' }), text('$t1', 0.123, 'Three'), photo(4, 1.5), photo(5, 2.5));
+  check((await chat()) === '3 of 3, 2 of 2' && (await page.locator('.album .words').allInnerTexts()).join() === 'One,Two,Three', 'what came as one message stays together, with all its words, and alone');
+  await show(photo(1, 0), photo(2, 0), text('$t1', 0, 'Look!'));
+  check((await chat()) === '2 of 2, $t1', 'a text in the same second is another message: WhatsApp says no more than seconds');
+  await show(photo(1, 0), { id: '$gone', from: 'Paula Weber', kind: 'image', deleted: true, ...at(1) }, photo(2, 2));
+  check((await chat()) === '2 of 2' && (await page.locator('.album .att').innerText()) === 'Photo deleted', 'a deleted one is missing, and it says so');
+  await show(photo(1, 0), { id: '$gone', from: 'Paula Weber', kind: 'image', deleted: true, ...at(1) });
+  check((await chat()) === '$s1, $gone' && (await page.locator('[id="m-$gone"] .att').innerText()) === 'Message deleted', 'one that is left alone is no album');
+  await show(photo(1, 0), { ...photo(2, 1), attachment: { name: 'plan.svg', type: 'image/svg+xml' } }, { ...photo(3, 2), kind: 'file' });
+  check((await chat()) === '$s1, $s2, $s3', 'what the window can’t show, and a picture sent as a file, stay out of it');
+  await page.evaluate(() => { state.newFrom = '$s3'; });
+  await show(some(1, 4, 0));
+  await page.evaluate(() => { state.newFrom = '$s3'; drawMessages(); });
+  check((await chat()) === '2 of 2, 2 of 2' && (await page.locator('.new + .album').count()) === 1, 'the line "New" parts them too');
+  await show([1, 2, 3].map((n) => photo(n, 0.5)));
+  await page.evaluate(() => { state.newFrom = '$s2'; drawMessages(); });
+  check((await chat()) === '3 of 3' && (await page.locator('.new + .album').count()) === 1, 'but not one message: there it stands above');
+  // Read in parts: the oldest page ends in the middle of an album.
+  older = [text('$t0', -60, 'Back from the sea'), ...some(1, 3, 0)];
+  await show(some(4, 3, 3));
+  check((await chat()) === '3 of 3', 'the part of an album that is loaded shows');
+  await page.getByText('Older messages').click();
+  await page.waitForFunction(() => document.querySelector('.rest'));
+  check((await chat()) === '$t0, 4 of 6', 'with the older messages it is whole');
+  older = [];
+
+  // --- one of them
+
+  const quoting = { id: '$s6', from: 'Paula Weber', text: 'Photo', kind: 'image' };
+  await show(some(1, 6, 0), text('$t1', 60, 'Where is that?', { from: 'Ben Weber', reply_to: { ...quoting, id: '$s2' } }), text('$t2', 70, 'And that?', { from: 'Ben Weber', reply_to: quoting }));
+  await loaded();
+  await page.locator('[id="m-$t1"] .quote').click();
+  check((await page.locator('.found').getAttribute('id')) === 'm-$s2', 'an answer to one picture leads to that picture');
+  await shot('12-album-found.png');
+  await page.locator('[id="m-$t2"] .quote').click();
+  check((await page.locator('.found').count()) === 1 && (await page.locator('.found').getAttribute('id')) === 'm-$s4', 'to one that is behind the last: to the last');
+  await tiles.nth(1).click({ button: 'right' });
+  check((await menu()).join() === 'Reply,Save', 'a right click is about the picture below it');
+  await page.keyboard.press('Meta+r');
+  check((await page.locator('.quoted').getAttribute('id')) === 'm-$s2' && (await page.locator('#quoted').innerText()).includes('Photo'), 'answering one frames that one');
+  await page.evaluate(() => drawMessages());
+  check((await page.locator('.quoted').getAttribute('id')) === 'm-$s2', 'also when the chat is drawn again');
+  await page.keyboard.press('Meta+ArrowDown');
+  check((await page.locator('.quoted').getAttribute('id')) === 'm-$t1', '⌘↓ goes on below the album');
+  await page.keyboard.press('Meta+ArrowUp');
+  check((await page.locator('.quoted').getAttribute('id')) === 'm-$s1', 'and ⌘↑ takes it as one');
+  await page.fill('#reply', 'Lovely');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => !document.getElementById('reply').value);
+  check(sent.at(-1).replyTo === '$s1', 'what is sent answers its first picture');
+
+  // --- reactions
+
+  await show(some(1, 4, 0), text('$t1', 60, 'Hm'));
+  await page.evaluate(() => { state.messages[1].reactions = [{ emoji: '😂', from: 'me' }]; state.messages[3].reactions = [{ emoji: '👍', from: 'Ben Weber' }, { emoji: '😂', from: 'Paula Weber' }]; drawMessages(); });
+  check((await page.locator('.album .reacts').innerText()).replace(/\s+/g, ' ') === '😂 👍 3', 'the reactions on all its pictures stand below the album');
+  await page.locator('.album .reacts').click();
+  check((await page.locator('.menu [role=menuitem]').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ')).join() === '😂 You, photo 2 Take back ⌫,👍 Ben Weber Photo 4,😂 Paula Weber Photo 4', 'and a click says who gave which to what');
+  await shot('12-album-reactions.png');
+  await page.locator('.menu [role=menuitem]', { hasText: 'Ben' }).click();
+  check((await count()) === '4 of 4' && (await page.locator('.viewer .given').innerText()).replace(/\s+/g, '') === '👍😂', 'from there it goes to that picture');
+  await page.keyboard.press('Escape');
+
+  // --- large
+
+  wanted.length = 0;
+  await show(photo(20, -100), some(1, 7, 0), photo(21, 100), photo(22, 200));
+  await loaded();
+  check(![5, 6, 7].some((n) => wanted.includes('$s' + n)), 'only what shows is loaded');
+  await tiles.nth(1).click();
+  check((await count()) === '2 of 7' && (await about()).startsWith('Paula Weber'), 'a click shows the picture large, and which one of the album it is');
+  await page.waitForFunction(() => document.querySelector('.viewer .on img')?.offsetWidth > 500);
+  await shot('12-large.png');
+  const there = () => page.evaluate(() => [...document.querySelectorAll('.viewer .slide')].map((s, i) => (s.querySelector('img') ? i + 1 : '')).join(''));
+  check((await there()) === '123', 'of the others only its neighbours are loaded');
+  await page.keyboard.press('ArrowRight');
+  check((await count()) === '3 of 7' && (await shown()) && (await there()) === '1234', '→ goes on');
+  await page.waitForTimeout(400);
+  check((await there()) === '234', 'the one left behind goes a moment later');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('ArrowLeft');
+  const first = await page.locator('.viewer [aria-label=Previous]').isDisabled();
+  await page.keyboard.press('ArrowLeft');
+  check((await count()) === '1 of 7' && first && (await shown()), '← goes back, and stops at the first');
+  await page.locator('.viewer [aria-label=Next]').click();
+  await page.locator('.viewer [aria-label=Next]').click();
+  check((await count()) === '3 of 7' && (await shown()), 'the buttons do the same');
+  await page.locator('.viewer [aria-label=Next]').focus();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('ArrowRight');
+  check((await count()) === '5 of 7', 'and the keyboard stays with them');
+  // Two fingers on the trackpad.
+  await page.mouse.move(640, 400);
+  const swipe = async (x, y = 0) => { for (let i = 0; i < 10; i++) { await page.mouse.wheel(x / 10, y / 10); await page.waitForTimeout(16); } await page.waitForTimeout(900); };
+  await swipe(900);
+  check((await becomes('6 of 7')) && (await shown()), 'two fingers push it aside, one at a time ' + (await count()));
+  await swipe(-900);
+  check((await becomes('5 of 7')) && (await shown()), 'and back ' + (await count()));
+  await page.locator('.viewer .on img').click({ position: { x: 300, y: 300 } });
+  check((await page.locator('.viewer .on .room.near').count()) === 1, 'a click shows it in its own size');
+  await page.mouse.move(600, 420);
+  await page.waitForTimeout(1500); // for WebKit it is one push until then
+  await swipe(200);
+  check((await count()) === '5 of 7' && (await page.locator('.viewer .on .room').evaluate((r) => r.scrollLeft)) > 0, 'there two fingers move the picture');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowLeft');
+  check((await page.locator('.viewer .room.near').count()) === 0, 'coming back it is whole again');
+  await page.setViewportSize({ width: 900, height: 600 });
+  await page.waitForTimeout(100);
+  check((await count()) === '5 of 7' && (await shown()) && (await page.locator('.viewer .on img').evaluate((i) => i.offsetHeight <= i.parentElement.clientHeight)), 'another size of the window leaves it where it is');
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.locator('.viewer .on img').click({ button: 'right' });
+  check((await menu()).join() === 'Reply,Save' && (await page.locator('.menu .emojis').isVisible()), 'a right click opens the menu of the message over it');
+  await page.keyboard.press('ArrowRight');
+  check((await count()) === '5 of 7', 'its keys are its own');
+  await page.keyboard.press('Escape');
+  check(!(await page.locator('.menu').count()) && (await page.locator('.viewer').isVisible()), 'esc closes the menu first');
+  await page.keyboard.press('Meta+r');
+  check(!(await page.locator('.viewer').isVisible()) && (await page.locator('.quoted').getAttribute('id')) === 'm-$s4' && (await page.evaluate(() => quoted.get(here()).id + ' ' + document.activeElement.id)) === '$s5 reply', '⌘R answers the one that shows, also one that has no tile');
+  await page.evaluate(() => drawMessages());
+  await page.evaluate(() => { const { core } = window.__TAURI__, was = core.invoke; core.invoke = (cmd, args) => { if (cmd !== 'react') return was(cmd, args); window.given = args.messageId; core.invoke = was; return Promise.resolve([]); }; });
+  await page.keyboard.press('Shift+Meta+e');
+  await page.keyboard.press('1');
+  check((await page.waitForFunction(() => window.given).then((h) => h.jsonValue())) === '$s5', 'and ⇧⌘E reacts to that one, not to the tile in front of it');
+  await page.keyboard.press('Escape');
+  await tiles.last().click();
+  check((await count()) === '4 of 7', 'the last tile opens at its own picture');
+  await page.keyboard.press('Escape');
+  check(!(await page.locator('.viewer').isVisible()) && (await page.locator('.viewer .slide').count()) === 0, 'esc closes it');
+  await page.locator('[id="m-$s21"] .enlarge').click();
+  check((await count()) === '9 of 10', 'from a picture on its own it goes through all of the chat');
+  await page.keyboard.press('Escape');
+
+  // --- videos, and what is missing
+
+  await show(photo(1, 0), video(2, 1), { ...photo(3, 2), id: '$s3gone' }, text('$t1', 60, 'Hm'));
+  await page.waitForFunction(() => document.querySelector('.tile canvas') && document.querySelector('.tile .how'));
+  check((await tiles.nth(1).getAttribute('aria-label')) === 'Video 2 of 3' && /^0:0\d$/.test(await tiles.nth(1).innerText()) && (await tiles.nth(1).locator('[data-kind=play]').count()) === 1, 'a video shows its first picture, a triangle and how long it is ' + (await tiles.nth(1).innerText()));
+  check(await page.locator('.tile canvas').evaluate((c) => { const [r, g, b] = c.getContext('2d').getImageData(c.width / 2, c.height / 2, 1, 1).data; return r + g + b > 0; }), 'which is no empty one');
+  check((await tiles.nth(2).locator('[data-kind=image]').count()) === 1, 'a picture that is missing leaves a sign');
+  await shot('12-album-video.png');
+  await tiles.nth(1).click();
+  const plays = () => page.waitForFunction(() => { const v = document.querySelector('.viewer .on video'); return v && !v.paused && v.currentTime > 0; }, null, { timeout: 4000 }).then(() => true, () => false);
+  check(await plays(), 'a click on a video plays it');
+  await page.keyboard.press(' ');
+  check(await page.locator('.viewer .on video').evaluate((v) => v.paused), 'the space bar stops it');
+  await page.keyboard.press(' ');
+  await page.keyboard.press('ArrowLeft');
+  check((await count()) === '1 of 3' && (await page.locator('.viewer video').evaluate((v) => v.paused)), 'going on stops it too');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowRight');
+  await page.waitForFunction(() => document.querySelector('.viewer .on .att'));
+  check((await page.locator('.viewer .on').innerText()) === 'This picture can’t be shown.' && (await count()) === '3 of 3', 'one that is missing says so');
+  await page.keyboard.press('Escape');
+
+  // A video on its own.
+  wanted.length = 0;
+  const words = (n, s) => Array.from({ length: n }, (_, i) => text(`$w${s}-${i}`, s + i, 'A few words'));
+  await show(video(1, 0), text('$t1', 60, 'Hm'), words(40, 100), video(4, 200), { ...video(5, 300), id: '$v5gone' }, { ...video(6, 400), attachment: { name: 'old.avi', type: 'video/x-msvideo' } }, { ...video(7, 500, { text: 'Our first dive' }), from: 'me' });
+  await page.waitForFunction(() => document.querySelectorAll('.enlarge canvas').length === 2 && document.querySelectorAll('.enlarge .film').length === 3);
+  const lone = page.locator('[id="m-$v7"]');
+  const looks = await lone.evaluate((b) => { const [m, c] = [b, b.querySelector('canvas')].map((e) => e.getBoundingClientRect()); return { edge: [c.left - m.left, c.top - m.top, m.right - c.right].map(Math.round).join(), high: c.height, shape: (c.width / c.height).toFixed(2), whole: (b.querySelector('canvas').width / b.querySelector('canvas').height).toFixed(2) }; });
+  check(looks.edge === '4,4,4' && looks.high <= 320 && looks.shape === looks.whole && /0:0\d/.test(await lone.innerText()) && (await lone.innerText()).includes('Our first dive'), 'a video on its own shows its first picture, whole, with a triangle and how long it is ' + JSON.stringify(looks));
+  check((await page.locator('.file').allInnerTexts()).join() === 'VID_5.mp4,old.avi', 'one that can’t be played stays a file to save');
+  check(!wanted.includes('$v1') && wanted.includes('$v7'), 'one that is far above is not read');
+  await shot('12-video.png');
+  await page.locator('[id="m-$v1"]').evaluate(() => { document.getElementById('msgs').scrollTop = 0; });
+  await page.waitForFunction(() => document.querySelector('[id="m-$v1"] canvas'));
+  check(wanted.includes('$v1'), 'until it comes into view');
+  const kept = await page.evaluate(async () => {
+    // One that is half above the edge gets its picture: what is below stays.
+    looks.clear(); drawMessages(); state.fresh = false;
+    const box = document.getElementById('msgs'), below = document.getElementById('m-$t1');
+    box.scrollTop = 120;
+    const was = below.getBoundingClientRect().top;
+    for (let i = 0; i < 80 && !document.querySelector('[id="m-$v1"] canvas'); i++) await new Promise((r) => setTimeout(r, 50));
+    return [was, below.getBoundingClientRect().top, document.querySelector('[id="m-$v1"]').offsetHeight].map(Math.round);
+  });
+  check(Math.abs(kept[0] - kept[1]) <= 1 && kept[2] > 0, 'what you read stays in its place when a video above it gets its picture ' + kept);
+  await page.evaluate(() => { document.getElementById('msgs').scrollTop = 1e6; });
+  await lone.locator('.enlarge').click();
+  check(await plays(), 'a click plays it');
+  const video7 = page.locator('.viewer .on video');
+  await video7.evaluate((v) => { v.pause(); v.currentTime = v.duration - 0.1; });
+  check((await page.waitForFunction(() => { const v = document.querySelector('.viewer .on video'); return !v.seeking && v.currentTime > v.duration - 0.2; }).then(() => true, () => false)) && (await video7.evaluate((v) => v.controls && !v.muted)), 'with its sound, and it can be wound on');
+  check((await count()) === '3 of 3' && (await page.locator('.viewer .on .words').innerText()) === 'Our first dive', 'from there it goes on to the others in the chat');
+  await shot('12-video-large.png');
+  await page.keyboard.press('Escape');
+
+  // An album that answers something: WhatsApp's bridge says that in a notice before it.
+  await show(text('$t1', -90, 'How was the sea?', { from: 'me' }), { id: '$n1', from: 'Paula Weber', kind: 'notice', text: 'Sent an album with 2 images and 1 video:', reply_to: { id: '$t1', from: 'me', text: 'How was the sea?' }, ...at(0) }, photo(1, 0), photo(2, 1), video(3, 2));
+  check((await chat()) === '$t1, 3 of 3' && (await page.locator('.album .quote').innerText()) === 'You: How was the sea?' && !(await page.locator('#msgs').innerText()).includes('Sent an album'), 'the bridge’s note before an album goes into it, with what it answers');
+  await show([1, 2, 3].map((n) => photo(n, 0.4)).concat(text('$t9', 0.4, 'From Sunday')));
+  await tiles.first().click();
+  check((await page.locator('.viewer .on .words').innerText()) === 'From Sunday', 'large it says what was said about them');
+  await shot('12-large-words.png');
+  await page.keyboard.press('Escape');
+
+  // Many: a chat full of pictures.
+  await show(Array.from({ length: 80 }, (_, i) => photo(100 + i, i * 2)));
+  const ms = await page.evaluate(() => { const t = performance.now(); drawMessages(); document.getElementById('msgs').offsetHeight; return performance.now() - t; });
+  check((await chat()) === '4 of 80' && ms < 50, `80 pictures are drawn in ${Math.round(ms)} ms`);
+  answers.delete(family.chat_id);
+}

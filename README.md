@@ -174,9 +174,14 @@ wavy line, until you decide.
 
 ## Pictures
 
-Click a picture to see it as large as the window. Another click shows it in its
-own size, right where you clicked; pinching zooms; the arrow keys go through the
-chat's pictures; Esc closes.
+Pictures and videos that were shared together are one album, as in WhatsApp: up to
+four side by side, and how many more there are. No network says which belong
+together, so Corvy goes by who sent them and when.
+
+Click a picture to see it as large as the window. Two fingers, the arrow keys or
+the buttons go to the next one: in an album through the album, else through all
+pictures of the chat. Another click shows it in its own size, right where you
+clicked; pinching zooms; Esc closes. A video plays there.
 
 What is written in a picture, such as a screenshot or a letter, stands below it.
 `inbox index` reads it with the text recognition that is part of macOS, so

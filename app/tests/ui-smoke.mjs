@@ -16,6 +16,7 @@ import { dictating, dictate } from './dictate.mjs';
 import { reactor, reacting } from './react.mjs';
 import { agentAccess, notices, setting, settingUp } from './settings.mjs';
 import { attaching, filing, waitingPicture } from './files.mjs';
+import { sharing, shared } from './album.mjs';
 import { filtering, letThrough, sorted, space, spacesOf } from './spaces.mjs';
 
 const ui = join(dirname(fileURLToPath(import.meta.url)), '..', 'ui');
@@ -88,7 +89,7 @@ function made(cmd, args) {
       return { chat_id: id, was: { state, snoozed_until } };
     });
     case 'put_back': args.before.forEach((b) => { const c = CHATS.find((x) => x.chat_id === b.chat_id); c.state = b.was.state; c.snoozed_until = b.was.snoozed_until; }); return null;
-    case 'read_chat': return slowly.get(args.chatId)?.() || { chat: { ...sorted(CHATS.find((c) => c.chat_id === args.chatId)), members: ['Jonas Weber'] }, messages: args.chatId === '!fam:x' ? GROUP : MESSAGES, more_before: false };
+    case 'read_chat': return slowly.get(args.chatId)?.(args) || { chat: { ...sorted(CHATS.find((c) => c.chat_id === args.chatId)), members: ['Jonas Weber'] }, messages: args.chatId === '!fam:x' ? GROUP : MESSAGES, more_before: false };
     case 'search': return [{ chat_id: '!jonas:x', message_id: '$3', chat: 'Jonas Weber', network: 'linkedin', from: 'Jonas Weber', at: ago(5), text: 'an invite for «Thursday» 15:00' },
       { chat_id: '!jonas:x', message_id: '$note', chat: 'Jonas Weber', network: 'linkedin', from: 'Jonas Weber', at: ago(19), text: 'open until «Thursday»', in_picture: true }]
       .filter((h) => h.text.replace(/[«»]/g, '').toLowerCase().includes(args.query.toLowerCase()) && letThrough(CHATS, args).some((c) => c.chat_id === h.chat_id));
@@ -201,6 +202,7 @@ const server = createServer(async (req, res) => {
   const waits = req.url.startsWith('/media/attached') && waitingPicture(decodeURIComponent(req.url.slice('/media/'.length)));
   if (waits) { res.setHeader('content-type', 'image/svg+xml'); return res.end(waits); }
   if (req.url.startsWith('/media/')) {
+    if (await shared(decodeURIComponent(req.url.slice('/media/'.length)), req, res)) return;
     const png = { $pic: PIXEL, $note: SCREENSHOT }[decodeURIComponent(req.url.slice('/media/'.length))];
     if (!png) { res.statusCode = 404; return res.end(); }
     res.setHeader('content-type', 'image/png');
@@ -235,7 +237,7 @@ await page.addInitScript(() => {
   const attr = Element.prototype.setAttribute;
   Element.prototype.setAttribute = function (n, v) {
     if (this instanceof HTMLImageElement && n === 'src') return set.call(this, String(v).replace('media://localhost', '/media'));
-    if (this instanceof HTMLAudioElement && n === 'src') return attr.call(this, n, String(v).replace('media://localhost', '/media'));
+    if (this instanceof HTMLMediaElement && n === 'src') return attr.call(this, n, String(v).replace('media://localhost', '/media'));
     return attr.call(this, n, v);
   };
   const get = window.fetch;
@@ -322,9 +324,9 @@ if (!REAL) {
   await sign.click();
   check(await page.waitForFunction(() => document.querySelector('[id="m-$note"] .under [data-kind=copy]'), null, { timeout: 4000 }).then(() => true, () => false), 'for a moment, after a second click too');
   await note.locator('img.pic').click();
-  const large = page.locator('.viewer img');
+  const large = page.locator('.viewer .on img');
   const size = () => large.evaluate((i) => ({ w: i.offsetWidth, h: i.offsetHeight, stage: i.parentElement.clientHeight, left: i.parentElement.scrollLeft, top: i.parentElement.scrollTop }));
-  await page.waitForFunction(() => document.querySelector('.viewer img')?.offsetWidth > 500);
+  await page.waitForFunction(() => document.querySelector('.viewer .on img')?.offsetWidth > 500);
   const whole = await size();
   check(whole.h <= whole.stage && whole.h > whole.stage - 2, `a click shows a picture as large as the window (${whole.w} × ${whole.h})`);
   await page.screenshot({ path: join(out, '7-viewer.png') });
@@ -334,7 +336,7 @@ if (!REAL) {
   await large.click();
   check((await size()).w === whole.w, 'and one more the whole picture again');
   await page.keyboard.press('ArrowLeft');
-  await page.waitForFunction(() => document.querySelector('.viewer img').naturalWidth === 1);
+  await page.waitForFunction(() => document.querySelector('.viewer .on img').naturalWidth === 1);
   check((await page.locator('.viewer .about').innerText()).endsWith('1 of 2'), 'the arrow keys go through the pictures of the chat');
   await page.keyboard.press('Escape');
   check(!(await page.locator('.viewer').isVisible()), 'Esc closes it');
@@ -704,6 +706,7 @@ if (!REAL) {
   await page.keyboard.press('Escape');
 
   await filing({ page, check, out, sent, open: async (name) => { await page.locator('#chats .row', { hasText: name }).locator('.main').click(); await title(name); await page.waitForFunction((n) => state.info?.title.includes(n), name); } });
+  await sharing({ page, check, out, sent, answers: slowly, family: CHATS[1], open: async (name) => { await page.locator('#chats .row', { hasText: name }).locator('.main').click(); await title(name); await page.waitForFunction((n) => state.info?.title.includes(n), name); } });
 
   // Settle, snooze, mute, pin.
   for (const [i, name] of ['Mira Sommer', 'Book club', 'Tom Berger', 'Yoga on Mondays', 'Nadia Vogt'].entries()) CHATS.push(chat(`!more${i}:x`, name, i % 2 ? 'whatsapp' : 'signal', 'direct', 0, 5000 + i, 'See you then!'));
