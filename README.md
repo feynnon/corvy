@@ -10,8 +10,7 @@ readable by you and by your AI agents. Nothing passes through anyone else's clou
 - **Official mail** (planned): ELSTER, Bundesagentur für Arbeit and Gmail, each
   shown as a chat.
 - **Voice messages as readable text**, written down on this Mac, and playable.
-- **Speak instead of typing.** Record a voice message, and its text goes along; or
-  dictate, and only the text goes.
+- **Dictate instead of typing**, with [Sokki](https://sokki.org).
 - **Text in pictures**, typed out by your Mac below the picture, so you and your
   agents find it.
 - **Two workspaces, Work and Private.** Chats are sorted for you, on this Mac;
@@ -58,8 +57,7 @@ the rest, such as the numbers of the first nine chats.
 | Next chat, previous chat | ⌃⇥, ⌃⇧⇥ |
 | Write | ⌘R |
 | Send, new line | ↩, ⇧↩ |
-| Record a voice message, dictate; the same key stops | ⌘D, ⇧⌘D |
-| Discard what is being recorded | esc |
+| Dictate, and stop | ⌘D |
 | Answer an earlier message, a later one, none | ⌘↑, ⌘↓, esc |
 | All chats, Needs reply, Unread, Official mail | ⇧⌘A, ⇧⌘R, ⇧⌘U, ⇧⌘O |
 | Filter: these four, and one network at a time | ⇧⌘F |
@@ -98,27 +96,17 @@ Nothing you do here reaches the network: nobody's phone changes, not even yours.
 The idea and most of the rules come from the threads in
 [T3 Code](https://github.com/pingdotgg/t3code) (MIT).
 
-## Speaking instead of typing
+## Dictating
 
-**Voice** (⌘D) records a voice message. It arrives as one, with a play button and
-its waveform, not as a file. When you stop, you can listen to it, and what you said
-stands in the field: change it, or leave it. ↩ sends both, also straight from the
-recording. On Signal, Slack and Telegram the text is in the same message, on
-WhatsApp, Messenger, Instagram and LinkedIn it follows as an answer to it. Without
-**With text** only your voice goes.
+**Dictate** (⌘D) has [Sokki](https://sokki.org) listen. It shows your words while you
+speak; ⌘D or ↩ ends it, esc throws them away, and they go where the cursor is. Sokki's
+own key does the same. Nothing is sent until you send it, and if you go to another
+chat meanwhile, the words wait in the one you spoke them for.
 
-**Dictate** (⇧⌘D) puts what you say where the cursor is. Nothing is sent until you
-send it.
-
-The words are first as they were heard, then without the "um"s; **Original** brings
-them back. That needs [Sokki](https://sokki.org) and never leaves this Mac, also if
-Claude checks the voice messages you get. Without Sokki, or while it is in a
-meeting, voice messages can still be recorded and sent, with a text you type or
-none.
-
-A recording that isn't sent waits in its chat, also after a restart, for a week.
-Once it is sent or discarded, it is deleted. The first time, macOS asks whether
-Corvy may use the microphone.
+Corvy only starts and stops Sokki and never hears you. Sokki's settings apply, as in any
+other app: which microphone it uses, what it keeps, and whether a model on this Mac or
+Claude tidies the text (`sokki docs privacy` says what is set). Without Sokki, there is
+no button.
 
 ## Voice messages
 

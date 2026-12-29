@@ -97,8 +97,8 @@ Colours, gold, signs, icon and logos stay Corvy's.
 | header | logo and network, a slash, the chat's name, the people; the buttons at the right. A right click has everything else |
 | messages | your own in a bubble with the time in it, the others' without one: face of 30, name and time above. Within ten minutes the next one from the same person has neither, and its time under the pointer |
 | voice message | a card with play, the wave and the length, what was said below it. The wave is read from the sound; one that can't be read has a line, never a made-up wave (`app/ui/sound.js`) |
-| answer field | one card with corners of 16: the words above, the buttons below. At the left where the chat belongs and whether agents may read it, at the right recording and Send |
-| recording | in the answer field above the words: a dot in `--alert` with the word Recording, the time, the level; then the player with "With text" ([four versions](../design/voice/voice-day.webp), A is built) |
+| answer field | one card with corners of 16: the words above, the buttons below. At the left where the chat belongs and whether agents may read it, at the right Dictate and Send |
+| dictating | the button says Stop, with a dot in `--alert`, then "Writing…"; Send is faint meanwhile. Sokki shows the words itself, so there is nothing about them here |
 | menu | on `--float`, corners of 12, 4 inside; 32 for each line, with sign, name and key. A hint that says what a click does ("Connect") has `--accent` |
 | button | 28 high, corners of 8, 12 in 500, a `--line` around it, its key at the right |
 

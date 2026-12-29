@@ -1,6 +1,6 @@
 //! Speech recognition and a language model that run on this Mac, borrowed from
-//! Sokki (https://sokki.org) if it is installed. Without it, voice messages
-//! stay sound files and nothing sorts new chats.
+//! Sokki (https://sokki.org) if it is installed, and its dictation. Without it,
+//! voice messages stay sound files and nothing sorts new chats.
 //!
 //! LOCAL_INBOX_TRANSCRIBER: another program, called as `PROGRAM transcribe
 //! FILE`, that prints the text. If its `help` names `cleanup`, transcripts
@@ -12,7 +12,8 @@ use crate::store::{Fix, FixState};
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
@@ -69,14 +70,11 @@ pub fn memory_free() -> bool {
 /// Longest one run may take. Long voice messages take seconds.
 const TIMEOUT: Duration = Duration::from_secs(1800);
 
-/// The error when there is nothing to write down.
-pub const NO_SPEECH: &str = "no speech found";
-
 /// What is said in a sound file.
 pub fn transcribe(program: &Path, file: &Path) -> Result<String> {
     let text = run(Command::new(program).arg("transcribe").arg(file), "")?;
     if text.is_empty() {
-        bail!(NO_SPEECH);
+        bail!("no speech found");
     }
     Ok(text)
 }
@@ -91,19 +89,74 @@ pub fn tidier() -> Option<PathBuf> {
         .find(|p| can_tidy(p))
 }
 
-/// Whether `program` can tidy a transcript. Asked once per version of the
-/// program: the worker looks every 5 seconds.
+/// Whether `program` can tidy a transcript.
 fn can_tidy(program: &Path) -> bool {
-    static KNOWN: Mutex<BTreeMap<PathBuf, (SystemTime, bool)>> = Mutex::new(BTreeMap::new());
-    let Ok(at) = std::fs::metadata(program).and_then(|m| m.modified()) else { return false };
+    help(program).contains(" cleanup ")
+}
+
+/// What `program help` prints. Asked once per version of the program: the
+/// worker looks every 5 seconds.
+fn help(program: &Path) -> String {
+    static KNOWN: Mutex<BTreeMap<PathBuf, (SystemTime, String)>> = Mutex::new(BTreeMap::new());
+    let Ok(at) = std::fs::metadata(program).and_then(|m| m.modified()) else { return String::new() };
     let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
     match known.get(program) {
-        Some((t, can)) if *t == at => *can,
+        Some((t, help)) if *t == at => help.clone(),
         _ => {
-            let can = run(Command::new(program).arg("help"), "").is_ok_and(|help| help.contains(" cleanup "));
-            known.insert(program.to_path_buf(), (at, can));
-            can
+            let help = run(Command::new(program).arg("help"), "").unwrap_or_default();
+            known.insert(program.to_path_buf(), (at, help.clone()));
+            help
         }
+    }
+}
+
+// --- dictating ----------------------------------------------------------------
+// Sokki listens, shows the words and puts them where the cursor is, as in any
+// other app. It takes requests and tells its state over a socket, one JSON
+// object per line (`crates/sokki-api` in its source). SOKKI_SOCKET: another one.
+
+pub fn socket() -> PathBuf {
+    std::env::var_os("SOKKI_SOCKET").map_or_else(|| sokki_data().join("sokki.sock"), PathBuf::from)
+}
+
+/// Whether there is a Sokki here that others can ask to listen, running or not.
+pub fn can_dictate() -> bool {
+    help(&Path::new(APP).join("bin/sokki")).contains(" dictation start")
+}
+
+/// Has Sokki start or stop listening. Nothing happens if it already does.
+pub fn dictate(socket: &Path, on: bool) -> Result<()> {
+    let mut sokki = UnixStream::connect(socket).map_err(|_| anyhow!("Sokki isn’t running. Open it to dictate."))?;
+    sokki.set_read_timeout(Some(Duration::from_secs(5)))?;
+    writeln!(sokki, "{}", json!({ "cmd": if on { "dictation_start" } else { "dictation_stop" } }))?;
+    let mut answer = String::new();
+    BufReader::new(sokki).read_line(&mut answer).context("Sokki doesn’t answer")?;
+    let answer: Value = serde_json::from_str(&answer).context("Sokki doesn’t answer")?;
+    if answer["ok"] != true {
+        bail!("Sokki: {}", answer["error"].as_str().unwrap_or("it didn’t work"));
+    }
+    Ok(())
+}
+
+/// Calls `told` whenever Sokki starts or stops listening, whoever asked it to.
+/// Returns when Sokki quits, or at once if it isn't running.
+pub fn follow_dictation(socket: &Path, mut told: impl FnMut(bool)) {
+    let Ok(mut sokki) = UnixStream::connect(socket) else { return };
+    if writeln!(sokki, "{}", json!({ "cmd": "subscribe" })).is_err() {
+        return;
+    }
+    let mut listening = false;
+    for line in BufReader::new(sokki).lines().map_while(Result::ok) {
+        // Its other events say nothing about dictating.
+        let event: Value = serde_json::from_str(&line).unwrap_or_default();
+        let Some(now) = event["dictation"].as_str().map(|d| d == "listening") else { continue };
+        if now != listening {
+            listening = now;
+            told(now);
+        }
+    }
+    if listening {
+        told(false);
     }
 }
 
@@ -315,5 +368,51 @@ mod tests {
         let lossy = script(dir.path(), "cat >/dev/null; echo '{\"text\": \"only this\"}'");
         assert!(tidy(&lossy, &long, &[], false).is_err());
         assert_eq!(tidy(&lossy, "bis gleich", &[], false).unwrap().0, "bis gleich", "short ones stay as they are");
+    }
+
+    #[test]
+    fn sokki_listens_when_asked_and_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = dir.path().join("sokki.sock");
+        assert!(dictate(&at, true).unwrap_err().to_string().contains("isn’t running"));
+        follow_dictation(&at, |_| panic!("nobody is there"));
+
+        // A stand-in for Sokki: one connection after the other, one request each.
+        let door = std::os::unix::net::UnixListener::bind(&at).unwrap();
+        let request = || {
+            let conn = door.accept().unwrap().0;
+            let mut line = String::new();
+            BufReader::new(conn.try_clone().unwrap()).read_line(&mut line).unwrap();
+            (conn, serde_json::from_str::<Value>(&line).unwrap()["cmd"].as_str().unwrap().to_string())
+        };
+        let ask = |on| dictate(&at, on);
+        std::thread::scope(|s| {
+            let follower = s.spawn(|| {
+                let mut told = Vec::new();
+                follow_dictation(&at, |on| told.push(on));
+                told
+            });
+            let (mut events, cmd) = request();
+            assert_eq!(cmd, "subscribe");
+            writeln!(events, r#"{{"event":"state","dictation":"idle"}}"#).unwrap();
+            for (on, cmd, state) in [(true, "dictation_start", "listening"), (false, "dictation_stop", "idle")] {
+                let asked = s.spawn(move || ask(on));
+                let (mut conn, got) = request();
+                assert_eq!(got, cmd);
+                writeln!(conn, r#"{{"ok":true}}"#).unwrap();
+                asked.join().unwrap().unwrap();
+                // Twice the same, and something that isn't about dictating.
+                writeln!(events, r#"{{"event":"state","dictation":"{state}"}}"#).unwrap();
+                writeln!(events, r#"{{"event":"state","queued":1,"dictation":"{state}"}}"#).unwrap();
+                writeln!(events, r#"{{"event":"dictation.done","id":"d:1"}}"#).unwrap();
+            }
+            let asked = s.spawn(move || ask(true));
+            writeln!(request().0, r#"{{"ok":false,"error":"no microphone"}}"#).unwrap();
+            assert_eq!(asked.join().unwrap().unwrap_err().to_string(), "Sokki: no microphone");
+            // It quits while it listens.
+            writeln!(events, r#"{{"event":"state","dictation":"listening"}}"#).unwrap();
+            drop(events);
+            assert_eq!(follower.join().unwrap(), [true, false, true, false]);
+        });
     }
 }

@@ -19,7 +19,4 @@ here are made up.
   whole window in four layouts, with parts after T3 Code (`looks.css`); see them in
   `looks-day.webp` and `looks-night.webp`. A was chosen and is in the app.
   `looks-boards.py` makes the boards for the canvas.
-- `voice/`: four ways to record a voice message and to dictate, each in five states
-  (`voice.html`, seen in `voice-day.webp` and `voice-night.webp`; `boards.mjs` makes
-  them). A is in the app.
 - `guide/`: the guide as a page with examples; `build.py` makes it.

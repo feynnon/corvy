@@ -23,31 +23,25 @@ function fit() {
 
 function composer(c) {
   const id = c.chat_id;
-  if (live && live.chat !== id) stopTake(); // it stays in its chat
+  if (dictation && dictation.chat !== id) endDictation();
   hush();
-  const box = el('textarea', { id: 'reply', 'data-chat': id, rows: 1, placeholder: 'Reply on ' + netName(c.network), 'data-usual': 'Reply on ' + netName(c.network), 'aria-label': 'Reply', 'aria-keyshortcuts': spoken(COMMANDS.reply.key),
-    oninput: () => { drafts.set(id, box.value); touched(id); fit(); } });
+  const box = el('textarea', { id: 'reply', rows: 1, placeholder: 'Reply on ' + netName(c.network), 'aria-label': 'Reply', 'aria-keyshortcuts': spoken(COMMANDS.reply.key),
+    oninput: () => { drafts.set(id, box.value); fit(); } });
   box.value = drafts.get(id) || '';
   const word = el('span', { text: 'Send' });
   const form = el('form', { class: 'compose', onsubmit: async (e) => {
     e.preventDefault();
-    const to = quoted.get(id), take = takeOf(id);
-    if (box.disabled) return;
-    if (take?.dictated && take.text !== 'failed' && !over(take)) { stopTake(); return; } // the words come first
-    const voice = take && !take.dictated && ['recording', 'kept'].includes(take.stage) ? take : null;
-    if (!voice && !box.value.trim()) return;
+    const text = box.value, to = quoted.get(id);
+    if (wordsFirst(id) || !text.trim() || box.disabled) return;
     box.disabled = true;
     word.textContent = 'Sending…';
     $('unsent')?.remove();
     try {
-      if (!voice) await invoke('send', { chatId: id, text: box.value, replyTo: to ? to.id : null });
-      const left = voice && await sendTake(voice, box, to);
-      if (take && over(take)) forget(take);
+      await invoke('send', { chatId: id, text, replyTo: to ? to.id : null });
       box.value = '';
       drafts.delete(id);
       if (quoted.get(id) === to) quoted.delete(id);
-      if (left) wordsLeft(id, left);
-    } catch (err) { if (err) form.before(el('div', { class: 'error', id: 'unsent', role: 'alert', text: String(err) })); }
+    } catch (err) { form.before(el('div', { class: 'error', id: 'unsent', role: 'alert', text: String(err) })); }
     box.disabled = false;
     word.textContent = 'Send';
     if (state.chat !== id) return;
@@ -56,23 +50,16 @@ function composer(c) {
     box.focus();
   } },
   el('div', { id: 'quoted' }),
-  el('div', { id: 'take' }),
   box,
-  el('div', { class: 'row2' }, el('div', { id: 'place' }), recordButtons(),
+  el('div', { class: 'row2' }, el('div', { id: 'place' }), dictateButton(),
     el('button', { type: 'submit', title: 'Send (↩), new line (⇧↩)', 'aria-keyshortcuts': 'Enter' }, word, kbd('↩', 'fill'))));
   form.addEventListener('keydown', (e) => {
     if (e.isComposing) return;
     if (e.target === box && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); }
-    if (e.key !== 'Escape' || live) return; // voice.js ends what is running
-    const take = takeOf(id);
-    if (quoted.has(id)) answerTo(null);
-    else if (take?.stage === 'told') forget(take);
-    else if (take?.player) discard(take);
-    else return;
-    e.preventDefault();
+    if (e.key === 'Escape' && quoted.has(id)) { e.preventDefault(); answerTo(null); }
   });
   // A click anywhere in the frame is a click into the field.
-  form.addEventListener('pointerdown', (e) => { if (!e.target.closest('button, textarea, label, .sound')) { e.preventDefault(); box.focus(); } });
+  form.addEventListener('pointerdown', (e) => { if (!e.target.closest('button, textarea')) { e.preventDefault(); box.focus(); } });
   return form;
 }
 

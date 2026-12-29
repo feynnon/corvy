@@ -23,14 +23,11 @@ serde_json = "1"
 # Only ever talks to this Mac, so without TLS.
 ureq = { version = "2", default-features = false, features = ["json"] }
 
-# Reads the text in pictures (Vision) and encodes voice messages (AudioToolbox),
-# both part of macOS.
+# Reads the text in pictures (Vision, part of macOS).
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-audio-toolbox = { version = "0.3", default-features = false, features = ["std", "AudioConverter", "AudioFile", "ExtendedAudioFile", "objc2-core-audio-types", "objc2-core-foundation"] }
-objc2-core-audio-types = { version = "0.3", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSEnumerator", "NSError", "NSString"] }
-objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes", "CFURL"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
 objc2-vision = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "VNObservation", "VNRecognizeTextRequest", "VNRequest", "VNRequestHandler", "VNTypes", "VNDefines", "VNRequestRevisionProviding"] }
 
 [dev-dependencies]

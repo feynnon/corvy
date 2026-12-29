@@ -10,8 +10,6 @@
 # settles another and takes that back, corrects one sorted chat and confirms the
 # rest, all through the real window.
 # X,Y places the window, for example on a hidden display.
-# MICROPHONE=FILE is a sound file with speech: the window records two seconds of
-# it, has them written down, and discards them. Use it with --review.
 # OPEN=CHAT_ID opens that chat instead of the first; its sounds play muted.
 set -euo pipefail
 here="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -23,10 +21,9 @@ if $slow; then
   trap 'pkill -CONT -f "local-inbox/bin/mautrix-" || true' EXIT
   pkill -STOP -f "local-inbox/bin/mautrix-"
 fi
-open -g -n -W ${1:+--env "LOCAL_INBOX_WINDOW_AT=$1"} ${copy:+--env "LOCAL_INBOX_DATA=$copy"} ${MICROPHONE:+--env "LOCAL_INBOX_MICROPHONE=$MICROPHONE"} ${OPEN:+--env "LOCAL_INBOX_OPEN=$OPEN"} --env "LOCAL_INBOX_SELFTEST=$out" "$app"
+open -g -n -W ${1:+--env "LOCAL_INBOX_WINDOW_AT=$1"} ${copy:+--env "LOCAL_INBOX_DATA=$copy"} ${OPEN:+--env "LOCAL_INBOX_OPEN=$OPEN"} --env "LOCAL_INBOX_SELFTEST=$out" "$app"
 jq . "$out"
 jq -e '.ms_until_shown | .views < 2000 and .list < 3000' "$out" >/dev/null || { echo "FAIL: the window stayed empty too long" >&2; exit 1; }
-[[ -z "${MICROPHONE:-}" ]] || jq -e '.page.voice | .seconds > 1.5 and .levels > 3 and .words > 0 and .played' "$out" >/dev/null || { echo "FAIL: recording" >&2; exit 1; }
 if [[ -n "$copy" ]]; then
   sqlite3 "$copy/index.sqlite" "SELECT 'put away: ' || group_concat(place) FROM places;
     SELECT count(*) || ' corrected by hand' FROM workspaces WHERE by = 'you';

@@ -43,11 +43,7 @@ async function put(ids, how) {
   let before;
   try { before = await invoke('put', { chatIds: ids, how }); } catch (e) { notice(String(e), true); return; }
   const what = PUTS[how.do].done + (how.until ? ' ' + until(how.until) : '');
-  toast(ids.length > 1 ? `${ids.length} chats: ${what.toLowerCase()}` : what, async () => {
-    try { await invoke('put_back', { before }); } catch (e) { notice(String(e), true); }
-    refresh();
-    refreshHead();
-  });
+  toast(ids.length > 1 ? `${ids.length} chats: ${what.toLowerCase()}` : what, before);
   await leave(ids);
   refresh();
   refreshHead();
@@ -66,18 +62,18 @@ async function leave(ids) {
   await new Promise((done) => setTimeout(done, duration));
 }
 
-// Five seconds to take it back, with the button or ⌘Z. `back` does that;
-// `over` is for when it is too late.
+// Five seconds to take it back, with the button or ⌘Z.
 let undo = null;
-function toast(text, back, over) {
+function toast(text, before) {
   clearTimeout(undo?.timer);
-  undo?.over?.();
   const box = el('div', { class: 'toast', role: 'status' }, el('span', { text }), el('button', { type: 'button', 'aria-keyshortcuts': 'Meta+Z', onclick: () => undo?.run() }, el('span', { text: 'Undo' }), kbd('⌘Z')));
   const gone = () => { $('toast').replaceChildren(); undo = null; };
-  undo = { over, timer: setTimeout(() => { gone(); over?.(); }, 5000), run: () => {
+  undo = { timer: setTimeout(gone, 5000), run: async () => {
     clearTimeout(undo.timer);
     gone();
-    return back();
+    try { await invoke('put_back', { before }); } catch (e) { notice(String(e), true); }
+    refresh();
+    refreshHead();
   } };
   $('toast').replaceChildren(box);
 }

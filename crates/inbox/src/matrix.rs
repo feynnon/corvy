@@ -39,14 +39,10 @@ impl Client {
 
     fn call(&self, req: ureq::Request, body: Option<Value>) -> Result<Value> {
         let req = req.set("Authorization", &format!("Bearer {}", self.token));
-        self.answer(match body {
+        let res = match body {
             Some(b) => req.send_json(b),
             None => req.call(),
-        })
-    }
-
-    #[allow(clippy::result_large_err)]
-    fn answer(&self, res: Result<ureq::Response, ureq::Error>) -> Result<Value> {
+        };
         match res {
             Ok(r) => Ok(r.into_json()?),
             Err(ureq::Error::Status(code, r)) => {
@@ -115,9 +111,7 @@ impl Client {
         self.send(room, text_message(text, html, None), txn)
     }
 
-    /// Sends any `m.room.message`. The same `txn` again gives the same message:
-    /// trying once more after an error never sends it twice.
-    pub fn send(&self, room: &str, content: Value, txn: &str) -> Result<Value> {
+    fn send(&self, room: &str, content: Value, txn: &str) -> Result<Value> {
         let req = self.agent.put(&format!(
             "{}/_matrix/client/v3/rooms/{}/send/m.room.message/{}",
             self.hs,
@@ -125,20 +119,6 @@ impl Client {
             encode(txn)
         ));
         self.call(req, Some(content))
-    }
-
-    /// Puts a file on the local server and returns its address (`mxc://…`) for
-    /// the `url` of a message. The bridge fetches it from there.
-    pub fn upload(&self, name: &str, mime: &str, bytes: &[u8]) -> Result<String> {
-        let answer = self
-            .agent
-            .post(&format!("{}/_matrix/media/v3/upload", self.hs))
-            .query("filename", name)
-            .set("Authorization", &format!("Bearer {}", self.token))
-            .set("Content-Type", mime)
-            .send_bytes(bytes);
-        let answer: Value = self.answer(answer)?;
-        answer["content_uri"].as_str().map(String::from).ok_or_else(|| anyhow!("the file got no address"))
     }
 
     /// Marks a room read up to `event`; the bridges pass this on to the network.

@@ -1,5 +1,8 @@
 # Sending voice messages (2026-12-28)
 
+**Not in Corvy.** It was built and taken out again a day later: dictating is enough, and
+the window stays simpler. The code this note names is in commit 10f0f5b.
+
 **Question:** What must Corvy hand to each bridge so that a recording arrives as
 a voice message, with a play button, its length and its waveform, and where does
 the text of it show? Without ffmpeg: the bridges run with
@@ -8,8 +11,8 @@ the text of it show? Without ffmpeg: the bridges run with
 **Result:** An `m.audio` message with `org.matrix.msc3245.voice`, the length in
 milliseconds and 64 bars in `org.matrix.msc1767.audio`, in the format the network
 itself uses. macOS encodes all three formats; only the Ogg pages are put together
-in Corvy ([`sound.rs`](../../crates/inbox/src/sound.rs)). The table is `way()` in
-[`voice.rs`](../../crates/inbox/src/voice.rs).
+in Corvy (`sound.rs`). The table is `way()` in
+`voice.rs`.
 
 | Network | Format | Text in the same message | Longest |
 |---|---|---|---|

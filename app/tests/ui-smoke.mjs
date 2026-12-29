@@ -12,7 +12,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateSync, crc32 } from 'node:zlib';
 import { webkit } from 'playwright-core';
-import { SPEECH, recorder, voice } from './voice.mjs';
+import { dictating, dictate } from './dictate.mjs';
 
 const ui = join(dirname(fileURLToPath(import.meta.url)), '..', 'ui');
 const inbox = process.env.INBOX_BIN || join(homedir(), 'Library/Application Support/local-inbox/bin/inbox');
@@ -92,7 +92,7 @@ function made(cmd, args) {
     case 'set_ask_claude': asks = args.on; return null;
     case 'heard': return 'um hi just calling about Thursday';
     case 'connect': return { network: args.bridge, ok: false, message: 'login window closed before the login finished' };
-    default: return recorder(cmd, args).then((r) => (r === undefined ? {} : r));
+    default: return dictating(cmd, args) ?? {};
   }
 }
 const REAL = process.env.REAL === '1';
@@ -157,7 +157,6 @@ function answer(cmd, args) {
     case 'list_chats': return cli('chats', ...(args.network ? [args.network] : []));
     case 'read_chat': return cli('read', args.chatId, '80');
     case 'search': return cli('search', ...args.query.split(/\s+/));
-    case 'recordings': return [];
     default: return {}; // send, mark_read, set_agent_access, connect: recorded only
   }
 }
@@ -176,11 +175,10 @@ const server = createServer(async (req, res) => {
     try { res.end(JSON.stringify(await answer(cmd, args))); } catch (e) { res.statusCode = 500; res.end(JSON.stringify({ error: String(e) })); }
     return;
   }
-  const sound = req.url.endsWith(encodeURIComponent('$voice')) ? SOUND : req.url.startsWith('/media/recording') ? SPEECH : null;
-  if (sound) {
-    const [from, to] = (req.headers.range || 'bytes=0-').slice(6).split('-').map((n) => (n ? Number(n) : sound.length - 1));
-    res.writeHead(206, { 'content-type': 'audio/wav', 'accept-ranges': 'bytes', 'content-range': `bytes ${from}-${to}/${sound.length}` });
-    return res.end(sound.subarray(from, to + 1));
+  if (req.url.endsWith(encodeURIComponent('$voice'))) {
+    const [from, to] = (req.headers.range || 'bytes=0-').slice(6).split('-').map((n) => (n ? Number(n) : SOUND.length - 1));
+    res.writeHead(206, { 'content-type': 'audio/wav', 'accept-ranges': 'bytes', 'content-range': `bytes ${from}-${to}/${SOUND.length}` });
+    return res.end(SOUND.subarray(from, to + 1));
   }
   if (req.url.startsWith('/media/picture')) {
     const mxc = decodeURIComponent(req.url.slice('/media/'.length)).slice('picture/'.length);
@@ -566,7 +564,7 @@ if (!REAL) {
   await page.fill('#reply', '');
   check((await box()).h === one.h, 'and is small again when empty');
 
-  await voice({ page, check, out, open: async (name) => { await page.locator('#chats .row', { hasText: name }).locator('.main').click(); await title(name); } });
+  await dictate({ page, check, out, sent, open: async (name) => { await page.locator('#chats .row', { hasText: name }).locator('.main').click(); await title(name); } });
 
   // Settle, snooze, mute, pin.
   for (const [i, name] of ['Mira Sommer', 'Book club', 'Tom Berger', 'Yoga on Mondays', 'Nadia Vogt'].entries()) CHATS.push(chat(`!more${i}:x`, name, i % 2 ? 'whatsapp' : 'signal', 'direct', 0, 5000 + i, 'See you then!'));
@@ -684,7 +682,7 @@ if (!REAL) {
   await page.waitForSelector('.group');
   check((await group('muted').getAttribute('aria-expanded')) === 'true' && (await group('settled').getAttribute('aria-expanded')) === 'false', 'open groups stay open after a restart');
 }
-check(!wrong.size && Object.keys(COMMANDS).length > 25, `what the window asks for fits the app's ${Object.keys(COMMANDS).length} commands` + (wrong.size ? ': ' + [...wrong].join(', ') : ''));
+check(!wrong.size && Object.keys(COMMANDS).length > 15, `what the window asks for fits the app's ${Object.keys(COMMANDS).length} commands` + (wrong.size ? ': ' + [...wrong].join(', ') : ''));
 check(errors.length === 0, 'no page errors' + (errors.length ? ': ' + errors.join('; ') : ''));
 
 await browser.close();

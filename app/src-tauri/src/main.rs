@@ -4,8 +4,6 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod recorder;
-
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -21,9 +19,8 @@ use inbox::config::{self, AgentAccess, Owner};
 use inbox::kinds;
 use inbox::matrix::Client;
 use inbox::query::{ChatFilter, Reader, SearchFilter};
-use inbox::store::{Before, Label, Put, Store, Workspace};
-use inbox::voice::{self, Recording};
 use inbox::sokki;
+use inbox::store::{Before, Label, Put, Store, Workspace};
 
 // Commands are `async` so they run off the main thread: a slow bridge or a
 // busy disk must not freeze the window.
@@ -209,166 +206,27 @@ fn mark_read(chat_id: String, event_id: String) -> Res {
     client.mark_read(&chat_id, &event_id).map_err(err)
 }
 
-// --- voice messages and dictating ---------------------------------------------
-// Errors in one word ("no-sokki") are cases the window has its own words for.
-
-/// Runs something that takes a while on a thread no other command needs.
-async fn apart<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
-    tauri::async_runtime::spawn_blocking(f).await.map_err(err)?
-}
-
-/// Whether there is something on this Mac now that writes down what is said.
-fn writer() -> Result<std::path::PathBuf, String> {
-    let program = sokki::transcriber().ok_or("no-sokki")?;
-    // It would wait for the end of the meeting.
-    if sokki::in_meeting() { Err("meeting".into()) } else { Ok(program) }
-}
-
-#[tauri::command]
-async fn record_start(app: tauri::AppHandle, chat_id: String, dictated: bool) -> Result<Recording, String> {
-    apart(move || {
-        if dictated {
-            writer()?; // said before they speak, not after
-        }
-        recorder::start(app, &chat_id, dictated)
-    })
-    .await
-}
-
-/// Ends a recording. None if it was too short to be meant.
-#[tauri::command]
-async fn record_stop(id: String) -> Result<Option<Recording>, String> {
-    apart(move || {
-        recorder::stop();
-        let rec = Recording::load(&id).map_err(err)?.finish().map_err(err)?;
-        if rec.seconds < Some(voice::SHORTEST) {
-            rec.delete();
-            return Ok(None);
-        }
-        Ok(Some(rec))
-    })
-    .await
-}
-
-/// Deletes a recording. `undoable`: only when Corvy starts again, unless
-/// `record_keep` takes it back.
+/// Whether dictating works here at all. Without, the window shows nothing of it.
 #[tauri::command(async)]
-fn record_drop(id: String, undoable: bool) -> Res {
-    if recorder::now().as_ref() == Some(&id) {
-        recorder::stop();
-    }
-    if undoable {
-        return record_over(&id, true);
-    }
-    if let Ok(rec) = Recording::load(&id) {
-        rec.delete();
-    }
+fn can_dictate() -> bool {
+    sokki::can_dictate()
+}
+
+/// Has Sokki start or stop listening. That it does comes as the event `dictation`.
+#[tauri::command(async)]
+fn dictate(on: bool) -> Res {
+    sokki::dictate(&sokki::socket(), on).map_err(err)?;
     Ok(Value::Null)
 }
 
-#[tauri::command(async)]
-fn record_keep(id: String) -> Res {
-    record_over(&id, false)
-}
-
-fn record_over(id: &str, over: bool) -> Res {
-    let mut rec = Recording::load(id).map_err(err)?;
-    rec.over = over;
-    rec.save().map_err(err)?;
-    Ok(Value::Null)
-}
-
-/// What was recorded and not sent, also before the last start.
-#[tauri::command(async)]
-fn recordings() -> Vec<Recording> {
-    voice::waiting(recorder::now().as_deref(), jiff::Timestamp::now().as_second())
-}
-
-/// What is said in a recording.
-#[tauri::command]
-async fn recording_text(id: String) -> Result<String, String> {
-    apart(move || {
-        let rec = Recording::load(&id).map_err(err)?;
-        if let Some(text) = rec.text {
-            return Ok(text);
+/// Tells the window when Sokki listens, also if its own key started it.
+fn follow_dictation(app: tauri::AppHandle) {
+    std::thread::spawn(move || {
+        while sokki::can_dictate() {
+            sokki::follow_dictation(&sokki::socket(), |on| { let _ = app.emit("dictation", on); });
+            std::thread::sleep(Duration::from_secs(3)); // Sokki isn't running now
         }
-        let text = sokki::transcribe(&writer()?, &rec.file()).map_err(|e| match e.to_string() {
-            e if e == sokki::NO_SPEECH => "no-speech".into(),
-            e => e,
-        })?;
-        // Meanwhile it may have been sent, or deleted: then it stays that way.
-        if let Ok(now) = Recording::load(&id) {
-            Recording { text: Some(text.clone()), ..now }.save().map_err(err)?;
-        }
-        Ok(text)
-    })
-    .await
-}
-
-/// The user's words made readable, on this Mac only. None if they are fine as
-/// they are, or if there is no room for a language model now.
-#[tauri::command]
-async fn tidy_words(chat_id: String, text: String) -> Result<Option<String>, String> {
-    apart(move || {
-        let Some(program) = sokki::tidier().filter(|_| !sokki::in_meeting() && sokki::memory_free()) else { return Ok(None) };
-        let owner = Owner::load().map_err(err)?;
-        let store = Store::open_read(&config::index_path()).map_err(err)?;
-        let people = store.people(&chat_id, &owner.user_id).map_err(err)?;
-        let (tidied, _) = sokki::tidy(&program, &text, &people, false).map_err(err)?;
-        Ok(Some(tidied).filter(|t| *t != text))
-    })
-    .await
-}
-
-fn owner_client() -> Result<Client, String> {
-    let owner = Owner::load().map_err(err)?;
-    Ok(Client::new(&owner.homeserver, &owner.access_token))
-}
-
-/// Sends a recording as a voice message, `text` with it. `text_follows`: it
-/// isn't written down yet and comes with `send_voice_text`.
-#[tauri::command]
-async fn send_voice(id: String, text: Option<String>, reply_to: Option<String>, text_follows: bool) -> Result<voice::Sent, String> {
-    apart(move || {
-        let mut rec = Recording::load(&id).map_err(err)?;
-        let network = with_reader(|r| r.chat_info(&rec.chat_id))?["network"].as_str().unwrap_or_default().to_string();
-        let text = text.as_deref().map(str::trim).filter(|t| !t.is_empty());
-        let sent = voice::send(&owner_client()?, &network, &rec, text, reply_to.as_deref()).map_err(err)?;
-        if text_follows {
-            rec.over = true;
-            rec.save().map_err(err)?;
-        } else {
-            rec.delete();
-        }
-        Ok(sent)
-    })
-    .await
-}
-
-/// The text of a voice message that went ahead of it, as an answer to it.
-#[tauri::command]
-async fn send_voice_text(id: String, voice_id: String, text: String) -> Res {
-    apart(move || {
-        let rec = Recording::load(&id).map_err(err)?;
-        voice::send_text(&owner_client()?, &rec, &voice_id, text.trim()).map_err(err)?;
-        let store = Store::open(&config::index_path()).map_err(err)?;
-        store.set_said(&voice_id, text.trim(), jiff::Timestamp::now().as_second()).map_err(err)?;
-        rec.delete();
-        Ok(Value::Null)
-    })
-    .await
-}
-
-/// Opens the place where the user can put right what recording is missing.
-#[tauri::command(async)]
-fn open_help(what: String) -> Res {
-    let place = match what.as_str() {
-        "no-permission" => "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
-        "no-sokki" => "https://sokki.org",
-        _ => return Err("unknown".into()),
-    };
-    Command::new("/usr/bin/open").arg(place).status().map_err(err)?;
-    Ok(Value::Null)
+    });
 }
 
 /// Shares (or stops sharing) a chat or a whole network with agents.
@@ -488,16 +346,11 @@ fn picture(mxc: &str) -> tauri::http::Response<Vec<u8>> {
 }
 
 /// `media://localhost/<message id>`: a message's picture or sound, for
-/// `<img>` and `<audio>`; `media://localhost/recording/<id>`: one that waits to
-/// be sent. Players ask for a sound in ranges.
+/// `<img>` and `<audio>`. Players ask for a sound in ranges.
 fn media(path: &str, range: Option<&str>) -> tauri::http::Response<Vec<u8>> {
     let id = percent_decode(path.trim_start_matches('/'));
     if let Some(mxc) = id.strip_prefix("picture/") {
         return picture(mxc);
-    }
-    if let Some(id) = id.strip_prefix("recording/") {
-        let bytes = Recording::load(id).ok().and_then(|r| std::fs::read(r.file()).ok());
-        return in_parts(bytes.map(|b| (b, "audio/wav")), range);
     }
     let found = media_of(&id).ok().and_then(|m| {
         // "audio/ogg; codecs=opus"
@@ -505,10 +358,6 @@ fn media(path: &str, range: Option<&str>) -> tauri::http::Response<Vec<u8>> {
         let mime = INLINE.into_iter().find(|t| *t == base)?;
         Some((download(&m).ok()?, mime))
     });
-    in_parts(found, range)
-}
-
-fn in_parts(found: Option<(Vec<u8>, &str)>, range: Option<&str>) -> tauri::http::Response<Vec<u8>> {
     let reply = tauri::http::Response::builder();
     let Some((bytes, mime)) = found else { return reply.status(404).body(Vec::new()).unwrap_or_default() };
     let reply = reply
@@ -652,7 +501,7 @@ fn self_check(app: tauri::AppHandle) {
               groups: [...document.querySelectorAll('.group')].map((g) => g.innerText.replace(/\\s+/g, ' ')), column: [document.querySelector('.side').offsetWidth, document.getElementById('sidebar').getBoundingClientRect().top], buttons: document.querySelectorAll('#acts button').length, menu: menuBar.ready ? Object.keys(inMenu).length : 0, \
               rows: document.querySelectorAll('.row').length, errors: document.querySelectorAll('.error').length, list: document.getElementById('chats').innerText.length, \
               foot: document.getElementById('foot').innerText, styled: getComputedStyle(document.querySelector('.app')).display, \
-              size: [innerWidth, innerHeight], visible: document.visibilityState, voice: window.tape }) }"
+              size: [innerWidth, innerHeight], visible: document.visibilityState, dictate: document.getElementById('dictate')?.innerText }) }"
         .replace("OPEN", &open.to_string());
     // On a copy of the index it may also change something: it snoozes a chat,
     // settles another and takes that back; then it corrects the first chat in
@@ -668,19 +517,6 @@ fn self_check(app: tauri::AppHandle) {
              else if (!document.querySelector('.decided')) document.querySelector('.row.check button[aria-pressed=false]')?.click(); \
              else document.querySelector('.checkhead .btn')?.click(); }} {js}"
         )
-    } else {
-        js
-    };
-    // With a sound file for a microphone, it records two seconds of it, has them
-    // written down, plays them muted and discards them.
-    let js = if std::env::var_os("LOCAL_INBOX_MICROPHONE").is_some() {
-        "window.tape ??= {}; if ($('reply') && !tape.began) { tape.began = 1; record(false).then(() => setTimeout(stopTake, 2000)); } \
-         { const t = takeOf(state.chat), a = t?.player?.audio; if (a && !a.currentTime) { a.muted = true; a.play().catch(() => {}); } \
-         if (t) Object.assign(tape, { stage: t.stage, why: t.why, seconds: t.seconds, levels: new Set(t.levels).size, words: t.text === 'ready' ? $('reply').value.split(/\\s+/).length : 0, \
-           played: !!a?.currentTime, wave: t.player?.querySelector('.wave path').getAttribute('d')?.length }); \
-         if (t?.text === 'ready' && tape.played && tape.wave > 1000) { $('reply').value = ''; discard(t); } } "
-            .to_string()
-            + &js
     } else {
         js
     };
@@ -737,16 +573,8 @@ fn main() {
             status,
             accounts,
             send,
-            record_start,
-            record_stop,
-            record_drop,
-            record_keep,
-            recordings,
-            recording_text,
-            tidy_words,
-            send_voice,
-            send_voice_text,
-            open_help,
+            can_dictate,
+            dictate,
             mark_read,
             set_agent_access,
             connect,
@@ -763,6 +591,7 @@ fn main() {
                 let _ = Store::open(&config::index_path());
             }
             watch(app.handle().clone());
+            follow_dictation(app.handle().clone());
             if let Some(w) = app.get_webview_window("main") {
                 // Tests (backstage) put the window on a hidden display before
                 // it is ever shown: LOCAL_INBOX_WINDOW_AT=x,y.
@@ -789,26 +618,16 @@ fn main() {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 put_away(w);
-                // Nothing listens while no window shows it. The recording stays.
-                if let Some(id) = recorder::now() {
-                    recorder::stop();
-                    let _ = w.emit("recording", json!({ "id": id, "ended": true }));
-                }
             }
         })
         .build(tauri::generate_context!())
         .expect("the inbox window failed to start")
         .run(|app, event| {
-            match event {
-                tauri::RunEvent::Reopen { has_visible_windows: false, .. } => {
-                    if let Some(w) = app.get_webview_window("main") {
-                        let _ = w.show();
-                        let _ = w.set_focus();
-                    }
-                }
-                // Completes the file; the next start offers it again.
-                tauri::RunEvent::Exit => recorder::stop(),
-                _ => {}
+            if let tauri::RunEvent::Reopen { has_visible_windows: false, .. } = event
+                && let Some(w) = app.get_webview_window("main")
+            {
+                let _ = w.show();
+                let _ = w.set_focus();
             }
         });
 }

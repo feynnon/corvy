@@ -555,20 +555,19 @@ function quote(q) {
 }
 
 // `goesOn`: right after another one from the same person, whose name, picture
-// and time stand there. `split`: a voice message and its text are two messages
-// (voice.js); neither repeats the other.
-function bubble(m, goesOn, split) {
+// and time stand there.
+function bubble(m, goesOn) {
   const me = m.from === 'me';
   const time = el('span', { class: 'meta', text: new Date(m.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + (m.edited ? ', edited' : '') });
   const b = el('div', { class: 'msg ' + (me ? 'me' : 'them') + (goesOn ? ' again' : ''), id: 'm-' + m.id });
   if (!me && goesOn) b.append(time);
   else if (!me) b.append(face('msg ' + m.id, m.from, m.picture || (state.isGroup ? null : state.info.picture)), el('div', { class: 'who' }, el('span', { class: 'name', text: m.from }), time));
-  if (m.reply_to && !(split && m.kind !== 'audio')) b.append(quote(m.reply_to));
+  if (m.reply_to) b.append(quote(m.reply_to));
   if (m.deleted) b.append(el('span', { class: 'att', text: 'Message deleted' }));
   if (m.attachment) b.append(attachment(m));
-  if (m.text && m.transcript && !split) b.append(...transcript(m));
+  if (m.text && m.transcript) b.append(...transcript(m));
   else {
-    if (m.text && !(split && m.attachment)) b.append(m.attachment ? el('div', { text: m.text }) : document.createTextNode(m.text));
+    if (m.text) b.append(m.attachment ? el('div', { text: m.text }) : document.createTextNode(m.text));
     if (playable(m)) b.append(el('div', { class: 'under' }, saveButton(m, 'small', 'Save')));
   }
   if (m.picture_text) b.append(...pictureText(m));
@@ -587,14 +586,14 @@ function firstNew(msgs, unread) {
 }
 
 function withDays(msgs) {
-  const out = [], split = apart(msgs);
+  const out = [];
   let day = '', before = null, at = 0;
   for (const m of msgs) {
     const d = new Date(m.at).toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
     if (d !== day) { out.push(el('div', { class: 'day', text: d })); day = d; before = null; }
     if (m.id === state.newFrom) { out.push(el('div', { class: 'new', role: 'separator' }, el('span', { text: 'New' }))); before = null; }
     const who = m.from + ' ' + (m.picture || ''), now = new Date(m.at).getTime();
-    out.push(bubble(m, before === who && now - at < 10 * 60e3, split.has(m.id)));
+    out.push(bubble(m, before === who && now - at < 10 * 60e3));
     [before, at] = [who, now];
   }
   return out;
@@ -635,7 +634,7 @@ async function openChat(id, focus) {
   state.stick = false;
   drawMessages();
   drawQuoted();
-  drawTake({ chat: id });
+  drawDictation();
   if (!focus) toEnd(msgs);
   state.stick = !focus && msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 40;
   msgs.addEventListener('scroll', () => { state.stick = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 40; });
@@ -739,7 +738,6 @@ async function changed() {
 }
 listen('index-changed', changed);
 startKeys();
-startVoice();
 addEventListener('resize', fit);
 setInterval(refreshAccounts, 30000);
 refreshAccounts();
