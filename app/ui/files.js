@@ -103,6 +103,7 @@ function callOff(chat) {
 async function sendAll(chat, text, to) {
   const says = (what) => { sending.set(chat, what); drawSending(); };
   const { title } = state.info;
+  const press = `${Date.now()}-${Math.random()}`; // this ↩ and no other: nothing goes twice for it
   let left = { sent: [], text_sent: false, error: null }, all = cardsOf(chat);
   drafts.set(chat, text); // as the field has it; what is added to it comes after
   const late = (coming.get(chat) || []).map((one) => one.cards);
@@ -117,9 +118,9 @@ async function sendAll(chat, text, to) {
       const ready = (await Promise.all(all.map((f) => f.done))).every(Boolean);
       if (!ready || all.some((f) => !cardsOf(chat).includes(f))) return;
       says('Sending…');
-      left = await invoke('send_files', { chatId: chat, ids: all.map((f) => f.id), text, replyTo: to ? to.id : null });
+      left = await invoke('send_files', { chatId: chat, ids: all.map((f) => f.id), text, replyTo: to ? to.id : null, press });
     } else if (text.trim()) {
-      await invoke('send', { chatId: chat, text, replyTo: to ? to.id : null });
+      await invoke('send', { chatId: chat, text, replyTo: to ? to.id : null, press });
       left.text_sent = true;
     }
   } catch (e) {
@@ -135,6 +136,7 @@ async function sendAll(chat, text, to) {
       if (more) drafts.set(chat, more); else drafts.delete(chat);
     }
     if ((left.sent.length || (left.text_sent && text.trim())) && quoted.get(chat) === to) quoted.delete(chat);
+    keep(chat); // sending wrote down what went, not what was added to it since
     if (what.length) trouble(chat, ...what);
     // Elsewhere you don't see it. Also if it never came to sending: why is
     // above that field already.

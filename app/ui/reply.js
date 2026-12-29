@@ -15,35 +15,56 @@ const drafts = new Started(); // chat → text
 const quoted = new Started(); // chat → the message being answered
 
 // Written down a moment after it changed, so not with every letter; at once
-// when you leave the window. One after the other, so the last one stays.
+// when you leave the window. One after the other, so the last one stays. What
+// couldn't be written is tried again with the next, or when you leave.
 const unkept = new Set();
 let keeping = false, hurry = () => {};
-async function keep(chat) {
-  unkept.add(chat);
+async function keep(...changed) {
+  changed.forEach((chat) => unkept.add(chat));
   if (keeping) return;
   keeping = true;
+  const failed = new Set();
   while (unkept.size) {
     await new Promise((now) => { hurry = now; setTimeout(now, 200); });
     const chats = [...unkept];
     unkept.clear();
-    for (const chatId of chats) await invoke('keep_draft', { chatId, text: drafts.get(chatId) || '', replyTo: quoted.get(chatId)?.id ?? null }).catch(() => {});
+    for (const chatId of chats) {
+      await invoke('keep_draft', { chatId, text: drafts.get(chatId) || '', replyTo: quoted.get(chatId)?.id ?? null })
+        .then(() => failed.delete(chatId), () => failed.add(chatId));
+    }
   }
+  failed.forEach((chat) => unkept.add(chat));
   keeping = false;
 }
 
 // What was there when Corvy last ended. What was written since then counts more.
 async function startDrafts() {
-  addEventListener('blur', () => hurry());
-  const kept = await invoke('drafts').catch(() => ({}));
-  for (const [chat, { text, reply_to }] of Object.entries(kept)) {
+  addEventListener('blur', () => { keep(); hurry(); });
+  const kept = await invoke('drafts', { chatId: null }).catch(() => ({}));
+  for (const [chat, { text, reply_to, goes }] of Object.entries(kept)) {
     if (drafts.has(chat) || quoted.has(chat)) continue;
     drafts.was(chat, text);
     if (reply_to) quoted.was(chat, reply_to);
-    if (here() !== chat) continue;
-    $('reply').value = text;
-    drawQuoted();
-    fit();
+    if (goes) stillGoes(chat, text);
+    drawStarted(chat);
   }
+}
+
+// Only the window was loaded anew: this was on its way before, and still is.
+async function stillGoes(chat, text) {
+  sending.set(chat, 'Sending…');
+  const left = await invoke('drafts', { chatId: chat }).catch(() => null);
+  sending.delete(chat);
+  if (left && !left[chat] && drafts.get(chat) === text) { drafts.delete(chat); quoted.delete(chat); }
+  drawStarted(chat);
+}
+
+function drawStarted(chat) {
+  if (here() !== chat) return;
+  $('reply').value = drafts.get(chat) || '';
+  drawSending();
+  drawQuoted();
+  fit();
 }
 const messages = new WeakMap(); // a message in the window → what it shows
 
@@ -142,6 +163,17 @@ function quoteStep(by) {
 let selected = '';
 addEventListener('pointerdown', () => { selected = String(getSelection()).trim(); }, true);
 
+// The system's own menu (Copy, Look Up, Paste) comes where you write, on
+// selected words, a player and a link. Everywhere else it has one line, Reload,
+// and that would load the window anew in the middle of what you do.
+function onSelected(e) {
+  const all = getSelection(), on = (r) => e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+  return !!all.rangeCount && !!String(all).trim() && [...all.getRangeAt(0).getClientRects()].some(on);
+}
+addEventListener('contextmenu', (e) => {
+  if (!e.target.closest?.('textarea:enabled, input[type=text], input[type=search], audio, a') && !onSelected(e)) e.preventDefault();
+});
+
 function answerable(b, m) {
   asks(b, m);
   if (!quotable(m)) return b;
@@ -156,7 +188,7 @@ function asks(b, m) {
   if (!quotable(m)) return b;
   if (b.id && menuAbout?.id === b.id) b.classList.add(...menuAbout.look);
   b.addEventListener('contextmenu', (e) => {
-    if (selected || e.defaultPrevented || e.target.closest('audio, a')) return; // the system's own menu: Copy, Look Up
+    if ((selected && onSelected(e)) || e.defaultPrevented || e.target.closest('audio, a')) return; // the system's own menu
     e.preventDefault();
     getSelection().removeAllRanges();
     messageMenu(m, spot(e));

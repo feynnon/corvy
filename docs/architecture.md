@@ -177,8 +177,27 @@ stands in the field again and Send repeats the same message. That note holds onl
 the text beside it. As soon as another one stands there, or none, it is gone from the
 file: the server would take the same words, days later, for the message it already has,
 and nobody would get them. For the same reason it ends after a week, and after an hour
-if the text was changed and changed back while Corvy ran. If the file can't be written,
-sending goes on without it.
+if the text was changed and changed back while Corvy ran. The same holds for a text that
+went with a file that still waits (`Outgoing::doubt`): what became of it in the field
+counts when the file is taken away later. If the file can't be written, sending goes on
+without it, and the window tries again with the next change or when you leave it.
+
+**The window can be loaded anew** while Corvy runs: macOS ends the process of a page that
+crashed or took too much memory, and Tauri loads it again. The menu macOS shows on an
+empty spot of a page would do the same, with the line Reload, so it comes only where you
+write and on selected words, a player or a link (`reply.js`). What was being sent goes on
+in Rust, and `drafts` says so (`goes`): the field shows its text, locked, until it is
+settled. Tauri also repeats a command whose answer was cut off that way, so each press of
+Send has a number, and nothing goes out twice for one (`once` in `attach.rs`).
+
+Known, and left as it is:
+
+- A text that may have arrived, was changed and changed back, arrives twice if Corvy was
+  restarted since: its note was gone from the file with the change.
+- Whether a message whose file was taken away arrived is looked up among the last 100
+  events of the chat (`message_with`). After more than that its text arrives twice.
+- An "Ok" that did arrive, though no answer came, and stays in the field for days until
+  it is meant as a new one, isn't sent again: for a week it counts as the same message.
 
 Where a chat stands (`state`) is worked out when it is asked for, never stored:
 `places` has what you did and the time of the newest message then. A later

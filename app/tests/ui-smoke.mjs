@@ -18,7 +18,7 @@ import { agentAccess, notices, setting, settingUp } from './settings.mjs';
 import { attaching, filing, waitingPicture } from './files.mjs';
 import { sharing, shared } from './album.mjs';
 import { things } from './things.mjs';
-import { drafting, restarting } from './drafts.mjs';
+import { drafting, reloading, restarting } from './drafts.mjs';
 import { filtering, letThrough, sorted, space, spacesOf } from './spaces.mjs';
 
 const ui = join(dirname(fileURLToPath(import.meta.url)), '..', 'ui');
@@ -844,7 +844,9 @@ if (!REAL) {
   await page.waitForSelector('.group');
   check(!(await page.locator('.chip').count()), 'after a restart nothing is left out of the list');
   check((await group('muted').getAttribute('aria-expanded')) === 'true' && (await group('settled').getAttribute('aria-expanded')) === 'false', 'open groups stay open after a restart');
-  await restarting({ page, check, sent, open: async (name) => { await page.locator('#chats .row', { hasText: name }).locator('.main').click(); await title(name); } });
+  const opens = async (name) => { await page.locator('#chats .row', { hasText: name }).locator('.main').click(); await title(name); };
+  await restarting({ page, check, sent, open: opens });
+  await reloading({ page, check, open: opens });
 }
 check(!wrong.size && Object.keys(COMMANDS).length > 15, `what the window asks for fits the app's ${Object.keys(COMMANDS).length} commands` + (wrong.size ? ': ' + [...wrong].join(', ') : ''));
 check(errors.length === 0, 'no page errors' + (errors.length ? ': ' + errors.join('; ') : ''));

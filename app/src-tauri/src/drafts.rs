@@ -11,6 +11,7 @@
 //! none: otherwise the server would take the same words, days later, for the
 //! message it already has, and nobody would get them.
 
+use crate::attach;
 use inbox::files::Unsure;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -44,9 +45,10 @@ pub fn path() -> PathBuf {
     FOLDER.with(|folder| folder.path().join("drafts.json"))
 }
 
-/// One that can't be read is as good as none.
+/// One that can't be read is as good as none, and takes no other along.
 fn read(at: &Path) -> Drafts {
-    std::fs::read(at).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+    let all: BTreeMap<String, Value> = std::fs::read(at).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+    all.into_iter().filter_map(|(chat, draft)| Some((chat, serde_json::from_value(draft).ok()?))).collect()
 }
 
 /// The old file stays until the new one is whole. One that Corvy didn't get to
@@ -99,17 +101,26 @@ pub fn keep(chat: &str, text: String, reply_to: Option<String>) -> std::io::Resu
 }
 
 /// Everything that waits: chat → `text`, and `reply_to`, the message it answers
-/// as the chat shows it now. Without it if that one was deleted.
+/// as the chat shows it now. Without it if that one was deleted. `goes`: it is
+/// on its way, because only the window was loaded anew (macOS may end a page,
+/// Tauri loads it again). With `chat_id` only that one, once it isn't any more.
 #[tauri::command(async)]
-pub fn drafts() -> Value {
-    let message = |chat: &str, id: &str| {
+pub fn drafts(chat_id: Option<String>) -> Value {
+    waiting(chat_id, |chat, id| {
         let near = crate::with_reader(|r| r.read_chat(chat, 20, None, None, Some(id))).ok()?;
         near["messages"].as_array()?.iter().find(|m| m["id"] == id && m["deleted"] != true).cloned()
-    };
-    let all = read(&path()).into_iter().filter(|(_, d)| !d.text.is_empty());
+    })
+}
+
+pub fn waiting(only: Option<String>, message: impl Fn(&str, &str) -> Option<Value>) -> Value {
+    only.iter().for_each(|chat| attach::went(chat));
+    // Asked first: what is over by the time the file is read isn't in it.
+    let on_the_way = attach::on_the_way();
+    let all = read(&path()).into_iter().filter(|(chat, d)| !d.text.is_empty() && only.as_ref().is_none_or(|one| one == chat));
     all.map(|(chat, d)| {
         let answers = d.reply_to.and_then(|id| message(&chat, &id));
-        (chat, json!({ "text": d.text, "reply_to": answers }))
+        let goes = on_the_way.contains(&chat);
+        (chat, json!({ "text": d.text, "reply_to": answers, "goes": goes }))
     })
     .collect::<serde_json::Map<_, _>>()
     .into()
@@ -169,10 +180,14 @@ mod tests {
         assert_eq!(texts(&at), [ada]);
         change(&at, "!ada:x", |d| *d = Draft::default()).unwrap();
         assert_eq!(std::fs::read_to_string(&at).unwrap(), "{}");
-        // One that is broken is begun anew.
-        std::fs::write(&at, "{\"!ada:x\": {\"te").unwrap();
-        write("!ben:x", "Hi", None);
-        assert_eq!(texts(&at), [("!ben:x".into(), "Hi".into(), None)]);
+        // One that is broken is begun anew, and a single text in it alone.
+        for broken in ["{\"!ada:x\": {\"te", "{\"!ada:x\": {\"text\": 1}, \"!lea:x\": null, \"!ben:x\": {\"text\": \"Hi\"}}"] {
+            std::fs::write(&at, broken).unwrap();
+            if !broken.contains("Hi") {
+                write("!ben:x", "Hi", None);
+            }
+            assert_eq!(texts(&at), [("!ben:x".into(), "Hi".into(), None)]);
+        }
     }
 
     #[test]

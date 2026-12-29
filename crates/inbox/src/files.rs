@@ -407,19 +407,15 @@ pub struct Outgoing {
     /// got it, so exactly this is sent again before anything else. With it, the
     /// text that went along.
     unsure: Option<(Value, Option<String>)>,
+    /// The same about that text alone, for when the file is taken away. Goes
+    /// before that if the user empties the field.
+    pub doubt: Option<Unsure>,
 }
 
 impl Outgoing {
     pub fn new(ready: Ready, id: &str, gone: Arc<AtomicBool>) -> Outgoing {
         let txn = format!("file{}-{id}", jiff::Timestamp::now().as_nanosecond());
-        Outgoing { id: id.into(), ready, gone, txn, uploaded: None, unsure: None }
-    }
-
-    /// Its text, if that may have arrived with it.
-    pub fn doubt(&self) -> Option<Unsure> {
-        let (content, with) = self.unsure.as_ref()?;
-        with.as_ref()?;
-        Some(Unsure::now(content.clone(), self.txn.clone()))
+        Outgoing { id: id.into(), ready, gone, txn, uploaded: None, unsure: None, doubt: None }
     }
 
     fn is_gone(&self) -> bool {
@@ -556,15 +552,20 @@ impl Sending<'_> {
         files.sort_by_key(|f| f.unsure.is_none());
         for (n, file) in files.iter_mut().enumerate() {
             if file.is_gone() {
-                *unsure = file.doubt().filter(|u| u.is(text, quote)).or(unsure.take());
+                *unsure = file.doubt.take().filter(|u| u.is(text, quote)).or(unsure.take());
                 continue;
             }
             step(n);
             let name = file.ready.name.clone();
             let failed = |e, unknown| not_sent(&format!("“{name}”"), e, unknown);
             if let Some((content, with)) = &file.unsure {
-                self.client.send_message(room, content, &file.txn).map_err(|e| failed(e, true))?;
-                done.text_sent |= with.as_deref() == Some(text);
+                let doubt = (with.as_deref() == Some(text)).then(|| Unsure::now(content.clone(), file.txn.clone()));
+                doubt.iter().for_each(self.goes);
+                if let Err(e) = self.client.send_message(room, content, &file.txn) {
+                    file.doubt = doubt.or(file.doubt.take());
+                    return Err(failed(e, true));
+                }
+                done.text_sent |= doubt.is_some();
                 quote = quote.filter(|id| content["m.relates_to"] != answer_to(id));
                 done.sent.push(file.id.clone());
                 continue;
@@ -586,11 +587,11 @@ impl Sending<'_> {
             if file.is_gone() {
                 continue;
             }
-            if together {
-                (self.goes)(&Unsure::now(content.clone(), file.txn.clone()));
-            }
+            let doubt = together.then(|| Unsure::now(content.clone(), file.txn.clone()));
+            doubt.iter().for_each(self.goes);
             if let Err(e) = self.client.send_message(room, &content, &file.txn) {
                 let unknown = e.is::<NoAnswer>();
+                file.doubt = doubt.filter(|_| unknown);
                 file.unsure = unknown.then(|| (content, together.then(|| text.to_string())));
                 return Err(failed(e, unknown));
             }
@@ -1006,8 +1007,8 @@ mod tests {
                 assert!(!c.send(&mut files, "Look", Some("$q")).text_sent);
                 files
             };
-            let [file] = start();
-            unsure = file.doubt().or(unsure);
+            let [mut file] = start();
+            unsure = file.doubt.take().or(unsure);
             let gone = Client::new("http://127.0.0.1:1", "token");
             let error = send_text(&gone, "!r:x", "Look", Some("$q"), &mut unsure, &|_| ()).unwrap_err().to_string();
             assert!(error.starts_with("The text may not have been sent") && unsure.is_some());
@@ -1020,6 +1021,12 @@ mod tests {
             let mut files = [file, c.picture("b.jpg")];
             assert_eq!(c.send(&mut files, "Look", Some("$q")), all(&["b.jpg"]));
             assert_eq!(c.sent(), [if there { "↩ m.image: Look [a.jpg]" } else { "↩ m.text: Look" }, "m.image: b.jpg"]);
+            // The field was emptied and the same is written again: once the file
+            // was tried with it, that is unsure anew.
+            let mut files = start();
+            files[0].doubt = None;
+            c.moods(&[mood]);
+            assert!(!c.send(&mut files, "Look", Some("$q")).text_sent && files[0].doubt.as_ref().is_some_and(|u| u.is("Look", Some("$q"))));
             // With another text there is nothing to be unsure about.
             let [file] = start();
             file.gone.store(true, Ordering::Relaxed);
@@ -1032,7 +1039,7 @@ mod tests {
         let mut files = [c.picture("a.jpg")];
         c.moods(&[Mood::Silent]);
         c.send(&mut files, "", None);
-        assert!(files[0].unsure.is_some() && files[0].doubt().is_none());
+        assert!(files[0].unsure.is_some() && files[0].doubt.is_none());
     }
 
     #[test]
