@@ -5,6 +5,9 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 source "$here/scripts/lib.sh"
 mkdir -p "$BIN"
+# As in merge-gate.sh: from a build folder that other checkouts use too, cargo
+# would take their program for this one. The window is built after this.
+(cd "$here" && { git ls-files -z '*.rs' '*Cargo.toml' 2>/dev/null || true; } | xargs -0 touch)
 (cd "$here" && cargo build --release --locked -p inbox)
 built="${CARGO_TARGET_DIR:-$here/target}/release/inbox"
 if [[ -L "$BIN/inbox" && -x "$BIN/inbox" ]]; then
