@@ -6,7 +6,7 @@ import { join } from 'node:path';
 // wanted. A file waits to be ready for as long as `hold` has its name.
 const desk = { next: [], errors: [], asked: [], hold: new Map(), broken: {}, outcome: null, here: new Map(), last: 0 };
 export function attaching(cmd, args) {
-  if (!['attach', 'make_ready', 'detach', 'forget_drop', 'send_files'].includes(cmd)) return undefined;
+  if (!['attach', 'make_ready', 'detach', 'forget_drop', 'forget_text', 'send_files'].includes(cmd)) return undefined;
   desk.asked.push({ cmd, ...args });
   switch (cmd) {
     case 'attach': return (async () => {
@@ -24,7 +24,7 @@ export function attaching(cmd, args) {
       return { id: f.id, name: f.now || f.name, size: f.size, looks: f.looks, picture: f.looks !== 'file' };
     })();
     case 'detach': desk.here.delete(args.id); return null;
-    case 'forget_drop': return null;
+    case 'forget_drop': case 'forget_text': return null;
     default: return (async () => {
       await desk.hold.get('sending')?.wait;
       const o = desk.outcome;
@@ -73,7 +73,7 @@ export async function filing({ page, check, out, sent, open }) {
   check(!(await page.locator('#attach').isVisible()), 'where a chat takes no files there is no button for them');
   await page.keyboard.press('Meta+o');
   await tell({ over: true, ...(await middle('#msgs')) });
-  check((await page.locator('#drop').innerText()) === 'This chat takes no files' && !desk.asked.length, 'and dragging one there says so');
+  check((await page.locator('#drop').innerText()) === 'This chat takes no files' && !asked('attach').length, 'and dragging one there says so');
   await tell({ over: false });
 
   // Picked.
@@ -265,6 +265,49 @@ export async function filing({ page, check, out, sent, open }) {
   check((await free()) && asked('send_files').at(-1).text === 'One thing' && (await page.inputValue('#reply')) === 'And another', 'what is dictated while they go stays for the next message');
   await page.fill('#reply', '');
   await page.waitForTimeout(600); // so long ↩ waits after dictated words
+
+  // With line breaks as Windows writes them; the field makes its own of them.
+  await page.evaluate(() => { drafts.set('!lea:x', 'One\r\nTwo'); });
+  await open('Family');
+  await open('Lea');
+  const lone = sent.length;
+  await page.keyboard.press('Enter');
+  check((await free()) && sent.length === lone + 1 && sent.at(-1).text === 'One\nTwo' && (await page.inputValue('#reply')) === '', 'a text with other line breaks leaves the field too');
+
+  // What may have arrived is the same message until the field was empty once.
+  const forgets = () => asked('forget_text').length;
+  const forgot = async (does) => { const before = forgets(); await does(); await page.waitForTimeout(80); return forgets() - before; };
+  await page.fill('#reply', '');
+  await page.focus('#reply');
+  check((await forgot(() => page.keyboard.type('Yes'))) === 0 && (await forgot(() => page.keyboard.press('Backspace'))) === 0, 'writing and correcting change nothing about that');
+  check((await forgot(async () => { for (let i = 0; i < 2; i++) await page.keyboard.press('Backspace'); })) === 1 && asked('forget_text').at(-1).chatId === '!lea:x', 'an emptied field is a new beginning');
+  await page.keyboard.type('Yes');
+  check((await forgot(async () => { await page.keyboard.press('Meta+a'); await page.keyboard.type('Y'); })) === 1 && (await page.inputValue('#reply')) === 'Y', 'and so is one that is written over as a whole');
+  await page.fill('#reply', '');
+
+  // It comes to nothing while you are elsewhere: that is said there.
+  for (const [what, name, breaks] of [
+    ['a video that can’t be converted', 'Torn.mov', () => { desk.broken['Torn.mov'] = '“Torn.mov” can’t be read as a video. To send it as it is, compress it first.'; }],
+    ['a photo that never comes', 'coming', () => {}],
+  ]) {
+    breaks();
+    const ends = hold(name), went = asked('send_files').length;
+    await dropped(name === 'coming' ? [] : [[name, 1000, 'video']], name === 'coming' ? ['Not every file arrived. Save them first, then drag them from the Finder.'] : []);
+    if (name === 'coming') await page.locator('#files [role=status]').waitFor(); else await settled(`${name} …`);
+    await page.fill('#reply', 'For you');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.getElementById('reply').disabled);
+    await open('Family');
+    ends();
+    await page.locator('#notice .notice').waitFor({ timeout: 3000 }).catch(() => {});
+    const says = await page.locator('#notice').innerText();
+    check(says.includes('Lea Krause: Nothing was sent. ') && says.includes(name === 'coming' ? 'Not every file arrived' : 'can’t be read as a video') && asked('send_files').length === went, `${what}, while you are elsewhere: a notice says which chat and why`);
+    await page.locator('#notice .act').click({ timeout: 1000 }).catch(() => {});
+    await open('Lea');
+    check((await page.inputValue('#reply')) === 'For you' && !(await page.locator('#reply').isDisabled()) && (await wrong()) !== '', 'and back there the words wait, with the reason');
+    await page.fill('#reply', '');
+    await page.locator('#unsent .act').click();
+  }
 
   // What goes wrong.
   desk.broken['Torn.jpg'] = '“Torn.jpg” can’t be read as a picture. To send it as it is, compress it first.';

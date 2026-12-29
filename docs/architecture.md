@@ -137,8 +137,11 @@ What belongs to a message is settled when Send is pressed: the cards there, and 
 that are still on their way. Each file has its own Matrix transaction for good, and so
 has a text that goes alone, so sending it again after a broken connection doesn't send it
 twice. What the server may have got is repeated first and exactly, wherever it stands by
-then. A file taken away meanwhile is passed over; the answer of `send_files` names those
-that went, so the window can say when it was too late. As with reactions, a bridge says when something failed, never when it
+then, until it is settled: a later try that fails for another reason settles nothing. If
+its file was taken away, a text isn't repeated with it; the server is asked whether that
+message arrived. An emptied field or another quote makes the same words a new message
+(`forget_text`). A file taken away meanwhile is passed over; the answer of `send_files`
+names those that went, so the window can say when it was too late. As with reactions, a bridge says when something failed, never when it
 arrived. Details and sources: [research](research/2026-12-29-files.md).
 
 Where a chat stands (`state`) is worked out when it is asked for, never stored:

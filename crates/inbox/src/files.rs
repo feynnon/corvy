@@ -274,8 +274,10 @@ impl Preparing<'_> {
     /// Its pictures go as they are, and nothing that is written beside them.
     fn moving(&self, file: Ready, original: &[u8], made: &picture::Made) -> Result<Ready> {
         let bare = moving::bare(original).map_err(|_| anyhow!(unreadable(&file.name, "picture")))?;
-        std::fs::write(&file.path, &bare)?;
-        self.as_file(with_picture(Ready { size: bare.len() as u64, ..file }, made), PICTURE)
+        // Not over the copy: that is read-only if the original is.
+        let path = self.folder.join("ready");
+        std::fs::write(&path, &bare)?;
+        self.as_file(with_picture(Ready { path, size: bare.len() as u64, ..file }, made), PICTURE)
     }
 
     fn video(&self, file: Ready) -> Result<Ready> {
@@ -412,15 +414,22 @@ impl Outgoing {
         Outgoing { id: id.into(), ready, gone, txn, uploaded: None, unsure: None }
     }
 
+    /// Its text, if that may have arrived with it.
+    pub fn doubt(&self) -> Option<Unsure> {
+        let (content, with) = self.unsure.as_ref()?;
+        with.as_ref()?;
+        Some(Unsure { content: content.clone(), txn: self.txn.clone(), when: Instant::now() })
+    }
+
     fn is_gone(&self) -> bool {
         self.gone.load(Ordering::Relaxed)
     }
 }
 
-/// A text without a file that got no answer. As long as it stays the same in
-/// the field, exactly this is sent again.
+/// A text nobody knows the fate of: it went alone and got no answer, or with a
+/// file that was taken away since. It stays that until it is settled, whatever
+/// goes wrong meanwhile. The same text again, to the same message, is the same.
 pub struct Unsure {
-    text: String,
     content: Value,
     txn: String,
     when: Instant,
@@ -430,25 +439,41 @@ impl Unsure {
     /// Later the same words are meant as a new message.
     const LASTS: Duration = Duration::from_secs(3600);
 
-    fn is(&self, text: &str) -> bool {
-        self.text == text && self.when.elapsed() < Self::LASTS
+    fn new(text: &str, reply_to: Option<&str>) -> Unsure {
+        let txn = format!("app{}", jiff::Timestamp::now().as_nanosecond());
+        Unsure { content: text_message(text, None, reply_to), txn, when: Instant::now() }
+    }
+
+    fn is(&self, text: &str, reply_to: Option<&str>) -> bool {
+        let answers = self.content.get("m.relates_to") == reply_to.map(answer_to).as_ref();
+        self.content["body"] == text && answers && self.when.elapsed() < Self::LASTS
     }
 }
 
 /// Sends a text on its own. `unsure` is what the last try in this chat left, and
 /// what this one leaves. Returns the id of the message.
 pub fn send_text(client: &Client, room: &str, text: &str, reply_to: Option<&str>, unsure: &mut Option<Unsure>) -> Result<String> {
-    let one = unsure.take().filter(|u| u.is(text)).unwrap_or_else(|| Unsure {
-        text: text.into(),
-        content: text_message(text, None, reply_to),
-        txn: format!("app{}", jiff::Timestamp::now().as_nanosecond()),
-        when: Instant::now(),
-    });
-    client.send_message(room, &one.content, &one.txn).map_err(|e| {
-        if e.is::<NoAnswer>() {
+    let (mut one, mut again) = match unsure.take() {
+        Some(before) if before.is(text, reply_to) => (before, true),
+        _ => (Unsure::new(text, reply_to), false),
+    };
+    let sent = (|| {
+        // The file it went with isn't wanted any more, so that message can't be
+        // sent again; but the server knows whether it got it.
+        if let Some(file) = one.content["url"].as_str() {
+            if let Some(id) = client.message_with(room, file)? {
+                return Ok(id);
+            }
+            (one, again) = (Unsure::new(text, reply_to), false);
+        }
+        client.send_message(room, &one.content, &one.txn)
+    })();
+    sent.map_err(|e| {
+        let unknown = again || e.is::<NoAnswer>();
+        if unknown {
             *unsure = Some(one);
         }
-        not_sent("The text", e)
+        not_sent("The text", e, unknown)
     })
 }
 
@@ -496,23 +521,19 @@ impl Sending<'_> {
         let taken = Taken::of(self.store, room)?.context("this chat takes no files")?;
         self.logged_in(room)?;
         let mut quote = reply_to;
-        // The text first of all if it may be there already: with a file it would
-        // be there twice. Changed, it is another one.
-        *unsure = unsure.take().filter(|u| u.is(text));
-        if unsure.is_some() {
-            send_text(self.client, room, text, quote.take(), unsure)?;
-            done.text_sent = true;
-        }
+        // Changed, it is another one.
+        *unsure = unsure.take().filter(|u| u.is(text, reply_to));
         files.sort_by_key(|f| f.unsure.is_none());
         for (n, file) in files.iter_mut().enumerate() {
             if file.is_gone() {
+                *unsure = file.doubt().filter(|u| u.is(text, quote)).or(unsure.take());
                 continue;
             }
             step(n);
             let name = file.ready.name.clone();
-            let failed = |e: anyhow::Error| not_sent(&format!("“{name}”"), e);
+            let failed = |e, unknown| not_sent(&format!("“{name}”"), e, unknown);
             if let Some((content, with)) = &file.unsure {
-                self.client.send_message(room, content, &file.txn).map_err(failed)?;
+                self.client.send_message(room, content, &file.txn).map_err(|e| failed(e, true))?;
                 done.text_sent |= with.as_deref() == Some(text);
                 quote = quote.filter(|id| content["m.relates_to"] != answer_to(id));
                 done.sent.push(file.id.clone());
@@ -524,7 +545,9 @@ impl Sending<'_> {
                 continue;
             }
             up.with_context(|| format!("“{name}” wasn’t sent"))?;
-            let together = !done.text_sent && taken.caption(file.ready.kind, text) && text != file.ready.name;
+            // A text that may be there already goes first and alone: with a file
+            // it would be there twice.
+            let together = !done.text_sent && unsure.is_none() && taken.caption(file.ready.kind, text) && text != file.ready.name;
             if !done.text_sent && !together {
                 send_text(self.client, room, text, quote.take(), unsure)?;
                 done.text_sent = true;
@@ -534,8 +557,9 @@ impl Sending<'_> {
                 continue;
             }
             if let Err(e) = self.client.send_message(room, &content, &file.txn) {
-                file.unsure = e.is::<NoAnswer>().then(|| (content, together.then(|| text.to_string())));
-                return Err(failed(e));
+                let unknown = e.is::<NoAnswer>();
+                file.unsure = unknown.then(|| (content, together.then(|| text.to_string())));
+                return Err(failed(e, unknown));
             }
             done.text_sent |= together;
             quote = None;
@@ -571,13 +595,14 @@ impl Sending<'_> {
     }
 }
 
-/// Without an answer nobody knows, and it would be wrong to say it wasn't sent.
-fn not_sent(what: &str, e: anyhow::Error) -> anyhow::Error {
-    if e.is::<NoAnswer>() {
-        anyhow::anyhow!("{what} may not have been sent: Corvy’s server gave no answer. Send it again; it doesn’t arrive twice.")
-    } else {
-        e.context(format!("{what} wasn’t sent"))
+/// `unknown`: without an answer to this try or one before, it would be wrong to
+/// say it wasn't sent.
+fn not_sent(what: &str, e: anyhow::Error, unknown: bool) -> anyhow::Error {
+    if !unknown {
+        return e.context(format!("{what} wasn’t sent"));
     }
+    let why = if e.is::<NoAnswer>() { "Corvy’s server gave no answer".into() } else { format!("{e:#}") };
+    anyhow!("{what} may not have been sent: {why}. Send it again; it doesn’t arrive twice.")
 }
 
 /// The message. A `body` that isn't the file's name is the text to it.
@@ -629,6 +654,8 @@ mod tests {
         /// Each message once, by its transaction, as Tuwunel does it.
         messages: Vec<(String, Value)>,
         moods: Vec<Mood>,
+        /// What the user does as soon as a message has arrived.
+        then: Option<Box<dyn FnMut() + Send>>,
     }
 
     fn server() -> (String, Arc<Mutex<Heard>>) {
@@ -656,6 +683,9 @@ mod tests {
                     answer = json!({ "content_uri": format!("mxc://x/{}", heard.uploads.len()) });
                 } else if path.ends_with("/media/config") {
                     answer = json!({ "m.upload.size": 25_165_824 });
+                } else if path.contains("/rooms/%21r%3Ax/messages?dir=b") {
+                    let all = heard.messages.iter().rev().enumerate();
+                    answer = json!({ "chunk": all.map(|(n, (_, m))| json!({ "event_id": format!("$m{n}"), "content": m })).collect::<Vec<_>>() });
                 } else {
                     assert!(path.contains("/rooms/%21r%3Ax/send/m.room.message/"), "{path}");
                     let txn = path.rsplit('/').next().unwrap().to_string();
@@ -670,6 +700,7 @@ mod tests {
                             None if mood == Mood::Deaf => 0,
                             None => {
                                 heard.messages.push((txn, serde_json::from_slice(&body).unwrap()));
+                                heard.then.iter_mut().for_each(|then| then());
                                 heard.messages.len() - 1
                             }
                         };
@@ -891,6 +922,84 @@ mod tests {
         }
     }
 
+    /// The second try meets a server that isn't there or says no. That says
+    /// nothing about the first.
+    #[test]
+    fn what_was_unsure_stays_it_whatever_the_next_try_meets() {
+        let c = Chat::new();
+        let gone = Client::new("http://127.0.0.1:1", "token");
+        let away = |files: &mut [Outgoing], text| {
+            Sending { store: &c.store, client: &gone, ready: &|_| Ok(()) }.send("!r:x", files, text, None, &mut c.unsure.borrow_mut(), &|_| ())
+        };
+        let may = |done: Outcome, what: &str| {
+            let error = done.error.unwrap();
+            assert!(error.starts_with(&format!("{what} may not have been sent: ")) && error.ends_with("it doesn’t arrive twice."), "{error}");
+            assert!(done.sent.is_empty());
+        };
+        for (kind, name, what, sent) in [(SOUND, "a.mp3", "The text", vec!["m.text: Hi", "m.audio: a.mp3"]), (PICTURE, "b.jpg", "“b.jpg”", vec!["m.image: Hi [b.jpg]"])] {
+            c.heard.lock().unwrap().messages.clear();
+            let mut files = [c.file(kind, name, if kind == SOUND { "audio/mpeg" } else { "image/jpeg" })];
+            c.moods(&[Mood::Silent, Mood::Refuses]);
+            may(c.send(&mut files, "Hi", None), what);
+            may(c.send(&mut files, "Hi", None), what);
+            may(away(&mut files, "Hi"), what);
+            assert_eq!(c.send(&mut files, "Hi", None), all(&[name]));
+            assert_eq!(c.sent(), sent);
+        }
+        let mut unsure = None;
+        c.heard.lock().unwrap().messages.clear();
+        c.moods(&[Mood::Silent, Mood::Refuses]);
+        for (client, why) in [(&c.client, "gave no answer"), (&gone, "isn’t running right now"), (&c.client, "answered 500")] {
+            let error = send_text(client, "!r:x", "Yes", None, &mut unsure).unwrap_err().to_string();
+            assert!(error.starts_with("The text may not have been sent: ") && error.contains(why), "{error}");
+        }
+        send_text(&c.client, "!r:x", "Yes", None, &mut unsure).unwrap();
+        assert!(c.sent() == ["m.text: Yes"] && unsure.is_none());
+    }
+
+    /// The picture may be there with the text, and the user takes it away. Then
+    /// the text goes only if it isn't.
+    #[test]
+    fn a_text_whose_file_was_taken_away_arrives_once() {
+        for (mood, there) in [(Mood::Silent, true), (Mood::Deaf, false)] {
+            let c = Chat::new();
+            let mut unsure = None;
+            let start = || {
+                c.heard.lock().unwrap().messages.clear();
+                let mut files = [c.picture("a.jpg")];
+                c.moods(&[mood]);
+                assert!(!c.send(&mut files, "Look", Some("$q")).text_sent);
+                files
+            };
+            let [file] = start();
+            unsure = file.doubt().or(unsure);
+            let gone = Client::new("http://127.0.0.1:1", "token");
+            let error = send_text(&gone, "!r:x", "Look", Some("$q"), &mut unsure).unwrap_err().to_string();
+            assert!(error.starts_with("The text may not have been sent") && unsure.is_some());
+            send_text(&c.client, "!r:x", "Look", Some("$q"), &mut unsure).unwrap();
+            assert_eq!(c.sent(), [if there { "↩ m.image: Look [a.jpg]" } else { "↩ m.text: Look" }]);
+
+            // It is taken away while the next try begins, and there is another.
+            let [file] = start();
+            file.gone.store(true, Ordering::Relaxed);
+            let mut files = [file, c.picture("b.jpg")];
+            assert_eq!(c.send(&mut files, "Look", Some("$q")), all(&["b.jpg"]));
+            assert_eq!(c.sent(), [if there { "↩ m.image: Look [a.jpg]" } else { "↩ m.text: Look" }, "m.image: b.jpg"]);
+            // With another text there is nothing to be unsure about.
+            let [file] = start();
+            file.gone.store(true, Ordering::Relaxed);
+            let mut files = [file, c.picture("b.jpg")];
+            assert_eq!(c.send(&mut files, "Look here", None), all(&["b.jpg"]));
+            assert_eq!(c.sent().last().unwrap(), "m.image: Look here [b.jpg]");
+        }
+        // One without a text leaves no doubt about any.
+        let c = Chat::new();
+        let mut files = [c.picture("a.jpg")];
+        c.moods(&[Mood::Silent]);
+        c.send(&mut files, "", None);
+        assert!(files[0].unsure.is_some() && files[0].doubt().is_none());
+    }
+
     #[test]
     fn a_text_alone_arrives_once_too() {
         let c = Chat::new();
@@ -899,13 +1008,20 @@ mod tests {
             c.heard.lock().unwrap().messages.clear();
             c.moods(&[mood]);
             assert!(send("Hi", Some("$q")).unwrap_err().starts_with("The text may not have been sent"));
-            // The same as before, also if it answers nothing any more.
-            send("Hi", None).unwrap();
+            send("Hi", Some("$q")).unwrap();
             assert_eq!(c.sent(), ["↩ m.text: Hi"]);
             // Once it is through, the same words are a new message.
-            send("Hi", None).unwrap();
-            assert_eq!(c.sent(), ["↩ m.text: Hi", "m.text: Hi"]);
+            send("Hi", Some("$q")).unwrap();
+            assert_eq!(c.sent(), ["↩ m.text: Hi", "↩ m.text: Hi"]);
         }
+        // To another message they mean something else.
+        c.heard.lock().unwrap().messages.clear();
+        for (before, now) in [(None, Some("$q")), (Some("$q"), None), (Some("$p"), Some("$q"))] {
+            c.moods(&[Mood::Silent]);
+            assert!(send("Yes", before).is_err());
+            send("Yes", now).unwrap();
+        }
+        assert_eq!(c.sent(), ["m.text: Yes", "↩ m.text: Yes", "↩ m.text: Yes", "m.text: Yes", "m.text: Yes", "↩ m.text: Yes"]);
         // Another text, or the same much later, is another message.
         c.heard.lock().unwrap().messages.clear();
         c.moods(&[Mood::Silent, Mood::Fine, Mood::Silent]);
@@ -957,6 +1073,13 @@ mod tests {
             assert_eq!(c.send(&mut [file], text, None), Outcome::default());
             assert!(c.sent().is_empty());
         }
+
+        // A sound, in the moment its text has gone before it.
+        *c.at_step.borrow_mut() = Box::new(|_| ());
+        let file = c.file(SOUND, "h.mp3", "audio/mpeg");
+        c.heard.lock().unwrap().then = Some(Box::new(take(&file)));
+        assert_eq!(c.send(&mut [file], "Listen", None), all(&[]));
+        assert_eq!(c.sent(), ["m.text: Listen"]);
     }
 
     #[test]

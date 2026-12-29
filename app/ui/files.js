@@ -104,6 +104,7 @@ async function sendAll(chat, text, to) {
   const says = (what) => { sending.set(chat, what); drawSending(); };
   const { title } = state.info;
   let left = { sent: [], text_sent: false, error: null }, all = cardsOf(chat);
+  drafts.set(chat, text); // as the field has it; what is added to it comes after
   const late = (coming.get(chat) || []).map((one) => one.cards);
   trouble(chat);
   try {
@@ -134,10 +135,11 @@ async function sendAll(chat, text, to) {
       if (more) drafts.set(chat, more); else drafts.delete(chat);
     }
     if ((left.sent.length || (left.text_sent && text.trim())) && quoted.get(chat) === to) quoted.delete(chat);
-    if (what.length) {
-      trouble(chat, ...what);
-      if (here() !== chat) notice(`${title}: ${what.join(' ')}`, true);
-    }
+    if (what.length) trouble(chat, ...what);
+    // Elsewhere you don't see it. Also if it never came to sending: why is
+    // above that field already.
+    const why = what.length || left.sent.length || left.text_sent ? what : ['Nothing was sent.', ...(troubles.get(chat) || [])];
+    if (why.length && here() !== chat) notice(`${title}: ${why.join(' ')}`, true);
     if (here() === chat) {
       $('reply').value = drafts.get(chat) || '';
       drawSending();

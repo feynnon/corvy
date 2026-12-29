@@ -608,6 +608,7 @@ fn main() {
             attach::make_ready,
             attach::detach,
             attach::forget_drop,
+            attach::forget_text,
             attach::send,
             attach::send_files
         ])

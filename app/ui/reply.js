@@ -22,12 +22,18 @@ function fit() {
   if (stick) msgs.scrollTop = msgs.scrollHeight;
 }
 
+// What may have arrived is sent again as the same message as long as it stands
+// in the field. Once that was empty, the same words are a new one.
+const forgetText = (chat) => { invoke('forget_text', { chatId: chat }).catch(() => {}); };
+
 function composer(c) {
   const id = c.chat_id;
   if (dictation && dictation.chat !== id) endDictation();
   hush();
   const box = el('textarea', { id: 'reply', rows: 1, placeholder: 'Reply on ' + netName(c.network), 'aria-label': 'Reply on ' + netName(c.network), 'aria-keyshortcuts': spoken(COMMANDS.reply.key),
-    oninput: () => { drafts.set(id, box.value); fit(); } });
+    // Written over as a whole, it was emptied as well.
+    onbeforeinput: () => { if (box.value && !box.selectionStart && box.selectionEnd === box.value.length) forgetText(id); },
+    oninput: () => { if (!box.value.trim()) forgetText(id); drafts.set(id, box.value); fit(); } });
   box.value = drafts.get(id) || '';
   const form = el('form', { class: 'compose', onsubmit: (e) => {
     e.preventDefault();

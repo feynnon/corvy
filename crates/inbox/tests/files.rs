@@ -301,6 +301,21 @@ fn what_nobody_here_can_read_is_not_sent_as_if_all_were_well() {
     assert_eq!((ready.name.as_str(), ready.mime.as_str()), ("a.jpg", "image/jpeg"));
 }
 
+/// The copy of a file nobody may write to can't be written over either.
+#[test]
+fn a_read_only_picture_that_moves_goes_too() {
+    use std::os::unix::fs::PermissionsExt;
+    let chat = Chat::new(SIGNAL);
+    let frame = &SEE_THROUGH[19..SEE_THROUGH.len() - 1];
+    let gif = [&SEE_THROUGH[..SEE_THROUGH.len() - 1], frame, b";"].concat();
+    for (name, bytes) in [("a.gif", &gif[..]), ("b.webp", include_bytes!("moving.webp"))] {
+        let file = chat.put(name, bytes);
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let ready = chat.ready(&file).unwrap();
+        assert_eq!((ready.looks(), ready.size), ("picture", std::fs::metadata(&ready.path).unwrap().len()));
+    }
+}
+
 /// Locked in the Finder, a file can't be deleted, and neither can its copy.
 #[test]
 fn the_copy_of_a_locked_file_can_go_again() {

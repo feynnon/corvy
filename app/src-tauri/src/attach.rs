@@ -251,20 +251,33 @@ fn prepare(id: &str, work: impl FnOnce(&str, &Path, &Path, &AtomicBool) -> anyho
 #[tauri::command(async)]
 pub fn detach(id: String) {
     let gone = items().remove(&id);
+    if let Some((chat, doubt)) = gone.as_ref().and_then(|i| Some((&i.chat, i.out.as_ref()?.doubt()?))) {
+        all_unsure().insert(chat.clone(), doubt);
+    }
     drop(gone); // deletes its copy, without holding up the others
 }
 
-/// A text that got no answer, by chat: the same again is the same message.
+/// A text that may have arrived, by chat: the same again is the same message.
 static UNSURE: Mutex<BTreeMap<String, Unsure>> = Mutex::new(BTreeMap::new());
 
+fn all_unsure() -> MutexGuard<'static, BTreeMap<String, Unsure>> {
+    UNSURE.lock().unwrap_or_else(|broken| broken.into_inner())
+}
+
 fn with_unsure<T>(chat: &str, send: impl FnOnce(&mut Option<Unsure>) -> T) -> T {
-    let all = || UNSURE.lock().unwrap_or_else(|broken| broken.into_inner());
-    let mut unsure = all().remove(chat);
+    let mut unsure = all_unsure().remove(chat);
     let done = send(&mut unsure);
     if let Some(unsure) = unsure {
-        all().insert(chat.into(), unsure);
+        all_unsure().insert(chat.into(), unsure);
     }
     done
+}
+
+/// The user emptied the field: what is written there next is a new message, even
+/// if it is the same words.
+#[tauri::command(async)]
+pub fn forget_text(chat_id: String) {
+    all_unsure().remove(&chat_id);
 }
 
 /// Sends what is in the reply field without files.
@@ -295,7 +308,7 @@ pub async fn send_files(app: tauri::AppHandle, chat_id: String, ids: Vec<String>
             Ok(with_unsure(&chat_id, |unsure| sending.send(&chat_id, &mut out, text.trim(), reply_to.as_deref(), unsure, &step)))
         })();
         let sent = sent.unwrap_or_else(|e| files::Outcome { error: Some(e.to_string()), ..Default::default() });
-        put_back(out, &sent.sent);
+        put_back(&chat_id, out, &sent);
         Ok(json!({ "sent": sent.sent, "text_sent": sent.text_sent, "error": sent.error }))
     })
     .await
@@ -320,13 +333,15 @@ fn take_out(chat: &str, ids: &[String]) -> Result<Vec<Outgoing>, String> {
 }
 
 /// What wasn't sent waits again, unless it was taken away; the rest is gone.
-fn put_back(out: Vec<Outgoing>, sent: &[String]) {
+fn put_back(chat: &str, out: Vec<Outgoing>, done: &files::Outcome) {
     let mut items = items();
     for file in out {
-        if sent.contains(&file.id) {
+        if done.sent.contains(&file.id) {
             items.remove(&file.id);
         } else if let Some(item) = items.get_mut(&file.id) {
             item.out = Some(file);
+        } else if let Some(doubt) = file.doubt().filter(|_| !done.text_sent) {
+            all_unsure().insert(chat.into(), doubt);
         }
     }
 }
@@ -593,12 +608,58 @@ mod tests {
         // Only the last one went. The first was taken away meanwhile, the second
         // waits again.
         detach(ids[0].clone());
-        put_back(out, &ids[2..]);
+        put_back("!a:x", out, &files::Outcome { sent: ids[2..].to_vec(), ..Default::default() });
         assert_eq!(folders.iter().map(|f| f.exists()).collect::<Vec<_>>(), [false, true, false]);
         assert!(!items().contains_key(&ids[0]) && !items().contains_key(&ids[2]));
         assert_eq!(take_out("!a:x", &ids[1..2]).unwrap().len(), 1);
         detach(ids[1].clone());
         assert!(!items().contains_key(&ids[1]));
+    }
+
+    /// A picture may have arrived with its text. Taken away now, or while the
+    /// answer is still awaited, it leaves that behind; the emptied field ends it.
+    #[test]
+    fn what_a_file_taken_away_leaves_unsure() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        // It takes files, and breaks off at every message.
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = Client::new(&format!("http://{}", server.local_addr().unwrap()), "token");
+        std::thread::spawn(move || {
+            for conn in server.incoming() {
+                let (mut conn, mut head) = (BufReader::new(conn.unwrap()), String::new());
+                while !head.ends_with("\r\n\r\n") {
+                    conn.read_line(&mut head).unwrap();
+                }
+                let long = head.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length:")?.trim().parse().ok()).unwrap_or(0);
+                conn.read_exact(&mut vec![0; long]).unwrap();
+                if head.contains("/upload") {
+                    let _ = conn.get_mut().write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 27\r\nConnection: close\r\n\r\n{\"content_uri\":\"mxc://x/1\"}");
+                }
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("i.sqlite")).unwrap();
+        store.ensure_room("!u:x", "join").unwrap();
+        store.set_files_taken("!u:x", Some(r#"{"m.file":{"mime_types":{"*/*":2},"caption":2}}"#)).unwrap();
+        for early in [true, false] {
+            let (_d, ids, _) = put("!u:x", &["a.txt"]);
+            ready(&ids[0]);
+            let mut out = take_out("!u:x", &ids).unwrap();
+            let sending = Sending { store: &store, client: &client, ready: &|_| Ok(()) };
+            let done = with_unsure("!u:x", |unsure| sending.send("!u:x", &mut out, "Look", None, unsure, &|_| ()));
+            assert!(done.error.as_ref().unwrap().starts_with("“a.txt” may not have been sent"), "{done:?}");
+            assert!(!all_unsure().contains_key("!u:x"), "as long as the file is there, it is the one that is unsure");
+            if early {
+                detach(ids[0].clone());
+            }
+            put_back("!u:x", out, &done);
+            if !early {
+                detach(ids[0].clone());
+            }
+            assert!(all_unsure().contains_key("!u:x"), "early: {early}");
+            forget_text("!u:x".into());
+            assert!(!all_unsure().contains_key("!u:x"));
+        }
     }
 
     #[test]

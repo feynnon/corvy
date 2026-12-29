@@ -76,6 +76,14 @@ impl Client {
         self.call(req, None)
     }
 
+    /// The message with this file, if it is among the last ones of a room.
+    pub fn message_with(&self, room: &str, mxc: &str) -> Result<Option<String>> {
+        let req = self.agent.get(&format!("{}/_matrix/client/v3/rooms/{}/messages", self.hs, encode(room)));
+        let last = self.call(req.query("dir", "b").query("limit", "100"), None)?;
+        let found = last["chunk"].as_array().into_iter().flatten().find(|m| m["content"]["url"] == mxc);
+        Ok(found.and_then(|m| Some(m["event_id"].as_str()?.to_string())))
+    }
+
     /// Who is in a room: `{"joined": {user: {display_name, avatar_url}}}`.
     pub fn joined_members(&self, room: &str) -> Result<Value> {
         let req = self
