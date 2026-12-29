@@ -1,6 +1,8 @@
 //! New versions. Once a day, unless that is turned off, the window asks GitHub
 //! which version is the newest; nothing about the user or this Mac goes along.
-//! What it then loads is only put in place if it is signed with our key. While
+//! What it then loads is only put in place if it is signed with our key and is
+//! the version that was announced: the signature says nothing about that, and an
+//! old version with a known hole is signed as well. While
 //! `plugins.updater.pubkey` in tauri.conf.json is empty, there is none of this.
 
 use inbox::config::Settings;
@@ -45,9 +47,65 @@ pub async fn update(app: AppHandle) -> Result<(), String> {
             let _ = app.emit("update-progress", (have as u64 * 100 / all).min(100));
         }
     };
-    let done = update.download_and_install(progress, || {}).await;
-    done.map_err(|e| format!("The new version could not be installed: {e}"))?;
+    let failed = |e: String| format!("The new version could not be installed: {e}");
+    let archive = update.download(progress, || {}).await.map_err(|e| failed(e.to_string()))?;
+    let inside = version_in(&archive).map_err(|e| failed(format!("{e:#}")))?;
+    if inside != update.version {
+        return Err(failed(format!("it is {inside}, not {}", update.version)));
+    }
+    update.install(archive).map_err(|e| failed(e.to_string()))?;
     // The same way as when it is quit, so nothing is cut off (RunEvent::Exit).
     app.request_restart();
     Ok(())
+}
+
+/// The version of the app in a .tar.gz.
+fn version_in(archive: &[u8]) -> anyhow::Result<String> {
+    use anyhow::Context;
+    use std::io::Write;
+    let mut files = tar::Archive::new(flate2::read::GzDecoder::new(archive));
+    for file in files.entries()? {
+        let mut file = file?;
+        let path = file.path()?.into_owned();
+        // Corvy.app/Contents/Info.plist, not that of something inside it.
+        if !path.ends_with("Contents/Info.plist") || path.components().filter(|c| matches!(c, std::path::Component::Normal(_))).count() != 3 {
+            continue;
+        }
+        let mut plutil = std::process::Command::new("/usr/bin/plutil")
+            .args(["-extract", "CFBundleShortVersionString", "raw", "-o", "-", "-"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()?;
+        let mut text = Vec::new();
+        std::io::Read::read_to_end(&mut file, &mut text)?;
+        plutil.stdin.take().context("no way in")?.write_all(&text)?;
+        let said = plutil.wait_with_output()?;
+        anyhow::ensure!(said.status.success(), "it has no version");
+        return Ok(String::from_utf8(said.stdout)?.trim().to_string());
+    }
+    anyhow::bail!("there is no app in it")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn archive(files: &[(&str, &str)]) -> Vec<u8> {
+        let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+        for (path, version) in files {
+            let text = format!("<plist version=\"1.0\"><dict><key>CFBundleShortVersionString</key><string>{version}</string></dict></plist>");
+            let mut header = tar::Header::new_gnu();
+            header.set_size(text.len() as u64);
+            tar.append_data(&mut header, path, text.as_bytes()).unwrap();
+        }
+        tar.into_inner().unwrap().finish().unwrap()
+    }
+
+    #[test]
+    fn the_version_is_the_one_inside_the_archive() {
+        let app = archive(&[("Corvy.app/Contents/Frameworks/X.framework/Contents/Info.plist", "9.9.9"), ("Corvy.app/Contents/Info.plist", "0.2.1")]);
+        assert_eq!(version_in(&app).unwrap(), "0.2.1");
+        assert!(version_in(&archive(&[("Corvy.app/Contents/Resources/Info.plist", "0.2.1")])).is_err());
+        assert!(version_in(b"no archive").is_err());
+    }
 }

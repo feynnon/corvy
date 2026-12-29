@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Does an update from within the app work? Builds the window twice, as 0.0.1 and
 # 0.0.2, with a key made for this test and a server on this Mac; opens the old
-# one, presses Update, and looks at which one is there
-# afterwards. Then the same with a file that somebody has tampered with, which
-# has to be refused. Takes a few minutes; run it before a release if
-# app/src-tauri/src/updates.rs or Tauri has changed: an app with a broken
-# updater can't be repaired from afar.
+# one, presses Update, and looks at which one is there afterwards. Then the same
+# with an old version that is announced as a new one, and with a file that
+# somebody has tampered with: both have to be refused. Takes a few minutes; run
+# it before a release if app/src-tauri/src/updates.rs or Tauri has changed: an
+# app with a broken updater can't be repaired from afar.
 #
 #   WINDOW_AT=X,Y tests/update.sh
 set -euo pipefail
@@ -42,10 +42,13 @@ for v in 0.0.1 0.0.2; do
 done
 
 mkdir "$work/web"
-COPYFILE_DISABLE=1 tar -czf "$work/web/new.tar.gz" -C "$work/0.0.2" Corvy.app
-TAURI_SIGNING_PRIVATE_KEY="$(cat "$work/key")" TAURI_SIGNING_PRIVATE_KEY_PASSWORD="" tauri signer sign "$work/web/new.tar.gz" >/dev/null
-jq -n --arg s "$(cat "$work/web/new.tar.gz.sig")" --arg u "http://127.0.0.1:$port/new.tar.gz" \
-  '{version: "0.0.2", platforms: {"darwin-aarch64": {signature: $s, url: $u}, "darwin-x86_64": {signature: $s, url: $u}}}' > "$work/web/latest.json"
+publish() {  # VERSION AS: puts it on the server, called AS there
+  COPYFILE_DISABLE=1 tar -czf "$work/web/new.tar.gz" -C "$work/$1" Corvy.app
+  TAURI_SIGNING_PRIVATE_KEY="$(cat "$work/key")" TAURI_SIGNING_PRIVATE_KEY_PASSWORD="" tauri signer sign "$work/web/new.tar.gz" >/dev/null
+  jq -n --arg v "$2" --arg s "$(cat "$work/web/new.tar.gz.sig")" --arg u "http://127.0.0.1:$port/new.tar.gz" \
+    '{version: $v, platforms: {"darwin-aarch64": {signature: $s, url: $u}, "darwin-x86_64": {signature: $s, url: $u}}}' > "$work/web/latest.json"
+}
+publish 0.0.2 0.0.2
 python3 -m http.server $port --bind 127.0.0.1 -d "$work/web" >"$work/web.log" 2>&1 &
 
 # Its own data, and labels of its own should it ever start a service.
@@ -63,6 +66,12 @@ codesign --verify --deep --strict "$work/app/Corvy.app" && echo "ok   … and it
 pgrep -f "$work/app/Corvy.app/Contents/MacOS/corvy" >/dev/null && echo "ok   … and it opened again"
 pkill -f "$work/app/" || true
 
+publish 0.0.1 0.0.3
+try
+[[ "$(jq -r .page.update "$work/seen.json")" == *"it is 0.0.1, not 0.0.3"* ]] || fail "it says: $(jq -r .page.update "$work/seen.json")"
+echo "ok   an old version that is announced as a new one is refused, though it is signed"
+
+publish 0.0.2 0.0.2
 echo tampered >> "$work/web/new.tar.gz"
 try
 [[ "$(version "$work/app/Corvy.app")" == 0.0.1 ]] || fail "it installed a file that was tampered with"

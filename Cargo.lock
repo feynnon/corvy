@@ -410,6 +410,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "block2",
+ "flate2",
  "inbox",
  "jiff",
  "objc2",
@@ -417,6 +418,7 @@ dependencies = [
  "objc2-foundation",
  "serde",
  "serde_json",
+ "tar",
  "tauri",
  "tauri-build",
  "tauri-plugin-updater",
