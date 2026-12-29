@@ -5,15 +5,15 @@
 //! a piece twice changes nothing.
 
 use crate::bridged;
-use crate::matrix::{Client, Refused};
+use crate::matrix::{refusal, Client};
 use crate::store::Event;
 use crate::sync::{message_from, Indexer};
 use anyhow::Result;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Raise it when `OLD` has something new: then all of it is read again.
 const PASS: &str = "renewed:1";
-const DONE: &str = "done";
 /// How many messages are changed at once; meanwhile nobody else can write.
 const PIECE: i64 = 200;
 
@@ -23,6 +23,17 @@ const PIECE: i64 = 200;
 const OLD: &str = "redacted = 0 AND ((media_url IS NOT NULL AND info IS NULL) OR kind = 'notice'
     OR (kind = 'text' AND (body LIKE '%(This message is a poll. Please open % to vote.)' OR body LIKE 'Incoming %call. Use the WhatsApp app to answer.'))
     OR (kind = 'location' AND COALESCE(body, '') = ''))";
+
+/// How far it is, in rows of the index, which are numbered as they come.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Pass {
+    /// Everything up to here was read before.
+    done: i64,
+    /// What is being read now goes up to here,
+    top: i64,
+    /// and everything from here on has been read.
+    at: Option<i64>,
+}
 
 /// A message as the server tells it, if there is more to it.
 fn understood(room: &str, ev: &Value) -> Option<Event> {
@@ -40,19 +51,24 @@ fn understood(room: &str, ev: &Value) -> Option<Event> {
 }
 
 impl Indexer<'_> {
-    /// Reads up to `pieces` pieces of the old messages again. True: there are more.
+    /// Reads up to `pieces` pieces of the old messages again. True: there are
+    /// more. Once all are read it looks at what came since: an older Corvy may
+    /// have run for a while. Not within a transaction, it has its own.
     pub fn renew_old(&self, client: &Client, pieces: u32) -> Result<bool> {
         for _ in 0..pieces {
-            let at = self.store.get_state(PASS)?;
-            if at.as_deref() == Some(DONE) {
-                return Ok(false);
+            let mut pass: Pass = self.store.get_state(PASS)?.and_then(|p| serde_json::from_str(&p).ok()).unwrap_or_default();
+            if pass.at.is_none() {
+                pass.top = self.store.db.query_row("SELECT COALESCE(MAX(rowid), 0) FROM events", [], |r| r.get(0))?;
+                if pass.top <= pass.done {
+                    return Ok(false);
+                }
             }
-            let from: i64 = at.and_then(|at| at.parse().ok()).unwrap_or(i64::MAX);
+            let from = pass.at.unwrap_or(pass.top + 1);
             let old: Vec<(i64, String, String)> = {
                 let mut st = self.store.db.prepare_cached(&format!(
-                    "SELECT rowid, room_id, event_id FROM events WHERE rowid < ?1 AND {OLD} ORDER BY rowid DESC LIMIT {PIECE}"
+                    "SELECT rowid, room_id, event_id FROM events WHERE rowid < ?1 AND rowid > ?2 AND {OLD} ORDER BY rowid DESC LIMIT {PIECE}"
                 ))?;
-                let rows = st.query_map([from], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+                let rows = st.query_map([from, pass.done], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
                 rows.collect::<Result<_, _>>()?
             };
             // All of them are asked for before anything is held up.
@@ -60,48 +76,79 @@ impl Indexer<'_> {
             for (_, room, id) in &old {
                 match client.event(room, id) {
                     Ok(ev) => found.extend(understood(room, &ev)),
-                    // Not there any more: then it stays as it is.
-                    Err(e) if e.is::<Refused>() => {}
+                    // Then it stays as it is.
+                    Err(e) if only_this(client, &e) && (refusal(&e) < Some(500) || self.asked_enough(id)?) => {}
                     Err(e) => return Err(e),
                 }
             }
-            let last = old.last().map(|(rowid, ..)| rowid.to_string());
+            let last = old.last().map(|(rowid, ..)| *rowid);
             self.store.unnoticed(&self.owner, || {
+                let mut changed = vec![];
                 for e in &found {
                     match (&e.media_url, &e.info) {
                         (Some(_), Some(info)) => self.store.set_info(&e.event_id, info)?,
-                        _ => self.store.renew(e)?,
+                        _ if self.store.renew(e)? => changed.push(e.event_id.clone()),
+                        _ => {}
                     }
                 }
                 if last.is_none() {
-                    self.better_pictures()?;
+                    self.better_pictures(pass.done)?;
+                    pass.done = pass.top;
                 }
-                self.store.set_state(PASS, last.as_deref().unwrap_or(DONE))
+                pass.at = last;
+                self.store.set_state(PASS, &serde_json::to_string(&pass)?)?;
+                Ok(changed)
             })?;
         }
         Ok(true)
     }
 
-    /// Pictures and videos that came a second time, in HD.
-    fn better_pictures(&self) -> Result<()> {
-        let mut st = self.store.db.prepare("SELECT DISTINCT replaces FROM events WHERE replaces IS NOT NULL AND media_url IS NOT NULL")?;
-        let twice = st.query_map([], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+    /// A message the server stumbles over every time would hold up all older
+    /// ones. True: it had its tries.
+    fn asked_enough(&self, id: &str) -> Result<bool> {
+        let key = format!("asked:{id}");
+        let tries: u32 = self.store.get_state(&key)?.and_then(|n| n.parse().ok()).unwrap_or(0) + 1;
+        self.store.set_state(&key, &tries.to_string())?;
+        Ok(tries >= 5)
+    }
+
+    /// Pictures and videos that came a second time, in HD, after this row.
+    fn better_pictures(&self, after: i64) -> Result<()> {
+        let mut st = self.store.db.prepare("SELECT DISTINCT replaces FROM events WHERE rowid > ?1 AND replaces IS NOT NULL AND media_url IS NOT NULL")?;
+        let twice = st.query_map([after], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
         twice.iter().try_for_each(|id| self.store.settle_edits(id))
     }
 
     /// Writes who is on a contact card into its message: a name and numbers,
     /// so that search and agents find them.
     pub fn read_cards(&self, client: &Client) -> Result<()> {
-        const LARGEST: usize = 5 << 20;
-        for _ in 0..50 {
-            let Some((id, file, above)) = self.store.next_card()? else { return Ok(()) };
-            let text = client.download(&file).ok().filter(|f| f.len() <= LARGEST).map(|f| {
-                let people = bridged::cards_as_text(&bridged::cards(&String::from_utf8_lossy(&f)));
-                if above.is_empty() { people } else { format!("{above}\n{people}") }
-            });
-            self.store.set_card(&id, text.as_deref())?;
+        self.read_cards_at(client, jiff::Timestamp::now().as_second())
+    }
+
+    fn read_cards_at(&self, client: &Client, now: i64) -> Result<()> {
+        const LARGEST: u64 = 5 << 20;
+        for (id, file, above) in self.store.unread_cards(now)? {
+            let text = match client.download_up_to(&file, LARGEST) {
+                Ok(f) => {
+                    let people = bridged::cards_as_text(&bridged::cards(&String::from_utf8_lossy(&f)));
+                    Some(if above.is_empty() { people } else { format!("{above}\n{people}") })
+                }
+                Err(e) if only_this(client, &e) => None,
+                Err(e) => return Err(e),
+            };
+            self.store.set_card(&id, text.as_deref(), now)?;
         }
         Ok(())
+    }
+}
+
+/// Whether the server is well and only can't give this one thing. While it
+/// starts, is busy or doesn't know who asks, everything waits.
+fn only_this(client: &Client, e: &anyhow::Error) -> bool {
+    match refusal(e) {
+        Some(400 | 403 | 404 | 413) => true,
+        Some(500..) => client.push_rules().is_ok(),
+        _ => false,
     }
 }
 
@@ -115,11 +162,20 @@ mod tests {
     use std::io::{BufRead, Write};
     use std::sync::{Arc, Mutex};
 
+    /// The end of the address for the rules for notifications.
+    const WELL: &str = "";
     const OLD_PHOTO: &str = "Old photo. Media will be requested from your phone automatically soon.";
     const POLL: &str = "When?\n\n1. Friday\n\n2. Saturday\n\n\n(This message is a poll. Please open WhatsApp to vote.)";
 
     /// A server that knows these messages and files, and what it was asked for.
     fn server(has: Vec<(String, Vec<u8>)>) -> (Client, Arc<Mutex<Vec<String>>>) {
+        refusing(has, &[])
+    }
+
+    /// The same, which answers with these codes instead, also when it is only
+    /// asked whether it is well (`WELL`).
+    fn refusing(has: Vec<(String, Vec<u8>)>, codes: &[(&str, u16)]) -> (Client, Arc<Mutex<Vec<String>>>) {
+        let codes: HashMap<String, u16> = codes.iter().map(|(id, code)| (id.to_string(), *code)).collect();
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let client = Client::new(&format!("http://{}", l.local_addr().unwrap()), "token");
         let asked = Arc::new(Mutex::new(vec![]));
@@ -134,10 +190,17 @@ mod tests {
                     path.get_or_insert(line.clone());
                 }
                 let id = path.unwrap().split_whitespace().nth(1).unwrap().rsplit('/').next().unwrap().replace("%24", "$");
-                let (code, body) = has.get(&id).map_or(("404 Not Found", b"{}".to_vec()), |b| ("200 OK", b.clone()));
-                seen.lock().unwrap().push(id);
+                let (code, body) = match (codes.get(&id), has.get(&id)) {
+                    (Some(code), _) => (*code, b"{}".to_vec()),
+                    (None, Some(body)) => (200, body.clone()),
+                    (None, None) if id == WELL => (200, b"{}".to_vec()),
+                    (None, None) => (404, b"{}".to_vec()),
+                };
+                if id != WELL {
+                    seen.lock().unwrap().push(id);
+                }
                 let conn = conn.get_mut();
-                write!(conn, "HTTP/1.1 {code}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+                write!(conn, "HTTP/1.1 {code} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
                 conn.write_all(&body).unwrap();
             }
         });
@@ -227,7 +290,7 @@ mod tests {
         o.line("!a:x", "$photo", 1, &format!("{OLD_PHOTO}\n\nAt the lake"));
         o.line("!a:x", "$gone", 2, OLD_PHOTO);
         o.add("!a:x", "$gone2", 3, json!({ "edits": "$gone", "msgtype": "m.notice", "body": "Failed to bridge media after re-requesting it from your phone: media no longer available on phone" }));
-        o.add("!a:x", "$poll", 4, json!({ "msgtype": "m.text", "body": POLL }));
+        o.add("!a:x", "$poll", 4, json!({ "msgtype": "m.text", "body": POLL, "org.matrix.msc3381.poll.start": {} }));
         o.line("!a:x", "$pinned", 5, "Mia Berg pinned a message");
         o.add("!a:x", "$film", 7, json!({ "msgtype": "m.video", "body": "film.mp4", "url": "mxc://x/1", "info": { "mimetype": "video/mp4", "size": 1000, "w": 720, "h": 1280 } }));
         o.add("!a:x", "$words", 6, json!({ "msgtype": "m.text", "body": "Old photo. I like it." }));
@@ -272,6 +335,7 @@ mod tests {
         }
         // This one is awake, because someone wrote.
         o.add("!awake:x", "$new", now - day / 3, json!({ "msgtype": "m.text", "body": "Are you there?" }));
+        o.line("!awake:x", "$after", now - day / 4, OLD_PHOTO);
         let before = o.list();
         let state = |o: &Old, room: &str| o.list().iter().find(|c| c["chat_id"] == room).unwrap()["state"].clone();
         assert_eq!((state(&o, "!settled:x"), state(&o, "!snoozed:x"), state(&o, "!awake:x")), (json!("settled"), json!("snoozed"), json!("active")));
@@ -307,7 +371,7 @@ mod tests {
         assert!(o.st.next_voice_message(i64::MAX).unwrap().is_none());
         assert!(o.st.next_picture(i64::MAX).unwrap().is_none());
         assert!(o.st.next_untidied(Some(&Default::default()), i64::MAX).unwrap().is_none());
-        assert!(o.st.next_card().unwrap().is_none());
+        assert!(o.st.unread_cards(i64::MAX).unwrap().is_empty());
     }
 
     #[test]
@@ -339,7 +403,7 @@ mod tests {
         assert_eq!((each.len(), all as i64), (all, 2 * PIECE + 49), "each is asked for once");
         // From the start once more, as after an update.
         let before = o.all();
-        o.st.set_state(PASS, "").unwrap();
+        o.st.set_state(PASS, "{}").unwrap();
         assert!(!o.renew(&client, 9).unwrap());
         assert_eq!(o.all(), before);
     }
@@ -358,13 +422,164 @@ mod tests {
         let jo = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Jo Winter\r\nTEL;waid=12025550102:+1 202-555-0102\r\nEND:VCARD";
         let (client, asked) = server(vec![("jo".into(), jo.into()), ("empty".into(), b"nothing".to_vec())]);
         let ix = Indexer { store: &o.st, owner: "@owner:x".into() };
-        for _ in 0..5 {
-            ix.read_cards(&client).unwrap();
+        for hour in 1..6 {
+            ix.read_cards_at(&client, hour * 3600).unwrap();
+            ix.read_cards_at(&client, hour * 3600 + 60).unwrap();
+            let tries = asked.lock().unwrap().iter().filter(|f| *f == "lost").count();
+            assert_eq!(tries as i64, hour.min(3), "not again after a minute");
         }
         assert_eq!(o.is("$jo").1, "Jo Winter\n+1 202-555-0102");
         assert_eq!(o.is("$on").1, "↷ Forwarded message\nJo Winter\n+1 202-555-0102");
         assert_eq!((o.is("$empty").1, o.is("$lost").1), (String::new(), String::new()));
         assert_eq!(asked.lock().unwrap().iter().filter(|f| *f == "lost").count(), 3, "then it is left alone");
         assert_eq!(asked.lock().unwrap().len(), 6);
+    }
+
+    #[test]
+    fn cards_wait_while_the_server_is_away_or_busy() {
+        let mut o = old();
+        o.chat("!a:x");
+        for i in 0..6 {
+            o.st.insert_event(&Event {
+                event_id: format!("$c{i}"), room_id: "!a:x".into(), sender: "@mia:x".into(), ts: i, kind: "file".into(),
+                media_url: Some(format!("mxc://x/c{i}")), mimetype: Some("text/vcard".into()), ..Default::default()
+            }).unwrap();
+        }
+        let ix = Indexer { store: &o.st, owner: "@owner:x".into() };
+        let has: Vec<_> = (0..6).map(|i| (format!("c{i}"), b"BEGIN:VCARD\nFN:Jo Winter\nEND:VCARD".to_vec())).collect();
+        let all: Vec<_> = ["c0", "c1", "c2", "c3", "c4", "c5", WELL].map(|id| (id, 503)).into();
+        for hour in 1..9 {
+            assert!(ix.read_cards_at(&Client::new("http://127.0.0.1:1", "token"), hour * 3600).is_err());
+            assert!(ix.read_cards_at(&refusing(has.clone(), &all).0, hour * 3600).is_err());
+        }
+        ix.read_cards_at(&server(has).0, 9 * 3600).unwrap();
+        assert!((0..6).all(|i| o.is(&format!("$c{i}")).1 == "Jo Winter"));
+    }
+
+    #[test]
+    fn what_stood_below_a_line_is_still_there_and_found() {
+        let mut o = old();
+        o.chat("!a:x");
+        o.line("!a:x", "$signal", 1, "Attachment no longer available lake.jpg\n\nWe met at the lake.\n\nBring the red tent");
+        o.line("!a:x", "$payment", 2, "Payments are not yet supported\n\nFor the red tent");
+        let own = "Look at this:\n(This message is a poll. Please open WhatsApp to vote.)";
+        o.add("!a:x", "$own", 3, json!({ "msgtype": "m.text", "body": own }));
+        o.renew(&server(o.has.clone()).0, 9).unwrap();
+        assert_eq!(o.is("$signal"), is("image", "We met at the lake.\n\nBring the red tent", "phone"));
+        assert_eq!(o.is("$payment"), is("other", "Payment\nFor the red tent", "phone"));
+        assert_eq!(o.is("$own"), is("text", own, ""));
+        let found: i64 = o.st.db.query_row("SELECT count(*) FROM events_fts WHERE events_fts MATCH 'tent'", [], |r| r.get(0)).unwrap();
+        assert_eq!(found, 2);
+    }
+
+    #[test]
+    fn a_picture_in_hd_keeps_the_words_of_the_small_one() {
+        // As WhatsApp's bridge writes one without words.
+        let photo = |body: &str, url: &str| json!({ "msgtype": "m.image", "body": body, "filename": "image.jpg", "url": url, "info": { "mimetype": "image/jpeg" } });
+        let small = json!({ "type": "m.room.message", "event_id": "$v", "sender": "@mia:x", "origin_server_ts": 1, "content": photo("At the lake", "mxc://x/small") });
+        let good = json!({ "type": "m.room.message", "event_id": "$e", "sender": "@mia:x", "origin_server_ts": 2, "content": {
+            "body": "* image.jpg", "m.new_content": photo("", "mxc://x/good"), "m.relates_to": { "rel_type": "m.replace", "event_id": "$v" } } });
+        let has = |o: &Old| (o.is("$v").1, o.st.media_url("$v").unwrap().unwrap());
+        for order in [[&small, &good], [&good, &small]] {
+            let mut o = old();
+            o.chat("!a:x");
+            for ev in order {
+                o.st.insert_event(&message_from("!a:x", ev).unwrap()).unwrap();
+            }
+            assert_eq!(has(&o), ("At the lake".into(), "mxc://x/good".into()));
+            // As an older Corvy left it: the small one still stands there.
+            o.st.db.execute("UPDATE events SET media_url = 'mxc://x/small' WHERE event_id = '$v'", []).unwrap();
+            o.renew(&server(vec![]).0, 9).unwrap();
+            assert_eq!(has(&o), ("At the lake".into(), "mxc://x/good".into()));
+        }
+    }
+
+    #[test]
+    fn a_server_that_is_busy_is_asked_again_later() {
+        for (code, waits) in [(500, true), (502, true), (503, true), (429, true), (401, true), (403, false), (404, false)] {
+            let mut o = old();
+            o.chat("!a:x");
+            o.line("!a:x", "$p", 1, OLD_PHOTO);
+            for _ in 0..9 {
+                assert_eq!(o.renew(&refusing(o.has.clone(), &[("$p", code), (WELL, code)]).0, 9).is_err(), waits, "{code}");
+            }
+            o.renew(&server(o.has.clone()).0, 9).unwrap();
+            assert_eq!(o.is("$p").0, if waits { "image" } else { "notice" }, "{code}");
+        }
+    }
+
+    #[test]
+    fn one_message_the_server_stumbles_over_holds_up_the_others_only_for_a_while() {
+        let mut o = old();
+        o.chat("!a:x");
+        for (i, id) in ["$old", "$bad", "$new"].iter().enumerate() {
+            o.line("!a:x", id, i as i64, OLD_PHOTO);
+        }
+        let (client, _) = refusing(o.has.clone(), &[("$bad", 500)]);
+        let tries = (0..20).take_while(|_| o.renew(&client, 9).is_err()).count();
+        assert_eq!(tries, 4);
+        assert_eq!((o.is("$old").0, o.is("$bad").0, o.is("$new").0), ("image".into(), "notice".into(), "image".into()));
+    }
+
+    #[test]
+    fn what_an_older_corvy_put_in_meanwhile_is_read_too() {
+        let mut o = old();
+        o.chat("!a:x");
+        o.line("!a:x", "$1", 1, OLD_PHOTO);
+        o.renew(&server(o.has.clone()).0, 9).unwrap();
+        o.line("!a:x", "$2", 2, OLD_PHOTO);
+        o.line("!a:x", "$3", 3, "Mia Berg pinned a message");
+        let (client, asked) = server(o.has.clone());
+        for _ in 0..3 {
+            assert!(!o.renew(&client, 9).unwrap());
+        }
+        assert_eq!((o.is("$2").0, o.is("$3").0), ("image".into(), "notice".into()));
+        assert_eq!(*asked.lock().unwrap(), ["$3", "$2"], "only what is new, and once");
+    }
+
+    #[test]
+    fn a_message_history_still_brings_wakes_its_chat() {
+        let mut o = old();
+        let then = jiff::Timestamp::now().as_millisecond() - 100_000;
+        for room in ["!a:x", "!b:x"] {
+            o.chat(room);
+            o.add(room, &format!("$t{room}"), then, json!({ "msgtype": "m.text", "body": "Hello" }));
+            o.st.put(&[room.into()], Put::Settle, then + 1000).unwrap();
+        }
+        // Its last line is only a notice, and nothing in it changes.
+        o.line("!a:x", "$n", then + 9000, "Mia Berg pinned a message");
+        o.line("!b:x", "$p", then + 9000, OLD_PHOTO);
+        o.renew(&server(o.has.clone()).0, 9).unwrap();
+        let state = |o: &Old, room: &str| o.list().iter().find(|c| c["chat_id"] == room).unwrap()["state"].clone();
+        assert_eq!((state(&o, "!a:x"), state(&o, "!b:x")), (json!("settled"), json!("settled")));
+        o.add("!a:x", "$late", then + 8000, json!({ "msgtype": "m.text", "body": "Are you there?" }));
+        assert_eq!(state(&o, "!a:x"), "active");
+    }
+
+    #[test]
+    fn pictures_that_never_came_dont_have_a_chat_sorted_again() {
+        let mut o = old();
+        o.chat("!a:x");
+        for i in 0..3 {
+            o.add("!a:x", &format!("$t{i}"), i, json!({ "msgtype": "m.text", "body": "Hi" }));
+        }
+        for i in 0..20 {
+            o.line("!a:x", &format!("$p{i}"), 10 + i, if i % 2 == 0 { OLD_PHOTO } else { "You received a view once message. Open WhatsApp." });
+        }
+        for i in 0..20 {
+            o.add("!a:x", &format!("$here{i}"), 40, json!({ "msgtype": "m.image", "body": "a.jpg", "url": "mxc://x/1", "info": { "size": 1 } }));
+        }
+        let label = crate::store::Label { workspace: "private".into(), by_you: false, reason: None, sure: true, seen: Some(3) };
+        o.st.set_workspace("!a:x", &label).unwrap();
+        let due = |o: &Old| {
+            let r = Reader { store: &o.st, owner: "@owner:x".into(), blocked: Default::default(), pictures: false };
+            r.count_chats(&ChatFilter { unsorted: true, ..Default::default() }).unwrap()
+        };
+        o.renew(&server(o.has.clone()).0, 9).unwrap();
+        assert_eq!((o.is("$p0").0.as_str(), due(&o)), ("image", 0));
+        for i in 0..7 {
+            o.add("!a:x", &format!("$u{i}"), 50 + i, json!({ "msgtype": "m.text", "body": "Hi" }));
+        }
+        assert_eq!(due(&o), 1, "with more to go by it is");
     }
 }

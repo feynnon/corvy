@@ -527,17 +527,25 @@ impl Store {
                 e.info
             ],
         )?;
-        if n > 0 && e.replaces.is_none() {
+        if n == 0 {
+            return Ok(false);
+        }
+        let first = e.replaces.as_deref().unwrap_or(&e.event_id);
+        // What was deleted stays so, whichever of the two history brings first.
+        self.db.execute(
+            "UPDATE events SET redacted = 1, body = NULL, media_url = NULL, file_name = NULL, info = NULL
+             WHERE replaces = ?1 AND redacted = 0 AND EXISTS (SELECT 1 FROM events f WHERE f.event_id = ?1 AND f.redacted = 1)",
+            [first],
+        )?;
+        self.settle_edits(first)?;
+        let hidden = self.pair_copy(e)?;
+        if e.replaces.is_none() && !hidden {
             self.db.execute(
                 "UPDATE rooms SET last_ts = MAX(COALESCE(last_ts, 0), ?2) WHERE room_id = ?1",
                 params![e.room_id, e.ts],
             )?;
         }
-        if n > 0 {
-            self.settle_edits(e.replaces.as_deref().unwrap_or(&e.event_id))?;
-            self.pair_copy(e)?;
-        }
-        Ok(n > 0)
+        Ok(true)
     }
 
     /// Makes a message what its edits say it is. Works in either order, because
@@ -545,10 +553,12 @@ impl Store {
     pub(crate) fn settle_edits(&self, event_id: &str) -> Result<()> {
         // A bridge may first send "loading…" and add the picture or voice
         // message with an edit, or first the small picture and then the good
-        // one. That one may come without the words of the first.
+        // one. That one may come without the words of the first; what stood
+        // there while the message was waited for were no words.
         self.db.execute(
             "UPDATE events SET (kind, body, media_url, file_name, mimetype, info, missing) =
-               (SELECT x.kind, CASE WHEN events.media_url IS NULL AND events.missing IS NULL THEN x.body ELSE COALESCE(x.body, events.body) END,
+               (SELECT x.kind, CASE WHEN events.media_url IS NULL AND (events.missing IS NULL OR events.kind = 'other') THEN x.body
+                    ELSE COALESCE(NULLIF(x.body, ''), events.body) END,
                   x.media_url, x.file_name, x.mimetype, x.info, NULL
                 FROM events x WHERE x.replaces = ?1 AND x.media_url IS NOT NULL ORDER BY x.ts DESC LIMIT 1)
              WHERE event_id = ?1 AND redacted = 0 AND (media_url IS NULL OR kind IN ('image', 'video'))
@@ -578,16 +588,18 @@ impl Store {
 
     /// Puts a second version of a film or picture under the first one, so that
     /// it doesn't show; each first one takes one of each sort. Without a first
-    /// one it stays a message, and says that something isn't here.
-    pub(crate) fn pair_copy(&self, e: &Event) -> Result<()> {
-        // WhatsApp uploads the versions one after the other.
-        const APART: i64 = 3_600_000;
+    /// one it stays a message, and says that something isn't here. True: `e` is
+    /// such a second one, and is out of sight now.
+    pub(crate) fn pair_copy(&self, e: &Event) -> Result<bool> {
+        // WhatsApp uploads the versions one after the other. Of a video that
+        // comes later than this only the copy may have come: that has to be seen.
+        const APART: i64 = 10 * 60_000;
         let copy_of = e.missing.as_deref().and_then(bridged::copy_of);
         let pairs: Vec<(String, String)> = if let Some(first) = copy_of {
             let found = self.db.query_row(
                 "SELECT f.event_id FROM events f WHERE f.room_id = ?1 AND f.ts BETWEEN ?2 - ?3 AND ?2 AND f.sender = ?4 AND f.kind = ?5
                    AND f.replaces IS NULL AND (f.missing IS NULL OR f.missing IN ('gone', 'phone')) AND f.event_id != ?6
-                   AND NOT EXISTS (SELECT 1 FROM events x WHERE x.replaces = f.event_id AND x.missing = ?7)
+                   AND NOT EXISTS (SELECT 1 FROM events x WHERE x.replaces = f.event_id AND x.missing = ?7 AND x.event_id != ?6)
                  ORDER BY f.ts DESC LIMIT 1",
                 params![e.room_id, e.ts, APART, e.sender, first, e.event_id, e.missing],
                 |r| r.get(0),
@@ -607,18 +619,18 @@ impl Store {
                 .map(|(copy, _)| (copy, e.event_id.clone()))
                 .collect()
         } else {
-            return Ok(());
+            return Ok(false);
         };
-        for (copy, first) in pairs {
+        for (copy, first) in &pairs {
             self.db.execute("UPDATE events SET replaces = ?2, body = NULL WHERE event_id = ?1", [copy, first])?;
         }
-        Ok(())
+        Ok(copy_of.is_some() && !pairs.is_empty())
     }
 
     /// Runs `change`, which makes messages out of what were notices, and lets no
     /// settled or snoozed chat come back for it: what counts now was there
-    /// before, and wasn't news.
-    pub(crate) fn unnoticed(&self, owner: &str, change: impl FnOnce() -> Result<()>) -> Result<()> {
+    /// before, and wasn't news. `change` says which messages it changed.
+    pub(crate) fn unnoticed(&self, owner: &str, change: impl FnOnce() -> Result<Vec<String>>) -> Result<()> {
         let tx = rusqlite::Transaction::new_unchecked(&self.db, rusqlite::TransactionBehavior::Immediate)?;
         let asleep: Vec<String> = {
             let mut st = tx.prepare(&format!(
@@ -627,21 +639,24 @@ impl Store {
             let rows = st.query_map([owner], |r| r.get(0))?;
             rows.collect::<Result<_, _>>()?
         };
-        change()?;
-        for room in asleep {
-            tx.execute(
-                "UPDATE places SET seen = MAX(seen, COALESCE((SELECT last_ts FROM rooms r WHERE r.room_id = places.room_id), 0)) WHERE room_id = ?1",
-                [room],
-            )?;
-        }
+        let changed = change()?;
+        // Only as far as what changed: a message that history still brings has
+        // to wake its chat.
+        tx.execute(
+            "UPDATE places SET seen = MAX(seen, c.ts) FROM (
+               SELECT f.room_id, MAX(f.ts) AS ts FROM json_each(?1) j JOIN events e ON e.event_id = j.value
+               JOIN events f ON f.event_id = COALESCE(e.replaces, e.event_id) GROUP BY f.room_id) c
+             WHERE places.room_id = c.room_id AND places.room_id IN (SELECT value FROM json_each(?2))",
+            [serde_json::to_string(&changed)?, serde_json::to_string(&asleep)?],
+        )?;
         tx.commit()?;
         Ok(())
     }
 
     /// Exchanges what the index has of a message for what it is, unless its
     /// file has come or it was deleted. When it was sent and by whom stays, and
-    /// so does all the user did with it.
-    pub(crate) fn renew(&self, e: &Event) -> Result<()> {
+    /// so does all the user did with it. False: it stayed as it was.
+    pub(crate) fn renew(&self, e: &Event) -> Result<bool> {
         let n = self.db.execute(
             "UPDATE events SET kind = ?2, body = ?3, file_name = ?4, mimetype = ?5, missing = ?6, info = ?7
              WHERE event_id = ?1 AND media_url IS NULL AND redacted = 0",
@@ -651,7 +666,7 @@ impl Store {
             self.settle_edits(e.replaces.as_deref().unwrap_or(&e.event_id))?;
             self.pair_copy(e)?;
         }
-        Ok(())
+        Ok(n > 0)
     }
 
     /// What a message says about its file, for one whose file is here.
@@ -660,35 +675,35 @@ impl Store {
         Ok(())
     }
 
-    /// The next contact card nobody has read: its message, its file and what
-    /// stands above it if it was passed on. Three tries.
-    pub(crate) fn next_card(&self) -> Result<Option<(String, String, String)>> {
-        Ok(self
-            .db
-            .query_row(
+    /// Contact cards nobody has read, newest first: their message, their file and
+    /// what stands above it if it was passed on. Three tries, not right after
+    /// each other.
+    pub(crate) fn unread_cards(&self, now: i64) -> Result<Vec<(String, String, String)>> {
+        let mut st = self.db.prepare_cached(
                 "SELECT e.event_id, e.media_url, COALESCE(e.body, '') FROM events e
                  WHERE e.kind = 'file' AND e.media_url IS NOT NULL AND e.redacted = 0 AND e.replaces IS NULL
                    AND (e.body IS NULL OR (e.body LIKE '↷ Forwarded %' AND instr(e.body, char(10)) = 0))
                    AND (e.mimetype LIKE 'text/%vcard%' OR e.mimetype LIKE 'text/vcf%' OR e.mimetype LIKE 'text/directory%')
-                   AND NOT EXISTS (SELECT 1 FROM state s WHERE s.key = 'card:' || e.event_id AND CAST(s.value AS INTEGER) >= 3)
-                 ORDER BY e.ts DESC LIMIT 1",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()?)
+                   AND NOT EXISTS (SELECT 1 FROM state s WHERE s.key = 'card:' || e.event_id
+                     AND (CAST(s.value AS INTEGER) >= 3 OR CAST(substr(s.value, 3) AS INTEGER) > ?1 - 900 * CAST(s.value AS INTEGER)))
+                 ORDER BY e.ts DESC LIMIT 50",
+        )?;
+        let rows = st.query_map([now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Who is on a contact card becomes the text of its message; none if the
-    /// file couldn't be had.
-    pub(crate) fn set_card(&self, event_id: &str, text: Option<&str>) -> Result<()> {
+    /// Who is on a contact card becomes the text of its message; none if there
+    /// is no such file.
+    pub(crate) fn set_card(&self, event_id: &str, text: Option<&str>, now: i64) -> Result<()> {
         let key = format!("card:{event_id}");
         if let Some(text) = text {
             self.db.execute("UPDATE events SET body = ?2 WHERE event_id = ?1 AND redacted = 0", [event_id, text])?;
             self.db.execute("DELETE FROM state WHERE key = ?1", [key])?;
             return Ok(());
         }
-        let tries: i64 = self.get_state(&key)?.and_then(|n| n.parse().ok()).unwrap_or(0);
-        self.set_state(&key, &(tries + 1).to_string())
+        // How often and when: "2 1790000000".
+        let tries: i64 = self.get_state(&key)?.and_then(|s| s.split(' ').next()?.parse().ok()).unwrap_or(0);
+        self.set_state(&key, &format!("{} {now}", tries + 1))
     }
 
     /// The next transcript that isn't as good as it can be. `claude`: who may
@@ -1669,6 +1684,8 @@ mod tests {
         assert_eq!(both_ways([&waiting, &words, &other]), ("text".into(), "Here it is".into(), None, None));
         let photo = Event { ts: 2, missing: Some("phone".into()), ..event("$e", "image", "", None, Some("$v")) };
         assert_eq!(both_ways([&waiting, &photo, &other]), ("image".into(), "".into(), None, Some("phone".into())));
+        let here = Event { ts: 2, ..event("$e", "image", "", Some("mxc://x/1"), Some("$v")) };
+        assert_eq!(both_ways([&waiting, &here, &other]), ("image".into(), "".into(), Some("mxc://x/1".into()), None));
         // A call that was here all along isn't exchanged by a notice about it.
         let ended = Event { ts: 2, ..event("$e", "notice", "Call ended", None, Some("$v")) };
         assert_eq!(both_ways([&waiting, &ended, &other]).0, "other");
@@ -1720,7 +1737,8 @@ mod tests {
         assert_eq!(shown(std::slice::from_ref(&copy)), ["$c1"]);
         assert_eq!(shown(&[Event { kind: "image".into(), ..first.clone() }, copy.clone()]), ["$1", "$c1"]);
         assert_eq!(shown(&[Event { sender: "@b:x".into(), ..first.clone() }, copy.clone()]), ["$1", "$c1"]);
-        assert_eq!(shown(&[at("$1", 1_000, None), at("$c1", 9_000_000, Some("copy 19"))]), ["$1", "$c1"]);
+        // A quarter of an hour later it is another one's, which didn't come.
+        assert_eq!(shown(&[at("$1", 1_000, None), at("$c1", 901_000, Some("copy 19"))]), ["$1", "$c1"]);
         // Two videos and three copies: one of the first ones never came.
         let many = [first, at("$2", 2_000, None), copy, at("$c2", 12_000, Some("copy 19")), at("$c3", 13_000, Some("copy 19"))];
         assert_eq!(shown(&many).len(), 3);
@@ -1732,6 +1750,48 @@ mod tests {
         st.redact("$2").unwrap();
         let left: i64 = st.db.query_row("SELECT count(*) FROM events WHERE replaces IS NULL AND redacted = 0", [], |r| r.get(0)).unwrap();
         assert_eq!(left, 1);
+    }
+
+    #[test]
+    fn a_second_version_out_of_sight_changes_nothing_that_is_seen() {
+        let (_d, st) = store();
+        st.ensure_room("!r:x", "join").unwrap();
+        let film = Event { ts: 1_000, ..event("$v", "video", "At the lake", Some("mxc://x/1"), None) };
+        let copy = |id: &str, ts| Event { ts, missing: Some("copy 19".into()), ..event(id, "video", "Its own words", None, None) };
+        st.insert_event(&film).unwrap();
+        st.insert_event(&copy("$c", 9_000)).unwrap();
+        let last: i64 = st.db.query_row("SELECT last_ts FROM rooms", [], |r| r.get(0)).unwrap();
+        assert_eq!((last, found(&st, "lake"), found(&st, "own")), (1_000, 1, 0));
+        // The same piece of old messages, read by two processes.
+        let (_d, st) = store();
+        let line = |e: Event| Event { kind: "notice".into(), missing: None, ..e };
+        for e in [film.clone(), line(copy("$c", 9_000)), Event { ts: 60_000, event_id: "$2".into(), ..film }, line(copy("$c2", 69_000))] {
+            st.insert_event(&e).unwrap();
+        }
+        for e in [copy("$c2", 69_000), copy("$c2", 69_000), copy("$c", 9_000)] {
+            st.renew(&e).unwrap();
+        }
+        let of = |id: &str| -> Option<String> { st.db.query_row("SELECT replaces FROM events WHERE event_id = ?1", [id], |r| r.get(0)).unwrap() };
+        assert_eq!((of("$c").as_deref(), of("$c2").as_deref()), (Some("$v"), Some("$2")));
+    }
+
+    #[test]
+    fn what_was_deleted_isnt_found_through_an_edit() {
+        let first = event("$v", "image", "At the lake", Some("mxc://x/1"), None);
+        let edit = Event { ts: 2, ..event("$e", "image", "At the lake", Some("mxc://x/2"), Some("$v")) };
+        // The edit comes after it was deleted; or history has it deleted already.
+        for deleted in [false, true] {
+            let (_d, st) = store();
+            if deleted {
+                st.insert_event(&edit).unwrap();
+                st.insert_event(&Event { redacted: true, body: None, media_url: None, ..first.clone() }).unwrap();
+            } else {
+                st.insert_event(&first).unwrap();
+                st.redact("$v").unwrap();
+                st.insert_event(&edit).unwrap();
+            }
+            assert_eq!((found(&st, "lake"), row(&st, "$e").2, row(&st, "$v").2), (0, None, None));
+        }
     }
 
     #[test]

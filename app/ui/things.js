@@ -83,9 +83,11 @@ const isContact = (m) => m.kind === 'file' && /^text\/(x-)?(vcard|vcf|directory)
 function contact(m) {
   const people = passedOn(m.text)[1].split('\n\n').map((p) => p.split('\n').filter(Boolean)).filter((p) => p.length);
   if (!people.length) return [fileRow(m)];
+  const more = people.length > 1 && /^and \d+ more$/.test(people.at(-1)[0]) && people.pop()[0]; // of a whole address book
   return [
     ...people.map(([name, ...ways]) => el('div', { class: 'thing' }, drawing('contact'),
       el('div', {}, el('div', { class: 'name', text: name }), ways.map((w) => el('div', { class: 'way', text: w }))))),
-    el('div', { class: 'under' }, saveButton(m, 'small', 'Save contact')),
-  ];
+    more && el('div', { class: 'on', text: more }),
+    el('div', { class: 'under' }, saveButton(m, 'small', people.length > 1 ? 'Save contacts' : 'Save contact')),
+  ].filter(Boolean);
 }

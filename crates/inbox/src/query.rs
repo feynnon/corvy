@@ -6,7 +6,7 @@ use jiff::civil::{Date, DateTime};
 use jiff::{tz::TimeZone, Timestamp};
 use rusqlite::{params, params_from_iter, types::Value as Sql, OptionalExtension};
 use serde_json::{json, Value};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::files::Taken;
 use crate::kinds::file_name;
@@ -265,11 +265,13 @@ impl<'a> Reader<'a> {
             sql.push_str(&format!(" AND {}", to_review_sql()));
         }
         if f.unsorted {
+            // Counted as the sorter does, messages with words: or a chat with a
+            // few of them and many pictures would come up again every hour.
             sql.push_str(
                 " AND r.network != 'slack' AND (w.room_id IS NULL
                     OR (w.by = 'agent' AND w.reviewed = 0 AND w.workspace = 'private' AND w.space_at IS NOT w.at AND w.seen < 5
                         AND (SELECT count(*) FROM events e WHERE e.room_id = r.room_id AND e.replaces IS NULL
-                             AND e.kind != 'notice') >= 10))",
+                             AND e.kind != 'notice' AND e.missing IS NULL AND e.body != '') >= 10))",
             );
         }
         if f.needs_reply {
@@ -821,6 +823,7 @@ impl<'a> Reader<'a> {
         // What people wrote or said, then what is written in pictures.
         type Row = (String, String, String, i64, String, String, bool);
         let mut rows: Vec<Row> = Vec::new();
+        let mut seen = HashSet::new();
         for (table, from) in [
             ("events_fts", "events_fts JOIN events e ON e.rowid = events_fts.rowid"),
             (
@@ -838,8 +841,9 @@ impl<'a> Reader<'a> {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, in_picture))
             })?;
             for row in found {
+                // A message is one hit, also if it was edited and says it twice.
                 let row: Row = row?;
-                if !(in_picture && rows.iter().any(|r| r.0 == row.0)) {
+                if seen.insert(row.0.clone()) {
                     rows.push(row);
                 }
             }
@@ -1141,7 +1145,7 @@ mod tests {
         let unsorted = || ids(ChatFilter { unsorted: true, ..Default::default() });
         assert!(unsorted().is_empty());
         for i in 0..10 {
-            let e = crate::store::Event { event_id: format!("$m{i}"), room_id: "!li:x".into(), sender: "@a:x".into(), kind: "text".into(), ..Default::default() };
+            let e = crate::store::Event { event_id: format!("$m{i}"), room_id: "!li:x".into(), sender: "@a:x".into(), kind: "text".into(), body: Some("Hi".into()), ..Default::default() };
             st.insert_event(&e).unwrap();
         }
         assert_eq!(unsorted(), ["!li:x"], "sorted on two messages, now there are more");
@@ -1150,6 +1154,21 @@ mod tests {
         assert_eq!(work(), ["!sl:x"]);
         assert!(review().is_empty());
         assert_eq!(r.chat_info("!wa:x").unwrap()["workspace"], "private");
+    }
+
+    #[test]
+    fn a_message_that_says_a_word_before_and_after_it_was_edited_is_one_hit() {
+        let (_d, st) = filled();
+        for (id, body, of) in [("$one", "See you at the harbour", None), ("$two", "See you at the harbour at six", Some("$one"))] {
+            let e = crate::store::Event {
+                event_id: id.into(), room_id: "!wa:x".into(), sender: "@a:x".into(), ts: 5, kind: "text".into(), body: Some(body.into()),
+                replaces: of.map(String::from), ..Default::default()
+            };
+            st.insert_event(&e).unwrap();
+        }
+        let r = Reader { store: &st, owner: "@owner:x".into(), blocked: Default::default(), pictures: false };
+        let hits = r.search("harbour", &SearchFilter { limit: 10, ..Default::default() }).unwrap();
+        assert_eq!((hits.as_array().unwrap().len(), hits[0]["message_id"].as_str()), (1, Some("$one")));
     }
 
     #[test]

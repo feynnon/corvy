@@ -130,6 +130,16 @@ impl std::fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
+/// The code with which the server refused to give what was asked for; None if
+/// it can't be reached or broke off.
+pub(crate) fn refusal(e: &anyhow::Error) -> Option<u16> {
+    match e.downcast_ref::<NoFile>() {
+        Some(NoFile::Refused(code)) => Some(*code),
+        Some(NoFile::TooLarge(_)) => Some(413),
+        None => e.downcast_ref::<Refused>().map(|r| r.0),
+    }
+}
+
 /// The server had been asked when the connection broke off: maybe it did what
 /// it was asked to, maybe not. The same transaction again settles it.
 #[derive(Debug)]
@@ -250,19 +260,42 @@ pub(crate) fn answer_to(message: &str) -> Value {
 /// Attachments larger than this are not loaded.
 const MAX_MEDIA: u64 = 200 << 20;
 
+/// The server is there, but the file isn't, or is too much.
+#[derive(Debug)]
+enum NoFile {
+    Refused(u16),
+    TooLarge(u64),
+}
+
+impl std::fmt::Display for NoFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            NoFile::Refused(code) => write!(f, "the file isn't on this Mac ({code})"),
+            NoFile::TooLarge(most) => write!(f, "the file is larger than {} MB", most >> 20),
+        }
+    }
+}
+
+impl std::error::Error for NoFile {}
+
 impl Client {
     /// Fetches an attachment (`mxc://server/id`) from the local server.
     pub fn download(&self, mxc: &str) -> Result<Vec<u8>> {
-        Ok(self.media("download", mxc, &[])?.0)
+        self.download_up_to(mxc, MAX_MEDIA)
+    }
+
+    /// As `download`, but no more than `most` bytes.
+    pub(crate) fn download_up_to(&self, mxc: &str, most: u64) -> Result<Vec<u8>> {
+        Ok(self.media("download", mxc, &[], most)?.0)
     }
 
     /// A small square version of a picture, `size` pixels wide, and its type.
     pub fn thumbnail(&self, mxc: &str, size: u32) -> Result<(Vec<u8>, String)> {
         let size = size.to_string();
-        self.media("thumbnail", mxc, &[("width", &size), ("height", &size), ("method", "crop")])
+        self.media("thumbnail", mxc, &[("width", &size), ("height", &size), ("method", "crop")], MAX_MEDIA)
     }
 
-    fn media(&self, what: &str, mxc: &str, query: &[(&str, &str)]) -> Result<(Vec<u8>, String)> {
+    fn media(&self, what: &str, mxc: &str, query: &[(&str, &str)], most: u64) -> Result<(Vec<u8>, String)> {
         let (server, id) = mxc
             .strip_prefix("mxc://")
             .and_then(|r| r.split_once('/'))
@@ -279,17 +312,17 @@ impl Client {
             .set("Authorization", &format!("Bearer {}", self.token))
             .call()
             .map_err(|e| match e {
-                ureq::Error::Status(code, _) => anyhow!("the file isn't on this Mac ({code})"),
+                ureq::Error::Status(code, _) => NoFile::Refused(code).into(),
                 e => anyhow!("Matrix server not reachable: {e}"),
             })?;
         let mime = r.content_type().to_string();
         let mut out = Vec::new();
         let told: u64 = r.header("Content-Length").and_then(|n| n.parse().ok()).unwrap_or(0);
-        if told <= MAX_MEDIA {
-            r.into_reader().take(MAX_MEDIA + 1).read_to_end(&mut out)?;
+        if told <= most {
+            r.into_reader().take(most + 1).read_to_end(&mut out)?;
         }
-        if told.max(out.len() as u64) > MAX_MEDIA {
-            return Err(anyhow!("the file is larger than {} MB", MAX_MEDIA >> 20));
+        if told.max(out.len() as u64) > most {
+            return Err(NoFile::TooLarge(most).into());
         }
         Ok((out, mime))
     }

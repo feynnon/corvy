@@ -77,13 +77,18 @@ pub fn meant(content: &Value) -> Option<Meant> {
     if msgtype == "m.notice" {
         // What WhatsApp's bridge keeps of a file it didn't get says all of it.
         let kept = &content["fi.mau.whatsapp.failed_media"];
-        if kept["type_description"].is_string() {
-            let (kind, _) = file_kind(&text(&kept["type_description"]));
+        if let Some(ty) = kept["type_description"].as_str() {
+            let (kind, _) = file_kind(ty);
             let was = &kept["content"];
-            let (name, words) = (text(&was["filename"]), text(&was["body"]));
+            let (name, before) = (text(&was["filename"]), text(&was["body"]));
+            let (header, line) = split_header(&body);
+            let (_, below) = split_words(line);
+            // Someone who changes what they wrote with it: then only that stands here.
+            let mended = ![format!("Old {ty}."), format!("Failed to bridge {ty},")].iter().any(|own| line.starts_with(own));
+            let words = if mended { line } else if below.is_empty() { &before } else { &below };
             return Some(Meant {
                 kind: Some(kind),
-                body: forwarded(&body, if words == name { "" } else { &words }),
+                body: format!("{header}{}", if *words == name { "" } else { words }).trim_end().into(),
                 file_name: Some(name).filter(|n| !n.is_empty()),
                 mimetype: was["info"]["mimetype"].as_str().map(String::from),
                 missing: Some(PHONE),
@@ -91,9 +96,10 @@ pub fn meant(content: &Value) -> Option<Meant> {
             });
         }
         if let Some(raw) = content["fi.mau.whatsapp.unsupported_message_data"].as_str() {
-            let mut found = unbase64(raw).and_then(|raw| whatsapp(&raw, 0)).unwrap_or_else(|| other("Message", PHONE));
-            found.body = forwarded(&body, &found.body);
-            return Some(found);
+            let nothing = |m: &Meant| m.kind == Some("text") && m.body.is_empty();
+            let found = unbase64(raw).and_then(|raw| whatsapp(&raw, 0)).filter(|m| !nothing(m));
+            let (header, line) = split_header(&body);
+            return Some(found.unwrap_or_else(|| other("Message", PHONE)).with(header, &split_words(line).1));
         }
         return from_line(&body);
     }
@@ -101,7 +107,9 @@ pub fn meant(content: &Value) -> Option<Meant> {
         let said = body.trim_end_matches(" Use the WhatsApp app to answer.").trim_end_matches('.');
         return (said != body).then(|| Meant { missing: None, ..other(said, PHONE) });
     }
-    if let Some((poll, app)) = body.strip_suffix(" to vote.)").and_then(|b| b.rsplit_once("(This message is a poll. Please open ")) {
+    // Anyone can write that sentence, but only a bridge puts the poll beside it.
+    let poll = [content, inner].iter().any(|c| c["org.matrix.msc3381.poll.start"].is_object());
+    if let Some((poll, app)) = body.strip_suffix(" to vote.)").filter(|_| poll).and_then(|b| b.rsplit_once("(This message is a poll. Please open ")) {
         let (header, poll) = split_header(poll);
         let lines: Vec<&str> = poll.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
         let body = format!("{header}Poll: {}\n\nYou can vote in {app}.", lines.join("\n"));
@@ -117,10 +125,10 @@ pub fn meant(content: &Value) -> Option<Meant> {
 /// Reads a line by which a bridge says that something didn't come over.
 fn from_line(line: &str) -> Option<Meant> {
     let (header, rest) = split_header(line);
-    let (said, words) = rest.split_once("\n\n").unwrap_or((rest, ""));
+    let (said, words) = split_words(rest);
     let file = |ty: &str| {
         let (kind, name) = file_kind(ty);
-        Meant { kind: Some(kind), body: words.into(), file_name: name.map(String::from), missing: Some(PHONE), ..Default::default() }
+        Meant { kind: Some(kind), file_name: name.map(String::from), missing: Some(PHONE), ..Default::default() }
     };
     let named = |name: &str| {
         let kind = match kinds::named_like(name) {
@@ -131,9 +139,9 @@ fn from_line(line: &str) -> Option<Meant> {
         };
         Meant { kind: Some(kind), file_name: (!name.is_empty()).then(|| kinds::file_name(name)), missing: Some(PHONE), ..Default::default() }
     };
-    let mut found = if let Some(why) = said.strip_prefix("Failed to bridge media after re-requesting it from your phone: ") {
+    let found = if let Some(why) = said.strip_prefix("Failed to bridge media after re-requesting it from your phone: ") {
         let gone = why.contains("no longer available on phone");
-        Meant { body: words.into(), missing: Some(if gone { GONE } else { PHONE }), ..Default::default() }
+        Meant { missing: Some(if gone { GONE } else { PHONE }), ..Default::default() }
     } else if let Some(ty) = between(said, "Failed to bridge ", ", please view it on the WhatsApp app") {
         file(ty)
     } else if let Some(ty) = said.strip_prefix("Old ").and_then(|s| s.split_once(". ")).map(|(ty, _)| ty).filter(|ty| is_file(ty)) {
@@ -144,12 +152,17 @@ fn from_line(line: &str) -> Option<Meant> {
         named(name.split_once(": ").map_or("", |(name, _)| name).trim())
     } else if said.starts_with("Failed to handle sticker: ") {
         file("sticker")
-    } else if let Some(name) = said.strip_prefix("Too large file ") {
-        named(name.rsplit_once(" (").map_or(name, |(name, _)| name))
+    } else if said.starts_with("Failed to convert voice message") {
+        file("voice message")
+    } else if let Some(name) = said.strip_prefix("Too large file") {
+        // " film.mp4 (2100.00 MiB)" on Telegram, " (2100 MB)" on Slack.
+        named(name.rsplit_once(" (").map_or(name, |(name, _)| name).trim())
     } else if let Some(caption) = said.strip_prefix("Started sharing live location") {
         other(&["Live location", caption.trim_start_matches(": ")].join("\n"), PHONE)
-    } else if let Some(what) = between(said, "Unrecognized ", " attachment message. Use the Instagram app to view.") {
+    } else if let Some(what) = between(said, "Unrecognized ", " attachment message. Use the Instagram app to view.").or(between(said, "Unrecognized ", " attachment type")) {
         other(&capital(what), PHONE)
+    } else if said.starts_with("This ") && said.contains(" once. Use the ") && said.ends_with(" app to view.") {
+        other("View-once message", PHONE)
     } else if let Some(what) = said.strip_suffix(" are not yet supported. Open Telegram to view.") {
         other(&capital(what), PHONE)
     } else {
@@ -159,12 +172,36 @@ fn from_line(line: &str) -> Option<Meant> {
             kind => Meant { kind: Some(kind), missing: Some(why), ..Default::default() },
         }
     };
-    found.body = format!("{header}{}", found.body).trim_end().to_string();
-    Some(found)
+    Some(found.with(header, &words))
+}
+
+/// What the bridges themselves write below their lines.
+const SECOND: [&str; 5] = [
+    "Use the WhatsApp app to see the location.",
+    "Please open in the Messenger app",
+    "Please open in the Instagram app",
+    "You can see the location in the Messenger app",
+    "You can see the location in the Instagram app",
+];
+
+/// A bridge's line and what someone wrote: it stands below, after an empty
+/// line, and may have empty lines itself.
+fn split_words(text: &str) -> (&str, String) {
+    let (said, below) = text.split_once("\n\n").unwrap_or((text, ""));
+    (said, below.split("\n\n").filter(|p| !SECOND.contains(p)).collect::<Vec<_>>().join("\n\n"))
+}
+
+impl Meant {
+    /// With the line that says it was passed on, and what someone wrote.
+    fn with(mut self, header: &str, words: &str) -> Meant {
+        let gap = if self.body.is_empty() || words.is_empty() { "" } else { "\n" };
+        self.body = format!("{header}{}{gap}{words}", self.body).trim_end().into();
+        self
+    }
 }
 
 /// How the lines begin that are always the same, the longer of two first.
-const LINES: [(&str, &str, &str, &str); 32] = [
+const LINES: [(&str, &str, &str, &str); 42] = [
     // WhatsApp
     ("Unknown message type, please view it on the WhatsApp app", "other", "Message", PHONE),
     ("You received a view once ", "other", "View-once message", PHONE),
@@ -201,6 +238,17 @@ const LINES: [(&str, &str, &str, &str); 32] = [
     ("Unsupported encrypted Instagram message", "other", "Message", PHONE),
     ("Live location sharing started", "other", "Live location", PHONE),
     ("Decrypting message failed, waiting for sender to re-send...", "other", "Message that hasn't arrived yet", PHONE),
+    ("Failed to transfer attachment", "file", "", PHONE),
+    ("Too large attachment", "file", "", PHONE),
+    ("Failed to transfer media", "file", "", PHONE),
+    ("Failed to decode media message", "other", "Message", PHONE),
+    // Slack
+    ("Failed to bridge image", "image", "", PHONE),
+    ("Failed to fetch Slack Connect file", "file", "", PHONE),
+    ("Unsupported external file", "file", "", PHONE),
+    ("Failed to download file from Slack", "file", "", PHONE),
+    ("Failed to transfer file", "file", "", PHONE),
+    ("Failed to convert Slack message blocks", "other", "Message", PHONE),
 ];
 
 fn other(name: &str, why: &'static str) -> Meant {
@@ -238,10 +286,6 @@ fn split_header(body: &str) -> (&str, &str) {
         return ("", body);
     }
     body.split_at(body.find('\n').map_or(body.len(), |end| end + 1))
-}
-
-fn forwarded(line: &str, words: &str) -> String {
-    format!("{}{words}", split_header(line).0).trim_end().to_string()
 }
 
 fn between<'a>(text: &'a str, start: &str, end: &str) -> Option<&'a str> {
@@ -528,7 +572,12 @@ pub fn cards(file: &str) -> Vec<Card> {
         let mut key = key.split(';');
         // "item1.TEL": a group in front of it.
         let field = key.next().unwrap_or("").rsplit('.').next().unwrap_or("").to_uppercase();
+        if !["BEGIN", "FN", "N", "ORG", "TEL", "EMAIL", "END"].contains(&field.as_str()) {
+            continue;
+        }
         let quoted = key.any(|k| k.to_uppercase().contains("QUOTED-PRINTABLE"));
+        // No name and no number is longer.
+        let value = value.char_indices().nth(2000).map_or(value, |(end, _)| &value[..end]);
         let value = if quoted { unquoted(value) } else { value.to_string() };
         let clean = |v: &str| plain(v);
         match field.as_str() {
@@ -547,7 +596,7 @@ pub fn cards(file: &str) -> Vec<Card> {
                 if card.name.is_empty() {
                     card.name = std::mem::take(&mut fallback);
                 }
-                if card != Card::default() && out.len() < 100 {
+                if card != Card::default() {
                     out.push(std::mem::take(&mut card));
                 }
             }
@@ -559,13 +608,29 @@ pub fn cards(file: &str) -> Vec<Card> {
 
 /// People from a card as the text of the message: found by search and read by
 /// agents. A line for the name, one for each number and address, and an empty
-/// one before the next.
+/// one before the next. Someone's whole address book is no message: after the
+/// first people it only says how many more there are.
 pub fn cards_as_text(cards: &[Card]) -> String {
+    const PEOPLE: usize = 20;
+    const LETTERS: usize = 4000;
     let one = |c: &Card| {
         let all = [std::slice::from_ref(&c.name), &c.numbers, &c.mails].concat();
         all.into_iter().filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
     };
-    cards.iter().map(one).collect::<Vec<_>>().join("\n\n")
+    let (mut out, mut letters) = (vec![], 0);
+    for card in cards.iter().take(PEOPLE).map(one) {
+        letters += card.chars().count();
+        if letters > LETTERS && !out.is_empty() {
+            break;
+        }
+        // One person alone can have too much as well.
+        out.push(card.chars().take(LETTERS).collect());
+    }
+    let more = cards.len() - out.len();
+    if more > 0 {
+        out.push(format!("and {more} more"));
+    }
+    out.join("\n\n")
 }
 
 fn push(list: &mut Vec<String>, value: String) {
@@ -719,12 +784,18 @@ mod tests {
             ("Unrecognized reel attachment message. Use the Instagram app to view.", "Reel", PHONE),
             ("Giveaways are not yet supported. Open Telegram to view.", "Giveaways", PHONE),
             ("Unknown message type, please view it on the WhatsApp app", "Message", PHONE),
+            ("This photo can only be viewed once. Use the Instagram app to view.", "View-once message", PHONE),
+            ("Failed to decode media message", "Message", PHONE),
         ] {
             assert_eq!(notice(line), is("other", name, Some(why)), "{line}");
         }
         assert_eq!(notice("Unsupported photo message. Check Telegram app."), is("image", "", Some(PHONE)));
         let large = notice("Too large file film (1).mp4 (2100.00 MiB)");
         assert_eq!((large.kind, large.file_name.as_deref()), (Some("video"), Some("film (1).mp4")));
+        for (line, kind) in [("Failed to bridge image", "image"), ("Too large file (2100 MB)", "file"), ("Failed to download file from Slack", "file"), ("Too large attachment", "file"), ("Failed to transfer media", "file")] {
+            assert_eq!(notice(line), is(kind, "", Some(PHONE)), "{line}");
+        }
+        assert_eq!(notice("Failed to convert voice message: unsupported mime type").kind, Some("audio"));
     }
 
     #[test]
@@ -743,10 +814,66 @@ mod tests {
         assert_eq!(call("Incoming video call. Use the WhatsApp app to answer."), Some(is("other", "Incoming video call", None)));
         assert_eq!(call("Incoming call"), None);
         let poll = "When?\n\n1. Friday\n\n2. Saturday\n\n\n(This message is a poll. Please open WhatsApp to vote.)";
-        let read = |body: &str| meant(&json!({ "msgtype": "m.text", "body": body })).unwrap();
+        let read = |body: &str| meant(&json!({ "msgtype": "m.text", "body": body, "org.matrix.msc3381.poll.start": { "answers": [] } })).unwrap();
         assert_eq!(read(poll), is("text", "Poll: When?\n1. Friday\n2. Saturday\n\nYou can vote in WhatsApp.", None));
         assert!(read(&poll.replace("WhatsApp", "Signal")).body.ends_with("You can vote in Signal."));
         assert!(read(&format!("{FORWARDED}\n{poll}")).body.starts_with("↷ Forwarded message\nPoll: When?\n1. Friday"));
+        // Someone who only writes like a poll wrote just that.
+        assert_eq!(meant(&json!({ "msgtype": "m.text", "body": poll })), None);
+    }
+
+    #[test]
+    fn what_someone_wrote_below_a_line_is_never_lost() {
+        let words = "We met at the lake.\n\nBring the red tent";
+        for (line, kind, above) in [
+            // WhatsApp
+            ("Old photo. Media will be requested from your phone automatically soon.", "image", ""),
+            ("Failed to bridge video attachment, please view it on the WhatsApp app", "video", ""),
+            ("Unknown message type, please view it on the WhatsApp app", "other", "Message\n"),
+            ("Started sharing live location: On my way", "other", "Live location\nOn my way\n"),
+            // Signal
+            ("Attachment no longer available lake.jpg", "image", ""),
+            ("Attachment no longer available ", "file", ""),
+            ("Failed to handle attachment lake.mov: made-up reason", "video", ""),
+            ("Failed to handle sticker: made-up reason", "sticker", ""),
+            ("Downloading attachments from backup is not yet supported", "file", ""),
+            ("Payments are not yet supported", "other", "Payment\n"),
+            ("Failed to upload vCard", "other", "Contact\n"),
+            // Telegram
+            ("Unsupported photo message. Check Telegram app.", "image", ""),
+            ("Unsupported document message. Check Telegram app.", "file", ""),
+            ("Failed to transfer media. Check Telegram app.", "file", ""),
+            ("Too large file film.mp4 (2100.00 MiB)", "video", ""),
+            ("Giveaways are not yet supported. Open Telegram to view.", "other", "Giveaways\n"),
+            // Slack, Messenger, Instagram
+            ("Too large file (2100 MB)", "file", ""),
+            ("Failed to transfer attachment", "file", ""),
+            ("Unrecognized reel attachment type", "other", "Reel\n"),
+            ("Unsupported message (contact)\n\nPlease open in the Messenger app", "other", "Contact\n"),
+        ] {
+            let found = notice(&format!("{line}\n\n{words}"));
+            assert_eq!((found.kind, found.body), (Some(kind), format!("{above}{words}")), "{line}");
+            let on = notice(&format!("{FORWARDED}\n{line}\n\n{words}"));
+            assert_eq!(on.body, format!("{FORWARDED}\n{above}{words}"), "{line}");
+        }
+        let live = "Started sharing live location: One\n\nTwo\n\nUse the WhatsApp app to see the location.";
+        assert_eq!(notice(live).body, "Live location\nOne\nTwo");
+        // Only the bridges' own second sentences go.
+        assert_eq!(notice("Attachment no longer available lake.jpg\n\nPlease open in the evening").body, "Please open in the evening");
+        assert_eq!(notice(&format!("Failed to bridge media after re-requesting it from your phone: GENERAL_ERROR\n\n{words}")).body, words);
+    }
+
+    #[test]
+    fn words_that_were_mended_later_are_the_ones_that_count() {
+        let kept = |line: &str, name: &str| {
+            meant(&json!({ "msgtype": "m.notice", "body": line, "fi.mau.whatsapp.failed_media": {
+                "type_description": "photo", "content": { "filename": name, "body": "At the lkae", "info": {} } } })).unwrap().body
+        };
+        assert_eq!(kept("Old photo. Soon.\n\nAt the lkae", "image.jpg"), "At the lkae");
+        assert_eq!(kept("At the lake", "image.jpg"), "At the lake");
+        assert_eq!(kept("Old friends\n\nand new ones", "image.jpg"), "Old friends\n\nand new ones");
+        assert_eq!(kept("↷ Forwarded message\nAt the lake", "image.jpg"), "↷ Forwarded message\nAt the lake");
+        assert_eq!(kept("Old photo. Soon.", "At the lkae"), "", "that is only its name");
     }
 
     #[test]
@@ -765,7 +892,11 @@ mod tests {
         // With a preview of a link, and after a field about the message.
         let long = part(6, &part(1, b"See https://example.org"));
         assert_eq!(unread(&[part(35, &part(3, b"key")), part(77, &[part(1, &long), to.clone()].concat())].concat()), is("text", "See https://example.org", None));
-        assert_eq!(unread(&part(77, &[part(1, &part(3, &part(3, b"At the lake"))), to].concat())), is("image", "At the lake", Some(PHONE)));
+        assert_eq!(unread(&part(77, &[part(1, &part(3, &part(3, b"At the lake"))), to.clone()].concat())), is("image", "At the lake", Some(PHONE)));
+        // One without words isn't an empty message.
+        for empty in [part(1, b""), part(6, &part(2, b"")), part(77, &[part(1, &part(1, b" ")), to].concat())] {
+            assert_eq!(unread(&empty), is("other", "Message", Some(PHONE)));
+        }
     }
 
     #[test]
@@ -833,6 +964,14 @@ mod tests {
         assert!(cards("no card").is_empty() && cards("BEGIN:VCARD\nEND:VCARD").is_empty());
         // Nothing that turns the text around or breaks its line.
         assert_eq!(cards("BEGIN:VCARD\nFN:Mia\u{202e}\\nBerg\\, Dr.\nEND:VCARD")[0].name, "Mia Berg, Dr.");
+        // A whole address book, and one person with far too much.
+        let many = "BEGIN:VCARD\nFN:Mia Berg\nTEL:+1 202-555-0100\nEND:VCARD\n".repeat(90);
+        let text = cards_as_text(&cards(&many));
+        assert_eq!((text.matches("Mia Berg").count(), text.lines().last()), (20, Some("and 70 more")));
+        let long: String = (0..30).map(|i| format!("TEL:{i}{}\n", "9".repeat(3000))).collect();
+        let much = format!("BEGIN:VCARD\nFN:Mia\n{long}END:VCARD\n");
+        let text = cards_as_text(&cards(&much.repeat(3)));
+        assert!(text.starts_with("Mia\n09") && text.ends_with("and 2 more") && text.chars().count() < 4100);
         assert!(is_card("text/vcard") && is_card("text/vcf; charset=utf-8") && !is_card("text/plain"));
     }
 

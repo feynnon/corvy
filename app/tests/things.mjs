@@ -38,10 +38,10 @@ export async function things({ page, check, out, sent, answers, family, open }) 
   // --- files and contacts ---
   await show(file('Offer 2026.pdf', 'application/pdf', 1240000), file('Budget.xlsx', 'application/x', 48200, { text: 'For Friday' }), file('README', 'application/octet-stream', 900),
     file('Jo Winter.vcf', 'text/vcard', 200, { text: 'Jo Winter\n+1 202-555-0100\njo@example.org' }),
-    file('two.vcf', 'text/x-vcard', 400, { text: `${FORWARDED}\nMia Berg\n+1 202-555-0101\n\nBen <i>Weber</i>\n+1 202-555-0102` }), file('odd.vcf', 'text/vcard', 100, { text: '' }));
+    file('two.vcf', 'text/x-vcard', 400, { text: `${FORWARDED}\nMia Berg\n+1 202-555-0101\n\nBen <i>Weber</i>\n+1 202-555-0102\n\nand 70 more` }), file('odd.vcf', 'text/vcard', 100, { text: '' }));
   check((await said(0)) === 'Paula Weber\nOffer 2026.pdf\nPDF, 1.2 MB' && (await said(1)) === 'Budget.xlsx\nExcel, 48 KB\nFor Friday' && (await said(2)) === 'README\nFile, 1 KB', 'a file has its name, kind and size');
   check((await said(3)) === 'Jo Winter\n+1 202-555-0100\njo@example.org\nSave contact', 'a contact has a name and numbers');
-  check((await said(4)) === 'Forwarded\nMia Berg\n+1 202-555-0101\nBen <i>Weber</i>\n+1 202-555-0102\nSave contact' && (await page.locator('.msg i').count()) === 0, 'several too, as text and nothing else');
+  check((await said(4)) === 'Forwarded\nMia Berg\n+1 202-555-0101\nBen <i>Weber</i>\n+1 202-555-0102\nand 70 more\nSave contacts' && (await page.locator('.msg i').count()) === 0, 'several too, as text and nothing else');
   check((await said(5)) === 'odd.vcf\nVCF, 1 KB', 'a card nobody can read is a file');
   await page.screenshot({ path: join(out, 't2-files.png') });
   const before = sent.length;
