@@ -635,7 +635,7 @@ if (!REAL) {
   await page.screenshot({ path: join(out, '8-groups.png') });
   await page.keyboard.press('Meta+e');
   await page.waitForFunction(() => !document.querySelector('.group[data-group=snoozed]'));
-  check((await page.locator('#acts [data-do=settle]').count()) === 1, '⌘E brings it back');
+  check(await page.locator('#acts [data-do=settle]').waitFor({ timeout: 5000 }).then(() => true, () => false), '⌘E brings it back');
   await page.fill('#q', 'mira');
   await page.waitForFunction(() => document.querySelector('.part')?.textContent === 'Chats');
   check((await row('Mira').first().locator('.top [data-kind=settle]').count()) === 1, 'a search shows where a chat is');

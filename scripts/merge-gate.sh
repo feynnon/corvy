@@ -22,6 +22,9 @@ authors() {
 ui() { (cd app && SCHEME="$1" node tests/ui-smoke.mjs); }
 
 run "everything is committed" clean
+# The build folder may be shared with other checkouts, and cargo goes by the
+# files' times: with older ones here it would test what another branch built.
+git ls-files -z '*.rs' '*Cargo.toml' | xargs -0 touch
 run "main is in the branch" main_is_in
 run "nothing private, in any commit" scripts/privacy-check.sh "$base"
 run "commit authors" authors
