@@ -259,8 +259,9 @@ export async function reacting({ page, check, out, group, family, open, sent }) 
   of('$g1').reactions = undefined;
   await open('Jonas');
   await open('Family');
-  await page.evaluate(() => { document.getElementById('msgs').scrollTop = 0; });
-  await page.waitForTimeout(50);
+  // As with the wheel, and until the window has noticed: a chat just opened goes
+  // to its end once more for every picture that loads.
+  await page.waitForFunction(() => { const box = document.getElementById('msgs'); box.dispatchEvent(new Event('wheel')); box.scrollTop = 0; return !state.stick; });
   of('$g1').reactions = [{ emoji: '🎉', from: 'Ben Weber' }];
   notices = [{ id: '$n1', text: '⚠️ Your ❤️ didn’t arrive: not connected' }];
   await page.evaluate(() => refreshMessages());
