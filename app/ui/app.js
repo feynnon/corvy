@@ -12,15 +12,19 @@ const NETWORKS = {
 const LOGOS = ['whatsapp', 'signal', 'slack', 'facebook', 'instagram']; // in networks/, shown by style.css
 const PICTURES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/heic'];
 const SOUNDS = ['audio/ogg', 'audio/opus', 'audio/mpeg', 'audio/mp4', 'audio/m4a', 'audio/x-m4a', 'audio/aac', 'audio/wav', 'audio/webm'];
-const VIEWS = [['all', 'All chats'], ['reply', 'Needs reply'], ['unread', 'Unread'], ['official', 'Official mail']]; // each but Unread has a sign in DRAWINGS
+const VIEWS = [['reply', 'Needs reply'], ['unread', 'Unread'], ['official', 'Official mail']];
 const TINTS = ['#3d5a80', '#2f6f4f', '#6b4fa0', '#8a5a1c', '#7a3b52', '#3b6b75'];
 
-const SPACES = [['work', 'Work'], ['private', 'Private']];
-
-const state = { space: remembered('space'), review: new Map(), view: 'all', network: null, chat: null, query: '', status: null, accounts: {} };
+// `space`, `network` and `view` are the filter. It starts empty: what it leaves
+// out would be missed after a restart.
+const state = { space: null, network: null, view: 'all', review: new Map(), chat: null, query: '', status: null, accounts: {} };
 const $ = (id) => document.getElementById(id);
 
-// The workspace shown, across restarts: 'work', 'private' or null for both.
+// The spaces chats are in; these two are there from the start. A chat has the id.
+const spaces = () => state.status?.workspaces || [{ id: 'work', name: 'Work' }, { id: 'private', name: 'Private' }];
+const spaceName = (id) => spaces().find((s) => s.id === id)?.name || id;
+
+// How you left something, across restarts.
 function remembered(key) {
   try { return localStorage.getItem(key) || null; } catch { return null; }
 }
@@ -100,9 +104,6 @@ const DRAWINGS = {
   search: 'M7 2.4a4.6 4.6 0 1 0 0 9.2 4.6 4.6 0 0 0 0-9.2zM10.4 10.4l3.4 3.4',
   sidebar: 'M3 2.8h10a1.2 1.2 0 0 1 1.2 1.2v8a1.2 1.2 0 0 1-1.2 1.2H3A1.2 1.2 0 0 1 1.8 12V4A1.2 1.2 0 0 1 3 2.8zM6.2 2.8v10.4',
   settings: 'M8 5.8a2.2 2.2 0 1 0 0 4.4 2.2 2.2 0 0 0 0-4.4zM8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.6L5 5M11 11l1.4 1.4M3.6 12.4L5 11M11 5l1.4-1.4',
-  // The views in the filter; `reply` is above.
-  all: 'M2 8.8l2-5.6h8l2 5.6v3.8H2zM2 8.8h3.4l1 1.8h3.2l1-1.8H14',
-  official: 'M2.8 3.6h10.4a1 1 0 0 1 1 1v6.8a1 1 0 0 1-1 1H2.8a1 1 0 0 1-1-1V4.6a1 1 0 0 1 1-1zM2.2 4.4L8 8.8l5.8-4.4',
   unpin: 'M5.7 1.8h4.6l-.6 4.3 2.5 2.7H3.8l2.5-2.7zM8 8.8v5.4M2.4 2l11.2 12',
   close: 'M4 4l8 8M12 4l-8 8',
   attach: 'M13.4 7.3l-5.6 5.6a3.4 3.4 0 0 1-4.8-4.8l5.8-5.8a2.3 2.3 0 0 1 3.2 3.2l-5.8 5.8a1.1 1.1 0 0 1-1.6-1.6l5.2-5.2',
@@ -143,28 +144,19 @@ function when(iso) {
   return d.toLocaleDateString([], { day: 'numeric', month: 'short' });
 }
 
-// Two or three choices side by side, one of them on.
-function segments(label, choices, now, pick) {
-  return el('div', { class: 'seg', role: 'group', 'aria-label': label },
-    choices.map(([id, text, key]) => el('button', { type: 'button', 'aria-pressed': String(id === now), 'aria-keyshortcuts': key && spoken(key), title: key && `${text} (${key})`, onclick: () => pick(id) }, text, key && kbd(key, 'hold'))));
-}
-
-function setShownSpace(id) {
-  state.space = id;
-  remember('space', id);
-  if (state.view === 'review') state.view = 'all';
-  refresh();
-}
-
 // --- around the list ---------------------------------------------------------
 
 function renderSide() {
   const s = state.status || { networks: [] };
-  const toReview = (s.workspaces || {}).to_review || 0;
-  $('spaces').replaceChildren(segments('Workspace', [[null, 'All', COMMANDS['space-all'].key], ...SPACES.map(([id, text]) => [id, text, COMMANDS[`space-${id}`].key])], state.space, setShownSpace));
-  $('q').placeholder = 'Search ' + (state.space ? `${state.space} chats` : 'all chats');
-  $('filter').setAttribute('aria-pressed', String(state.view !== 'all' || !!state.network));
-  $('review').replaceChildren(...(toReview && state.view !== 'review' ? [el('button', { type: 'button', class: 'group', onclick: () => { state.view = 'review'; state.network = null; refresh(); } },
+  const toReview = s.to_review || 0;
+  const on = filters(), drawn = on.map((f) => f.text).join('\n');
+  $('q').placeholder = !on.length ? 'Search all chats' : state.space ? `Search in ${spaceName(state.space)}` : 'Search in these chats';
+  $('filter').setAttribute('aria-pressed', String(!!on.length));
+  if ($('filters').dataset.on !== drawn) {
+    $('filters').dataset.on = drawn;
+    $('filters').replaceChildren(...on.map(chip));
+  }
+  $('review').replaceChildren(...(toReview && state.view !== 'review' ? [el('button', { type: 'button', class: 'group', onclick: () => setFilter({ space: null, network: null, view: 'review' }) },
     el('span', { text: 'Check sorting' }), el('span', { class: 'count', text: toReview }))] : []));
   // A login that has ended means messages are missing, so it says so itself.
   const ended = Object.keys(state.accounts).filter((n) => state.accounts[n].connected === false && state.accounts[n].login_ended);
@@ -195,17 +187,92 @@ function stoppedAt(last) {
   return stale && performance.now() - stale.since > 60e3 ? last : null;
 }
 
-// Which chats the list shows. The networks are here too, and one that isn't
-// connected yet can be connected from here.
-function filterMenu() {
-  const s = state.status || { networks: [] };
-  const unread = s.networks.reduce((a, n) => a + n.unread, 0);
-  const show = (view, network) => { Object.assign(state, { view, network }); state.review.clear(); refresh(); };
+// --- the filter ------------------------------------------------------------------
+
+// The list has all chats until you say otherwise. A space, a network and a view
+// go together, and a search looks only there too.
+function setFilter(part) {
+  if (state.view === 'review') state.view = 'all';
+  Object.assign(state, part);
+  state.review.clear();
+  return refresh();
+}
+const showAll = () => setFilter({ space: null, network: null, view: 'all' });
+
+// What is on, each with how to take it off.
+const filters = () => [
+  state.space && { text: spaceName(state.space), off: { space: null } },
+  state.network && { text: netName(state.network), network: state.network, off: { network: null } },
+  state.view !== 'all' && { text: VIEWS.find(([id]) => id === state.view)?.[1] || 'Check sorting', off: { view: 'all' } },
+].filter(Boolean);
+const chip = (f) => el('span', { class: 'chip' }, f.network && logo(f.network, true), el('span', { text: f.text }),
+  el('button', { type: 'button', 'aria-label': `Without ${f.text}`, title: `Without ${f.text}`, onclick: (e) => {
+    if (document.activeElement === e.currentTarget) $('filter').focus(); // it goes away
+    setFilter(f.off);
+  } }, drawing('close')));
+
+// Stays open, so that things can be put together: after a click it is drawn
+// anew, and the keyboard is back at the line `at`.
+function filterMenu(at) {
+  const line = (what, id, off = null) => ({ id: `${what} ${id}`, on: state[what] === id, run: () => { setFilter({ [what]: state[what] === id ? off : id }); filterMenu(`${what} ${id}`); } });
+  const networks = (state.status?.networks || []).map((n) => ({ ...line('network', n.network), name: netName(n.network), network: n.network }));
   menu($('filter'), 'Filter', [
-    ...VIEWS.map(([id, text]) => ({ text, sign: id === 'unread' ? el('span', { class: 'eye' + (unread ? '' : ' none') }) : id, hint: id === 'unread' && unread, key: COMMANDS[id === 'reply' ? 'toreply' : id].key, on: state.view === id && !state.network, run: () => show(id, null) })),
+    { id: 'all', text: 'All chats', key: COMMANDS.all.key, on: !filters().length, run: () => { showAll(); filterMenu('all'); } },
     null,
-    ...s.networks.map((n) => ({ text: netName(n.network), network: n.network, hint: n.chats, on: state.network === n.network, run: () => show('all', n.network) })),
-    ...Object.keys(state.accounts).filter((n) => state.accounts[n].connected === false && !s.networks.some((x) => x.network === n)).map((n) => ({ text: netName(n), network: n, hint: 'Connect', go: true, run: () => connect(n) })),
+    ...spaces().map(({ id, name, unread }, i) => ({ ...line('space', id), text: name, hint: unread && `${unread} new`, key: COMMANDS[`space-${i + 1}`]?.key, about: 'Right click: rename or delete it', more: (e) => spaceMenu(id, e) })),
+    { text: 'New space…', sign: 'more', run: () => newSpace($('filter')) },
+    null,
+    ...(networks.length > 1 ? [el('div', { class: 'logos', role: 'group', 'aria-label': 'Network' }, networks.map((n) => el('button', { type: 'button', role: 'menuitemradio', 'data-id': n.id, 'aria-checked': String(n.on), 'aria-label': n.name, title: n.name, onclick: () => { closeMenu(); n.run(); } }, logo(n.network, true)))), null] : []),
+    ...VIEWS.map(([id, text]) => ({ ...line('view', id, 'all'), text, key: COMMANDS[id === 'reply' ? 'toreply' : id].key })),
+  ], $('filter'));
+  [...document.querySelectorAll('.menu [data-id]')].find((b) => b.dataset.id === at)?.focus();
+}
+
+// --- spaces ------------------------------------------------------------------------
+
+function askName(at, title, value, word, done) {
+  const input = el('input', { type: 'text', placeholder: 'Name', 'aria-label': 'Name of the space', value, maxlength: 30, autocomplete: 'off', spellcheck: 'false' });
+  menu(at, title, [el('form', { onsubmit: (e) => {
+    e.preventDefault();
+    if (!input.value.trim()) return;
+    closeMenu();
+    done(input.value.trim());
+  } }, input, el('button', { type: 'submit', class: 'btn' }, word, kbd('↩', 'fill')))]);
+  input.select();
+}
+
+// For a chat, which goes there at once, or to look into. A name that is there
+// already means that one.
+const newSpace = (at, c) => askName(at, 'New space', '', 'Create', async (name) => {
+  let space = spaces().find((s) => s.name.toLowerCase() === name.toLowerCase());
+  if (!space) {
+    try { space = await invoke('add_space', { name }); } catch (e) { notice(String(e), true); return; }
+    state.status?.workspaces.push(space);
+  }
+  if (c) moveTo(c, space.id); else setFilter({ space: space.id });
+});
+
+// A right click on a space in the filter. Chats nobody has sorted are in
+// Private, so that one stays.
+function spaceMenu(id, e) {
+  e.preventDefault();
+  const at = spot(e), name = spaceName(id);
+  menu(at, name, [
+    { text: 'Rename…', run: () => askName(at, `Rename ${name}`, name, 'Rename', async (to) => {
+      let now;
+      try { now = await invoke('rename_space', { id, name: to }); } catch (err) { notice(String(err), true); return; }
+      Object.assign(spaces().find((s) => s.id === id), now);
+      if (state.space === id) state.space = now.id;
+      state.review.clear();
+      refresh();
+    }) },
+    ...(id === 'private' ? [] : [{ text: 'Delete space', hint: `Chats go to ${spaceName('private')}`, run: async () => {
+      const gone = (on) => invoke('delete_space', { id, on });
+      try { await gone(true); } catch (err) { notice(String(err), true); return; }
+      toast(`${name} deleted`, () => gone(false));
+      state.review.clear();
+      refresh();
+    } }]),
   ]);
 }
 
@@ -240,7 +307,7 @@ function chatRow(c, anywhere) {
       el('div', { class: 'body' },
         el('div', { class: 'top' }, el('span', { class: 'name', text: c.title }),
           c.woke_at ? el('span', { class: 'tag', text: 'Snooze over' }) : null,
-          !state.space && c.workspace === 'work' ? el('span', { class: 'tag', text: 'Work' }) : null,
+          !state.space && c.workspace !== 'private' ? el('span', { class: 'tag', text: spaceName(c.workspace) }) : null,
           away || c.state === 'pinned' ? drawing(away || 'pin') : null,
           el('span', { class: 'time', text: c.snoozed_until ? until(c.snoozed_until, true) : when(c.woke_at || c.last_activity) })),
         el('div', { class: 'prev' }, from ? el('span', { class: 'from', text: from }) : null, drawing(last.kind), el('span', { class: 'text', text }),
@@ -248,50 +315,31 @@ function chatRow(c, anywhere) {
     rowActs(c));
 }
 
-// --- workspaces -------------------------------------------------------------
+// --- what an agent sorted -----------------------------------------------------
 
-async function setSpace(chatId, workspace) {
-  try { await invoke('set_workspace', { chatId, workspace }); return true; } catch (e) { notice(String(e), true); return false; }
-}
-
-// Chats an agent put into Work or wasn't sure about. What you decide here
-// stays in the list, ticked, until you leave it: a slip is easy to undo.
+// Chats an agent didn't leave in Private, or wasn't sure about. What you decide
+// here stays in the list, ticked, until you leave it: a slip is easy to undo.
 function reviewRow(c) {
   return el('div', { class: 'row check' + (c.decided ? ' decided' : ''), 'aria-current': state.chat === c.chat_id, 'data-id': c.chat_id },
     el('button', { class: 'open', type: 'button', title: 'Open this chat', onclick: () => openChat(c.chat_id) },
       el('div', { class: 'top' }, el('span', { class: 'name', text: c.title }), c.decided ? drawing('settle') : null,
         el('span', { class: 'net' }, logo(c.network, true), el('span', { class: 'time', text: netName(c.network) }))),
       el('div', { class: 'why', text: (c.sorted_by_agent || {}).reason || '' })),
-    segments(`Workspace of ${c.title}`, SPACES, c.workspace, async (w) => {
-      if (!(await setSpace(c.chat_id, w))) return;
-      state.review.set(c.chat_id, { ...c, workspace: w, decided: true });
-      renderReview();
-      refreshStatus();
-      if (state.chat === c.chat_id) openChat(c.chat_id);
-    }));
+    el('button', { type: 'button', class: 'btn where', 'aria-haspopup': 'menu', 'aria-label': `${c.title} is in ${spaceName(c.workspace)}`, text: spaceName(c.workspace), onclick: (e) => moveMenu(c, e.currentTarget) }));
 }
 
 function renderReview() {
   const rows = [...state.review.values()];
   const open = rows.filter((c) => !c.decided);
   $('chats').replaceChildren(
-    ...filtered(),
     el('div', { class: 'checkhead' },
-      el('div', { text: open.length ? 'Sorted automatically, on this Mac. Switch what is wrong; chats not listed here are private.' : 'Nothing left to check.' }),
+      el('div', { text: open.length ? `Sorted automatically, on this Mac. Move what is wrong; chats not listed here are in ${spaceName('private')}.` : 'Nothing left to check.' }),
       open.length ? el('button', { class: 'btn', 'aria-keyshortcuts': 'Meta+Enter', onclick: async () => {
         try { await invoke('confirm_workspaces', { chatIds: open.map((c) => c.chat_id) }); } catch (e) { notice(String(e), true); return; }
         state.review.clear();
         refresh();
       } }, open.length === 1 ? 'This one is right' : `All ${open.length} are right`, kbd('⌘↩')) : null),
     ...rows.map(reviewRow));
-}
-
-// What the filter shows, above the list, and the way back.
-function filtered() {
-  if (state.view === 'all' && !state.network) return [];
-  const name = state.network ? netName(state.network) : state.view === 'review' ? 'Check sorting' : VIEWS.find(([id]) => id === state.view)[1];
-  return [el('div', { class: 'part only' }, state.network && logo(state.network, true), el('span', { text: name }),
-    el('button', { type: 'button', class: 'act', 'aria-keyshortcuts': spoken(COMMANDS.all.key), onclick: COMMANDS.all.run }, 'Show all', kbd(COMMANDS.all.key)))];
 }
 
 // «…» marks a search hit in the snippet; built as text nodes and <mark>s.
@@ -313,32 +361,34 @@ function hitRow(h) {
 }
 
 async function renderList() {
-  const query = state.query;
+  const { query, view, network, space: workspace } = state;
+  // Something else is asked for by now, or rows are being dragged over.
+  const late = () => state.dragging || query !== state.query || view !== state.view || network !== state.network || workspace !== state.space;
+  const showsAll = (text) => el('button', { type: 'button', class: 'btn', onclick: showAll }, text, kbd(COMMANDS.all.key));
   try {
     if (query) {
       // Chats by name first, then messages that hold the words.
       const [chats, hits] = await Promise.all([
-        invoke('list_chats', { view: 'all', network: null, query, workspace: state.space }),
-        invoke('search', { query, workspace: state.space }).catch(() => []),
+        invoke('list_chats', { view, network, query, workspace }),
+        invoke('search', { query, view, network, workspace }).catch(() => []),
       ]);
-      if (state.query !== query || state.dragging) return;
+      if (late()) return;
       const part = (title, rows) => rows.length ? [el('div', { class: 'part', text: title }), ...rows] : [];
       const all = [...part('Chats', chats.map((c) => chatRow(c, true))), ...part('Messages', hits.map(hitRow))];
-      $('chats').replaceChildren(...(all.length ? all : [el('div', { class: 'empty', text: 'Nothing found.' })]));
-    } else if (state.view === 'review') {
+      $('chats').replaceChildren(...(all.length ? all : [filters().length ? el('div', { class: 'empty' }, 'Nothing found here.', showsAll('Search all chats')) : el('div', { class: 'empty', text: 'Nothing found.' })]));
+    } else if (view === 'review') {
       const chats = await invoke('list_chats', { view: 'review', network: null, query: null, workspace: null });
-      if (state.query || state.view !== 'review') return;
+      if (late()) return;
       const now = new Set(chats.map((c) => c.chat_id));
       for (const [id, c] of state.review) if (!c.decided && !now.has(id)) state.review.delete(id);
       for (const c of chats) state.review.set(c.chat_id, c);
       renderReview();
     } else {
-      const asked = [state.view, state.network, state.space].join();
-      const chats = await invoke('list_chats', { view: state.view, network: state.network, query: null, workspace: state.space });
-      if (state.query || asked !== [state.view, state.network, state.space].join() || state.dragging) return;
-      const none = state.network || state.space || state.view !== 'all' ? el('div', { class: 'empty', text: 'No chats here.' })
+      const chats = await invoke('list_chats', { view, network, query: null, workspace });
+      if (late()) return;
+      const none = filters().length ? el('div', { class: 'empty' }, workspace && !network && view === 'all' ? 'No chats here yet. To put one here, right click on it and choose “Move to…”.' : 'No chats here.', showsAll('Show all chats'))
         : el('div', { class: 'empty' }, 'No chats yet.', el('button', { type: 'button', class: 'btn', text: 'Connect an account', onclick: () => settingsPage.open() }));
-      $('chats').replaceChildren(...filtered(), ...(chats.length ? grouped(chats) : [none]));
+      $('chats').replaceChildren(...(chats.length ? grouped(chats) : [none]));
     }
   } catch (e) {
     $('chats').replaceChildren(el('div', { class: 'error', text: String(e) }));
@@ -715,7 +765,7 @@ async function loadOlder() {
 // --- wiring ----------------------------------------------------------------
 
 document.querySelector('.search').prepend(drawing('search'));
-for (const [id, sign, open] of [['sidebar', 'sidebar', COMMANDS.sidebar.run], ['filter', 'filter', filterMenu]]) {
+for (const [id, sign, open] of [['sidebar', 'sidebar', COMMANDS.sidebar.run], ['filter', 'filter', () => filterMenu()]]) {
   const key = COMMANDS[id]?.key;
   $(id).append(drawing(sign), ...(key ? [kbd(key, 'hold')] : []));
   $(id).addEventListener('click', open);
@@ -732,11 +782,21 @@ async function refresh() {
   await Promise.all([renderList(), refreshStatus()]);
 }
 
+const names = () => JSON.stringify(spaces().map((s) => [s.id, s.name]));
+let named = names();
 async function refreshStatus() {
-  const space = state.space;
-  const s = await invoke('status', { workspace: space }).catch(() => null);
-  if (space !== state.space) return; // switched meanwhile
+  const s = await invoke('status').catch(() => null);
+  if (!s) return; // what was last known stays
   state.status = s;
+  if (names() !== named) {
+    // The spaces are others than those that were drawn, also when a command
+    // changed them.
+    named = names();
+    if (!spaces().some((x) => x.id === state.space)) state.space = null;
+    renderList();
+    refreshHead();
+    menuBar.again();
+  }
   renderSide();
 }
 

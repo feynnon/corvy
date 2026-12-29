@@ -16,7 +16,7 @@ use crate::contacts::{add_left_out, page_of, AddressBooks, ContactFilter, Contac
 use crate::kinds::unseen;
 use crate::matrix::Client;
 use crate::query::{parse_time, ChatFilter, Reader, SearchFilter};
-use crate::store::{Store, Workspace};
+use crate::store::{self, Store};
 
 pub struct Command {
     pub name: &'static str,
@@ -33,8 +33,9 @@ pub struct Command {
 pub type Opt = (&'static str, &'static str, &'static str);
 
 pub(crate) const NETWORK: Opt = ("network", "NAME", "Only this network: whatsapp, signal, slack, …");
-const WORK: Opt = ("work", "", "Only the workspace Work");
-const PRIVATE: Opt = ("private", "", "Only the workspace Private");
+const WORK: Opt = ("work", "", "Only chats in Work");
+const PRIVATE: Opt = ("private", "", "Only chats in Private");
+const SPACE: Opt = ("space", "NAME", "Only chats in this space; the command spaces lists them");
 pub(crate) const HIDDEN: Opt = ("include-hidden", "", "Also what the user keeps from agents. Agents: only if the user asks for exactly that");
 const OFFSET: Opt = ("offset", "N", "Skip the first N: next_offset of the page before");
 
@@ -43,7 +44,7 @@ const COMMANDS: &[Command] = &[
         name: "status",
         words: "",
         does: "Accounts, how many chats and messages there are, the last sync",
-        options: &[WORK, PRIVATE, HIDDEN],
+        options: &[WORK, PRIVATE, SPACE, HIDDEN],
         answer: "accounts: connected false means that no new messages arrive.",
     },
     Command {
@@ -54,6 +55,7 @@ const COMMANDS: &[Command] = &[
             NETWORK,
             WORK,
             PRIVATE,
+            SPACE,
             ("query", "TEXT", "Part of the title, or of the name of the person"),
             ("direct", "", "Only chats with one person"),
             ("groups", "", "Only groups"),
@@ -85,7 +87,7 @@ messages: from_me is what the user wrote. Notices of the network and what its
 bots write don't count.
 history_complete: false means older messages are still being loaded: counts and
 first_message will change.
-workspace_chosen: who put the chat into its workspace, and why.
+workspace: the space it is in. workspace_chosen: who put it there, and why.
 reactions: per_person null means any number, only null means any emoji; null
 altogether means that the network hasn't said.",
     },
@@ -98,6 +100,7 @@ altogether means that the network hasn't said.",
             NETWORK,
             ("work", "", "Only people from chats in Work"),
             ("private", "", "Only people from chats in Private"),
+            ("space", "NAME", "Only people from chats in this space; the command spaces lists them"),
             ("saved", "", "Only people in the user's address book"),
             ("direct", "", "Only people the user has a chat with, just the two of them. The dates and the order then go by that chat"),
             ("no-direct", "", "Only people without such a chat"),
@@ -152,6 +155,7 @@ more_before: there are older ones; go on with --before.",
             NETWORK,
             WORK,
             PRIVATE,
+            SPACE,
             ("chat", "CHAT_ID", "Only in this chat"),
             ("after", "DATE", "Only messages since then"),
             ("before", "DATE", "Only messages from before"),
@@ -344,8 +348,14 @@ impl Given {
         }
     }
 
-    fn workspace(&self) -> Result<Option<Workspace>> {
-        Ok(self.either("work", "private")?.map(|w| if w { Workspace::Work } else { Workspace::Private }))
+    /// The id of the space asked for.
+    fn workspace(&self, r: &Reader) -> Result<Option<String>> {
+        let work = self.either("work", "private")?.map(|w| if w { store::WORK } else { store::PRIVATE });
+        let called = match (work, self.get("space")) {
+            (Some(_), Some(_)) => bail!("one space at a time: --work, --private or --space"),
+            (work, named) => work.or(named),
+        };
+        Ok(called.map(|s| r.space(s)).transpose()?.map(|s| s.id))
     }
 
     /// The network asked for. One without a chat is a slip more often than a
@@ -390,7 +400,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let answer = match command.name {
         "status" => {
             g.exactly::<0>()?;
-            let mut s = r.stats(g.workspace()?)?;
+            let mut s = r.stats(g.workspace(&r)?.as_deref())?;
             s["accounts"] = crate::accounts(&owner);
             if let Some(all) = s["accounts"].as_object_mut() {
                 all.retain(|network, _| !r.blocked.networks.contains(network));
@@ -432,7 +442,7 @@ fn answer(g: &Given, r: &Reader, access: &AgentAccess) -> Result<Value> {
             };
             let f = ChatFilter {
                 network,
-                workspace: g.workspace()?,
+                workspace: g.workspace(r)?,
                 query: g.get("query").map(String::from),
                 direct: g.either("direct", "groups")?,
                 unread_only: g.has("unread"),
@@ -459,7 +469,7 @@ fn answer(g: &Given, r: &Reader, access: &AgentAccess) -> Result<Value> {
             let contacts = Contacts::load(r, books())?;
             contacts.list(&ContactFilter {
                 network: g.one_of(&contacts.networks())?,
-                workspace: g.workspace()?,
+                workspace: g.workspace(r)?,
                 query: g.get("query").map(String::from),
                 saved: g.has("saved"),
                 direct_chat: g.either("direct", "no-direct")?,
@@ -486,15 +496,17 @@ fn answer(g: &Given, r: &Reader, access: &AgentAccess) -> Result<Value> {
         "search" => {
             let limit = g.number("limit", 20)?;
             let network = g.network(r)?;
+            let workspace = g.workspace(r)?;
             let hits = r.search(
                 &g.words.join(" "),
                 &SearchFilter {
                     network: network.as_deref(),
-                    workspace: g.workspace()?,
+                    workspace: workspace.as_deref(),
                     chat: g.get("chat"),
                     after: g.time("after")?,
                     before: g.time("before")?,
                     limit,
+                    ..Default::default()
                 },
             )?;
             let mut out = json!({ "hits": hits });
@@ -523,7 +535,7 @@ mod tests {
             assert!(given(wrong).is_err(), "{wrong}");
         }
         assert!(given("contacts --quary x").err().unwrap().to_string().contains("--query"), "says which there are");
-        assert!(given("chats --work --private").unwrap().workspace().is_err());
+        assert!(given("chats --work --private").unwrap().either("work", "private").is_err());
         assert!(given("chats --limit many").unwrap().number("limit", 1).is_err());
         assert!(given("chats --limit -3").unwrap().number("limit", 1).is_err());
         assert!(given("chat").unwrap().exactly::<1>().is_err());

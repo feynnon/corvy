@@ -16,6 +16,7 @@ import { dictating, dictate } from './dictate.mjs';
 import { reactor, reacting } from './react.mjs';
 import { agentAccess, notices, setting, settingUp } from './settings.mjs';
 import { attaching, filing, waitingPicture } from './files.mjs';
+import { filtering, letThrough, sorted, space, spacesOf } from './spaces.mjs';
 
 const ui = join(dirname(fileURLToPath(import.meta.url)), '..', 'ui');
 const inbox = process.env.INBOX_BIN || join(homedir(), 'Library/Application Support/local-inbox/bin/inbox');
@@ -69,16 +70,16 @@ const MESSAGES = [
 function made(cmd, args) {
   switch (cmd) {
     case 'status': return {
-      networks: CHATS.filter((c) => !args.workspace || c.workspace === args.workspace).map((c) => ({ network: c.network, chats: 1, unread: c.unread, chats_still_loading_history: loading })),
-      workspaces: { work: 1, private: 2, to_review: reviewing().length },
+      networks: CHATS.map((c) => ({ network: c.network, chats: 1, unread: c.unread, chats_still_loading_history: loading })),
+      workspaces: spacesOf(CHATS), to_review: reviewing().length,
       last_sync: lastLook ?? ago(0), agent_access: { networks: [...agentAccess(), ...keptNetworks], chats: [...kept] }, notices: notices(),
     };
     // Slower than anything else, as when the bridges have just started.
     case 'accounts': return new Promise((r) => setTimeout(r, 1500, accounts));
     case 'set_workspace': { const c = CHATS.find((x) => x.chat_id === args.chatId); c.workspace = args.workspace; delete c.sorted_by_agent; return null; }
     case 'confirm_workspaces': args.chatIds.forEach((id) => { delete CHATS.find((x) => x.chat_id === id).sorted_by_agent; }); return null;
-    case 'list_chats': return CHATS.filter((c) => (args.view !== 'review' || c.sorted_by_agent) && (!args.workspace || c.workspace === args.workspace) && (!args.network || c.network === args.network) && (!args.query || c.title.toLowerCase().includes(args.query.toLowerCase())));
-    case 'chat': return { ...CHATS.find((c) => c.chat_id === args.chatId), members: ['Jonas Weber'] };
+    case 'list_chats': return letThrough(CHATS, args).filter((c) => !args.query || c.title.toLowerCase().includes(args.query.toLowerCase()));
+    case 'chat': return { ...sorted(CHATS.find((c) => c.chat_id === args.chatId)), members: ['Jonas Weber'] };
     case 'put': return args.chatIds.map((id) => {
       const c = CHATS.find((x) => x.chat_id === id), { state, snoozed_until } = c;
       c.state = { settle: 'settled', snooze: 'snoozed', mute: 'muted', pin: 'pinned' }[args.how.do] || 'active';
@@ -86,9 +87,10 @@ function made(cmd, args) {
       return { chat_id: id, was: { state, snoozed_until } };
     });
     case 'put_back': args.before.forEach((b) => { const c = CHATS.find((x) => x.chat_id === b.chat_id); c.state = b.was.state; c.snoozed_until = b.was.snoozed_until; }); return null;
-    case 'read_chat': return slowly.get(args.chatId)?.() || { chat: { ...CHATS.find((c) => c.chat_id === args.chatId), members: ['Jonas Weber'] }, messages: args.chatId === '!fam:x' ? GROUP : MESSAGES, more_before: false };
+    case 'read_chat': return slowly.get(args.chatId)?.() || { chat: { ...sorted(CHATS.find((c) => c.chat_id === args.chatId)), members: ['Jonas Weber'] }, messages: args.chatId === '!fam:x' ? GROUP : MESSAGES, more_before: false };
     case 'search': return [{ chat_id: '!jonas:x', message_id: '$3', chat: 'Jonas Weber', network: 'linkedin', from: 'Jonas Weber', at: ago(5), text: 'an invite for «Thursday» 15:00' },
-      { chat_id: '!jonas:x', message_id: '$note', chat: 'Jonas Weber', network: 'linkedin', from: 'Jonas Weber', at: ago(19), text: 'open until «Thursday»', in_picture: true }];
+      { chat_id: '!jonas:x', message_id: '$note', chat: 'Jonas Weber', network: 'linkedin', from: 'Jonas Weber', at: ago(19), text: 'open until «Thursday»', in_picture: true }]
+      .filter((h) => h.text.replace(/[«»]/g, '').toLowerCase().includes(args.query.toLowerCase()) && letThrough(CHATS, args).some((c) => c.chat_id === h.chat_id));
     case 'set_fix': {
       FIXES[args.index].state = args.on ? 'done' : 'undone';
       const said = (f) => (f.state === 'done' ? f.meant : f.heard);
@@ -98,7 +100,7 @@ function made(cmd, args) {
     case 'heard': return 'um hi just calling about Thursday';
     case 'connect': return { network: args.bridge, ok: false, message: 'login window closed before the login finished' };
     case 'react': case 'reactions': return reactor(cmd, args, GROUP);
-    default: return setting(cmd, args) ?? dictating(cmd, args) ?? attaching(cmd, args) ?? {};
+    default: return setting(cmd, args) ?? dictating(cmd, args) ?? attaching(cmd, args) ?? space(cmd, args, CHATS) ?? {};
   }
 }
 const REAL = process.env.REAL === '1';
@@ -424,17 +426,6 @@ if (!REAL) {
 }
 await page.screenshot({ path: join(out, '2-chat.png') });
 if (!REAL) {
-  const line = async (n) => (await page.locator('.menu [role=menuitem]', { hasText: n }).locator('.hint').allInnerTexts()).join();
-  await page.locator('#filter').click();
-  check((await line('Signal')) === '1' && (await line('Instagram')) === '', 'the filter has the networks with their chats');
-  check((await page.locator('.menu .eye:not(.none)').count()) === 1, 'and the golden eye at Unread');
-  await page.screenshot({ path: join(out, '4-filter.png') });
-  await page.locator('.menu [role=menuitem]', { hasText: 'WhatsApp' }).click();
-  await page.waitForFunction(() => document.querySelectorAll('.row').length === 1);
-  check((await page.locator('.only').innerText()).replace(/\s+/g, ' ').trim() === 'WhatsApp Show all ⇧⌘A' && (await page.locator('#filter').getAttribute('aria-pressed')) === 'true', 'above the list it says what is shown');
-  await page.locator('.only').getByRole('button').click();
-  await page.waitForFunction(() => document.querySelectorAll('.row').length === 3);
-  check((await page.locator('.only').count()) === 0, 'and all chats are one click away');
   accounts.whatsapp = { connected: false, login_ended: true };
   await page.evaluate(() => refreshAccounts());
   await page.locator('#ended', { hasText: 'WhatsApp is logged out' }).waitFor();
@@ -443,15 +434,11 @@ if (!REAL) {
   await page.locator('#ended').getByRole('button', { name: 'Connect' }).click();
   await page.waitForSelector('.notice.bad');
   check(calls.filter((c) => c === 'connect').length === logins + 1, 'a login that has ended says so by itself, with the way back in');
+  check((await page.locator('.notice.bad').innerText()).includes('closed before'), 'a failed login says why');
+  await page.screenshot({ path: join(out, '4-login-failed.png') });
   accounts.whatsapp = { connected: true };
   await page.evaluate(() => refreshAccounts());
   await page.waitForFunction(() => !document.querySelector('#ended').textContent);
-  await page.locator('#notice button').click();
-  await page.keyboard.press('Shift+Meta+f');
-  await page.locator('.menu [role=menuitem]', { hasText: 'Telegram' }).click();
-  await page.waitForSelector('.notice.bad');
-  check((await page.locator('.notice.bad').innerText()).includes('closed before'), 'a failed login says why');
-  await page.screenshot({ path: join(out, '4-login-failed.png') });
   await page.locator('#notice button').click();
 }
 
@@ -459,26 +446,19 @@ if (!REAL) await settingUp({ page, check, out, calls, accounts, kept });
 
 if (!REAL) {
   const names = () => page.locator('.row .name').allInnerTexts();
-  const space = (n) => page.locator('#spaces button', { hasText: n }).click();
-  await space('Work');
-  await page.waitForFunction(() => document.querySelectorAll('.row').length === 1);
-  check((await names()).join() === 'Jonas Weber', 'the work workspace shows only work chats');
-  await space('All');
-  await page.waitForFunction(() => document.querySelectorAll('.row').length === 3);
-  check((await page.locator('#chats .tag').count()) === 1, 'work chats are marked when both workspaces show');
-
   await page.locator('#review button', { hasText: 'Check sorting' }).click();
   await page.waitForSelector('.row.check');
   check((await names()).join() === 'Jonas Weber,Lea Krause', 'the review lists what an agent sorted, with why');
   await page.screenshot({ path: join(out, '5-review.png') });
-  await page.locator('.row.check', { hasText: 'Lea Krause' }).getByRole('button', { name: 'Work', exact: true }).click();
+  await page.locator('.row.check', { hasText: 'Lea Krause' }).getByRole('button', { name: 'Lea Krause is in Private' }).click();
+  await page.locator('.menu').getByRole('menuitemradio', { name: 'Work' }).click();
   await page.waitForSelector('.row.decided');
-  check(CHATS[2].workspace === 'work' && (await page.locator('.row.check').count()) === 2, 'one click corrects a chat; it stays visible for undoing');
+  check(CHATS[2].workspace === 'work' && (await page.locator('.row.check').count()) === 2 && (await page.locator('.row.decided .where').innerText()) === 'Work', 'a chat that is wrong is moved from there; it stays visible for undoing');
   await page.screenshot({ path: join(out, '6-corrected.png') });
   await page.locator('.checkhead .btn').click();
   await page.waitForFunction(() => !document.querySelector('.row.check'));
   check(CHATS[0].workspace === 'work' && !reviewing().length, 'the rest is confirmed with one click');
-  await page.locator('.only').getByRole('button').click();
+  await page.getByRole('button', { name: 'Without Check sorting' }).click();
   await page.waitForFunction(() => document.querySelectorAll('.row').length === 3);
   check(!(await page.locator('#review').innerText()), 'with nothing to check, the review goes away');
 
@@ -495,7 +475,7 @@ if (!REAL) {
   check((await page.locator('.compose button').evaluateAll((all) => all.map((b) => b.id || b.type).join())) === 'attach,dictate,submit', 'where you write there is only what is about the message');
   await more.click();
   const all = await lines();
-  check(all.join() === 'Pin ⇧⌘P,Mute ⇧⌘M,Snooze… ⌘S,Settle ⌘E,Move to Private In Work ⌥⌘M,Keep from agents They may read' && (await more.getAttribute('aria-expanded')) === 'true', 'it opens the chat’s menu, which says how things are: ' + all);
+  check(all.join() === 'Pin ⇧⌘P,Mute ⇧⌘M,Snooze… ⌘S,Settle ⌘E,Move to… In Work ⌥⌘M,Keep from agents They may read' && (await more.getAttribute('aria-expanded')) === 'true', 'it opens the chat’s menu, which says how things are: ' + all);
   await page.screenshot({ path: join(out, '6-more.png') });
   await more.click();
   check(!(await page.locator('.menu').count()) && (await more.getAttribute('aria-expanded')) === 'false' && (await focus()) === 'reply', 'a second click closes it, and you can go on writing');
@@ -514,11 +494,13 @@ if (!REAL) {
   await page.locator('.toast', { hasText: 'Kept from agents' }).getByRole('button', { name: 'Undo' }).click();
   check(await says('Work') && !kept.size, 'and that can be taken back');
   await more.click();
-  await item('Move to Private');
+  await item('Move to…');
+  await page.locator('.menu').getByRole('menuitemradio', { name: 'Private' }).click();
   check(await says('') && CHATS[2].workspace === 'private', 'nothing stands there when all is as usual');
   await page.keyboard.press('Meta+z');
   check(await says('Work') && CHATS[2].workspace === 'work', '⌘Z moves it back');
   await page.keyboard.press('Alt+Meta+m');
+  await page.keyboard.press('2');
   check(await says('') && CHATS[2].workspace === 'private', '⌥⌘M moves it as well');
   keptNetworks.push('signal');
   await page.evaluate(() => refreshStatus().then(refreshHead));
@@ -553,6 +535,7 @@ if (!REAL) {
   Object.assign(CHATS[2], { title, workspace: 'private', state: undefined, snoozed_until: undefined });
   await page.evaluate(() => refresh().then(() => openChat('!lea:x')));
   await says('');
+  await filtering({ page, check, out, chats: CHATS });
 }
 
 await page.fill('#q', process.env.QUERY || 'thursday');
@@ -593,7 +576,7 @@ if (!REAL) {
   const keysOf = (s) => page.evaluate((x) => [...document.querySelectorAll(x)].map((k) => k.textContent).join(' '), s);
   await page.locator('#filter').click();
   const shown = await keysOf('.menu kbd, .compose kbd');
-  check(shown === '⌘O ⌘D ↩ ⇧⌘A ⇧⌘R ⇧⌘U ⇧⌘O', 'the buttons and menus show their keys: ' + shown);
+  check(shown === '⌘O ⌘D ↩ ⇧⌘A ⌥⌘2 ⌥⌘3 ⌥⌘4 ⇧⌘R ⇧⌘U ⇧⌘O', 'the buttons and menus show their keys: ' + shown);
   await page.keyboard.press('Escape');
   await page.keyboard.press('Meta+2');
   check(await title('Family'), '⌘2 opens the second chat');
@@ -607,14 +590,6 @@ if (!REAL) {
   check((await focused()) === 'q', '⌘K goes to the search');
   await page.keyboard.press('Meta+r');
   check((await focused()) === 'reply', '⌘R to the reply');
-  await page.keyboard.press('Shift+Meta+u');
-  await page.waitForFunction(() => document.querySelector('.only')?.textContent.startsWith('Unread'));
-  await page.keyboard.press('Alt+Meta+2');
-  await page.waitForFunction(() => document.querySelector('#spaces [aria-pressed=true]')?.textContent.startsWith('Work'));
-  await page.keyboard.press('Alt+Meta+1');
-  await page.keyboard.press('Shift+Meta+a');
-  await page.waitForFunction(() => document.querySelectorAll('.row').length === 3);
-  check(true, 'views and workspaces have keys');
   await page.keyboard.down('Meta');
   await page.waitForFunction(() => document.body.classList.contains('keys'));
   check((await page.locator('.row').evaluateAll((r) => r.map((x) => x.dataset.jump).join())) === '⌘1,⌘2,⌘3', 'holding ⌘ numbers the chats');
@@ -853,8 +828,11 @@ if (!REAL) {
   await page.screenshot({ path: join(out, '8-small.png') });
   await page.setViewportSize({ width: 1280, height: 800 });
 
+  await page.keyboard.press('Alt+Meta+3');
+  await page.waitForSelector('.chip');
   await page.reload();
   await page.waitForSelector('.group');
+  check(!(await page.locator('.chip').count()), 'after a restart nothing is left out of the list');
   check((await group('muted').getAttribute('aria-expanded')) === 'true' && (await group('settled').getAttribute('aria-expanded')) === 'false', 'open groups stay open after a restart');
 }
 check(!wrong.size && Object.keys(COMMANDS).length > 15, `what the window asks for fits the app's ${Object.keys(COMMANDS).length} commands` + (wrong.size ? ': ' + [...wrong].join(', ') : ''));

@@ -153,9 +153,10 @@ function spot(at) {
   return { right: r.right, top: r.bottom + 4 };
 }
 
-// `rows`: { text, run, sign, network, hint, about, go, key, on, off }, an element, or
-// null for a line. `go`: the hint says what a click does. The keys work while the menu is open, also on a chat that isn't.
-// `opener`: the button it belongs to; a second click there closes it.
+// `rows`: { text, run, sign, hint, about, go, key, on, off, more, id }, an element, or null for a line. `go`: the
+// hint says what a click does. `on`: true or false for one of several, ticked or not. `more`: a right click. The keys
+// work while the menu is open, also on a chat that isn't. `opener`: the button it belongs to; a second click there
+// closes it.
 function menu(at, name, rows, opener) {
   const again = opener?.ariaExpanded === 'true';
   closeMenu();
@@ -164,8 +165,8 @@ function menu(at, name, rows, opener) {
   const back = document.activeElement;
   const box = el('div', { class: 'menu', role: 'menu', 'aria-label': name }, rows.map((r) => (r instanceof Element ? r
     : !r ? el('hr')
-    : el('button', { type: 'button', role: 'menuitem', 'data-key': r.key, title: r.about, 'aria-keyshortcuts': r.key && spoken(r.key), 'aria-current': r.on && 'true', 'aria-disabled': r.off && 'true', onclick: () => { if (r.off) return; closeMenu(); r.run(); } },
-      r.sign instanceof Element ? r.sign : r.sign ? drawing(r.sign) : r.network ? logo(r.network, true) : null, el('span', { text: r.text }), r.hint ? el('span', { class: r.go ? 'hint go' : 'hint', text: r.hint }) : null, r.key ? kbd(r.key) : null))));
+    : el('button', { type: 'button', role: r.on === undefined ? 'menuitem' : 'menuitemradio', 'aria-checked': r.on === undefined ? null : String(r.on), 'data-id': r.id, 'data-key': r.key, title: r.about, 'aria-keyshortcuts': r.key && spoken(r.key), 'aria-disabled': r.off && 'true', onclick: () => { if (r.off) return; closeMenu(); r.run(); }, oncontextmenu: r.more || (() => {}) },
+      r.on ? drawing('copied') : r.on === false ? el('span', { class: 'slot' }) : r.sign instanceof Element ? r.sign : r.sign ? drawing(r.sign) : null, el('span', { text: r.text }), r.hint ? el('span', { class: r.go ? 'hint go' : 'hint', text: r.hint }) : null, r.key ? kbd(r.key) : null))));
   document.body.append(box);
   const { left, right, top } = spot(at);
   box.style.left = Math.max(8, Math.min(left ?? right - box.offsetWidth, innerWidth - box.offsetWidth - 8)) + 'px';
@@ -197,17 +198,17 @@ function menu(at, name, rows, opener) {
   addEventListener('pointerdown', outside, true);
   addEventListener('keydown', keys, true);
   const all = [...box.querySelectorAll('button, input')];
-  (box.querySelector('[aria-current=true]') || all.find((b) => !b.closest('.emojis')) || all[0])?.focus();
+  (box.querySelector(':scope > [aria-checked=true]') || all.find((b) => !b.closest('.emojis')) || all[0])?.focus();
 }
 
 // Everything that can be done with a chat, and at the right how it is now: a
 // right click on its row or its header, or the button in the header.
 function chatMenu(c, at) {
   at.preventDefault?.();
-  const from = spot(at), work = c.workspace === 'work';
+  const from = spot(at);
   const now = { unpin: 'Pinned', unmute: 'Muted', front: upper(c.snoozed_until ? until(c.snoozed_until) : standing(c)) };
   const rows = ALL[standing(c)].map((what) => ({ text: label(what, c), hint: now[what], about: PUTS[what].about, key: PUTS[what].key, sign: what, run: () => act(what, c, from) }));
-  rows.push(null, { text: `Move to ${work ? 'Private' : 'Work'}`, hint: work ? 'In Work' : 'In Private', key: COMMANDS.move.key, sign: 'move', run: () => moveSpace(c) });
+  rows.push(null, { text: 'Move to…', hint: `In ${spaceName(c.workspace)}`, key: COMMANDS.move.key, sign: 'move', run: () => moveMenu(c, from) });
   // A network that is kept from agents as a whole is not changed for one chat.
   rows.push(access().networks.includes(c.network) ? { text: 'Kept from agents', hint: `All of ${netName(c.network)}`, sign: 'kept', off: true }
     : kept(c) ? { text: 'Let agents read it', hint: 'Kept from them', sign: 'agents', run: () => setKept(c, false) }
@@ -225,16 +226,25 @@ async function setKept(c, on) {
   refreshHead();
 }
 
-async function moveSpace(c) {
-  const to = c.workspace === 'work' ? 'private' : 'work';
+// Into another space, or a new one.
+function moveMenu(c, from) {
+  const at = spot(from);
+  menu(at, 'Move to', [
+    ...spaces().map(({ id, name }, i) => ({ text: name, on: id === c.workspace, key: i < 9 ? String(i + 1) : null, run: () => moveTo(c, id) })), null,
+    { text: 'New space…', sign: 'more', key: 'N', run: () => newSpace(at, c) },
+  ]);
+}
+
+async function moveTo(c, to) {
+  // Where it is already: in the review that says it is right there.
+  if (to === c.workspace && !state.review.has(c.chat_id)) return;
   const move = async (workspace) => {
-    if (!(await setSpace(c.chat_id, workspace))) return false;
+    await invoke('set_workspace', { chatId: c.chat_id, workspace });
     const checked = state.review.get(c.chat_id);
     if (checked) state.review.set(c.chat_id, { ...checked, workspace, decided: true });
-    return true;
   };
-  if (!(await move(to))) return;
-  toast(`Moved to ${to === 'work' ? 'Work' : 'Private'}`, () => move(c.workspace));
+  try { await move(to); } catch (e) { notice(String(e), true); return; }
+  if (to !== c.workspace) toast(`Moved to ${spaceName(to)}`, () => move(c.workspace));
   refresh();
   refreshHead();
 }
@@ -308,7 +318,7 @@ function reveal(id) {
 function drawHead(c) {
   const where = standing(c), all = access().networks.includes(c.network);
   const people = c.kind === 'group' && c.members.length ? `${c.members.length + 1} people` : '';
-  const drawn = [people, where, c.snoozed_until, c.workspace, kept(c), all, !!c.reactions, !!c.files].join();
+  const drawn = [people, where, c.snoozed_until, spaceName(c.workspace), kept(c), all, !!c.reactions, !!c.files].join();
   const same = state.info?.chat_id === c.chat_id && $('marks').dataset.drawn === drawn;
   state.info = c;
   if (same) return;
@@ -316,7 +326,7 @@ function drawHead(c) {
   $('sub').textContent = people;
   const mark = (sign, name, about, text) => el('span', { class: 'mark', role: 'img', 'aria-label': name, title: about ? `${name}\n${about}` : name }, drawing(sign), text && el('span', { class: 'time', text }));
   $('marks').replaceChildren(...[
-    c.workspace === 'work' && el('span', { class: 'tag', text: 'Work', title: 'In the workspace Work' }),
+    c.workspace !== 'private' && el('span', { class: 'tag', text: spaceName(c.workspace), title: `In ${spaceName(c.workspace)}` }),
     where === 'pinned' && mark('pin', 'Pinned'),
     where === 'muted' && mark('mute', 'Muted', PUTS.mute.about),
     where === 'snoozed' && mark('snooze', c.snoozed_until ? 'Snoozed ' + until(c.snoozed_until) : 'Snoozed', PUTS.snooze.about, c.snoozed_until && until(c.snoozed_until, true)),

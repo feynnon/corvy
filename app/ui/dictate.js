@@ -100,8 +100,7 @@ async function lookForSokki() {
   if (dictates || !(await invoke('can_dictate').catch(() => false)) || dictates) return;
   dictates = true;
   if ($('dictate')) $('dictate').hidden = false;
-  await menuBar.drawn;
-  menuBar();
+  menuBar.again();
 }
 
 function startDictating() {

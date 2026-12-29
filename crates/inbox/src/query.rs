@@ -1,7 +1,7 @@
 //! Reading the index: chats, messages, search. Used by the MCP server, the
 //! CLI and the app. Returns JSON shaped for agents.
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use jiff::civil::{Date, DateTime};
 use jiff::{tz::TimeZone, Timestamp};
 use rusqlite::{params, params_from_iter, types::Value as Sql, OptionalExtension};
@@ -10,7 +10,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use crate::files::Taken;
 use crate::kinds::file_name;
-use crate::store::{Store, Workspace};
+use crate::store::{Space, Store, PRIVATE, WORK};
 
 /// A moment (epoch milliseconds) as local time with its offset. A chat snoozed
 /// "until I wake it" waits until a day jiff can't show: that is its last one.
@@ -92,13 +92,17 @@ const TITLE_SQL: &str = "COALESCE(r.name, (
 const BODY_SQL: &str = "COALESCE((SELECT NULLIF(x.body, '') FROM events x WHERE x.replaces = e.event_id
     ORDER BY x.ts DESC LIMIT 1), e.body)";
 
-/// A chat's workspace: what someone said, else what its network usually is.
-/// Needs `workspaces w` joined to `rooms r`.
-pub(crate) const WORKSPACE_SQL: &str = "COALESCE(w.workspace, CASE r.network WHEN 'slack' THEN 'work' ELSE 'private' END)";
+/// The space a chat is in, by its id: what someone said, else what its network
+/// usually is; private if that space was deleted. Needs `workspaces w` joined
+/// to `rooms r`.
+pub(crate) const WORKSPACE_SQL: &str = "COALESCE((SELECT s.id FROM spaces s WHERE NOT s.gone
+    AND s.id = COALESCE(CASE WHEN w.space_at = w.at THEN w.space END, w.workspace, CASE r.network WHEN 'slack' THEN 'work' END)), 'private')";
 
-/// Chats an agent sorted and the user hasn't looked at: everything put into
-/// Work, and whatever it wasn't sure about.
-const TO_REVIEW_SQL: &str = "(w.by = 'agent' AND w.reviewed = 0 AND (w.workspace = 'work' OR w.sure = 0))";
+/// Chats an agent sorted and the user hasn't looked at: everything it didn't
+/// leave private, and whatever it wasn't sure about.
+fn to_review_sql() -> String {
+    format!("(w.by = 'agent' AND w.reviewed = 0 AND (w.sure = 0 OR {WORKSPACE_SQL} != 'private'))")
+}
 
 /// The chats that can show up anywhere: a person's or a group's, not left.
 pub(crate) const A_CHAT_SQL: &str = "r.membership = 'join' AND r.is_space = 0 AND r.network IS NOT NULL";
@@ -175,8 +179,9 @@ pub struct ChatFilter {
     pub needs_reply: bool,
     pub query: Option<String>,
     pub unread_only: bool,
-    pub workspace: Option<Workspace>,
-    /// Only chats whose workspace the user should check.
+    /// Only chats in the space with this id.
+    pub workspace: Option<String>,
+    /// Only chats whose space the user should check.
     pub to_review: bool,
     /// Only chats nobody has sorted, on networks that hold both kinds, and
     /// those sorted when they had hardly any messages.
@@ -198,8 +203,11 @@ pub struct ChatFilter {
 #[derive(Default)]
 pub struct SearchFilter<'a> {
     pub network: Option<&'a str>,
-    pub workspace: Option<Workspace>,
+    /// The id of a space.
+    pub workspace: Option<&'a str>,
     pub chat: Option<&'a str>,
+    /// Only in the chats that match this too.
+    pub within: Option<&'a ChatFilter>,
     /// Epoch milliseconds.
     pub after: Option<i64>,
     pub before: Option<i64>,
@@ -246,20 +254,20 @@ impl<'a> Reader<'a> {
             sql.push_str(&format!(" AND r.network IN ({})", vec!["?"; f.networks.len()].join(",")));
             args.extend(f.networks.iter().map(|n| Sql::Text(n.to_lowercase())));
         }
-        if let Some(w) = f.workspace {
+        if let Some(w) = &f.workspace {
             sql.push_str(&format!(" AND {WORKSPACE_SQL} = ?"));
-            args.push(Sql::Text(w.as_str().into()));
+            args.push(Sql::Text(w.clone()));
         }
         if f.in_front {
             sql.push_str(&format!(" AND {} IN ('pinned', 'active')", state_sql(now)));
         }
         if f.to_review {
-            sql.push_str(&format!(" AND {TO_REVIEW_SQL}"));
+            sql.push_str(&format!(" AND {}", to_review_sql()));
         }
         if f.unsorted {
             sql.push_str(
                 " AND r.network != 'slack' AND (w.room_id IS NULL
-                    OR (w.by = 'agent' AND w.reviewed = 0 AND w.workspace = 'private' AND w.seen < 5
+                    OR (w.by = 'agent' AND w.reviewed = 0 AND w.workspace = 'private' AND w.space_at IS NOT w.at AND w.seen < 5
                         AND (SELECT count(*) FROM events e WHERE e.room_id = r.room_id AND e.replaces IS NULL
                              AND e.kind != 'notice') >= 10))",
             );
@@ -362,8 +370,9 @@ impl<'a> Reader<'a> {
             "SELECT r.room_id, {TITLE_SQL}, r.network, r.is_dm, r.unread, r.last_ts,
                (SELECT count(*) FROM members m WHERE m.room_id = r.room_id AND m.membership = 'join'
                  AND m.user_id != COALESCE(r.bridge_bot, '')),
-               {WORKSPACE_SQL}, CASE WHEN {TO_REVIEW_SQL} THEN COALESCE(w.reason, '') END, r.avatar, {}, p.until
+               {WORKSPACE_SQL}, CASE WHEN {} THEN COALESCE(w.reason, '') END, r.avatar, {}, p.until
              FROM {matching}",
+            to_review_sql(),
             state_sql(now)
         );
         let activity = activity_sql(now);
@@ -759,7 +768,14 @@ impl<'a> Reader<'a> {
         }
         if let Some(w) = f.workspace {
             rest.push_str(&format!(" AND {WORKSPACE_SQL} = ?"));
-            args.push(Sql::Text(w.as_str().into()));
+            args.push(Sql::Text(w.into()));
+        }
+        if let Some(within) = f.within {
+            let (matching, with) = self.matching(within, now())?;
+            let mut st = self.store.db.prepare(&number_params(&format!("SELECT r.room_id FROM {matching} AND ?1 IS NOT NULL")))?;
+            let chats: Vec<String> = st.query_map(params_from_iter(with.iter()), |r| r.get(0))?.collect::<Result<_, _>>()?;
+            rest.push_str(" AND e.room_id IN (SELECT value FROM json_each(?))");
+            args.push(Sql::Text(json!(chats).to_string()));
         }
         if let Some(r) = f.chat {
             rest.push_str(" AND e.room_id = ?");
@@ -840,9 +856,46 @@ impl<'a> Reader<'a> {
         Ok(json!(hits))
     }
 
-    /// Counts per network, all together or for one workspace. `unread` leaves
-    /// out muted, snoozed and settled chats.
-    pub fn stats(&self, workspace: Option<Workspace>) -> Result<Value> {
+    /// The spaces in their order, with how many chats are in each, and how many
+    /// unread messages, as in `stats`. Leaves out a space the user made if all
+    /// its chats are kept from agents: its name would say something about them.
+    fn counted_spaces(&self) -> Result<Vec<(Space, i64, i64)>> {
+        let mut st = self.store.db.prepare(&format!(
+            "SELECT {WORKSPACE_SQL}, r.network, r.room_id,
+               CASE WHEN r.unread > 0 AND {} IN ('pinned', 'active') THEN r.unread ELSE 0 END
+             FROM rooms r LEFT JOIN workspaces w ON w.room_id = r.room_id LEFT JOIN places p ON p.room_id = r.room_id
+             WHERE {A_CHAT_SQL}",
+            state_sql(now())
+        ))?;
+        let chats: Vec<(String, String, String, i64)> =
+            st.query_map([&self.owner], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?;
+        let counted = self.store.spaces()?.into_iter().filter_map(|s| {
+            let (hidden, seen): (Vec<_>, Vec<_>) =
+                chats.iter().filter(|c| c.0 == s.id).partition(|(_, network, room, _)| self.blocked.hides(room, Some(network)));
+            let shown = s.id == WORK || s.id == PRIVATE || hidden.is_empty() || !seen.is_empty();
+            shown.then(|| (s, seen.len() as i64, seen.iter().map(|c| c.3).sum()))
+        });
+        Ok(counted.collect())
+    }
+
+    /// The space that is called this, or has this id.
+    pub fn space(&self, called: &str) -> Result<Space> {
+        let id = called.trim().to_lowercase();
+        let all: Vec<Space> = self.counted_spaces()?.into_iter().map(|(s, ..)| s).collect();
+        let found = all.iter().find(|s| s.name.to_lowercase() == id).or_else(|| all.iter().find(|s| s.id == id));
+        found.cloned().with_context(|| {
+            format!("there is no space {called:?}; there are {}", all.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", "))
+        })
+    }
+
+    pub fn spaces(&self) -> Result<Value> {
+        let all = self.counted_spaces()?;
+        Ok(all.iter().map(|(s, chats, unread)| json!({ "id": s.id, "name": s.name, "chats": chats, "unread": unread })).collect())
+    }
+
+    /// Counts per network, all together or for one space, and per space.
+    /// `unread` leaves out muted, snoozed and settled chats.
+    pub fn stats(&self, workspace: Option<&str>) -> Result<Value> {
         let shown = format!(
             "{A_CHAT_SQL} AND r.network NOT IN (SELECT value FROM json_each(?3)) AND r.room_id NOT IN (SELECT value FROM json_each(?4))"
         );
@@ -857,7 +910,7 @@ impl<'a> Reader<'a> {
             state_sql(now())
         ))?;
         let rows: Vec<Value> = st
-            .query_map(params![self.owner, workspace.map(Workspace::as_str), networks, chats], |r| {
+            .query_map(params![self.owner, workspace, networks, chats], |r| {
                 Ok(json!({
                     "network": r.get::<_, String>(0)?,
                     "chats": r.get::<_, i64>(1)?,
@@ -867,15 +920,13 @@ impl<'a> Reader<'a> {
                 }))
             })?
             .collect::<Result<_, _>>()?;
-        let (work, private, to_review): (i64, i64, i64) = self.store.db.query_row(
+        let to_review: i64 = self.store.db.query_row(
             &format!(
-                "SELECT COALESCE(sum({WORKSPACE_SQL} = 'work'), 0), COALESCE(sum({WORKSPACE_SQL} = 'private'), 0),
-                   COALESCE(sum(COALESCE({TO_REVIEW_SQL}, 0)), 0)
-                 FROM rooms r LEFT JOIN workspaces w ON w.room_id = r.room_id
-                 WHERE {shown}"
+                "SELECT count(*) FROM rooms r LEFT JOIN workspaces w ON w.room_id = r.room_id WHERE {shown} AND {}",
+                to_review_sql()
             ),
             params![self.owner, None::<&str>, networks, chats],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| r.get(0),
         )?;
         let synced: Option<i64> = self
             .store
@@ -883,7 +934,8 @@ impl<'a> Reader<'a> {
             .and_then(|s| s.parse().ok());
         Ok(json!({
             "networks": rows,
-            "workspaces": { "work": work, "private": private, "to_review": to_review },
+            "workspaces": self.spaces()?,
+            "to_review": to_review,
             "last_sync": synced.map(|s| time(s * 1000)),
         }))
     }
@@ -1012,7 +1064,18 @@ mod tests {
         assert!(said.contains("About that") && !said.contains("passt"), "{said}");
         let counted = r.stats(None).unwrap();
         assert_eq!(counted["networks"].as_array().unwrap().len(), 1, "{counted}");
-        assert_eq!(counted["workspaces"]["private"], 1, "{counted}");
+        assert_eq!(counted["workspaces"][1]["chats"], 1, "{counted}");
+        // A space's name says something about the chats in it.
+        st.add_space("Secret club").unwrap();
+        let names = |r: &Reader| r.spaces().unwrap().as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(names(&r), ["Work", "Private", "Secret club"]);
+        let label = crate::store::Label { workspace: "secret club".into(), by_you: true, reason: None, sure: true, seen: None };
+        st.set_workspace("!wa:x", &label).unwrap();
+        assert_eq!(names(&r), ["Work", "Private"]);
+        let no = r.space("Secret club").unwrap_err().to_string();
+        assert_eq!(no, "there is no space \"Secret club\"; there are Work, Private");
+        st.set_workspace("!li:x", &label).unwrap();
+        assert_eq!(names(&r), ["Work", "Private", "Secret club"]);
         r.blocked = Default::default();
         assert!(r.read_chat("!li:x", 10, None, None, None).unwrap().to_string().contains("passt"));
         assert_eq!(r.search("donnerstag", &SearchFilter { limit: 10, ..Default::default() }).unwrap().as_array().unwrap().len(), 2);
@@ -1029,22 +1092,23 @@ mod tests {
             let chats = r.list_chats(&ChatFilter { limit: 10, ..f }).unwrap();
             chats.as_array().unwrap().iter().map(|c| c["chat_id"].as_str().unwrap().to_string()).collect()
         };
-        let work = || ids(ChatFilter { workspace: Some(Workspace::Work), ..Default::default() });
+        let work = || ids(ChatFilter { workspace: Some(WORK.into()), ..Default::default() });
         let review = || ids(ChatFilter { to_review: true, ..Default::default() });
         assert_eq!(work(), ["!sl:x"]);
         assert_eq!(ids(ChatFilter { unsorted: true, ..Default::default() }), ["!li:x", "!wa:x"]);
 
-        let label = |workspace, by_you, sure| Label { workspace, by_you, reason: Some("because".into()), sure, seen: Some(2) };
-        st.set_workspace("!wa:x", &label(Workspace::Work, false, true)).unwrap();
-        st.set_workspace("!li:x", &label(Workspace::Private, false, true)).unwrap();
+        let label = |workspace: &str, by_you, sure| Label { workspace: workspace.into(), by_you, reason: Some("because".into()), sure, seen: Some(2) };
+        st.set_workspace("!wa:x", &label(WORK, false, true)).unwrap();
+        st.set_workspace("!li:x", &label(PRIVATE, false, true)).unwrap();
         assert_eq!(work(), ["!wa:x", "!sl:x"]);
         assert_eq!(review(), ["!wa:x"], "private and sure needs no look");
-        let hits = r.search("donnerstag", &SearchFilter { workspace: Some(Workspace::Work), limit: 10, ..Default::default() }).unwrap();
+        let hits = r.search("donnerstag", &SearchFilter { workspace: Some(WORK), limit: 10, ..Default::default() }).unwrap();
         assert_eq!(hits.as_array().unwrap().len(), 1);
         assert_eq!(hits[0]["workspace"], "work");
-        let s = r.stats(Some(Workspace::Work)).unwrap();
+        let s = r.stats(Some(WORK)).unwrap();
         assert_eq!(s["networks"].as_array().unwrap().len(), 2);
-        assert_eq!(s["workspaces"], json!({ "work": 2, "private": 1, "to_review": 1 }));
+        assert_eq!(s["workspaces"], json!([{ "id": "work", "name": "Work", "chats": 2, "unread": 0 }, { "id": "private", "name": "Private", "chats": 1, "unread": 0 }]));
+        assert_eq!(s["to_review"], 1);
 
         let unsorted = || ids(ChatFilter { unsorted: true, ..Default::default() });
         assert!(unsorted().is_empty());
@@ -1054,10 +1118,45 @@ mod tests {
         }
         assert_eq!(unsorted(), ["!li:x"], "sorted on two messages, now there are more");
 
-        st.set_workspace("!wa:x", &label(Workspace::Private, true, true)).unwrap();
+        st.set_workspace("!wa:x", &label(PRIVATE, true, true)).unwrap();
         assert_eq!(work(), ["!sl:x"]);
         assert!(review().is_empty());
         assert_eq!(r.chat_info("!wa:x").unwrap()["workspace"], "private");
+    }
+
+    #[test]
+    fn a_space_of_the_users_own_holds_chats_like_work_and_private() {
+        use crate::store::Label;
+        let (_d, st) = filled();
+        let r = Reader { store: &st, owner: "@owner:x".into(), blocked: Default::default(), pictures: false };
+        let of = |id: &str| -> Vec<String> {
+            let f = ChatFilter { workspace: Some(id.into()), limit: 10, ..Default::default() };
+            r.list_chats(&f).unwrap().as_array().unwrap().iter().map(|c| c["chat_id"].as_str().unwrap().to_string()).collect()
+        };
+        let label = |id: &str, by_you| Label { workspace: id.into(), by_you, reason: Some("because".into()), sure: true, seen: Some(2) };
+        st.add_space("Böse Überraschung").unwrap();
+        let id = r.space(" BÖSE überraschung ").unwrap().id;
+        st.set_workspace("!li:x", &label(&id, false)).unwrap();
+        assert_eq!((of(&id), of(PRIVATE)), (vec!["!li:x".to_string()], vec!["!wa:x".to_string()]));
+        assert_eq!(r.stats(None).unwrap()["to_review"], 1, "the user looks at what an agent put there");
+        assert_eq!(r.count_chats(&ChatFilter { unsorted: true, ..Default::default() }).unwrap(), 1);
+        let found = |f: &ChatFilter| r.search("donnerstag", &SearchFilter { within: Some(f), limit: 10, ..Default::default() }).unwrap();
+        let in_it = ChatFilter { workspace: Some(id.clone()), ..Default::default() };
+        assert_eq!(found(&in_it)[0]["workspace"], json!(id));
+        assert_eq!(found(&in_it).as_array().unwrap().len(), 1);
+        assert_eq!(found(&ChatFilter { needs_reply: true, ..Default::default() }).as_array().unwrap().len(), 1, "and views hold for messages too");
+        assert_eq!(found(&ChatFilter { needs_reply: true, network: Some("whatsapp".into()), ..Default::default() }), json!([]));
+
+        st.delete_space(&id).unwrap();
+        assert_eq!((of(&id).len(), of(PRIVATE).len()), (0, 2));
+        assert!(r.space("Böse Überraschung").is_err());
+        assert_eq!(r.stats(None).unwrap()["to_review"], 0);
+
+        // Whoever has no Work has no Slack in it either.
+        st.set_room_field("!wa:x", "network", Some("slack")).unwrap();
+        assert_eq!(of(WORK), ["!wa:x"]);
+        st.delete_space(WORK).unwrap();
+        assert_eq!((of(WORK).len(), of(PRIVATE).len()), (0, 2));
     }
 
     #[test]

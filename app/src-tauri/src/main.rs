@@ -23,7 +23,7 @@ use inbox::matrix::Client;
 use inbox::query::{ChatFilter, Reader, SearchFilter};
 use inbox::react::Reacting;
 use inbox::sokki;
-use inbox::store::{Before, Label, Put, Store, Workspace};
+use inbox::store::{Before, Label, Put, Store};
 
 mod attach;
 
@@ -74,22 +74,22 @@ fn with_reader<T>(f: impl FnOnce(&Reader) -> anyhow::Result<T>) -> Result<T, Str
     f(&r).map_err(err)
 }
 
-fn workspace_from(name: Option<String>) -> Result<Option<Workspace>, String> {
-    name.map(|n| n.parse()).transpose().map_err(err)
-}
-
-#[tauri::command(async)]
-fn list_chats(view: String, network: Option<String>, query: Option<String>, workspace: Option<String>) -> Res {
-    let workspace = workspace_from(workspace)?;
-    let mut f = ChatFilter { limit: 5000, network, query, workspace, ..Default::default() };
-    match view.as_str() {
+/// What the filter lets through; `workspace` is the id of a space.
+fn filter(view: &str, network: Option<String>, workspace: Option<String>) -> ChatFilter {
+    let mut f = ChatFilter { limit: 5000, network, workspace, ..Default::default() };
+    match view {
         "review" => f.to_review = true,
         "reply" => f.needs_reply = true,
         "unread" => f.unread_only = true,
         "official" => f.networks = ["elster", "ba", "gmail"].map(String::from).to_vec(),
         _ => {}
     }
-    with_reader(|r| r.list_chats(&f))
+    f
+}
+
+#[tauri::command(async)]
+fn list_chats(view: String, network: Option<String>, query: Option<String>, workspace: Option<String>) -> Res {
+    with_reader(|r| r.list_chats(&ChatFilter { query, ..filter(&view, network, workspace) }))
 }
 
 #[tauri::command(async)]
@@ -97,18 +97,40 @@ fn read_chat(chat_id: String, before: Option<i64>) -> Res {
     with_reader(|r| r.read_chat(&chat_id, 80, before, None, None))
 }
 
+/// Messages with these words, in the chats the filter lets through.
 #[tauri::command(async)]
-fn search(query: String, workspace: Option<String>) -> Res {
-    let workspace = workspace_from(workspace)?;
-    with_reader(|r| r.search(&query, &SearchFilter { workspace, limit: 100, ..Default::default() }))
+fn search(query: String, view: String, network: Option<String>, workspace: Option<String>) -> Res {
+    let within = filter(&view, network, workspace);
+    with_reader(|r| r.search(&query, &SearchFilter { within: Some(&within), limit: 100, ..Default::default() }))
 }
 
-/// The user puts a chat into a workspace; agents leave it there.
+/// The user puts a chat into a space; agents leave it there.
 #[tauri::command(async)]
 fn set_workspace(chat_id: String, workspace: String) -> Res {
-    let label = Label { workspace: workspace.parse().map_err(err)?, by_you: true, reason: None, sure: true, seen: None };
+    let label = Label { workspace, by_you: true, reason: None, sure: true, seen: None };
     let store = Store::open(&config::index_path()).map_err(err)?;
     store.set_workspace(&chat_id, &label).map_err(err)?;
+    Ok(Value::Null)
+}
+
+/// Makes a space, renames it, deletes it (its chats are in Private then), or
+/// takes that back. Making and renaming return it: its id follows its name.
+#[tauri::command(async)]
+fn add_space(name: String) -> Res {
+    let store = Store::open(&config::index_path()).map_err(err)?;
+    serde_json::to_value(store.add_space(&name).map_err(err)?).map_err(err)
+}
+
+#[tauri::command(async)]
+fn rename_space(id: String, name: String) -> Res {
+    let store = Store::open(&config::index_path()).map_err(err)?;
+    serde_json::to_value(store.rename_space(&id, &name).map_err(err)?).map_err(err)
+}
+
+#[tauri::command(async)]
+fn delete_space(id: String, on: bool) -> Res {
+    let store = Store::open(&config::index_path()).map_err(err)?;
+    if on { store.delete_space(&id) } else { store.restore_space(&id) }.map_err(err)?;
     Ok(Value::Null)
 }
 
@@ -163,9 +185,8 @@ fn confirm_workspaces(chat_ids: Vec<String>) -> Res {
 }
 
 #[tauri::command(async)]
-fn status(workspace: Option<String>) -> Res {
-    let workspace = workspace_from(workspace)?;
-    let mut s = with_reader(|r| r.stats(workspace))?;
+fn status() -> Res {
+    let mut s = with_reader(|r| r.stats(None))?;
     s["agent_access"] = serde_json::to_value(AgentAccess::load().ok()).map_err(err)?;
     // What a command let others see, until the user has answered to it.
     s["notices"] = json!(with_reader(inbox::settings::notices).unwrap_or_default());
@@ -503,7 +524,7 @@ fn self_check(app: tauri::AppHandle) {
               sounds: [...document.querySelectorAll('audio')].map((a) => ({ seconds: Math.round(a.duration), played: a.currentTime > 0, error: a.error?.code })), \
               waves: [...document.querySelectorAll('.sound audio')].map((a) => wave(a.getAttribute('src')).bars?.length), \
               originals: document.querySelectorAll('.small[aria-pressed=true]').length, \
-              files: document.querySelectorAll('.file').length, views: document.querySelectorAll('#spaces button').length, \
+              files: document.querySelectorAll('.file').length, spaces: (state.status?.workspaces || []).map((s) => s.chats), chips: document.querySelectorAll('.chip').length, \
               networks: (state.status?.networks || []).map((n) => n.network + ' ' + n.chats), ended: document.querySelectorAll('#ended .notice').length, \
               faces: ((all) => ({ rows: all.filter((i) => i.closest('.row')).length, shown: all.filter((i) => i.naturalWidth).length, chat: all.filter((i) => i.closest('#chat') && i.naturalWidth).length }))([...document.querySelectorAll('.avatar img')]), \
               groups: [...document.querySelectorAll('.group')].map((g) => g.innerText.replace(/\\s+/g, ' ')), column: [document.querySelector('.side').offsetWidth, document.getElementById('sidebar').getBoundingClientRect().top], buttons: document.querySelectorAll('#chat header button').length, menu: menuBar.ready ? Object.keys(inMenu).length : 0, \
@@ -524,7 +545,7 @@ fn self_check(app: tauri::AppHandle) {
                put([ids[0]], {{ do: 'snooze', until: FOREVER }}).then(() => put([ids[1]], {{ do: 'settle' }})).then(() => undo.run()).then(() => {{ window.tried = 2; }}); }} }} \
              else if (window.tried === 1) ; \
              else if (!document.querySelector('.checkhead')) b('#review button', 'Check sorting')?.click(); \
-             else if (!document.querySelector('.decided')) document.querySelector('.row.check button[aria-pressed=false]')?.click(); \
+             else if (!document.querySelector('.decided')) (document.querySelector('.menu [role=menuitem]:not([aria-current])') || document.querySelector('.row.check .where'))?.click(); \
              else document.querySelector('.checkhead .btn')?.click(); }} {js}"
         )
     } else {
@@ -550,7 +571,6 @@ fn self_check(app: tauri::AppHandle) {
                 .unwrap_or_default();
             let ms = start.elapsed().as_millis() as u64;
             for (what, there) in [
-                ("views", page["views"].as_u64() > Some(0)),
                 ("list", page["list"].as_u64() > Some(0)),
                 ("networks", page["networks"].as_array().is_some_and(|n| !n.is_empty())),
             ] {
@@ -582,6 +602,9 @@ fn main() {
             read_chat,
             search,
             set_workspace,
+            add_space,
+            rename_space,
+            delete_space,
             chat,
             put,
             put_back,

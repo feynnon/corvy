@@ -16,7 +16,6 @@ use std::path::Path;
 use crate::config::AgentAccess;
 use crate::kinds::in_a_line;
 use crate::query::{time, Reader, Sort, A_CHAT_SQL, WORKSPACE_SQL};
-use crate::store::Workspace;
 
 /// An account: its network, and its id there as in `@network_id:server`.
 type Account = (String, String);
@@ -221,8 +220,8 @@ struct Kept {
 #[derive(Default)]
 pub struct ContactFilter {
     pub network: Option<String>,
-    /// In at least one chat of this workspace.
-    pub workspace: Option<Workspace>,
+    /// In at least one chat of the space with this id.
+    pub workspace: Option<String>,
     /// Part of a name or a number.
     pub query: Option<String>,
     pub saved: bool,
@@ -617,7 +616,7 @@ impl<'a> Contacts<'a> {
 
     fn matches(&self, c: &Contact, t: &Tally, f: &ContactFilter) -> bool {
         f.network.as_ref().is_none_or(|n| c.accounts.iter().any(|a| a.account.0 == n.to_lowercase()))
-            && f.workspace.is_none_or(|w| c.places.iter().any(|p| self.chats[p.chat].workspace == w.as_str()))
+            && f.workspace.as_ref().is_none_or(|w| c.places.iter().any(|p| self.chats[p.chat].workspace == *w))
             && (!f.saved || c.saved())
             && f.direct_chat.is_none_or(|want| self.direct_chats(c).next().is_some() == want)
             && f.active_since.is_none_or(|s| t.last.is_some_and(|l| l >= s))
@@ -850,7 +849,7 @@ pub fn add_left_out(out: &mut Value, what: &str, n: i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::{Event, Label, Put, Store};
+    use crate::store::{Event, Label, Put, Store, WORK};
     use rusqlite::Connection;
 
     const DAY: i64 = 86_400_000;
@@ -948,7 +947,7 @@ mod tests {
     }
 
     fn clone(f: &ContactFilter) -> ContactFilter {
-        ContactFilter { network: f.network.clone(), query: f.query.clone(), ..*f }
+        ContactFilter { network: f.network.clone(), workspace: f.workspace.clone(), query: f.query.clone(), ..*f }
     }
 
     fn open() -> AgentAccess {
@@ -1003,9 +1002,9 @@ mod tests {
         assert_eq!(of(ContactFilter { network: Some("signal".into()), ..Default::default() }), "13");
         assert_eq!(of(ContactFilter { sort: Sort::Quiet, ..Default::default() }), "27193");
         assert_eq!(of(ContactFilter { sort: Sort::Name, ..Default::default() }), "91237");
-        let label = |workspace| Label { workspace, by_you: true, reason: None, sure: true, seen: None };
-        m.store.set_workspace("!ada2:x", &label(Workspace::Work)).unwrap();
-        assert_eq!(of(ContactFilter { workspace: Some(Workspace::Work), ..Default::default() }), "2");
+        let label = Label { workspace: WORK.into(), by_you: true, reason: None, sure: true, seen: None };
+        m.store.set_workspace("!ada2:x", &label).unwrap();
+        assert_eq!(of(ContactFilter { workspace: Some(WORK.into()), ..Default::default() }), "2");
         let page = m.ask(open(), |c| c.list(&ContactFilter { limit: 2, offset: 2, ..Default::default() }).unwrap());
         assert_eq!((ids(&page), &page["total"], &page["next_offset"]), (vec!["+12025550102", "whatsapp:lid-9"], &json!(5), &json!(4)));
     }
@@ -1043,7 +1042,7 @@ mod tests {
         assert_eq!((&c["agents_may_read"], &c["history_complete"], &c["reactions"]), (&json!(true), &json!(false), &Value::Null));
         assert_eq!(c["workspace_chosen"]["by"], "nobody");
 
-        let label = Label { workspace: Workspace::Work, by_you: false, reason: Some("about the club".into()), sure: false, seen: None };
+        let label = Label { workspace: WORK.into(), by_you: false, reason: Some("about the club".into()), sure: false, seen: None };
         m.store.set_workspace("!group:x", &label).unwrap();
         m.store.put(&["!group:x".into()], Put::Pin, 1).unwrap();
         m.store.set_muted_rooms(&["!group:x"]).unwrap();

@@ -4,7 +4,7 @@
 use inbox::config::{AgentAccess, Settings};
 use inbox::query::Reader;
 use inbox::settings::{self, By, What};
-use inbox::store::{Label, Store, Workspace};
+use inbox::store::{Label, Store, PRIVATE};
 use serde_json::{json, Value};
 use std::path::Path;
 use std::process::Command;
@@ -444,15 +444,74 @@ fn the_users_own_sorting_is_not_overwritten_without_a_word() {
     let store = installed(dir.path());
     let run = |args: &[&str]| shell(dir.path(), args);
     let r = Reader { store: &store, owner: "@owner:x".into(), blocked: Default::default(), pictures: false };
-    let to_review = || r.stats(None).unwrap()["workspaces"]["to_review"].as_i64().unwrap();
+    let to_review = || r.stats(None).unwrap()["to_review"].as_i64().unwrap();
     run(&["workspace", "!chess:x", "work", "--reason", "they plan a release"]).unwrap();
     assert_eq!(to_review(), 1, "an agent sorted it, so the user can check it");
-    store.set_workspace("!chess:x", &Label { workspace: Workspace::Private, by_you: true, reason: None, sure: true, seen: None }).unwrap();
+    store.set_workspace("!chess:x", &Label { workspace: PRIVATE.into(), by_you: true, reason: None, sure: true, seen: None }).unwrap();
     assert!(run(&["workspace", "!chess:x", "work"]).unwrap_err().contains("--user-asked"));
     assert_eq!(r.chat_info("!chess:x").unwrap()["workspace"], "private");
     run(&["workspace", "!chess:x", "work", "--user-asked"]).unwrap();
     assert_eq!((r.chat_info("!chess:x").unwrap()["workspace"].clone(), to_review()), (json!("work"), 0));
-    assert!(run(&["workspace", "!chess:x", "home"]).is_err());
+    assert!(run(&["workspace", "!chess:x", "home"]).unwrap_err().contains("there are Work, Private"));
+}
+
+#[test]
+fn spaces_are_made_and_used_from_the_command_line_and_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = installed(dir.path());
+    let run = |args: &[&str]| shell(dir.path(), args);
+    // The way back, run by a shell as it is printed.
+    let undo = |said: &str| {
+        let back = said.lines().last().unwrap().strip_prefix("Back: inbox ").unwrap_or_else(|| panic!("{said}")).to_string();
+        let words = Command::new("sh").arg("-c").arg(format!("printf '%s\\n' {back}")).output().unwrap().stdout;
+        let words = String::from_utf8(words).unwrap();
+        run(&words.lines().collect::<Vec<_>>()).unwrap()
+    };
+    let names = || -> Vec<String> {
+        let all: Value = serde_json::from_str(&run(&["spaces", "--json"]).unwrap()).unwrap();
+        all["spaces"].as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap().to_string()).collect()
+    };
+    let is_in = || serde_json::from_str::<Value>(&run(&["chat", "!chess:x"]).unwrap()).unwrap()["workspace"].as_str().unwrap().to_string();
+    let name = "Bo's $HOME & club";
+    undo(&run(&["spaces", "add", name]).unwrap());
+    assert_eq!(names(), ["Work", "Private"]);
+    run(&["spaces", "add", name]).unwrap();
+    assert_eq!(names(), ["Work", "Private", name]);
+    assert!(run(&["spaces", "add", "WORK"]).unwrap_err().contains("already"));
+
+    let said = run(&["workspace", "!chess:x", name]).unwrap();
+    assert!(said.contains("is in Bo's $HOME & club now. The user can check it"), "{said}");
+    assert_eq!(is_in(), "bo's $home & club");
+    undo(&said);
+    assert_eq!(is_in(), "private");
+    undo(&run(&["workspace", "!chess:x", "work"]).unwrap());
+    run(&["workspace", "!chess:x", name, "--user-asked"]).unwrap();
+    assert!(run(&["spaces"]).unwrap().contains("Bo's $HOME & club              1 chats"));
+    let chats: Value = serde_json::from_str(&run(&["chats", "--space", name]).unwrap()).unwrap();
+    assert_eq!((&chats["total"], &chats["chats"][0]["chat_id"]), (&json!(1), &json!("!chess:x")));
+    for args in [&["search", "hello", "--space", name][..], &["contacts", "--space", name], &["status", "--space", name]] {
+        run(args).unwrap();
+    }
+    for wrong in [&["chats", "--space", "Climbing"][..], &["chats", "--space", name, "--work"], &["spaces", "add"], &["spaces", "remove", name], &["workspace", "!chess:x", ""]] {
+        assert!(run(wrong).is_err(), "{wrong:?}");
+    }
+
+    // What the user made changes only if they ask.
+    for args in [&["spaces", "rename", name, "Team"][..], &["spaces", "delete", name]] {
+        assert!(run(args).unwrap_err().contains("--user-asked"));
+        let said = run(&[args, &["--user-asked"]].concat()).unwrap();
+        assert!(!names().contains(&name.to_string()));
+        undo(&said);
+        assert_eq!((names().contains(&name.to_string()), is_in().as_str()), (true, "bo's $home & club"));
+    }
+    assert!(run(&["spaces", "delete", "private", "--user-asked"]).unwrap_err().contains("stays"));
+
+    // Its only chat is kept from agents: then so is its name.
+    run(&["agents", "!chess:x", "off"]).unwrap();
+    assert_eq!(names(), ["Work", "Private"]);
+    assert_eq!(run(&["spaces", "delete", name, "--user-asked"]).unwrap_err().replace(name, "Nothing"), run(&["spaces", "delete", "Nothing", "--user-asked"]).unwrap_err());
+    assert!(run(&["spaces", "--include-hidden"]).unwrap().contains(name));
+    drop(store);
 }
 
 #[test]

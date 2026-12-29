@@ -17,7 +17,7 @@ use crate::kinds::in_a_line;
 use crate::network_name;
 use crate::query::{parse_time, time, ChatFilter, Reader};
 use crate::settings::{self, By, What};
-use crate::store::{Label, Put, Store, Workspace};
+use crate::store::{Label, Put, Store, PRIVATE};
 
 const JSON: Opt = ("json", "", "For programs");
 const A_CHAT: &str = "\
@@ -70,8 +70,8 @@ it, or a message comes).",
     },
     Command {
         name: "workspace",
-        words: "CHAT work|private",
-        does: "Put a chat into Work or Private",
+        words: "CHAT SPACE",
+        does: "Put a chat into Work, Private or a space of the user's own",
         options: &[
             ("user-asked", "", "The user said so. It then counts as their own choice, also instead of one they made before"),
             ("reason", "TEXT", "What in the chat shows it, in a few words; the user sees it when they check"),
@@ -79,8 +79,22 @@ it, or a message comes).",
             HIDDEN,
         ],
         answer: "\
+SPACE: work, private, or another name from `spaces`.
 Without --user-asked it counts as sorted by an agent: the user can check it in
 the window, and a chat they have decided themselves stays where it is.",
+    },
+    Command {
+        name: "spaces",
+        words: "[add NAME]",
+        does: "The spaces that chats are in; make, rename or delete one",
+        options: &[("user-asked", "", "The user said so: needed to rename or delete one"), JSON, HIDDEN],
+        answer: "\
+spaces                   which there are, with their chats and unread messages
+spaces add NAME          a new one, or one that was deleted, with its chats
+spaces rename NAME NEW   its chats stay in it
+spaces delete NAME       its chats are in Private then; Private itself stays
+A name of several words is put in quotes. For programs, Work and Private are
+still called work and private after they were renamed.",
     },
     Command {
         name: "agents",
@@ -123,6 +137,7 @@ pub fn run(g: &Given) -> Result<()> {
             set(g, &r)?
         }
         "workspace" => workspace(g, &store, &owner)?,
+        "spaces" => spaces(g, &store, &owner)?,
         "agents" => agents(g, &store, &owner)?,
         _ => place(g, &store, &owner)?,
     };
@@ -197,6 +212,54 @@ fn table(all: &[Value], trouble: &[String]) -> String {
         me()
     ));
     out
+}
+
+// --- spaces -----------------------------------------------------------------
+
+fn spaces(g: &Given, store: &Store, owner: &Owner) -> Result<String> {
+    let r = reader(g, store, owner)?;
+    let words: Vec<&str> = g.words.iter().map(String::as_str).collect();
+    let the_users = || match g.has("user-asked") {
+        true => Ok(()),
+        false => bail!("the spaces are the user's; they are renamed or deleted only if the user asks for it (--user-asked)"),
+    };
+    let back = |what: &str| format!("\nBack: {} spaces {what}", me());
+    let said = match words[..] {
+        [] => {
+            let all = r.spaces()?;
+            if g.has("json") {
+                return Ok(serde_json::to_string_pretty(&json!({ "spaces": all }))?);
+            }
+            let lines = all.as_array().into_iter().flatten().map(|s| {
+                let unread = s["unread"].as_i64().filter(|n| *n > 0).map(|n| format!(", {n} unread")).unwrap_or_default();
+                format!("{:<30} {} chats{unread}", s["name"].as_str().unwrap_or(""), s["chats"])
+            });
+            return Ok(lines.collect::<Vec<_>>().join("\n"));
+        }
+        ["add", name] => {
+            let s = store.add_space(name)?;
+            format!("“{}” is a space now.", s.name) + &back(&format!("delete {} --user-asked", quoted(&s.name)))
+        }
+        ["rename", name, new] => {
+            the_users()?;
+            let was = r.space(name)?;
+            let s = store.rename_space(&was.id, new)?;
+            format!("“{}” is called “{}” now.", was.name, s.name) + &back(&format!("rename {} {} --user-asked", quoted(&s.name), quoted(&was.name)))
+        }
+        ["delete", name] => {
+            the_users()?;
+            let s = r.space(name)?;
+            store.delete_space(&s.id)?;
+            format!("“{}” is deleted; its chats are in Private now.", s.name) + &back(&format!("add {}", quoted(&s.name)))
+        }
+        _ => return Err(g.usage()),
+    };
+    if g.has("json") { Ok(serde_json::to_string_pretty(&json!({ "spaces": r.spaces()? }))?) } else { Ok(said) }
+}
+
+/// As one word for a shell.
+fn quoted(word: &str) -> String {
+    format!("'{}'", word.replace('\'', "'\\''"))
 }
 
 // --- one chat ---------------------------------------------------------------
@@ -358,16 +421,17 @@ fn switch(typed: &str) -> Option<bool> {
 
 fn workspace(g: &Given, store: &Store, owner: &Owner) -> Result<String> {
     let [who, to] = g.exactly()?;
-    let workspace: Workspace = to.parse()?;
-    let asked = g.has("user-asked");
+    let r = reader(g, store, owner)?;
     let c = one(g, store, owner, who)?;
-    let label = Label { workspace, by_you: asked, reason: g.get("reason").map(String::from), sure: true, seen: None };
+    let to = r.space(to)?;
+    let asked = g.has("user-asked");
+    let label = Label { workspace: to.id.clone(), by_you: asked, reason: g.get("reason").map(String::from), sure: true, seen: None };
     if !store.set_workspace(&c.id, &label)? {
         bail!("the user has decided where {} belongs; it changes only if they ask for it (--user-asked)", c.quoted());
     }
-    let checks = if !asked && workspace == Workspace::Work { " The user can check it in the window." } else { "" };
-    let back = if c.workspace == to { String::new() } else { c.back("workspace", &format!("{}{}", c.workspace, if asked { " --user-asked" } else { "" })) };
-    Ok(c.is_now(&format!("is in {to} now.{checks}")) + &back)
+    let checks = if !asked && to.id != PRIVATE { " The user can check it in the window." } else { "" };
+    let back = if c.workspace == to.id { String::new() } else { c.back("workspace", &format!("{}{}", quoted(&c.workspace), if asked { " --user-asked" } else { "" })) };
+    Ok(c.is_now(&format!("is in {} now.{checks}", to.name)) + &back)
 }
 
 fn place(g: &Given, store: &Store, owner: &Owner) -> Result<String> {
@@ -538,7 +602,7 @@ mod tests {
     fn the_help_says_what_can_be_set_and_who_is_meant() {
         for c in COMMANDS {
             let help = crate::cli::help(c.name).unwrap();
-            assert_eq!(help.contains("CHAT: its id"), c.name != "settings", "{help}");
+            assert_eq!(help.contains("CHAT: its id"), !["settings", "spaces"].contains(&c.name), "{help}");
             assert!(!help.contains("The answer is JSON"));
         }
         let help = crate::cli::help("settings").unwrap();

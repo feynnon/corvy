@@ -11,10 +11,6 @@ body { font: var(--size-text)/1.4 var(--font); color: var(--text); background: v
 .btn { display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; height: 28px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--r); background: var(--bg); color: var(--text); font: 500 var(--size-small)/1 var(--font); white-space: nowrap; cursor: default; transition: background var(--quick); }
 .btn:hover { background: var(--hover); }
 .btn:has(kbd) { padding-right: 5px; }
-.seg { display: inline-flex; padding: 2px; gap: 2px; border-radius: var(--r); background: color-mix(in srgb, var(--text) 6%, transparent); flex-shrink: 0; }
-.seg button { all: unset; position: relative; box-sizing: border-box; flex: 1; height: 24px; padding: 0 10px; border-radius: var(--r-in); text-align: center; font-size: var(--size-small); font-weight: 500; line-height: 24px; color: var(--soft); cursor: default; transition: background var(--quick); }
-.seg button[aria-pressed="true"] { background: var(--chip-on); color: var(--text); }
-.seg button:focus-visible { outline: 2px solid var(--accent); }
 .kind { width: 16px; height: 16px; flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linejoin: round; stroke-linecap: round; }
 /* A button that is only a sign, sometimes with its key. */
 .act { all: unset; position: relative; box-sizing: border-box; display: grid; place-items: center; flex-shrink: 0; width: 28px; height: 28px; border-radius: var(--r); color: var(--soft); cursor: default; transition: background var(--quick); }
@@ -35,7 +31,7 @@ kbd.hold { display: none; }
 .time, .count, .meta, .hint, .fresh, #sub { font-variant-numeric: tabular-nums; }
 /* The window has no title bar: this strip, and the chat's header, move it. */
 .grip { flex-shrink: 0; height: 44px; }
-.empty { display: grid; justify-items: center; gap: 12px; margin: auto; color: var(--muted); }
+.empty { display: grid; justify-items: center; gap: 12px; margin: auto; color: var(--muted); text-align: center; }
 
 /* A face, and the network's logo at its lower right. The ring around the logo
    has the colour of the ground, which a row sets as --ground. */
@@ -61,15 +57,20 @@ kbd.hold { display: none; }
 .search input { -webkit-appearance: none; appearance: none; width: 100%; height: 32px; padding: 0 8px 0 34px; border: 0; border-radius: var(--r); font: inherit; background: color-mix(in srgb, var(--text) 5%, transparent); color: var(--text); }
 .search input::-webkit-search-decoration { -webkit-appearance: none; }
 .search input:focus-visible, .menu input:focus-visible { outline-offset: -2px; }
-#spaces .seg { display: flex; margin-bottom: 8px; }
+/* What the filter lets through, each with a cross to take it off. */
+#filters:not(:empty) { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
+.chip { display: flex; align-items: center; gap: 5px; min-width: 0; height: 24px; padding: 0 3px 0 8px; border-radius: var(--r-in); background: var(--active); font-size: var(--size-small); font-weight: 500; }
+.chip:has(.network) { padding-left: 5px; }
+.chip > span:not(.network) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip button { all: unset; flex-shrink: 0; display: grid; place-items: center; width: 18px; height: 18px; border-radius: var(--r-tag); color: var(--soft); }
+.chip button:hover { background: color-mix(in srgb, var(--text) 12%, transparent); }
+.chip button:focus-visible { outline: 2px solid var(--accent); }
+.chip .kind { width: 12px; height: 12px; }
 /* One list, the groups at its end. Their headings stay in sight at the bottom. */
 .chats { position: relative; display: flex; flex-direction: column; gap: 2px; flex: 1; min-height: 0; margin: 0 -8px; padding: 0 8px; overflow: hidden auto; }
 .chats > * { flex-shrink: 0; }
 .chats .empty { padding: 24px; }
 .part { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 0 10px; font-size: var(--size-small); font-weight: 500; color: var(--muted); }
-/* What the filter leaves, and the way back. */
-.part.only { padding-right: 0; color: var(--text); }
-.part.only .act { margin-left: auto; }
 .row { --ground: var(--side); position: relative; display: flex; border-radius: var(--r); background: var(--ground); }
 .row:hover { --ground: var(--hover); }
 .row[aria-current="true"], .row.picked { --ground: var(--active); }
@@ -79,6 +80,7 @@ kbd.hold { display: none; }
 .row .top, .row .prev { display: flex; align-items: center; gap: 6px; }
 .row .top .time { margin-left: auto; }
 .row .top .kind { width: 13px; height: 13px; color: var(--muted); }
+.row .tag { max-width: 84px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row .name { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row .time { color: var(--muted); font-size: var(--size-small); flex-shrink: 0; }
 .row .prev { gap: 4px; color: var(--muted); }
@@ -138,6 +140,8 @@ kbd.hold { display: none; }
 .net { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .row.check .net { margin-left: auto; }
 .row.check .why { margin-top: 2px; color: var(--soft); font-size: var(--size-small); }
+.row.check .where { align-self: flex-start; max-width: 100%; }
+.row.check .where::after { content: ''; flex-shrink: 0; width: 5px; height: 5px; margin: -3px 1px 0 0; border: solid currentColor; border-width: 0 1.3px 1.3px 0; transform: rotate(45deg); }
 .row.decided .name, .row.decided .why { color: var(--muted); }
 
 /* --- what floats ---------------------------------------------------------------- */
@@ -145,15 +149,19 @@ kbd.hold { display: none; }
 .menu button[role] { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 10px; width: 100%; height: 32px; padding: 0 7px 0 10px; border-radius: var(--r); cursor: default; }
 .menu button[role]:hover, .menu button[role]:focus-visible { background: color-mix(in srgb, var(--text) 9%, transparent); }
 .menu button[role][aria-disabled] { background: none; }
-.menu button[role][aria-current="true"] { font-weight: 600; }
+.menu > button[role][aria-checked="true"] { font-weight: 600; }
+.menu .slot { flex-shrink: 0; width: 16px; }
 .menu .hint { margin-left: auto; padding: 0 5px 0 24px; color: var(--muted); font-size: var(--size-small); font-weight: 400; }
 .menu .hint.go { color: var(--accent); font-weight: 500; }
 .menu [role] kbd { margin-left: auto; }
 .menu [role] .hint + kbd { margin-left: 0; }
 .menu .kind { color: var(--soft); }
-.menu .eye { margin: 0 4px; }
-.menu .eye.none { background: var(--muted); box-shadow: none; }
 .menu hr { height: 1px; margin: 4px 0; border: 0; background: var(--line); }
+/* The networks in the filter, as many in a row as there is room for. */
+.logos { display: flex; flex-wrap: wrap; gap: 2px; max-width: 280px; }
+.menu .logos button[role] { flex: 1 0 34px; justify-content: center; width: auto; height: 34px; padding: 0; }
+.menu .logos button[aria-checked="true"] { background: var(--active); }
+.logos .network { width: 18px; height: 18px; }
 .menu form { display: flex; gap: 8px; padding: 4px; }
 .menu input:not([type=checkbox]) { height: 28px; padding: 0 8px; border: 1px solid var(--edge); border-radius: var(--r); font: inherit; background: var(--bg); color: var(--text); }
 .menu form .btn { border-color: transparent; background: var(--me); color: var(--me-text); }
@@ -193,6 +201,7 @@ kbd.hold { display: none; }
 .crumb .slash { color: var(--edge); }
 .crumb .title { overflow: hidden; text-overflow: ellipsis; font-size: var(--size-title); font-weight: 600; }
 .crumb #sub { font-size: var(--size-small); }
+.crumb .tag { max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
 /* What is not as usual about this chat (drawHead). */
 #marks { flex-shrink: 0; display: flex; align-items: center; gap: 8px; color: var(--muted); }
 #marks:empty { display: none; }

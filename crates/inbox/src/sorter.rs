@@ -1,13 +1,14 @@
 //! Sorts chats into work and private with a language model on this Mac. Only
-//! chats nobody has sorted yet; the user checks the result in the app.
+//! chats nobody has sorted yet; the user checks the result in the app. Into the
+//! spaces they made themselves it sorts nothing.
 
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 
 use crate::config;
 use crate::query::{preview, ChatFilter, Reader};
 use crate::sokki::Model;
-use crate::store::{Label, Store, Workspace};
+use crate::store::{Label, Store, PRIVATE, WORK};
 
 /// What counts as work for this user, in their own words; optional.
 fn notes() -> String {
@@ -73,10 +74,11 @@ fn describe(r: &Reader, chat: &str) -> Result<Option<(String, i64)>> {
 }
 
 fn label_from(answer: &Value, seen: i64) -> Result<Label> {
-    let workspace = answer["workspace"].as_str().context("no workspace in the answer")?.parse::<Workspace>()?;
-    let nothing_to_go_by = workspace == Workspace::Private && seen < FEW;
+    let workspace = answer["workspace"].as_str().context("no workspace in the answer")?;
+    ensure!([WORK, PRIVATE].contains(&workspace), "the answer is neither work nor private");
+    let nothing_to_go_by = workspace == PRIVATE && seen < FEW;
     Ok(Label {
-        workspace,
+        workspace: workspace.into(),
         by_you: false,
         reason: answer["reason"].as_str().map(|r| preview(r, 140)),
         sure: answer["sure"].as_bool().unwrap_or(false) || nothing_to_go_by,
@@ -84,8 +86,12 @@ fn label_from(answer: &Value, seen: i64) -> Result<Label> {
     })
 }
 
-/// Chats nobody has sorted, on networks that hold both kinds.
+/// Chats nobody has sorted, on networks that hold both kinds. None if the user
+/// has no Work any more.
 pub fn unsorted(r: &Reader) -> Result<Vec<String>> {
+    if !r.store.spaces()?.iter().any(|s| s.id == WORK) {
+        return Ok(vec![]);
+    }
     let chats = r.list_chats(&ChatFilter { unsorted: true, limit: 5000, ..Default::default() })?;
     Ok(chats
         .as_array()
@@ -121,12 +127,9 @@ pub fn sort(owner: &str, limit: usize, mut each: impl FnMut(usize, usize) -> boo
         let label = model.ask(&system, text, &schema()).and_then(|a| label_from(&a, *seen)).unwrap_or_else(|e| {
             eprintln!("sorting a chat failed: {e:#}");
             // Kept, so it isn't tried forever; the review shows it.
-            Label { workspace: Workspace::Private, by_you: false, reason: Some("could not be sorted".into()), sure: false, seen: Some(*seen) }
+            Label { workspace: PRIVATE.into(), by_you: false, reason: Some("could not be sorted".into()), sure: false, seen: Some(*seen) }
         });
-        match label.workspace {
-            Workspace::Work => work += 1,
-            Workspace::Private => private += 1,
-        }
+        *(if label.workspace == WORK { &mut work } else { &mut private }) += 1;
         store.set_workspace(chat, &label)?;
     }
     Ok((work, private))
@@ -139,7 +142,7 @@ mod tests {
     #[test]
     fn answers_become_labels_or_errors() {
         let l = label_from(&json!({ "reason": "colleagues plan a release", "workspace": "work", "sure": true }), 9).unwrap();
-        assert_eq!((l.workspace, l.by_you, l.sure), (Workspace::Work, false, true));
+        assert_eq!((l.workspace.as_str(), l.by_you, l.sure), (WORK, false, true));
         assert!(label_from(&json!({ "workspace": "family", "sure": true }), 9).is_err());
         assert!(label_from(&json!({}), 9).is_err());
         let unsure = json!({ "workspace": "private", "sure": false });

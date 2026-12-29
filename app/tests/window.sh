@@ -24,7 +24,7 @@ if $slow; then
 fi
 open -g -n -W ${1:+--env "LOCAL_INBOX_WINDOW_AT=$1"} ${copy:+--env "LOCAL_INBOX_DATA=$copy"} ${OPEN:+--env "LOCAL_INBOX_OPEN=$OPEN"} --env "LOCAL_INBOX_SELFTEST=$out" "$app"
 jq . "$out"
-jq -e '.ms_until_shown | .views < 2000 and .list < 3000' "$out" >/dev/null || { echo "FAIL: the window stayed empty too long" >&2; exit 1; }
+jq -e '.ms_until_shown | .networks < 3000 and .list < 3000' "$out" >/dev/null || { echo "FAIL: the window stayed empty too long" >&2; exit 1; }
 if [[ -n "$copy" ]]; then
   sqlite3 "$copy/index.sqlite" "SELECT 'put away: ' || group_concat(place) FROM places;
     SELECT count(*) || ' corrected by hand' FROM workspaces WHERE by = 'you';

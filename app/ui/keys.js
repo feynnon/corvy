@@ -5,8 +5,7 @@
 'use strict';
 
 const chat = () => (state.info && state.info.chat_id === state.chat ? state.info : null);
-const view = (id) => () => { state.view = id; state.network = null; state.review.clear(); refresh(); };
-const space = (id) => () => setShownSpace(id);
+const view = (id) => () => setFilter({ view: id });
 // Pin or Unpin, whichever fits the open chat.
 const onChat = (key) => ({ can: () => !!chat(), run: () => {
   const what = ALL[standing(chat())].find((w) => PUTS[w].key === key);
@@ -18,13 +17,13 @@ const COMMANDS = {
   search: { key: '⌘K', menu: 'Search', run: () => { showSide(true); $('q').focus(); $('q').select(); } },
   filter: { key: '⇧⌘F', menu: 'Filter…', run: () => { showSide(true); filterMenu(); } },
   settings: { key: '⌘,', menu: 'Settings…', run: () => settingsPage.toggle() },
-  'space-all': { key: '⌥⌘1', menu: 'Work and Private', run: space(null) },
-  'space-work': { key: '⌥⌘2', menu: 'Only Work', run: space('work') },
-  'space-private': { key: '⌥⌘3', menu: 'Only Private', run: space('private') },
-  all: { key: '⇧⌘A', menu: 'All Chats', run: view('all') },
+  all: { key: '⇧⌘A', menu: 'All Chats', run: () => showAll() },
   toreply: { key: '⇧⌘R', menu: 'Needs Reply', run: view('reply') },
   unread: { key: '⇧⌘U', menu: 'Unread', run: view('unread') },
   official: { key: '⇧⌘O', menu: 'Official Mail', run: view('official') },
+  // ⌥⌘2 is the first space, ⌥⌘9 the eighth.
+  'space-all': { key: '⌥⌘1', menu: 'All Spaces', run: () => setFilter({ space: null }) },
+  ...Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`space-${i + 1}`, { key: `⌥⌘${i + 2}`, get menu() { return spaces()[i]?.name; }, can: () => !!spaces()[i], run: () => setFilter({ space: spaces()[i].id }) }])),
   sidebar: { key: '⌘B', menu: 'Show or Hide Sidebar', run: () => showSide(document.querySelector('.app').classList.contains('narrow')) },
   reply: { key: '⌘R', menu: 'Reply', can: () => !!$('reply'), run: () => $('reply').focus() },
   react: { key: '⇧⌘E', menu: 'React…', can: () => !!reactTarget(), run: () => reactTo(reactTarget(), null, true) },
@@ -36,7 +35,7 @@ const COMMANDS = {
   snooze: { key: '⌘S', menu: 'Snooze…', ...onChat('⌘S') },
   mute: { key: '⇧⌘M', menu: 'Mute', ...onChat('⇧⌘M') },
   pin: { key: '⇧⌘P', menu: 'Pin', ...onChat('⇧⌘P') },
-  move: { key: '⌥⌘M', menu: 'Move to Work', can: () => !!chat(), run: () => moveSpace(chat()) },
+  move: { key: '⌥⌘M', menu: 'Move to…', can: () => !!chat(), run: () => moveMenu(chat(), $('more')) },
   // Without a key; whole networks are not changed for one chat.
   agents: { menu: 'Keep from Agents', can: () => !!chat() && !access().networks.includes(chat().network), run: () => setKept(chat(), !kept(chat())) },
   next: { key: '⌃⇥', menu: 'Next Chat', run: () => step(1) },
@@ -138,7 +137,8 @@ async function menuBar() {
   const native = (key) => key.replace('⌃', 'Ctrl+').replace('⌥', 'Alt+').replace('⇧', 'Shift+').replace('⌘', 'Cmd+').replace('⇥', 'Tab').replace('↑', 'Up').replace('↓', 'Down');
   const part = async (p) => {
     if (!COMMANDS[p]) return M.PredefinedMenuItem.new({ item: p });
-    return (inMenu[p] = await M.MenuItem.new({ id: p, text: COMMANDS[p].menu, accelerator: COMMANDS[p].key && native(COMMANDS[p].key), action: () => run(p) }));
+    // A single & would mark a letter, as on Windows, and be gone.
+    return (inMenu[p] = await M.MenuItem.new({ id: p, text: COMMANDS[p].menu.replaceAll('&', '&&'), accelerator: COMMANDS[p].key && native(COMMANDS[p].key), action: () => run(p) }));
   };
   const sub = async (text, ...parts) => M.Submenu.new({ text, items: await Promise.all(parts.map(part)) });
   const windows = await sub('Window', 'Minimize', 'Maximize');
@@ -146,7 +146,7 @@ async function menuBar() {
     sub('Corvy', { About: null }, 'Separator', 'settings', 'Separator', 'Services', 'Separator', 'Hide', 'HideOthers', 'ShowAll', 'Separator', 'Quit'),
     sub('File', 'CloseWindow'),
     sub('Edit', 'Undo', 'Redo', 'Separator', 'Cut', 'Copy', 'Paste', 'SelectAll', 'Separator', 'search'),
-    sub('View', 'all', 'toreply', 'unread', 'official', 'filter', 'Separator', 'space-all', 'space-work', 'space-private', 'Separator', 'sidebar', 'Fullscreen'),
+    sub('View', 'all', 'toreply', 'unread', 'official', 'filter', 'Separator', 'space-all', ...spaces().slice(0, 8).map((_, i) => `space-${i + 1}`), 'Separator', 'sidebar', 'Fullscreen'),
     sub('Chat', 'reply', 'react', 'earlier', 'later', 'attach', 'Separator', ...(dictates ? ['dictate', 'Separator'] : []), 'settle', 'snooze', 'mute', 'pin', 'move', 'agents', 'Separator', 'next', 'previous'),
     windows,
   ]) });
@@ -154,6 +154,8 @@ async function menuBar() {
   await windows.setAsWindowsMenuForNSApp();
   menuFor(chat());
 }
+// Drawn anew when there is more to choose from, one after the other.
+menuBar.again = () => { menuBar.drawn = Promise.resolve(menuBar.drawn).then(menuBar).catch((e) => console.error(e)); };
 
 // The Chat menu says what its items would do with the open chat.
 function menuFor(c) {
@@ -163,7 +165,7 @@ function menuFor(c) {
   say('snooze', 'Snooze…');
   say('mute', has('unmute') ? 'Unmute' : 'Mute');
   say('pin', has('unpin') ? 'Unpin' : 'Pin');
-  say('move', c && c.workspace === 'work' ? 'Move to Private' : 'Move to Work');
+  say('move', 'Move to…');
   say('agents', c && kept(c) ? 'Let Agents Read It' : 'Keep from Agents');
   inMenu.agents?.setEnabled(COMMANDS.agents.can());
   for (const id of ['reply', 'earlier', 'later', 'dictate']) inMenu[id]?.setEnabled(!!c);
@@ -179,7 +181,8 @@ function startKeys() {
   addEventListener('pointerdown', letGo, true);
   new MutationObserver(numbered).observe($('chats'), { childList: true });
   if (remembered('sidebar')) document.querySelector('.app').classList.add('narrow');
-  menuBar.drawn = menuBar().then(() => { menuBar.ready = true; }, (e) => console.error(e));
+  menuBar.again();
+  menuBar.drawn.then(() => { menuBar.ready = true; });
   startDictating();
   startFiles();
 }
