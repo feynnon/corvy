@@ -84,23 +84,41 @@ pub fn state() -> State {
 /// Puts the app into the Applications folder and opens it there, for someone
 /// who opened it right from the disk image. An older one goes to the Trash.
 pub fn move_app() -> Result<()> {
-    let app = config::app_bundle().context("this isn't the finished app")?;
-    let there = Path::new("/Applications").join(app.file_name().context("no name")?);
-    if there.exists() {
-        trash(&there)?;
+    if state() != State::MoveApp {
+        bail!("this app is where it should be");
     }
-    let run = |program: &str, args: &[&std::ffi::OsStr]| -> Result<()> {
-        let o = Command::new(program).args(args).stdin(Stdio::null()).output()?;
-        if !o.status.success() {
-            bail!("Could not copy the app to your Applications folder: {}", last_line(&o));
+    let app = config::app_bundle().context("this isn't the finished app")?;
+    let there = move_into(&app, Path::new("/Applications"))?;
+    must_run("/usr/bin/open", &["-n".as_ref(), there.as_os_str()])
+}
+
+/// The old one goes only when the new one is all there: the disk may be full,
+/// or this app may be the old one itself, run by macOS from a hidden place.
+fn move_into(app: &Path, folder: &Path) -> Result<PathBuf> {
+    let there = folder.join(app.file_name().context("no name")?);
+    let new = folder.join(format!(".Corvy-{}.app", std::process::id()));
+    let copied = must_run("/usr/bin/ditto", &[app.as_os_str(), new.as_os_str()]).and_then(|()| {
+        // macOS has checked this app and the user has agreed to open it. With the
+        // mark of a download, the copy would run from a hidden place again.
+        let _ = must_run("/usr/bin/xattr", &["-dr".as_ref(), "com.apple.quarantine".as_ref(), new.as_os_str()]);
+        if there.exists() {
+            trash(&there)?;
         }
-        Ok(())
-    };
-    run("/usr/bin/ditto", &[app.as_os_str(), there.as_os_str()])?;
-    // macOS has checked this app and the user has agreed to open it. With the
-    // mark of a download, the copy would run from a hidden place again.
-    let _ = run("/usr/bin/xattr", &["-dr".as_ref(), "com.apple.quarantine".as_ref(), there.as_os_str()]);
-    run("/usr/bin/open", &["-n".as_ref(), there.as_os_str()])
+        Ok(fs::rename(&new, &there)?)
+    });
+    if let Err(e) = copied {
+        let _ = fs::remove_dir_all(&new);
+        return Err(e.context("Could not copy the app to your Applications folder"));
+    }
+    Ok(there)
+}
+
+fn must_run(program: &str, args: &[&std::ffi::OsStr]) -> Result<()> {
+    let o = Command::new(program).args(args).stdin(Stdio::null()).output()?;
+    if !o.status.success() {
+        bail!("{}", last_line(&o));
+    }
+    Ok(())
 }
 
 /// Only such an app starts services: they have to find it again tomorrow, and a
@@ -412,7 +430,9 @@ pub fn resume(moving: &dyn Fn()) -> Result<()> {
         let app = installed_program(s).and_then(|p| config::bundle_of(&p));
         app.is_some_and(|a| !installed(&a))
     };
-    if works(SERVER) && services().iter().all(|s| works(s) && !elsewhere(s)) {
+    // The link is made last: without it, setting up was cut off.
+    let whole = works(SERVER) && works(INDEX) && config::data_dir().join("bin/inbox").exists();
+    if whole && services().iter().all(|s| works(s) && !elsewhere(s)) {
         return Ok(());
     }
     run(&used_bridges(), &|_| {})
@@ -427,10 +447,14 @@ fn used_bridges() -> Vec<&'static str> {
 /// Waits until nobody is connecting an account, and a while for services that
 /// are only just starting.
 fn patiently(work: impl Fn() -> Result<()>) -> Result<()> {
-    let mut tries = 0;
+    let (mut tries, mut waited) = (0, 0);
     loop {
         match work() {
-            Err(e) if e.is::<Connecting>() => std::thread::sleep(Duration::from_secs(5)),
+            // After half an hour the window says so: perhaps it was forgotten.
+            Err(e) if e.is::<Connecting>() && waited < 360 => {
+                waited += 1;
+                std::thread::sleep(Duration::from_secs(5));
+            }
             Err(e) if e.is::<takeover::NotRunning>() && tries < 5 => {
                 tries += 1;
                 std::thread::sleep(Duration::from_secs(60));
@@ -486,7 +510,8 @@ fn configure(bridge: &str) -> Result<bool> {
     let dir = config::data_dir().join("bridges").join(bridge);
     let (conf, registration) = (dir.join("config.yaml"), dir.join("registration.yaml"));
     fs::create_dir_all(&dir)?;
-    if !conf.exists() || !registration.exists() {
+    let new = !conf.exists();
+    if new {
         let network = match bridge {
             "linkedin" => include_str!("../../../config/network-linkedin.yaml"),
             "whatsapp" => include_str!("../../../config/network-whatsapp.yaml"),
@@ -518,6 +543,8 @@ fn configure(bridge: &str) -> Result<bool> {
         }
         let text = format!("{network}{}", include_str!("../../../config/bridge-common.yaml.in"));
         write_file(&conf, &fill(&text, &vars)?, 0o600)?;
+    }
+    if new || !registration.exists() {
         let made = Command::new(program(&bridge_service(bridge)))
             .args(["-g", "-c"])
             .arg(&conf)
@@ -527,8 +554,10 @@ fn configure(bridge: &str) -> Result<bool> {
             .stdin(Stdio::null())
             .output()?;
         if !made.status.success() || !registration.exists() {
-            // Next time it starts over.
-            let _ = fs::remove_file(&conf);
+            if new {
+                // Next time it starts over.
+                let _ = fs::remove_file(&conf);
+            }
             bail!("no registration: {}", last_line(&made));
         }
     }
@@ -545,18 +574,17 @@ fn registered(bridge: &str) -> PathBuf {
     config::data_dir().join("appservices").join(format!("{bridge}.yaml"))
 }
 
-/// Creates @owner:inbox.localhost with the registration token and keeps its
-/// login in owner.json.
+/// Creates @owner:inbox.localhost with the registration token, or logs in to
+/// it, and keeps the login in owner.json.
 fn register_owner() -> Result<()> {
     let hs = server_url();
-    let url = format!("{hs}/_matrix/client/v3/register");
-    let post = |body: Value| match ureq::post(&url).timeout(Duration::from_secs(60)).send_json(body) {
+    let post = |to: &str, body: Value| match ureq::post(&format!("{hs}/_matrix/client/v3/{to}")).timeout(Duration::from_secs(60)).send_json(body) {
         Ok(r) => Ok((true, r.into_json::<Value>()?)),
         Err(ureq::Error::Status(_, r)) => Ok((false, r.into_json().unwrap_or_default())),
         Err(e) => Err(anyhow!("the server doesn't answer: {e}")),
     };
-    let (_, first) = post(json!({ "username": "owner", "password": "x" }))?;
-    let (ok, reply) = post(json!({
+    let (_, first) = post("register", json!({ "username": "owner", "password": "x" }))?;
+    let (ok, reply) = post("register", json!({
         "username": "owner",
         "password": secret("owner-password", 40)?,
         "initial_device_display_name": "Corvy",
@@ -566,6 +594,17 @@ fn register_owner() -> Result<()> {
             "session": first["session"],
         },
     }))?;
+    let (ok, reply) = if reply["errcode"] == "M_USER_IN_USE" {
+        // It is there, but its login in owner.json was lost.
+        post("login", json!({
+            "type": "m.login.password",
+            "identifier": { "type": "m.id.user", "user": "owner" },
+            "password": secret("owner-password", 40)?,
+            "initial_device_display_name": "Corvy",
+        }))?
+    } else {
+        (ok, reply)
+    };
     if !ok || !reply["access_token"].is_string() {
         bail!("could not create the local account: {} {}", reply["errcode"], reply["error"]);
     }
@@ -679,8 +718,13 @@ fn write_beside(path: &Path, text: &str, mode: u32) -> Result<PathBuf> {
 /// A secret of `len` random hex digits, made if it is missing.
 fn secret(name: &str, len: usize) -> Result<String> {
     let path = config::secrets_dir().join(name);
-    if let Some(s) = fs::read_to_string(&path).ok().filter(|s| !s.is_empty()) {
-        return Ok(s);
+    match fs::read_to_string(&path) {
+        Ok(s) if !s.is_empty() => return Ok(s),
+        // One that is there but can't be read is still needed.
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(e).with_context(|| format!("{} can't be read", path.display()));
+        }
+        _ => {}
     }
     let mut bytes = vec![0u8; len.div_ceil(2)];
     fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
@@ -924,7 +968,7 @@ pub fn watch_app() {
 
 fn watch(app: &Path, every: Duration, patience: u32) {
     let first = stamp(app);
-    let (mut before, mut missing) = (first.clone(), 0);
+    let (mut before, mut missing, mut waited) = (first.clone(), 0, 0);
     for round in 0u64.. {
         if round.is_multiple_of(360) {
             takeover::clear_old_copy();
@@ -945,8 +989,13 @@ fn watch(app: &Path, every: Duration, patience: u32) {
         }
         // Complete once nothing has changed since the last look.
         if now.is_some() && now != first && now == before {
-            // Not under somebody who is connecting an account.
-            let Ok(_nobody) = takeover::nobody_connects() else { continue };
+            // Not under somebody who is connecting an account. But a window that
+            // was forgotten doesn't keep an old version running.
+            waited += 1;
+            let nobody = takeover::nobody_connects();
+            if nobody.is_err() && waited < 360 {
+                continue;
+            }
             eprintln!("{} was updated; starting again", app.display());
             // Asked to end, each closes its database; launchd starts the new one.
             for s in services().iter().filter(|s| *s != INDEX) {
@@ -964,8 +1013,9 @@ fn watch(app: &Path, every: Duration, patience: u32) {
 
 /// Takes Corvy off this Mac: logs the accounts out, so the phone no longer
 /// lists this Mac, stops the services and moves the data to the Trash. Looks
-/// first whether all three folders are Corvy's; if not, nothing happens.
-pub fn uninstall() -> Result<()> {
+/// first whether all three folders are Corvy's; if not, nothing happens. Gives
+/// back the networks that could not be logged out.
+pub fn uninstall() -> Result<Vec<&'static str>> {
     whole()?;
     let _alone = alone_if_there()?;
     // What setting up puts there first.
@@ -977,12 +1027,14 @@ pub fn uninstall() -> Result<()> {
     for (dir, first) in &folders {
         ours(dir, first)?;
     }
+    let mut still_in = Vec::new();
     if let Ok(owner) = Owner::load() {
         for (b, _) in ready_bridges().into_iter().filter(|(_, runs)| *runs) {
             if let (Some(port), Some(secret)) = (config::bridge_port(b), config::provisioning_secret(b))
                 && let Err(e) = crate::matrix::bridge_logout(port, &secret, &owner.user_id)
             {
                 eprintln!("{b} could not be logged out: {e:#}");
+                still_in.push(crate::network_name(b));
             }
         }
     }
@@ -996,7 +1048,7 @@ pub fn uninstall() -> Result<()> {
             trash(dir)?;
         }
     }
-    Ok(())
+    Ok(still_in)
 }
 
 /// Only a folder that is called what Corvy calls its folders, holds what Corvy
@@ -1160,5 +1212,25 @@ mod tests {
         fs::rename(helpers.join("new"), helpers.join("tuwunel")).unwrap();
         assert_ne!(first, stamp(&app));
         fs::remove_dir_all(app).unwrap();
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn an_app_that_cannot_be_copied_leaves_the_old_one() {
+        let top = std::env::temp_dir().join(format!("corvy-move-{}", std::process::id()));
+        let (app, folder) = (top.join("image/Corvy.app"), top.join("Applications"));
+        fs::create_dir_all(&app).unwrap();
+        fs::write(app.join("version"), "new").unwrap();
+        fs::create_dir_all(&folder).unwrap();
+        let there = move_into(&app, &folder).unwrap();
+        assert_eq!(fs::read_to_string(there.join("version")).unwrap(), "new");
+
+        fs::write(there.join("version"), "old").unwrap();
+        fs::write(app.join("secret"), "x").unwrap();
+        fs::set_permissions(app.join("secret"), fs::Permissions::from_mode(0o0)).unwrap();
+        assert!(move_into(&app, &folder).is_err());
+        assert_eq!(fs::read_to_string(there.join("version")).unwrap(), "old");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1, "nothing half is left");
+        fs::remove_dir_all(top).unwrap();
     }
 }

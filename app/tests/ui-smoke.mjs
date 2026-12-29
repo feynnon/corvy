@@ -112,6 +112,7 @@ function made(cmd, args) {
     case 'copy_from_before': return first.copy ?? null;
     case 'show_copy': first.shown = true; return null;
     case 'set_up': return first.setUp();
+    case 'uninstall': return ['WhatsApp', 'Signal'];
     case 'move_app': first.moved = true; return null;
     case 'updates': return { can: first.newest !== undefined, automatic: true };
     case 'newest_version': return { version: first.newest, this: '0.1.0' };
@@ -973,6 +974,7 @@ if (!REAL) {
   await ask.getByRole('button', { name: 'Delete everything' }).click();
   await ask.getByRole('button', { name: 'Show the app' }).waitFor();
   check(gone() === 1, 'then it does, and says what is left to do');
+  check(/WhatsApp and Signal could not be reached to log out/.test(await ask.innerText()), 'and which networks still list this Mac');
 
   first.state = 'move_app';
   await page.reload();

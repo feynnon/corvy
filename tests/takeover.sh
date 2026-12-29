@@ -55,8 +55,10 @@ is "… there is a copy of everything from before, for nobody else" "700 700 ${n
 is "… but not of the maps" "agent-access.json appservices bridges index.sqlite settings.json tuwunel" "$(ls "$kept" | grep -v 'sqlite-' | xargs)"
 is "… and the window says so" yes "$([[ "$(said)" == *"A copy of your chats from before stays until "* ]] && echo yes || said)"
 before="$(pids)"
+rm "$data/bin/inbox"
 open_app 10
 is "opened again, nothing changes" "$before" "$(pids)"
+is "… but a link that was lost is made again" "$mine/Contents/Helpers/inbox" "$(readlink "$data/bin/inbox")"
 
 # --- somebody goes back ---
 inbox login signal >"$top/login.log" 2>&1 &

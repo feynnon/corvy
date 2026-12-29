@@ -85,7 +85,13 @@ fn run() -> Result<()> {
             Ok(())
         }
         "uninstall" => match args.get(1).map(String::as_str) {
-            Some("--everything") => inbox::setup::uninstall(),
+            Some("--everything") => {
+                let still_in = inbox::setup::uninstall()?;
+                if !still_in.is_empty() {
+                    println!("Not logged out: {}. Take this Mac off the list of linked devices there.", still_in.join(", "));
+                }
+                Ok(())
+            }
             Some("--services") => inbox::setup::remove_services(),
             _ => bail!("inbox uninstall --everything (moves your chats to the Trash) or --services"),
         },

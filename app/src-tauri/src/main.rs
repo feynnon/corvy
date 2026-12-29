@@ -394,11 +394,11 @@ async fn move_app(app: tauri::AppHandle) -> Res {
 }
 
 /// Logs out, stops the services and moves everything to the Trash. The window
-/// has asked before.
+/// has asked before. Gives back the networks that still list this Mac.
 #[tauri::command]
 async fn uninstall() -> Res {
-    tauri::async_runtime::spawn_blocking(setup::uninstall).await.map_err(err)?.map_err(|e| format!("{e:#}"))?;
-    Ok(Value::Null)
+    let still_in = tauri::async_runtime::spawn_blocking(setup::uninstall).await.map_err(err)?;
+    Ok(json!(still_in.map_err(|e| format!("{e:#}"))?))
 }
 
 #[tauri::command(async)]

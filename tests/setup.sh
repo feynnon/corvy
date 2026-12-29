@@ -78,10 +78,19 @@ all_new() { local now; now="$(pids)"; [[ $(wc -w <<<"$now") -eq 4 ]] || return 1
 within 60 "a new version of the app: all services start again" all_new
 within 20 "the server answers" server
 
-owner="$(shasum "$secrets/owner.json")"
+owner="$(jq -r .device_id "$secrets/owner.json")"
+: > "$secrets/owner.json"
+"$inbox" setup 2>/dev/null
+is "the login to the server was lost: it logs in again" "@owner:inbox.localhost yes" "$(jq -r .user_id "$secrets/owner.json") $([[ "$(jq -r .device_id "$secrets/owner.json")" != "$owner" ]] && echo yes)"
+
+owner="$(shasum "$secrets/owner.json")" before="$(pids)"
 rm -rf "$mine"
+# As if it was being set up in another place just when the two minutes are over.
+python3 -c 'import fcntl, sys, time; f = open(sys.argv[1], "w"); fcntl.flock(f, fcntl.LOCK_EX); time.sleep(140)' "$data/setup.lock" &
+sleep 135
+is "the app is deleted, but somebody is setting up: the services stay" "$before" "$(pids)"
 none() { [[ -z "$(services)" ]]; }
-within 200 "the app is deleted: the services stop" none
+within 60 "then they stop" none
 is "… and are no longer known to launchd" "" "$(ls "$home/agents")"
 is "… and the chats stay" "yes" "$([[ -s "$data/index.sqlite" && -d "$data/tuwunel/db" ]] && echo yes)"
 put_app
