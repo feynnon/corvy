@@ -50,6 +50,9 @@ publish() {  # VERSION AS: puts it on the server, called AS there
 }
 publish 0.0.2 0.0.2
 python3 -m http.server $port --bind 127.0.0.1 -d "$work/web" >"$work/web.log" 2>&1 &
+# The app asks once when it opens. Until python has found out what this Mac is
+# called, which takes long on some, nobody answers.
+curl -fsS --retry 60 --retry-delay 1 --retry-connrefused -o /dev/null "http://127.0.0.1:$port/latest.json" 2>/dev/null || fail "the server for the test doesn't start"
 
 # Its own data, and labels of its own should it ever start a service.
 try() {  # What the window says at the end

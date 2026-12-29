@@ -144,3 +144,12 @@ jobs:
       - run: tar -xf Corvy.app.tar
       - run: tests/${{ matrix.test }}.sh Corvy.app
         env: { KEEP_GOING: 1 }
+
+  update:
+    name: An update from within the app
+    runs-on: macos-26-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: tests/update.sh
