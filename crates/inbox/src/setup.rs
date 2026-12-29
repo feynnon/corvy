@@ -21,6 +21,7 @@ use crate::config::{self, Owner, BRIDGES};
 pub(crate) use takeover::free_space;
 
 mod takeover;
+mod update;
 pub use takeover::{connecting, copy_from_before, undo, Connecting};
 
 const SERVER: &str = "tuwunel";
@@ -96,6 +97,9 @@ pub fn move_app() -> Result<()> {
 /// or this app may be the old one itself, run by macOS from a hidden place.
 fn move_into(app: &Path, folder: &Path) -> Result<PathBuf> {
     let there = folder.join(app.file_name().context("no name")?);
+    if there.exists() && !is_corvy(&there) {
+        bail!("{} is another app. Give it another name or put it somewhere else, then try again.", there.display());
+    }
     let new = folder.join(format!(".Corvy-{}.app", std::process::id()));
     let copied = must_run("/usr/bin/ditto", &[app.as_os_str(), new.as_os_str()]).and_then(|()| {
         // macOS has checked this app and the user has agreed to open it. With the
@@ -111,6 +115,12 @@ fn move_into(app: &Path, folder: &Path) -> Result<PathBuf> {
         return Err(e.context("Could not copy the app to your Applications folder"));
     }
     Ok(there)
+}
+
+/// Some version of this app, and not another one that has the same name.
+fn is_corvy(app: &Path) -> bool {
+    let said = Command::new("/usr/bin/plutil").args(["-extract", "CFBundleIdentifier", "raw", "-o", "-"]).arg(app.join("Contents/Info.plist")).output();
+    said.is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == APP_ID)
 }
 
 fn must_run(program: &str, args: &[&std::ffi::OsStr]) -> Result<()> {
@@ -252,7 +262,8 @@ pub fn run(start: &[&str], say: &dyn Fn(Step)) -> Result<()> {
             return takeover::take_over(start, say);
         }
     }
-    set_up(start, say)
+    set_up(start, say)?;
+    update::those_that_did_not_start()
 }
 
 const SERVER_CONFIG: &str = include_str!("../../../config/tuwunel.toml.in");
@@ -433,7 +444,7 @@ pub fn resume(moving: &dyn Fn()) -> Result<()> {
     // The link is made last: without it, setting up was cut off.
     let whole = works(SERVER) && works(INDEX) && config::data_dir().join("bin/inbox").exists();
     if whole && services().iter().all(|s| works(s) && !elsewhere(s)) {
-        return Ok(());
+        return update::went_well();
     }
     run(&used_bridges(), &|_| {})
 }
@@ -963,6 +974,7 @@ fn is_gone(app: &Path) -> bool {
 /// them; without this, a deleted Corvy would go on working in the background.
 pub fn watch_app() {
     let Some(app) = config::app_bundle() else { return };
+    std::thread::spawn(update::look);
     watch(&app, Duration::from_secs(10), 12);
 }
 
@@ -1219,7 +1231,12 @@ mod tests {
     fn an_app_that_cannot_be_copied_leaves_the_old_one() {
         let top = std::env::temp_dir().join(format!("corvy-move-{}", std::process::id()));
         let (app, folder) = (top.join("image/Corvy.app"), top.join("Applications"));
-        fs::create_dir_all(&app).unwrap();
+        fs::create_dir_all(app.join("Contents")).unwrap();
+        let is = |app: &Path, id: &str| {
+            let text = format!("<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>{id}</string></dict></plist>");
+            fs::write(app.join("Contents/Info.plist"), text).unwrap();
+        };
+        is(&app, APP_ID);
         fs::write(app.join("version"), "new").unwrap();
         fs::create_dir_all(&folder).unwrap();
         let there = move_into(&app, &folder).unwrap();
@@ -1231,6 +1248,11 @@ mod tests {
         assert!(move_into(&app, &folder).is_err());
         assert_eq!(fs::read_to_string(there.join("version")).unwrap(), "old");
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 1, "nothing half is left");
+
+        fs::remove_file(app.join("secret")).unwrap();
+        is(&there, "com.example.corvy");
+        assert!(move_into(&app, &folder).unwrap_err().to_string().contains("is another app"));
+        assert_eq!(fs::read_to_string(there.join("version")).unwrap(), "old", "another app with this name stays");
         fs::remove_dir_all(top).unwrap();
     }
 }

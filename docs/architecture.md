@@ -58,6 +58,10 @@ Corvy.app/Contents
   So nothing keeps running after the
   app is deleted, and Homebrew needs no `uninstall launchctl:`, which would also
   run at every upgrade.
+- **After an update** the indexer, started from the new version, looks once whether
+  every service runs with it and notes in `app.json` which don't; the window says so,
+  and looks again each time it is opened (`setup/update.rs`). There is no way back to
+  the version before: the databases may be the new one's.
 - **When the window opens** and the services are gone, or belong to an app that is
   no longer there or in no Applications folder, it puts them back (`setup::resume`).
 - **Only from `/Applications` or the user's own `~/Applications`** does an

@@ -152,7 +152,7 @@ impl Record {
 }
 
 /// Its version and when it was built: one that was put right may try again.
-fn this_app() -> String {
+pub(super) fn this_app() -> String {
     let built = program("inbox").metadata().map_or(0, |m| m.mtime());
     format!("{} {built}", env!("CARGO_PKG_VERSION"))
 }
@@ -383,7 +383,7 @@ fn answers(service: &str) -> bool {
 /// those that haven't. One that keeps running without an answer may only be
 /// slow, on a Mac with much to do: it gets three times as long. All are asked at
 /// once: one that hangs takes 8 seconds.
-fn not_steady(services: &[String], patience: Duration) -> Vec<String> {
+pub(super) fn not_steady(services: &[String], patience: Duration) -> Vec<String> {
     struct Seen {
         process: String,
         since: Instant,
@@ -420,7 +420,7 @@ fn not_steady(services: &[String], patience: Duration) -> Vec<String> {
     }
 }
 
-const PATIENCE: Duration = Duration::from_secs(60);
+pub(super) const PATIENCE: Duration = Duration::from_secs(60);
 
 // --- whether the old programs can go on with the data --------------------------
 
@@ -598,7 +598,7 @@ fn failed(why: &str) -> anyhow::Error {
 }
 
 /// What to say in the window; the reasons go to the log.
-fn did_not_start(late: &[String]) -> String {
+pub(super) fn did_not_start(late: &[String]) -> String {
     for s in late {
         let log = fs::read_to_string(log_path(s)).unwrap_or_default();
         eprintln!("{s} did not start: {}", log.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("no reason given"));
