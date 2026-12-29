@@ -51,6 +51,7 @@ const FIXES = [
   { heard: 'Thirsty', meant: 'Thursday', searched: false, state: 'done' },
   { heard: 'agenda', meant: 'addenda', searched: true, state: 'maybe' },
 ];
+const slowly = new Map(); // chat → an answer that comes later
 let loading = 0, lastLook = null;
 const accounts = { linkedin: { connected: true }, whatsapp: { connected: true }, signal: { connected: null }, instagram: { connected: null }, telegram: { connected: false } };
 const MESSAGES = [
@@ -85,7 +86,7 @@ function made(cmd, args) {
       return { chat_id: id, was: { state, snoozed_until } };
     });
     case 'put_back': args.before.forEach((b) => { const c = CHATS.find((x) => x.chat_id === b.chat_id); c.state = b.was.state; c.snoozed_until = b.was.snoozed_until; }); return null;
-    case 'read_chat': return { chat: { ...CHATS.find((c) => c.chat_id === args.chatId), members: ['Jonas Weber'] }, messages: args.chatId === '!fam:x' ? GROUP : MESSAGES, more_before: false };
+    case 'read_chat': return slowly.get(args.chatId)?.() || { chat: { ...CHATS.find((c) => c.chat_id === args.chatId), members: ['Jonas Weber'] }, messages: args.chatId === '!fam:x' ? GROUP : MESSAGES, more_before: false };
     case 'search': return [{ chat_id: '!jonas:x', message_id: '$3', chat: 'Jonas Weber', network: 'linkedin', from: 'Jonas Weber', at: ago(5), text: 'an invite for «Thursday» 15:00' },
       { chat_id: '!jonas:x', message_id: '$note', chat: 'Jonas Weber', network: 'linkedin', from: 'Jonas Weber', at: ago(19), text: 'open until «Thursday»', in_picture: true }];
     case 'set_fix': {
@@ -671,6 +672,45 @@ if (!REAL) {
   check((await box()).h === one.h, 'and is small again when empty');
 
   await dictate({ page, check, out, sent, open: async (name) => { await page.locator('#chats .row', { hasText: name }).locator('.main').click(); await title(name); } });
+
+  // A chat that takes long to load, and another one clicked meanwhile.
+  const click = (name) => page.locator('#chats .row', { hasText: name }).locator('.main').click();
+  for (const how of ['comes', 'fails']) {
+    await click('Lea');
+    await title('Lea');
+    let now;
+    slowly.set('!fam:x', () => new Promise((done, no) => { now = () => (how === 'fails' ? no('Too late') : done({ chat: { ...CHATS[1], members: [] }, messages: GROUP, more_before: false })); }));
+    await click('Family');
+    while (!now) await page.waitForTimeout(10);
+    // What is still to be seen is Lea's: an answer to it stays with her.
+    await page.keyboard.press('Meta+ArrowUp');
+    await click('Jonas');
+    await title('Jonas');
+    const seen = () => page.evaluate(() => [document.querySelector('#chat .title')?.textContent, $('reply')?.placeholder, state.chat, state.shown, document.querySelectorAll('#msgs .msg').length].join());
+    const before = await seen();
+    now();
+    slowly.clear();
+    await page.waitForTimeout(100);
+    check(await seen() === before && before.startsWith('Jonas Weber,Reply on LinkedIn,!jonas:x,!jonas:x,'), `a chat that ${how} too late isn’t shown in the one you went on to: ` + before);
+    await page.evaluate(() => refreshMessages());
+    check(await seen() === before && !(await page.locator('#quoted .quote').count()), 'and the next look for news changes nothing about that');
+    await click('Family');
+    await title('Family');
+    check(!(await page.locator('#quoted .quote').count()), 'nor does it have an answer to someone else’s message');
+    // News for a chat you have just left.
+    slowly.set('!fam:x', () => new Promise((done) => { now = () => done({ chat: { ...CHATS[1], members: [] }, messages: GROUP, more_before: false }); }));
+    now = null;
+    await page.evaluate(() => { refreshMessages(); });
+    while (!now) await page.waitForTimeout(10);
+    await click('Lea');
+    await title('Lea');
+    const hers = await seen();
+    now();
+    slowly.clear();
+    await page.waitForTimeout(100);
+    check(await seen() === hers && !!(await page.locator('#quoted .quote').count()), 'news for a chat you have left don’t get into the next one');
+    await page.keyboard.press('Escape');
+  }
 
   await filing({ page, check, out, sent, open: async (name) => { await page.locator('#chats .row', { hasText: name }).locator('.main').click(); await title(name); await page.waitForFunction((n) => state.info?.title.includes(n), name); } });
 

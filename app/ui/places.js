@@ -327,8 +327,8 @@ function drawHead(c) {
 }
 
 async function refreshHead() {
-  const id = state.chat;
+  const id = state.shown;
   if (!id || !$('marks')) return;
   const c = await invoke('chat', { chatId: id }).catch(() => null);
-  if (c && id === state.chat && $('marks')) drawHead(c);
+  if (c && id === state.shown && $('marks')) drawHead(c);
 }

@@ -54,7 +54,7 @@ function composer(c) {
 // --- answering one message ----------------------------------------------------
 
 function answerTo(m) {
-  if (m) quoted.set(state.chat, m); else quoted.delete(state.chat);
+  if (m) quoted.set(state.shown, m); else quoted.delete(state.shown);
   drawQuoted();
   fit();
   $('reply')?.focus({ preventScroll: true });
@@ -62,7 +62,7 @@ function answerTo(m) {
 
 // Above the field: what is being answered. In the chat: a frame around it.
 function drawQuoted() {
-  const m = quoted.get(state.chat);
+  const m = quoted.get(state.shown);
   for (const b of document.querySelectorAll('.msg.quoted')) b.classList.remove('quoted');
   if (m) $('m-' + m.id)?.classList.add('quoted');
   $('quoted')?.replaceChildren(...(m ? [
@@ -77,7 +77,7 @@ const said = (m) => [drawing(m.kind), m.text ? m.text.replace(/\s+/g, ' ') : (m.
 // ⌘↑ goes up through the messages, ⌘↓ down again and off the last one.
 function quoteStep(by) {
   const all = [...document.querySelectorAll('#msgs .msg')].filter((b) => quotable(messages.get(b)));
-  const now = quoted.get(state.chat);
+  const now = quoted.get(state.shown);
   const at = now ? all.findIndex((b) => messages.get(b).id === now.id) : all.length;
   if (at < 0 || (by < 0 && !all[at + by])) return;
   const next = all[at + by];
@@ -93,7 +93,7 @@ addEventListener('pointerdown', () => { selected = String(getSelection()).trim()
 function answerable(b, m) {
   messages.set(b, m);
   if (!quotable(m)) return b;
-  if (quoted.get(state.chat)?.id === m.id) b.classList.add('quoted');
+  if (quoted.get(state.shown)?.id === m.id) b.classList.add('quoted');
   if (reactable(m)) b.append(reactButton(b, m));
   if (menuAbout?.id === b.id) b.classList.add(...menuAbout.look);
   b.append(el('button', { type: 'button', class: 'answer', tabindex: '-1', 'aria-label': 'Reply to this message', title: 'Reply to this message', onclick: () => answerTo(m) }, el('span', { class: 'act' }, drawing('reply'))));

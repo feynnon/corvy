@@ -631,7 +631,10 @@ async function openChat(id, focus) {
   let data;
   try {
     data = await invoke('read_chat', { chatId: id, before: null });
+    if (state.chat !== id) return; // you have gone on to another one, which may be there already
   } catch (e) {
+    if (state.chat !== id) return;
+    state.shown = null;
     $('chat').replaceChildren(grip(), el('div', { class: 'error', text: String(e) }));
     return;
   }
@@ -681,27 +684,27 @@ function toEnd(msgs) {
 // New messages while a chat is open: redraw the messages only, so a reply
 // being typed stays where it is.
 async function refreshMessages() {
-  const msgs = $('msgs');
-  if (!msgs || !state.chat) return;
+  const msgs = $('msgs'), id = state.shown;
+  if (!msgs || state.chat !== id) return; // the next chat is on its way, with its own
   const atBottom = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 40;
   if (!atBottom) { refreshReactions(); return; }
   state.fresh = false;
-  const data = await invoke('read_chat', { chatId: state.chat, before: null }).catch(() => null);
-  if (!data) return;
+  const data = await invoke('read_chat', { chatId: id, before: null }).catch(() => null);
+  if (!data || state.chat !== id || $('msgs') !== msgs) return;
   // What arrives while you look elsewhere is new; what you watch arrive isn't.
   if (data.chat.unread && !document.hasFocus()) state.newFrom = firstNew(data.messages, data.chat.unread);
   Object.assign(state, { messages: data.messages, more: data.more_before });
   drawMessages();
   msgs.scrollTop = msgs.scrollHeight;
   const last = data.messages[data.messages.length - 1];
-  if (last && last.from !== 'me' && document.hasFocus()) invoke('mark_read', { chatId: state.chat, eventId: last.id }).catch(() => {});
+  if (last && last.from !== 'me' && document.hasFocus()) invoke('mark_read', { chatId: id, eventId: last.id }).catch(() => {});
 }
 
 async function loadOlder() {
-  const [first] = state.messages, chat = state.chat;
+  const [first] = state.messages, chat = state.shown;
   if (!first) return;
   const data = await invoke('read_chat', { chatId: chat, before: new Date(first.at).getTime() });
-  if (state.chat !== chat) return;
+  if (state.shown !== chat) return;
   Object.assign(state, { messages: data.messages.concat(state.messages), more: data.more_before });
   const msgs = $('msgs');
   const h = msgs.scrollHeight;

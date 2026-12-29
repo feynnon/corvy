@@ -56,7 +56,7 @@ function announce(text) {
 // clicks; the window shows each at once.
 let lastGiven = Promise.resolve();
 async function give(m, emoji) {
-  const id = m.id, chatId = state.chat, title = state.info.title, one = state.info.reactions.each === 1;
+  const id = m.id, chatId = state.shown, title = state.info.title, one = state.info.reactions.each === 1;
   const on = !given(m).some((g) => alike(g, emoji));
   const rest = reactionsOf(m).filter((r) => r.from !== 'me' || !(one || alike(r.emoji, emoji)));
   const now = on ? [...rest, { emoji, from: 'me' }] : rest;
@@ -68,8 +68,8 @@ async function give(m, emoji) {
   const sent = lastGiven.then(() => invoke('react', { chatId, messageId: id, emoji, on }));
   lastGiven = sent.catch(() => {});
   let known = null;
-  try { known = await sent; } catch (e) { if (state.chat === chatId) trouble(chatId, String(e)); else notice(`${title}: ${e}`, true); }
-  if (known && state.chat === chatId) latest(m).reactions = known;
+  try { known = await sent; } catch (e) { if (state.shown === chatId) trouble(chatId, String(e)); else notice(`${title}: ${e}`, true); }
+  if (known && state.shown === chatId) latest(m).reactions = known;
   if (waiting.get(id) === now) waiting.delete(id); // else another click is on its way
   drawReactions(id);
 }
@@ -79,11 +79,11 @@ async function give(m, emoji) {
 // further down.
 const toldAbout = new Set();
 async function refreshReactions() {
-  const chatId = state.chat, [first] = state.messages;
+  const chatId = state.shown, [first] = state.messages;
   if (!first) return;
   const ms = (m) => new Date(m.at).getTime();
   const now = await invoke('reactions', { chatId, after: ms(first), said: ms(state.messages.at(-1)) }).catch(() => null);
-  if (!now || state.chat !== chatId) return;
+  if (!now || state.shown !== chatId) return;
   state.fresh = false;
   for (const m of state.messages) {
     const before = JSON.stringify(m.reactions || []);

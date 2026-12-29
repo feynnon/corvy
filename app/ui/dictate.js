@@ -36,7 +36,7 @@ function listens(on) {
   if (!on) { stopped(); return; }
   if (!document.hasFocus() || !$('reply')) return; // it's for another app
   hush();
-  dictation = { chat: state.chat };
+  dictation = { chat: state.shown };
   drawDictation();
 }
 
@@ -66,11 +66,11 @@ function onPaste(e) {
   forgetDictation(it, HOLD);
   drawDictation();
   const box = $('reply');
-  if (state.chat === it.chat && e.target === box) return;
+  if (state.shown === it.chat && e.target === box) return;
   e.preventDefault();
   const words = e.clipboardData.getData('text/plain').trim();
   drafts.set(it.chat, [drafts.get(it.chat), words].filter(Boolean).join(' '));
-  if (state.chat === it.chat && box) { box.value = drafts.get(it.chat); fit(); }
+  if (state.shown === it.chat && box) { box.value = drafts.get(it.chat); fit(); }
   else notice('What you dictated waits in the chat it is for.');
 }
 
@@ -86,7 +86,7 @@ const dictateButton = () => el('button', { type: 'button', id: 'dictate', class:
 function drawDictation() {
   const b = $('dictate');
   if (!b) return;
-  const it = dictation?.chat === state.chat ? dictation : null, on = !!it && !it.ended, writes = !!it?.awaited && !it.here;
+  const it = dictation?.chat === state.shown ? dictation : null, on = !!it && !it.ended, writes = !!it?.awaited && !it.here;
   const { key } = COMMANDS.dictate, name = on ? 'Stop dictating' : writes ? 'Writing what you said' : 'Dictate with Sokki';
   for (const [k, v] of Object.entries({ 'aria-label': name, title: `${name} (${key})`, 'aria-keyshortcuts': spoken(key) })) b.setAttribute(k, v);
   b.replaceChildren(on ? el('span', { class: 'on' }) : drawing('dictate'), el('span', { class: 'word', text: on ? 'Stop' : writes ? 'Writing…' : 'Dictate' }), kbd(key));
