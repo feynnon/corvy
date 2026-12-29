@@ -3,7 +3,8 @@
 //!
 //! The service must not learn a place, only its area. So whatever is looked at,
 //! the same whole block of a fixed grid is loaded, in a fixed order: someone
-//! who reads along at the other end knows an area some ten kilometres across.
+//! who reads along at the other end knows an area that is 20 kilometres across
+//! at the equator, 12 in the middle of Europe, 4 far in the north.
 //! Nothing but numbers goes out, to this one address, and no redirect is
 //! followed. The map stays on this Mac and is deleted when `maps` is turned
 //! off, because it tells which areas were looked at.
@@ -13,12 +14,12 @@
 
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
-use std::collections::BTreeSet;
-use std::io::Write;
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, TryLockError};
+use std::time::{Duration, Instant};
 
 use crate::config::{self, Settings};
 
@@ -31,11 +32,17 @@ const FAR: u32 = 6;
 /// `STEP` further on: so a place never lies at the edge of its block.
 const WIDE: i64 = 12;
 const STEP: i64 = 8;
-/// What the service allows for one download, and what fits on the disk.
+/// What the service allows at once, how large a tile and all that comes in one
+/// go may be, and how much stays on the disk.
 const AT_ONCE: &str = "4";
 const LARGEST: &str = "3000000";
 const LARGEST_AREA: u64 = 50 << 20;
 const KEPT: u64 = 300 << 20;
+/// How long an area may take. What came until then stays, so the next try goes
+/// on from there. Where nothing moves any more, curl gives up long before.
+const PATIENCE: Duration = Duration::from_secs(120);
+/// How often it is looked whether to go on loading.
+const LOOK: Duration = Duration::from_millis(50);
 /// Streets change: after that a tile is loaded again.
 const FRESH: Duration = Duration::from_secs(365 * 24 * 3600);
 
@@ -101,45 +108,86 @@ fn block(lat: f64, long: f64) -> Option<Vec<Tile>> {
 struct Maps<'a> {
     dir: PathBuf,
     server: &'a str,
+    /// Whether the user has maps on. Asked again and again while one loads.
+    on: &'a dyn Fn() -> bool,
+    /// Corvy is quitting.
+    leaving: &'a AtomicBool,
+    patience: Duration,
 }
 
-fn maps() -> Maps<'static> {
-    Maps { dir: config::data_dir().join("maps"), server: SERVER }
+static LEAVING: AtomicBool = AtomicBool::new(false);
+/// One area after the other: the service wants few requests at once.
+static ONE: Mutex<()> = Mutex::new(());
+
+fn dir() -> PathBuf {
+    config::data_dir().join("maps")
 }
 
 /// Makes sure that the map around a place is on this Mac. False: maps are off,
-/// and nothing was asked.
+/// or were turned off meanwhile. Takes as long as the service does, so not on a
+/// thread that others need.
 pub fn load(lat: f64, long: f64) -> Result<bool> {
-    // One after the other: the service wants few requests at once.
-    static ONE: Mutex<()> = Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-    if !Settings::load().maps {
-        return Ok(false);
+    Maps { dir: dir(), server: SERVER, on: &|| Settings::load().maps, leaving: &LEAVING, patience: PATIENCE }.look(lat, long)
+}
+
+/// Corvy quits: nothing goes on loading without it.
+pub fn stop() {
+    LEAVING.store(true, Ordering::Relaxed);
+    let until = Instant::now() + Duration::from_secs(1);
+    while matches!(ONE.try_lock(), Err(TryLockError::WouldBlock)) && Instant::now() < until {
+        std::thread::sleep(LOOK / 5);
     }
-    let maps = maps();
-    let done = maps.load(lat, long);
-    // Turned off meanwhile.
-    if !Settings::load().maps {
-        forget()?;
-        return Ok(false);
-    }
-    done.map(|()| true)
 }
 
 /// A tile that was loaded; empty where there is nothing, as at sea.
 pub fn tile(t: Tile) -> Option<Vec<u8>> {
-    Settings::load().maps.then(|| std::fs::read(maps().dir.join(t.file())).ok())?
+    Settings::load().maps.then(|| std::fs::read(dir().join(t.file())).ok())?
 }
 
 /// Deletes all maps.
 pub fn forget() -> Result<()> {
-    match std::fs::remove_dir_all(maps().dir) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-        _ => Ok(()),
+    delete(&dir()).context("the maps on this Mac could not be deleted")
+}
+
+fn delete(dir: &Path) -> Result<()> {
+    // Something may be on its way in, also from another Corvy. Whoever loads it
+    // notices soon that maps are off.
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        match std::fs::remove_dir_all(dir) {
+            Err(e) if [ErrorKind::DirectoryNotEmpty, ErrorKind::NotFound].contains(&e.kind()) && dir.exists() && Instant::now() < until => std::thread::sleep(LOOK),
+            Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
+            _ => return Ok(()),
+        }
     }
 }
 
 impl Maps<'_> {
+    fn look(&self, lat: f64, long: f64) -> Result<bool> {
+        if !(self.on)() {
+            return Ok(false);
+        }
+        let done = self.load(lat, long);
+        if (self.on)() {
+            return done.map(|()| true);
+        }
+        // Turned off meanwhile. What came after they were deleted goes too.
+        delete(&self.dir)?;
+        Ok(false)
+    }
+
+    /// Why loading has to end now, if it has to.
+    fn enough(&self, coming: &Path, until: Instant) -> Option<&'static str> {
+        match () {
+            _ if self.leaving.load(Ordering::Relaxed) => Some("Corvy is quitting"),
+            _ if !(self.on)() => Some("maps were turned off"),
+            _ if Instant::now() > until => Some("the map takes too long"),
+            _ if size(coming) > LARGEST_AREA => Some("the map is larger than it can be"),
+            _ => None,
+        }
+    }
+
     fn load(&self, lat: f64, long: f64) -> Result<()> {
         let tiles = block(lat, long).context("this place is not on the map")?;
         let there = |t: &Tile| {
@@ -157,32 +205,36 @@ impl Maps<'_> {
         make_private(&coming)?;
         let done = self.fetch(&missing, &coming);
         let _ = std::fs::remove_dir_all(&coming);
-        done?;
-        self.tidy()
+        // Also what came of one that failed needs room.
+        self.tidy().and(done)
     }
 
     fn fetch(&self, tiles: &[Tile], coming: &Path) -> Result<()> {
-        let version = self.version(coming)?;
+        let until = Instant::now() + self.patience;
+        let version = self.version(coming, until)?;
         let wanted: Vec<(String, String)> =
             tiles.iter().map(|t| (format!("{}/planet/{version}/{}/{}/{}.pbf", self.server, t.z, t.x, t.y), t.file())).collect();
         // As they lie there, packed: the window unpacks them.
-        let answers = self.curl(coming, &wanted, &["--header", "Accept-Encoding: gzip"])?;
-        let mut size = 0;
+        let (answers, ended) = self.curl(coming, until, &wanted, &["--header", "Accept-Encoding: gzip"])?;
+        let (mut came, mut size) = (0, 0);
         for (code, name) in &answers {
             let file = coming.join(name);
             match code {
                 200 => size += std::fs::metadata(&file)?.len(),
-                // Nothing is there, as at sea. Remembered, or it is asked again.
-                204 | 404 => std::fs::write(&file, "")?,
+                // Nothing is there. Remembered, or it is asked again.
+                204 => std::fs::write(&file, "")?,
                 _ => continue,
             }
             if size > LARGEST_AREA {
-                bail!("the map is larger than it can be");
+                break;
             }
             std::fs::rename(&file, self.dir.join(name))?;
+            came += 1;
         }
-        let came: BTreeSet<&str> = answers.iter().filter(|(code, _)| [200, 204, 404].contains(code)).map(|(_, name)| name.as_str()).collect();
-        if came.len() < wanted.len() {
+        if let Some(why) = ended {
+            bail!(why);
+        }
+        if came < wanted.len() {
             bail!("the map didn't arrive completely");
         }
         Ok(())
@@ -190,9 +242,9 @@ impl Maps<'_> {
 
     /// The service has a new map every week, each at its own address. Only the
     /// name of the newest is taken from the answer, never an address.
-    fn version(&self, coming: &Path) -> Result<String> {
+    fn version(&self, coming: &Path, until: Instant) -> Result<String> {
         let name = "planet.json";
-        let answers = self.curl(coming, &[(format!("{}/planet", self.server), name.into())], &[])?;
+        let (answers, _) = self.curl(coming, until, &[(format!("{}/planet", self.server), name.into())], &[])?;
         if answers != [(200, name.to_string())] {
             bail!("the map service doesn't answer");
         }
@@ -202,34 +254,60 @@ impl Maps<'_> {
         Ok(version.filter(plain).context("the map service's answer is not valid")?.into())
     }
 
-    /// Loads addresses into files and returns how each was answered. macOS's own
-    /// curl does it: the parts of Corvy only speak to this Mac, without TLS.
+    /// Loads addresses into files. Returns how those were answered that came to
+    /// their end, and why it stopped before the last one, if it had to. macOS's
+    /// own curl does it: the parts of Corvy only speak to this Mac, without TLS.
     /// `wanted` has only what is put together here.
-    fn curl(&self, dir: &Path, wanted: &[(String, String)], more: &[&str]) -> Result<Vec<(u16, String)>> {
+    fn curl(&self, dir: &Path, until: Instant, wanted: &[(String, String)], more: &[&str]) -> Result<(Vec<(u16, String)>, Option<&'static str>)> {
+        if let Some(why) = self.enough(dir, until) {
+            bail!(why);
+        }
+        let mut child = self.command().args(more).current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()?;
+        let list: String = wanted.iter().map(|(url, file)| format!("url = \"{url}\"\noutput = \"{file}\"\n")).collect();
+        let mut says = child.stderr.take().context("curl says nothing")?;
+        let said = std::thread::spawn(move || {
+            let mut said = vec![];
+            let _ = says.read_to_end(&mut said);
+            String::from_utf8_lossy(&said).into_owned()
+        });
+        let given = child.stdin.take().context("curl takes nothing")?.write_all(list.as_bytes());
+        let ended = loop {
+            if child.try_wait()?.is_some() {
+                break None;
+            }
+            if let Some(why) = self.enough(dir, until) {
+                child.kill()?;
+                child.wait()?;
+                break Some(why);
+            }
+            std::thread::sleep(LOOK);
+        };
+        given?;
+        let said = said.join().unwrap_or_default();
+        // "0 200 name": all of it came. Cut off, it says 200 as well, but not 0.
+        let whole = |line: &str| {
+            let (code, file) = line.strip_prefix("0 ")?.split_once(' ')?;
+            Some((code.parse().ok()?, file.to_string()))
+        };
+        let ours = |file: &String| wanted.iter().any(|(_, name)| name == file);
+        Ok((said.lines().filter_map(whole).filter(|(_, file)| ours(file)).collect(), ended))
+    }
+
+    fn command(&self) -> Command {
         let proto = if self.server.starts_with("https:") { "=https" } else { "=http" };
-        let mut child = Command::new("/usr/bin/curl")
-            // First of all: no settings from a file. And none from outside.
-            .args(["-q", "--silent", "--globoff", "--proto", proto, "--max-redirs", "0"])
+        let mut curl = Command::new("/usr/bin/curl");
+        // First of all: no settings from a file. And none from outside.
+        curl.args(["-q", "--silent", "--globoff", "--proto", proto, "--max-redirs", "0"])
             .args(["--connect-timeout", "10", "--max-time", "60", "--max-filesize", LARGEST])
+            // Under 100 bytes a second for 15 seconds: nobody is there any more.
+            .args(["--speed-limit", "100", "--speed-time", "15"])
             .args(["--parallel", "--parallel-max", AT_ONCE, "--fail-early"])
             // The service wants to know which program asks. Not whose it is.
             .args(["--user-agent", "Corvy"])
-            .args(more)
-            .args(["--write-out", "%{http_code} %{filename_effective}\n", "--config", "-"])
-            .env_clear()
-            .current_dir(dir)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
-        let list: String = wanted.iter().map(|(url, file)| format!("url = \"{url}\"\noutput = \"{file}\"\n")).collect();
-        child.stdin.take().context("curl takes nothing")?.write_all(list.as_bytes())?;
-        let said = child.wait_with_output()?;
-        let said = String::from_utf8_lossy(&said.stdout);
-        // "000": it never answered.
-        let answers: Vec<_> = said.lines().filter_map(|l| l.split_once(' ')).filter_map(|(code, file)| Some((code.parse().ok()?, file.to_string()))).collect();
-        let ours = |file: &String| wanted.iter().any(|(_, name)| name == file);
-        Ok(answers.into_iter().filter(|(code, file)| *code != 0 && ours(file)).collect())
+            // To where it is said at once, not when curl is done.
+            .args(["--write-out", "%{stderr}%{exitcode} %{http_code} %{filename_effective}\n", "--config", "-"])
+            .env_clear();
+        curl
     }
 
     /// Deletes what was loaded first, until the rest has room.
@@ -255,6 +333,12 @@ impl Maps<'_> {
     }
 }
 
+/// How much is in a folder.
+fn size(dir: &Path) -> u64 {
+    let files = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    files.filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum()
+}
+
 fn make_private(dir: &Path) -> Result<()> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
@@ -264,6 +348,7 @@ fn make_private(dir: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
     use std::io::{BufRead, BufReader};
     use std::net::TcpListener;
     use std::os::unix::fs::PermissionsExt;
@@ -292,7 +377,8 @@ mod tests {
                 let packed = path == "/planet" && head.contains("gzip");
                 log.lock().unwrap().push(head);
                 let (code, more, body) = if packed { (200, String::new(), vec![0x1f, 0x8b]) } else { answer(&here, &path) };
-                let _ = write!(c, "HTTP/1.1 {code} x\r\n{more}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let long = if more.contains("Content-Length") { String::new() } else { format!("Content-Length: {}\r\n", body.len()) };
+                let _ = write!(c, "HTTP/1.1 {code} x\r\n{more}{long}Connection: close\r\n\r\n");
                 let _ = c.write_all(&body);
             }
         });
@@ -305,6 +391,20 @@ mod tests {
 
     fn as_usual(here: &str, path: &str) -> Answer {
         if path == "/planet" { newest(here) } else { (200, String::new(), path.into()) }
+    }
+
+    /// Maps are on and stay on.
+    fn maps<'a>(dir: &tempfile::TempDir, server: &'a str) -> Maps<'a> {
+        static STAYS: AtomicBool = AtomicBool::new(false);
+        Maps { dir: dir.path().join("maps"), server, on: &|| true, leaving: &STAYS, patience: PATIENCE }
+    }
+
+    /// A service that takes its time for every tile.
+    fn slow(here: &str, path: &str) -> Answer {
+        if path != "/planet" {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        as_usual(here, path)
     }
 
     fn paths(heard: &Mutex<Vec<String>>) -> Vec<String> {
@@ -353,7 +453,7 @@ mod tests {
     fn an_area_is_loaded_once_and_only_the_user_can_see_it() {
         let dir = tempfile::tempdir().unwrap();
         let (server, heard) = service(as_usual);
-        let maps = Maps { dir: dir.path().join("maps"), server: &server };
+        let maps = maps(&dir, &server);
         maps.load(SPOT.0, SPOT.1).unwrap();
         let tiles = block(SPOT.0, SPOT.1).unwrap();
         let asked = paths(&heard);
@@ -377,15 +477,145 @@ mod tests {
     }
 
     #[test]
-    fn the_sea_is_empty_and_not_asked_for_again() {
+    fn what_is_empty_is_not_asked_for_again_but_what_was_not_found_is() {
+        for (code, stays) in [(204, true), (404, false), (500, false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let (server, heard) = service(move |here, path| if path == "/planet" { newest(here) } else { (code, String::new(), vec![]) });
+            let maps = maps(&dir, &server);
+            assert_eq!(maps.load(SPOT.0, SPOT.1).is_ok(), stays, "{code}");
+            let once = heard.lock().unwrap().len();
+            assert_eq!(maps.load(SPOT.0, SPOT.1).is_ok(), stays, "{code}");
+            assert_eq!(heard.lock().unwrap().len(), if stays { once } else { 2 * once }, "{code}");
+            assert_eq!(size(&maps.dir), 0);
+        }
+    }
+
+    #[test]
+    fn a_tile_that_was_cut_off_is_loaded_again() {
         let dir = tempfile::tempdir().unwrap();
-        let (server, heard) = service(|here, path| if path == "/planet" { newest(here) } else { (404, String::new(), b"no".into()) });
-        let maps = Maps { dir: dir.path().join("maps"), server: &server };
+        let cut = block(SPOT.0, SPOT.1).unwrap()[20];
+        let (name, broken) = (format!("/{}/{}/{}.pbf", cut.z, cut.x, cut.y), Arc::new(AtomicBool::new(true)));
+        let still = broken.clone();
+        // The headers promise more than there comes.
+        let (server, _) = service(move |here, path| match path.ends_with(&name) && still.load(Ordering::Relaxed) {
+            true => (200, "Content-Length: 900\r\n".into(), b"half a tile".into()),
+            false => as_usual(here, path),
+        });
+        let maps = maps(&dir, &server);
+        assert!(maps.load(SPOT.0, SPOT.1).is_err());
+        assert!(!maps.dir.join(cut.file()).exists());
+        broken.store(false, Ordering::Relaxed);
         maps.load(SPOT.0, SPOT.1).unwrap();
-        let once = heard.lock().unwrap().len();
-        maps.load(SPOT.0, SPOT.1).unwrap();
-        assert_eq!(heard.lock().unwrap().len(), once);
-        assert_eq!(std::fs::metadata(maps.dir.join(block(SPOT.0, SPOT.1).unwrap()[0].file())).unwrap().len(), 0);
+        assert!(std::fs::read_to_string(maps.dir.join(cut.file())).unwrap().starts_with("/planet/"));
+    }
+
+    #[test]
+    fn turned_off_while_it_loads_it_ends_at_once_and_nothing_stays() {
+        // Whoever turns it off deletes the maps, or didn't get to it.
+        for deletes in [true, false, true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let (server, heard) = service(slow);
+            let on = AtomicBool::new(true);
+            let maps = Maps { on: &|| on.load(Ordering::Relaxed), ..maps(&dir, &server) };
+            let folder = maps.dir.clone();
+            std::thread::scope(|s| {
+                let (on, heard) = (&on, &heard);
+                let off = s.spawn(move || {
+                    let until = Instant::now() + Duration::from_secs(5);
+                    while heard.lock().unwrap().len() < 20 && Instant::now() < until {
+                        std::thread::sleep(Duration::from_millis(3));
+                    }
+                    on.store(false, Ordering::Relaxed);
+                    if deletes {
+                        delete(&folder).unwrap();
+                    }
+                    heard.lock().unwrap().len()
+                });
+                assert!(!maps.look(SPOT.0, SPOT.1).unwrap());
+                let then = off.join().unwrap();
+                std::thread::sleep(Duration::from_millis(100));
+                let later = heard.lock().unwrap().len();
+                assert!(later <= then + 8 && later < 60, "{then} {later}");
+            });
+            assert!(!maps.dir.exists());
+        }
+    }
+
+    #[test]
+    fn maps_are_deleted_also_while_more_arrive() {
+        for _ in 0..5 {
+            let dir = tempfile::tempdir().unwrap();
+            let maps = dir.path().join("maps");
+            // As long as it takes to notice that maps are off.
+            let until = Instant::now() + Duration::from_millis(200);
+            std::thread::scope(|s| {
+                for n in 0..3 {
+                    let coming = maps.join("coming");
+                    s.spawn(move || {
+                        for i in 0.. {
+                            if Instant::now() > until {
+                                break;
+                            }
+                            let _ = std::fs::create_dir_all(&coming);
+                            let _ = std::fs::write(coming.join(format!("{n}-{}", i % 50)), "x");
+                        }
+                    });
+                }
+                std::thread::sleep(Duration::from_millis(50));
+                delete(&maps).unwrap();
+            });
+        }
+    }
+
+    #[test]
+    fn when_corvy_quits_or_it_takes_too_long_it_ends_and_what_came_stays() {
+        for quits in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let (server, heard) = service(slow);
+            let leaving = AtomicBool::new(false);
+            let patience = if quits { PATIENCE } else { Duration::from_millis(500) };
+            let maps = Maps { leaving: &leaving, patience, ..maps(&dir, &server) };
+            let began = Instant::now();
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    std::thread::sleep(Duration::from_millis(500));
+                    leaving.store(quits, Ordering::Relaxed);
+                });
+                let why = maps.look(SPOT.0, SPOT.1).unwrap_err().to_string();
+                assert_eq!(why, if quits { "Corvy is quitting" } else { "the map takes too long" });
+            });
+            assert!(began.elapsed() < Duration::from_secs(2));
+            let asked = heard.lock().unwrap().len();
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(heard.lock().unwrap().len() <= asked + 4);
+            // The next try goes on from there.
+            let came = std::fs::read_dir(&maps.dir).unwrap().count();
+            assert!(came > 5, "{came}");
+            leaving.store(false, Ordering::Relaxed);
+            heard.lock().unwrap().clear();
+            let _ = Maps { patience: PATIENCE, ..maps }.look(SPOT.0, SPOT.1);
+            assert_eq!(heard.lock().unwrap().len() - 1, block(SPOT.0, SPOT.1).unwrap().len() - came);
+        }
+    }
+
+    #[test]
+    fn nothing_from_outside_changes_how_it_is_asked() {
+        let (other, others) = service(as_usual);
+        let dir = tempfile::tempdir().unwrap();
+        let (server, _) = service(as_usual);
+        // SAFETY: only curl reads these, and it doesn't get them.
+        unsafe {
+            for var in ["http_proxy", "all_proxy", "ALL_PROXY"] {
+                std::env::set_var(var, &other);
+            }
+        }
+        maps(&dir, &server).load(SPOT.0, SPOT.1).unwrap();
+        assert!(others.lock().unwrap().is_empty());
+        // ~/.curlrc is read unless this comes first, and the real service is only asked with TLS.
+        let curl = maps(&dir, SERVER).command();
+        let args: Vec<&str> = curl.get_args().map(|a| a.to_str().unwrap()).collect();
+        assert_eq!(args[0], "-q");
+        assert!(args.windows(2).any(|a| a == ["--proto", "=https"]) && !args.contains(&"--location"));
     }
 
     #[test]
@@ -403,7 +633,7 @@ mod tests {
         ] {
             let dir = tempfile::tempdir().unwrap();
             let (server, heard) = service(move |_, path| (200, String::new(), if path == "/planet" { says.clone().into() } else { b"tile".into() }));
-            let done = Maps { dir: dir.path().join("maps"), server: &server }.load(SPOT.0, SPOT.1);
+            let done = maps(&dir, &server).load(SPOT.0, SPOT.1);
             assert_eq!(done.is_ok(), how == "elsewhere", "{how}");
             if how != "elsewhere" {
                 assert_eq!(paths(&heard), ["/planet"], "{how}");
@@ -416,7 +646,7 @@ mod tests {
                 "/planet" if !first => newest(here),
                 _ => (302, format!("Location: {away}/planet\r\n"), vec![]),
             });
-            assert!(Maps { dir: dir.path().join("maps"), server: &server }.load(SPOT.0, SPOT.1).is_err());
+            assert!(maps(&dir, &server).load(SPOT.0, SPOT.1).is_err());
         }
         assert!(others.lock().unwrap().is_empty());
     }
@@ -425,7 +655,7 @@ mod tests {
     fn a_tile_that_is_too_large_is_not_taken() {
         let dir = tempfile::tempdir().unwrap();
         let (server, _) = service(|here, path| if path == "/planet" { newest(here) } else { (200, String::new(), vec![0; 3_000_001]) });
-        let maps = Maps { dir: dir.path().join("maps"), server: &server };
+        let maps = maps(&dir, &server);
         assert!(maps.load(SPOT.0, SPOT.1).is_err());
         assert_eq!(std::fs::read_dir(&maps.dir).unwrap().count(), 0);
     }
@@ -433,21 +663,24 @@ mod tests {
     #[test]
     fn an_area_has_a_limit_and_so_have_all_of_them() {
         let dir = tempfile::tempdir().unwrap();
-        let (server, _) = service(|here, path| if path == "/planet" { newest(here) } else { (200, String::new(), vec![0; 400_000]) });
-        let maps = Maps { dir: dir.path().join("maps"), server: &server };
+        let (server, heard) = service(|here, path| if path == "/planet" { newest(here) } else { (200, String::new(), vec![0; 900_000]) });
+        let maps = maps(&dir, &server);
         assert!(maps.load(SPOT.0, SPOT.1).is_err());
-        let size = || std::fs::read_dir(&maps.dir).unwrap().map(|f| f.unwrap().metadata().unwrap().len()).sum::<u64>();
-        assert!(size() <= LARGEST_AREA);
+        assert!(size(&maps.dir) <= LARGEST_AREA);
+        // It ended on the way, not after all of it was on the disk.
+        let asked = heard.lock().unwrap().len();
+        assert!(asked < block(SPOT.0, SPOT.1).unwrap().len(), "{asked}");
         // What was loaded first goes first.
         let old = std::time::SystemTime::now() - Duration::from_secs(3600);
         for (name, long_ago) in [("old", true), ("new", false)] {
             let file = std::fs::File::create(maps.dir.join(name)).unwrap();
-            file.set_len(KEPT - size().min(KEPT - 1)).unwrap();
+            file.set_len(KEPT - size(&maps.dir).min(KEPT - 1)).unwrap();
             if long_ago {
                 file.set_modified(old).unwrap();
             }
         }
-        maps.tidy().unwrap();
-        assert!(size() <= KEPT && !maps.dir.join("old").exists() && maps.dir.join("new").exists());
+        // Also after one that failed.
+        assert!(maps.load(SPOT.0, SPOT.1).is_err());
+        assert!(size(&maps.dir) <= KEPT && !maps.dir.join("old").exists() && maps.dir.join("new").exists());
     }
 }

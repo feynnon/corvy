@@ -38,7 +38,7 @@ const settingsPage = (() => {
     now.saving++;
     await (saved = saved.then(() => invoke('set_setting', { name: id, on })).then(() => now.wrong.delete(id), (err) => {
       put(!on);
-      now.wrong.set(id, `Not saved, so it is still ${on ? 'off' : 'on'}: ${err}`);
+      now.wrong.set(id, { on, err });
     }));
     now.saving--;
     await Promise.all([load(), refreshStatus()]);
@@ -57,7 +57,8 @@ const settingsPage = (() => {
     fill(r.head, title + (tag || ''), () => [el('span', { text: title }), tag && el('span', { class: 'tag', text: tag })]);
     if (r.text.textContent !== about) r.text.textContent = about;
     r.text.classList.toggle('bad', !!bad);
-    const wrong = now.wrong.get(id);
+    // Turned off, but its maps couldn't be deleted: then it is saved all the same.
+    const failed = now.wrong.get(id), wrong = failed && (failed.on === on ? `It is ${on ? 'on' : 'off'}, but: ${failed.err}` : `Not saved, so it is still ${on ? 'on' : 'off'}: ${failed.err}`);
     fill(r.extra, [more || '', wrong, note].join('|'), () => [
       more && el('p', { text: more }),
       wrong && el('p', { class: 'bad', role: 'alert', text: wrong }),

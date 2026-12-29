@@ -141,14 +141,21 @@ location began, never where it went, so the window says "was here at", never "is
 The **map** behind it is the one thing besides Claude that asks someone outside, and
 only with the setting `maps` on (`map.rs`). The window says which place it shows; Rust
 works out the block of 12 × 12 squares of a fixed grid it is in and loads all of it,
-in a fixed order, from `tiles.openfreemap.org`. So the service learns an area some ten
-kilometres across and the Mac's internet address. macOS's `curl` does it, without
-settings from outside, over https only, without following a redirect, with a limit for
-each square and for all. Addresses are put together from checked numbers and the name
-of the newest map; nothing from a message goes into one. A map loads when its card
-comes into sight. `map.js` reads the squares (vector tiles) and draws them on a canvas;
+in a fixed order, from `tiles.openfreemap.org`. So the service learns an area 4 to 20
+kilometres across, depending on how far north it is, and the Mac's internet address.
+Whoever sent the place can learn a little too: the squares come through Cloudflare,
+which says in its answer whether it had one already, and in which city.
+
+macOS's `curl` does it, without settings from outside, over https only, without
+following a redirect, with a limit for each square, for all of them and for the time.
+Only what arrived whole is kept. While it loads, `map.rs` looks twenty times a second
+whether maps are still on and Corvy isn't quitting, and ends `curl` otherwise; only a
+Corvy that is killed leaves it to finish. Addresses are put together from checked
+numbers and the name of the newest map; nothing from a message goes into one. A map
+loads when its card comes into sight, one after the other and on a thread of its own.
+`map.js` reads the squares (vector tiles) and draws them on a canvas;
 they are data from others, so what is damaged or much too full is left out, and names
-are drawn, never put into the page. `app/tests/town.mjs` makes squares of a made-up
+are drawn, never put into the page. Only maps in sight are drawn. `app/tests/town.mjs` makes squares of a made-up
 town, so tests ask nobody. **Open in Maps** hands the coordinates to Apple's app.
 
 Files are sent by the app alone as well (`files.rs`; `attach.rs` in the app). The window

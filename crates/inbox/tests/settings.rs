@@ -141,6 +141,10 @@ fn turning_maps_off_deletes_them_whoever_does_it() {
         assert!(!inbox::map::load(40.0, -30.0).unwrap());
     });
     shell(dir.path(), &["settings", "maps", "on"]).unwrap();
+    // A command did that, so the user is told, and who learns what.
+    let told = notices(dir.path(), &store);
+    assert_eq!((told.len(), told[0]["title"].as_str()), (1, Some("Places are now shown on a map")));
+    assert!(told[0].to_string().contains("OpenFreeMap learns"), "{told:?}");
     assert_eq!(in_window(dir.path(), || inbox::map::tile(tile)).unwrap(), b"made-up");
     shell(dir.path(), &["settings", "maps", "off"]).unwrap();
     assert!(!maps.exists());

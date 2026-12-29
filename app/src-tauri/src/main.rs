@@ -254,9 +254,18 @@ fn dictate(on: bool) -> Res {
 
 /// Has the map around a place loaded, if the user turned maps on. The service
 /// is asked for the whole area, never for the place (inbox::map).
+#[tauri::command]
+async fn load_map(lat: f64, long: f64) -> Res {
+    // Waits for the service, so not on a thread the other commands need.
+    let on = tauri::async_runtime::spawn_blocking(move || inbox::map::load(lat, long)).await.map_err(err)?.map_err(err)?;
+    Ok(json!({ "on": on }))
+}
+
+/// Shows under which licence the map's data is free to use. Whose it is has to
+/// be said with a way there.
 #[tauri::command(async)]
-fn load_map(lat: f64, long: f64) -> Res {
-    Ok(json!({ "on": inbox::map::load(lat, long).map_err(err)? }))
+fn open_licence() -> Res {
+    open(&["https://www.openstreetmap.org/copyright"], "The page could not be opened")
 }
 
 /// Shows the place of a message in the Maps app. The window only says which
@@ -266,8 +275,13 @@ fn open_place(message_id: String) -> Res {
     let place = with_reader(|r| r.place(&message_id))?;
     let (Some(lat), Some(long)) = (place["at"][0].as_f64(), place["at"][1].as_f64()) else { return Err("this place has no coordinates".into()) };
     let name = inbox::matrix::encode(place["name"].as_str().unwrap_or("Location"));
-    let done = Command::new("/usr/bin/open").arg(format!("maps://?ll={lat},{long}&q={name}")).status().map_err(err)?;
-    if done.success() { Ok(Value::Null) } else { Err("Maps could not be opened".into()) }
+    // By its name: another app may have taken `maps:`.
+    open(&["-b", "com.apple.Maps", &format!("maps://?ll={lat},{long}&q={name}")], "Maps could not be opened")
+}
+
+fn open(what: &[&str], trouble: &str) -> Res {
+    let done = Command::new("/usr/bin/open").args(what).status().map_err(err)?;
+    if done.success() { Ok(Value::Null) } else { Err(trouble.into()) }
 }
 
 /// Tells the window when Sokki listens, also if its own key started it. For as
@@ -713,6 +727,7 @@ fn main() {
             dictate,
             load_map,
             open_place,
+            open_licence,
             mark_read,
             react,
             reactions,
@@ -777,6 +792,7 @@ fn main() {
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
                 attach::leave();
+                inbox::map::stop();
             }
             if let tauri::RunEvent::Reopen { has_visible_windows: false, .. } = event
                 && let Some(w) = app.get_webview_window("main")

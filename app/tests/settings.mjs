@@ -24,7 +24,7 @@ export function setting(cmd, args) {
     case 'settings': if (it.late) { const old = structuredClone({ list: it.list, trouble: it.trouble }), { late } = it; it.late = 0; return pause(late).then(() => old); }
       return { list: it.trouble.length ? it.list.filter((s) => s.network) : it.list, trouble: it.trouble };
     case 'set_setting': if (it.slow) { const { slow } = it; it.slow = 0; return pause(slow).then(() => setting(cmd, args)); }
-      if (it.broken) throw it.broken; Object.assign(find(args.name), { on: args.on, changed: null, note: null }); return {};
+      if (it.broken) throw it.broken; Object.assign(find(args.name), { on: args.on, changed: null, note: null }); if (it.halfway) throw it.halfway; return {};
     // An answer counts only for the note that was seen, as in the app.
     case 'answer_change': {
       const s = find(args.key), told = it.told.find((n) => n.key === args.key);
@@ -96,6 +96,13 @@ export async function settingUp({ page, check, out, calls, latest, accounts, kep
   await row('sort-chats').getByRole('alert').waitFor();
   check((await on('sort-chats')) && (await row('sort-chats').innerText()).includes('Not saved, so it is still on: the disk is full'), 'what could not be saved goes back and says why');
   it.broken = null;
+  it.halfway = 'the maps on this Mac could not be deleted';
+  await knob('sort-chats').click();
+  await page.waitForFunction(() => document.querySelector('[data-id="sort-chats"] [role=alert]')?.textContent.startsWith('It is off, but: the maps'));
+  check(!(await on('sort-chats')), 'what was saved isn’t said not to be, even if something after it failed');
+  it.halfway = null;
+  await knob('sort-chats').click();
+  await page.waitForFunction(() => document.querySelector('[data-id="sort-chats"] .switch').ariaChecked === 'true');
   await knob('sort-chats').click();
   await page.waitForFunction(() => !document.querySelector('[data-id="sort-chats"] [role=alert]'));
   await knob('sort-chats').click();

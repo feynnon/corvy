@@ -86,6 +86,11 @@ WhatsApp group can be on one map today, without moving.
   a move in a full window. The fullest square of a city centre had 800 kB, 10,000 shapes and 70,000 corners.
 - One area is 258 squares, 10 to 15 MB in a city, two seconds. `curl` has to ask for the squares packed, but for the
   list of versions unpacked: it gets that packed too if it asks.
+- What a map gives away to whoever sent the place: OpenFreeMap answers through Cloudflare, and each answer says whether
+  the square was in Cloudflare's store already (`cf-cache-status`, `age`) and in which city that store is (`cf-ray`).
+  Someone can send a remote place, ask for its squares later, and see that someone looked, and near which city. The same
+  was shown in 2025 with pictures in Signal and Discord (17). Loading the whole block doesn't help against it, only
+  not loading by itself does.
 
 ## Sources
 
@@ -105,3 +110,4 @@ WhatsApp group can be on one map today, without moving.
 14. OpenFreeMap: https://openfreemap.org/, terms https://openfreemap.org/tos/, privacy https://openfreemap.org/privacy/
 15. OpenStreetMap's tile rules: https://operations.osmfoundation.org/policies/tiles/
 16. Protomaps: https://docs.protomaps.com/
+17. Finding a person's region through Cloudflare's store: https://gist.github.com/hackermondev/45a3cdfa52246f1d1201c1e8cdef6117

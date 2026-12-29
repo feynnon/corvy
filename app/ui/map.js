@@ -8,7 +8,8 @@
 //   map.make({ still, moved })  a map; `still`: it can't be moved
 //     .box                      the element
 //     .pins(list)               [{ at: [lat, long], sign: element, label }]
-//     .show(ats, zoom)          puts these places in the middle, not nearer than `zoom`
+//     .show(ats, zoom)          puts these places in the middle, not nearer than `zoom`; the
+//                               first alone, if they are too far apart for one map
 //     .load()                   has the map around the middle loaded; false: it couldn't be, or maps are off
 //   map.forget()                nothing of it stays in the window
 'use strict';
@@ -148,11 +149,13 @@ const map = (() => {
     return { paths, names };
   }
 
-  const all = new Set(); // the maps that show
+  const all = new Set(); // the maps that are in sight
   const kept = new Map(); // the last squares, read: "14/1/2" → a square, null while it comes or isn't there
   const lost = new Set(); // of these the ones that aren't there
-  function fetched(z, x, y) {
+  // `uses`: the squares the map that asks is made of.
+  function fetched(z, x, y, uses) {
     const key = `${z}/${x}/${y}`;
+    uses.add(key);
     if (kept.has(key)) {
       const s = kept.get(key);
       kept.delete(key);
@@ -160,17 +163,30 @@ const map = (() => {
       return s;
     }
     kept.set(key, null);
-    if (kept.size > 160) kept.delete(kept.keys().next().value);
     fetch(`media://localhost/map%2F${encodeURIComponent(key)}`)
       .then(async (r) => (r.ok ? square(await unpack(r), z) : null))
       .then((s) => {
         if (!s) lost.add(key);
-        else if (kept.has(key)) { kept.set(key, s); for (const m of all) m.draw(); }
+        else if (kept.has(key)) { kept.set(key, s); for (const m of all) if (m.uses().has(key)) m.draw(); }
       }, () => { /* damaged: the coarser one shows there */ });
     return null;
   }
+  // The rest goes, the longest unused first. Never one that a map in sight is
+  // made of: it would be fetched again at once, for ever.
+  function sweep() {
+    if (kept.size <= 160) return;
+    const used = new Set([...all].flatMap((m) => [...m.uses()]));
+    for (const key of kept.keys()) {
+      if (kept.size <= 160) return;
+      if (!used.has(key)) kept.delete(key);
+    }
+  }
   // After more was loaded, what wasn't there is looked for again.
-  const again = () => { lost.clear(); for (const [key, s] of kept) if (!s) kept.delete(key); };
+  function again() {
+    lost.clear();
+    for (const [key, s] of kept) if (!s) kept.delete(key);
+    for (const m of all) m.draw();
+  }
 
   // --- drawing ----------------------------------------------------------------
 
@@ -212,21 +228,22 @@ const map = (() => {
   }
 
   const project = ([lat, long]) => [(long + 180) / 360, (1 - Math.asinh(Math.tan(Math.min(Math.max(lat, -85), 85) * Math.PI / 180)) / Math.PI) / 2];
+  const short = (dx) => dx - Math.round(dx); // the shorter way round the world
   const back = ([x, y]) => [Math.atan(Math.sinh(Math.PI * (1 - 2 * y))) * 180 / Math.PI, (((x % 1) + 1) % 1) * 360 - 180];
 
   // The squares that show at `v` ({ x, y: the middle, 0 to 1; z }), and for those
   // that aren't there the next coarser ones.
-  function seen(v, w, h) {
+  function seen(v, w, h, uses) {
     const z = Math.min(Math.max(Math.floor(v.z + 0.3), FAR), NEAR), n = 2 ** z, size = SIDE * 2 ** (v.z - z);
     const [left, top] = [v.x * n - w / 2 / size, v.y * n - h / 2 / size];
     const [found, coarse] = [[], new Map()];
     for (let x = Math.floor(left); x <= left + w / size; x++) {
       for (let y = Math.max(0, Math.floor(top)); y <= Math.min(n - 1, top + h / size); y++) {
         const own = (k) => ((x >> k) % (n >> k) + (n >> k)) % (n >> k); // round the world
-        const s = fetched(z, own(0), y);
+        const s = fetched(z, own(0), y, uses);
         if (s) { found.push({ s, z, x, y }); continue; }
         for (let k = 1; z - k >= FAR; k++) {
-          const c = fetched(z - k, own(k), y >> k);
+          const c = fetched(z - k, own(k), y >> k, uses);
           if (c) { coarse.set(`${k}/${x >> k}/${y >> k}`, { s: c, z: z - k, x: x >> k, y: y >> k }); break; }
         }
       }
@@ -236,8 +253,8 @@ const map = (() => {
 
   const place = (t, v, w, h) => { const size = SIDE * 2 ** (v.z - t.z), n = 2 ** t.z; return { size, x: (t.x - v.x * n) * size + w / 2, y: (t.y - v.y * n) * size + h / 2 }; };
 
-  function paint(c, v, w, h) {
-    const { found, coarse } = seen(v, w, h), ratio = c.canvas.width / w;
+  function paint(c, v, w, h, uses) {
+    const { found, coarse } = seen(v, w, h, uses), ratio = c.canvas.width / w;
     c.setTransform(ratio, 0, 0, ratio, 0, 0);
     c.fillStyle = ink().land;
     c.fillRect(0, 0, w, h);
@@ -317,7 +334,7 @@ const map = (() => {
     c.strokeStyle = ink().land;
     for (const o of names) {
       const [cos, sin] = [Math.cos(o.turn) * ratio, Math.sin(o.turn) * ratio];
-      c.setTransform(cos, sin, -sin, cos, ((o.x - v.x) * n + w / 2) * ratio, ((o.y - v.y) * n + h / 2) * ratio);
+      c.setTransform(cos, sin, -sin, cos, (short(o.x - v.x) * n + w / 2) * ratio, ((o.y - v.y) * n + h / 2) * ratio);
       c.font = o.font;
       c.fillStyle = ink()[o.ink];
       c.strokeText(o.name, 0, 0);
@@ -331,9 +348,11 @@ const map = (() => {
 
   function make({ still, moved } = {}) {
     const canvas = el('canvas', { 'aria-hidden': 'true' }), holder = el('div', { class: 'pins' }), trouble = el('div', { class: 'trouble', role: 'status' });
-    const box = el('div', { class: 'map' }, canvas, holder, el('div', { class: 'by', text: 'OpenFreeMap © OpenMapTiles Data from OpenStreetMap' }), trouble);
+    // Where it can be clicked, whose map it is leads to its licence.
+    const from = still ? 'OpenStreetMap' : el('button', { type: 'button', title: 'The licence of its data, in the browser', onclick: () => invoke('open_licence').catch((e) => notice(String(e), true)) }, 'OpenStreetMap');
+    const box = el('div', { class: 'map' }, canvas, holder, el('div', { class: 'by' }, 'OpenFreeMap © OpenMapTiles Data from ', from), trouble);
     const c = canvas.getContext('2d');
-    let v = { x: 0.5, y: 0.5, z: 3 }, want = null, pins = [], names = [], due = 0, naming = 0, w = 0, h = 0;
+    let v = { x: 0.5, y: 0.5, z: 3 }, want = null, pins = [], names = [], due = 0, naming = 0, w = 0, h = 0, uses = new Set(), loading = null;
 
     function draw(fresh = true) {
       if (fresh && !naming) naming = setTimeout(() => { naming = 0; names = null; draw(false); }, names?.length ? 150 : 0);
@@ -341,13 +360,15 @@ const map = (() => {
     }
     function now() {
       due = 0;
-      if (!box.isConnected || !w) return;
-      const squares = paint(c, v, w, h);
+      if (!all.has(self) || !box.isConnected) return;
+      uses = new Set();
+      const squares = paint(c, v, w, h, uses);
+      sweep();
       box.classList.toggle('there', squares.length > 0);
       names ??= name(c, squares, v, w, h, still);
       write(c, names, v, w, h);
       const n = 2 ** v.z * SIDE;
-      for (const p of pins) p.box.style.transform = `translate(${(p.x - v.x) * n + w / 2}px, ${(p.y - v.y) * n + h / 2}px)`;
+      for (const p of pins) p.box.style.transform = `translate(${short(p.x - v.x) * n + w / 2}px, ${(p.y - v.y) * n + h / 2}px)`;
     }
     function go(to) {
       v = { x: ((to.x % 1) + 1) % 1, y: Math.min(Math.max(to.y, 0), 1), z: Math.min(Math.max(to.z, WIDEST), CLOSEST) };
@@ -359,24 +380,27 @@ const map = (() => {
       go({ x: v.x + (x - w / 2) * (1 / n - 1 / m), y: v.y + (y - h / 2) * (1 / n - 1 / m), z });
       moved?.();
     }
+    function measure() {
+      if (box.clientWidth === w && box.clientHeight === h) return;
+      [w, h] = [box.clientWidth, box.clientHeight];
+      const ratio = devicePixelRatio || 1;
+      [canvas.width, canvas.height] = [Math.round(w * ratio), Math.round(h * ratio)];
+    }
     function show(ats, closest) {
       want = [ats, closest];
+      measure();
       if (!w || !ats.length) return;
-      const at = ats.map(project), [xs, ys] = [at.map((p) => p[0]), at.map((p) => p[1])];
+      const at = ats.map(project), [xs, ys] = [at.map((p) => at[0][0] + short(p[0] - at[0][0])), at.map((p) => p[1])];
       const [l, r, t, b] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
       // Room around them, more above: that is where the faces stand.
       const fits = Math.log2(Math.min((w - 120) / SIDE / Math.max(r - l, 1e-9), (h - 140) / SIDE / Math.max(b - t, 1e-9)));
       const z = Math.min(closest, fits);
+      if (z < WIDEST && ats.length > 1) { show(ats.slice(0, 1), closest); return; }
       go({ x: (l + r) / 2, y: (t + b) / 2 - 14 / SIDE / 2 ** z, z });
     }
 
-    new ResizeObserver(() => {
-      [w, h] = [box.clientWidth, box.clientHeight];
-      const ratio = devicePixelRatio || 1;
-      [canvas.width, canvas.height] = [Math.round(w * ratio), Math.round(h * ratio)];
-      if (want && w) show(...want); else draw();
-      if (w) all.add(self); else all.delete(self);
-    }).observe(box);
+    new ResizeObserver(() => { measure(); if (want && w) show(...want); else draw(); }).observe(box);
+    new IntersectionObserver((seen) => { if (seen.at(-1).isIntersecting) { all.add(self); draw(); } else all.delete(self); }).observe(box);
 
     if (!still) {
       const spot = (e) => { const r = box.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
@@ -392,7 +416,7 @@ const map = (() => {
     }
 
     const self = {
-      box, draw, show,
+      box, draw, show, uses: () => uses,
       zoom: (by) => { want = null; zoom(by); },
       push: (dx, dy) => { want = null; const n = 2 ** v.z * SIDE; go({ x: v.x - dx / n, y: v.y - dy / n, z: v.z }); moved?.(); },
       // Whether what is in the middle was looked for and isn't on this Mac.
@@ -402,19 +426,22 @@ const map = (() => {
         holder.replaceChildren(...pins.map((p) => p.box));
         draw();
       },
-      load: async () => {
+      load: () => (loading ??= (async () => {
+        measure();
+        if (!w) return false; // it has no middle yet
         const [lat, long] = back([v.x, v.y]);
         trouble.textContent = 'Loading the map…';
         try {
           const { on } = await invoke('load_map', { lat, long });
           trouble.textContent = '';
-          if (on) { again(); draw(); }
           return on;
         } catch (e) {
           trouble.textContent = 'The map could not be loaded.';
           return false;
+        } finally {
+          again(); // of one that failed something may have come too
         }
-      },
+      })().finally(() => { loading = null; })),
     };
     return self;
   }

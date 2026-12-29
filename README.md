@@ -200,17 +200,25 @@ whether your phone still has it. Agents get the same as `missing`.
 
 ## Places
 
-A place someone sends shows with its name and address; a click opens it in the Maps
-app. Of a live location WhatsApp passes on only where it began, so Corvy shows that and
+A place someone sends shows with its name and address. A click offers to open it in the
+Maps app; Apple then learns exactly where it is. Of a live location WhatsApp passes on only where it began, so Corvy shows that and
 says when it was; to follow someone, take your phone.
 
 **Show places on a map** (in the [settings](#settings), off unless you turn it on)
 draws a map into the message. A click opens it large, with everyone in the chat who
 began to share where they are within eight hours. The map comes from
 [OpenFreeMap](https://openfreemap.org), a free service with the data of
-OpenStreetMap, when the message comes into sight. The service learns the area, always a
-whole block some ten kilometres across, and your internet address; not the place, the
-chat or who sent it. The map stays on this Mac, and turning it off deletes it.
+[OpenStreetMap](https://www.openstreetmap.org/copyright), when the message comes into
+sight. For a city that is 10 to 15 MB, once; 300 MB at most stay on this Mac, and
+turning it off deletes them.
+
+- **The service learns** your internet address and the area: always a whole block, 12
+  kilometres across in the middle of Europe, 20 at the equator and 4 far in the north.
+  Not the place, the chat or who sent it. It is asked directly, past a proxy if your Mac
+  has one.
+- **Whoever sent the place** can find out that someone looked at it, and near which large
+  city: they can ask the same service whether that area was asked for shortly before. In
+  a city others ask for it all the time, out in the country hardly anyone does.
 
 ## Spaces
 

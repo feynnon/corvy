@@ -37,7 +37,7 @@ const locations = (() => {
     let done = false;
     looked.set(box, async () => { if (!done) done = await small.load(); });
     looking.observe(box);
-    if (cards.size > 60) cards.clear();
+    if (cards.size > 60) for (const [id, old] of cards) if (!old.box.isConnected) cards.delete(id);
     cards.set(m.id, { key, box });
     return box;
   }
@@ -77,7 +77,7 @@ const locations = (() => {
   let made;
   const large = () => (made ??= atlas());
   function atlas() {
-    let m, now, late;
+    let m, now, late, busy = false, more = false;
     const about = el('div', { class: 'about' }), stage = el('div', { class: 'stage', tabindex: '-1', autofocus: true });
     // The key is the sign here: − and + say what they do.
     const step = (key, label, by) => el('button', { type: 'button', class: 'act', 'aria-label': label, title: label, 'aria-keyshortcuts': key, onclick: () => now.zoom(by) }, kbd(key));
@@ -94,17 +94,26 @@ const locations = (() => {
       about.replaceChildren(el('b', { text: m.place.live ? (m.from === 'me' ? 'You' : m.from) : title(m) }), ` ${said}`);
       for (const b of stage.querySelectorAll('.folk button')) b.ariaCurrent = String(b.dataset.id === m.id);
     }
+    // Around what is in the middle now. While one comes, the next waits: only
+    // the last place that was gone to is loaded then.
+    async function load() {
+      more = true;
+      if (busy) return;
+      busy = true;
+      while (more && box.open) { more = false; await now.load(); }
+      busy = false;
+    }
     function open(x) {
-      const all = company(x);
+      const all = [x, ...company(x).filter((p) => p !== x)];
       // Moved to where there is no map yet: it is loaded once it stands still.
-      now = map.make({ moved: () => { clearTimeout(late); late = setTimeout(() => { if (box.open && now.bare()) now.load(); }, 600); } });
+      now = map.make({ moved: () => { clearTimeout(late); late = setTimeout(() => { if (box.open && now.bare()) load(); }, 600); } });
       now.pins(all.map((p) => pin(p, 'large', all.length > 1 && (p.from === 'me' ? 'You' : firstName(p.from)))));
-      stage.replaceChildren(now.box, ...(all.length > 1 ? [el('div', { class: 'folk' }, all.map((p) => el('button', { type: 'button', 'data-id': p.id, onclick: () => { choose(p); now.show([p.place.at], 16); } },
+      stage.replaceChildren(now.box, ...(all.length > 1 ? [el('div', { class: 'folk' }, all.map((p) => el('button', { type: 'button', 'data-id': p.id, onclick: () => { choose(p); now.show([p.place.at], 16); load(); } },
         el('b', { text: p.from === 'me' ? 'You' : p.from }), el('span', { text: `Here ${dayAndTime(time(p))}` }))))] : []));
       choose(x);
       box.showModal();
       now.show(all.map((p) => p.place.at), 16);
-      now.load();
+      load();
     }
     box.addEventListener('close', () => { clearTimeout(late); stage.replaceChildren(); });
     box.addEventListener('keydown', (e) => {
