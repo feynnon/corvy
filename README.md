@@ -186,6 +186,9 @@ or a QR code for WhatsApp. No copying cookies out of browser devtools. In the ap
 | Tool | What |
 |---|---|
 | `list_chats` | chats across networks, newest first, with the last message |
+| `chat_info` | one chat: members, who wrote how much, first and last message, how it is sorted |
+| `list_contacts` | people across networks: numbers, chats with them, last message; also people you only have saved |
+| `contact_info` | one person: accounts, chats and groups with them, who wrote how much |
 | `read_chat` | messages of a chat; `before`/`after` a time or `around` a message |
 | `search` | full-text search; words match their beginnings (`steuer` → `Steuerbescheid`) |
 | `status` | connected accounts, counts, last sync |
@@ -194,9 +197,29 @@ or a QR code for WhatsApp. No copying cookies out of browser devtools. In the ap
 After **Keep from agents** in a chat's menu, agents can't list, read or find that
 chat. **Let agents read it** in the same place takes it back.
 
-`list_chats` and `search` take `workspace` to see only work or only private.
+`list_chats`, `list_contacts` and `search` take `workspace` to see only work or only private.
 Each chat has a `state` (pinned, active, snoozed, muted, settled); `in_front`
 leaves out what you put away.
+
+### Agents with a shell
+
+The same on the command line, in JSON, with more to filter and sort by:
+
+```sh
+"$inbox" contacts --direct --quiet-since 2026-06-01   # who haven't I written with since June?
+"$inbox" contact "Ada Lovelace"                       # every chat and group with her
+"$inbox" chats --work --unread
+"$inbox" chat '!abc:inbox.localhost'                  # members, counts, how it is sorted
+"$inbox" contacts --help                              # options, and what the answer means
+```
+
+Contacts are everyone you have a chat with, share a group with or have saved in WhatsApp's or
+Signal's address book. Someone with the same number on both is one contact; the same name alone
+never is. All of it is on this Mac already, so no network is asked
+([more](docs/research/2026-12-29-contacts.md)).
+
+What you keep from agents is left out here as well, and each list says how much. You see it with
+`--include-hidden`. An agent could add that too, and the help asks it not to: a shell is no lock.
 
 ### Agents that write to you
 

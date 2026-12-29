@@ -64,6 +64,16 @@ write only a chat's workspace; the app also writes where you put a chat, the
 corrections you take back in a voice message and your own reactions. If the
 indexer is not running, `inbox mcp` runs one sync pass itself before answering.
 
+**Contacts** (`contacts.rs`) are worked out when asked for, from the members and
+messages in the index and from the address books in the WhatsApp and Signal bridges'
+databases, which are only opened for reading. Nothing of it is stored, and no network
+is asked ([why not over their API](research/2026-12-29-contacts.md)). One phone number
+is one person. `cli.rs` has the commands that read, `inbox mcp` the same answers as
+tools. Both leave out what the user keeps from agents (`agent-access.json`): a hidden
+chat, everyone known only from hidden ones, and people in the address book whose own
+chat is hidden. They say how much is missing, always the whole number, so that nobody
+can find out who it is by asking for names. `--include-hidden` is for the user.
+
 Pictures stay on the Matrix server. The index holds their addresses (`mxc://…`):
 a chat's in `rooms.avatar`, a person's in `members.avatar`. The app asks the
 server for a 96-pixel version (`media://localhost/picture/<address>`) and keeps

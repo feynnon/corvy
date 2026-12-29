@@ -93,11 +93,18 @@ const BODY_SQL: &str = "COALESCE((SELECT NULLIF(x.body, '') FROM events x WHERE 
 
 /// A chat's workspace: what someone said, else what its network usually is.
 /// Needs `workspaces w` joined to `rooms r`.
-const WORKSPACE_SQL: &str = "COALESCE(w.workspace, CASE r.network WHEN 'slack' THEN 'work' ELSE 'private' END)";
+pub(crate) const WORKSPACE_SQL: &str = "COALESCE(w.workspace, CASE r.network WHEN 'slack' THEN 'work' ELSE 'private' END)";
 
 /// Chats an agent sorted and the user hasn't looked at: everything put into
 /// Work, and whatever it wasn't sure about.
 const TO_REVIEW_SQL: &str = "(w.by = 'agent' AND w.reviewed = 0 AND (w.workspace = 'work' OR w.sure = 0))";
+
+/// The chats that can show up anywhere: a person's or a group's, not left.
+pub(crate) const A_CHAT_SQL: &str = "r.membership = 'join' AND r.is_space = 0 AND r.network IS NOT NULL";
+
+/// When someone last wrote in a chat.
+const LAST_MESSAGE_SQL: &str = "(SELECT e.ts FROM events e WHERE e.room_id = r.room_id AND e.replaces IS NULL
+    AND e.kind != 'notice' ORDER BY e.ts DESC LIMIT 1)";
 
 /// Where a chat stands in the list: pinned, active, snoozed, muted or settled.
 /// The rules follow T3 Code's threads (MIT): any new message from someone else
@@ -129,6 +136,35 @@ fn now() -> i64 {
     jiff::Timestamp::now().as_millisecond()
 }
 
+/// The order of a list of chats or contacts.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum Sort {
+    /// What happened last comes first.
+    #[default]
+    Recent,
+    /// Longest without a message first; what never had one last.
+    Quiet,
+    Name,
+    /// Most messages first.
+    Messages,
+    /// Most unread messages first; chats only.
+    Unread,
+}
+
+impl std::str::FromStr for Sort {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> Result<Sort> {
+        Ok(match s {
+            "recent" => Sort::Recent,
+            "quiet" => Sort::Quiet,
+            "name" => Sort::Name,
+            "messages" => Sort::Messages,
+            "unread" => Sort::Unread,
+            other => bail!("sort by recent, quiet, name, messages or unread, not {other:?}"),
+        })
+    }
+}
+
 #[derive(Default)]
 pub struct ChatFilter {
     pub network: Option<String>,
@@ -146,6 +182,13 @@ pub struct ChatFilter {
     pub unsorted: bool,
     /// Only pinned and active chats.
     pub in_front: bool,
+    /// Only chats with one person (true) or only groups (false).
+    pub direct: Option<bool>,
+    /// Only chats whose last message is from then or later, or from before.
+    /// Epoch milliseconds; notices such as "Ada joined" are no messages.
+    pub active_since: Option<i64>,
+    pub quiet_since: Option<i64>,
+    pub sort: Sort,
     pub limit: i64,
     pub offset: i64,
 }
@@ -183,15 +226,12 @@ impl<'a> Reader<'a> {
         members.get(user).map_or_else(|| user.to_string(), |m| m.name.clone())
     }
 
-    pub fn list_chats(&self, f: &ChatFilter) -> Result<Value> {
-        let now = now();
-        let state = state_sql(now);
+    /// The chats that match, as SQL after `FROM`, and its arguments: ?1 is the
+    /// owner, the rest are positional after it.
+    fn matching(&self, f: &ChatFilter, now: i64) -> (String, Vec<Sql>) {
         let mut sql = format!(
-            "SELECT r.room_id, {TITLE_SQL}, r.network, r.is_dm, r.unread, r.last_ts,
-               (SELECT count(*) FROM members m WHERE m.room_id = r.room_id AND m.membership = 'join'),
-               {WORKSPACE_SQL}, CASE WHEN {TO_REVIEW_SQL} THEN COALESCE(w.reason, '') END, r.avatar, {state}, p.until
-             FROM rooms r LEFT JOIN workspaces w ON w.room_id = r.room_id LEFT JOIN places p ON p.room_id = r.room_id
-             WHERE r.membership = 'join' AND r.is_space = 0 AND r.network IS NOT NULL"
+            "rooms r LEFT JOIN workspaces w ON w.room_id = r.room_id LEFT JOIN places p ON p.room_id = r.room_id
+             WHERE {A_CHAT_SQL}"
         );
         let mut args: Vec<Sql> = vec![Sql::Text(self.owner.clone())];
         if let Some(n) = &f.network {
@@ -210,7 +250,7 @@ impl<'a> Reader<'a> {
             args.push(Sql::Text(w.as_str().into()));
         }
         if f.in_front {
-            sql.push_str(&format!(" AND {state} IN ('pinned', 'active')"));
+            sql.push_str(&format!(" AND {} IN ('pinned', 'active')", state_sql(now)));
         }
         if f.to_review {
             sql.push_str(&format!(" AND {TO_REVIEW_SQL}"));
@@ -241,11 +281,78 @@ impl<'a> Reader<'a> {
             sql.push_str(&format!(" AND {TITLE_SQL} LIKE ?"));
             args.push(Sql::Text(format!("%{q}%")));
         }
+        if let Some(d) = f.direct {
+            sql.push_str(if d { " AND r.is_dm = 1" } else { " AND r.is_dm = 0" });
+        }
+        if let Some(t) = f.active_since {
+            sql.push_str(&format!(" AND {LAST_MESSAGE_SQL} >= ?"));
+            args.push(Sql::Integer(t));
+        }
+        if let Some(t) = f.quiet_since {
+            sql.push_str(&format!(" AND {LAST_MESSAGE_SQL} < ?"));
+            args.push(Sql::Integer(t));
+        }
+        (sql, args)
+    }
+
+    /// How many chats match, on all pages together.
+    pub fn count_chats(&self, f: &ChatFilter) -> Result<i64> {
+        let (matching, args) = self.matching(f, now());
+        // The owner is only named where a filter needs it: SQLite wants every
+        // argument used.
+        let sql = number_params(&format!("SELECT count(*) FROM {matching} AND ?1 IS NOT NULL"));
+        Ok(self.store.db.query_row(&sql, params_from_iter(args.iter()), |r| r.get(0))?)
+    }
+
+    /// The networks there are chats on.
+    pub fn networks(&self) -> Result<Vec<String>> {
+        let mut st = self.store.db.prepare(&format!("SELECT DISTINCT r.network FROM rooms r WHERE {A_CHAT_SQL} ORDER BY 1"))?;
+        let all = st.query_map([], |r| r.get(0))?.collect::<Result<Vec<String>, _>>()?;
+        Ok(all.into_iter().filter(|n| !self.blocked.networks.contains(n)).collect())
+    }
+
+    /// Where a message's attachment is (mxc://…).
+    pub fn attachment(&self, message: &str) -> Result<String> {
+        let room: Option<String> =
+            self.store.db.query_row("SELECT room_id FROM events WHERE event_id = ?1", [message], |r| r.get(0)).optional()?;
+        if let Some(room) = room {
+            self.chat_info(&room)?;
+        }
+        self.store.media_url(message)?.ok_or_else(|| anyhow::anyhow!("no attachment in {message:?}"))
+    }
+
+    /// How many chats the user keeps from agents, whatever was asked for: a
+    /// number that changed with the question would say what is in them.
+    pub fn hidden_chats(&self) -> Result<i64> {
+        let everything = Reader { store: self.store, owner: self.owner.clone(), blocked: Default::default(), pictures: false };
+        Ok(everything.count_chats(&Default::default())? - self.count_chats(&Default::default())?)
+    }
+
+    pub fn list_chats(&self, f: &ChatFilter) -> Result<Value> {
+        let now = now();
+        let (matching, mut args) = self.matching(f, now);
+        let mut sql = format!(
+            "SELECT r.room_id, {TITLE_SQL}, r.network, r.is_dm, r.unread, r.last_ts,
+               (SELECT count(*) FROM members m WHERE m.room_id = r.room_id AND m.membership = 'join'
+                 AND m.user_id != COALESCE(r.bridge_bot, '')),
+               {WORKSPACE_SQL}, CASE WHEN {TO_REVIEW_SQL} THEN COALESCE(w.reason, '') END, r.avatar, {}, p.until
+             FROM {matching}",
+            state_sql(now)
+        );
         let activity = activity_sql(now);
-        sql.push_str(&format!(" ORDER BY {activity} IS NULL, {activity} DESC LIMIT ? OFFSET ?"));
+        let recent = format!("{activity} IS NULL, {activity} DESC");
+        let order = match f.sort {
+            Sort::Recent => recent,
+            Sort::Quiet => format!("{LAST_MESSAGE_SQL} IS NULL, {LAST_MESSAGE_SQL}"),
+            Sort::Name => format!("{TITLE_SQL} COLLATE NOCASE"),
+            Sort::Messages => format!(
+                "(SELECT count(*) FROM events e WHERE e.room_id = r.room_id AND e.replaces IS NULL AND e.kind != 'notice') DESC, {recent}"
+            ),
+            Sort::Unread => format!("r.unread DESC, {recent}"),
+        };
+        sql.push_str(&format!(" ORDER BY {order} LIMIT ? OFFSET ?"));
         args.push(Sql::Integer(f.limit.clamp(1, 5000)));
         args.push(Sql::Integer(f.offset.max(0)));
-        // ?1 is the owner; the rest are positional after it.
         let sql = number_params(&sql);
         let mut st = self.store.db.prepare(&sql)?;
         let mut chats: Vec<Value> = st
@@ -310,13 +417,13 @@ impl<'a> Reader<'a> {
 
     pub fn chat_info(&self, room: &str) -> Result<Value> {
         let now = now();
-        let row: Option<(Value, Option<String>)> = self
+        let row: Option<(Value, Option<String>, Option<String>)> = self
             .store
             .db
             .query_row(
                 &format!(
                     "SELECT {TITLE_SQL}, r.network, r.is_dm, r.unread, r.history_complete, r.topic, {WORKSPACE_SQL},
-                       r.avatar, {}, p.until, r.last_ts
+                       r.avatar, {}, p.until, r.last_ts, r.bridge_bot
                      FROM rooms r LEFT JOIN workspaces w ON w.room_id = r.room_id LEFT JOIN places p ON p.room_id = r.room_id
                      WHERE r.room_id = ?2",
                     state_sql(now)
@@ -338,11 +445,11 @@ impl<'a> Reader<'a> {
                     if let (true, Some(p)) = (self.pictures, r.get::<_, Option<String>>(7)?) {
                         info["picture"] = json!(p);
                     }
-                    Ok((info, network))
+                    Ok((info, network, r.get(11)?))
                 },
             )
             .optional()?;
-        let Some((mut info, network)) = row else {
+        let Some((mut info, network, bot)) = row else {
             bail!("no chat {room:?}; list_chats gives the ids");
         };
         if self.blocked.hides(room, network.as_deref()) {
@@ -351,7 +458,7 @@ impl<'a> Reader<'a> {
         let mut members: Vec<String> = self
             .members(room)?
             .into_iter()
-            .filter(|(id, _)| *id != self.owner)
+            .filter(|(id, _)| *id != self.owner && Some(id) != bot.as_ref())
             .map(|(_, m)| m.name)
             .collect();
         members.sort();
@@ -708,8 +815,9 @@ impl<'a> Reader<'a> {
     /// Counts per network, all together or for one workspace. `unread` leaves
     /// out muted, snoozed and settled chats.
     pub fn stats(&self, workspace: Option<Workspace>) -> Result<Value> {
-        let shown = "r.membership = 'join' AND r.is_space = 0 AND r.network IS NOT NULL
-               AND r.network NOT IN (SELECT value FROM json_each(?3)) AND r.room_id NOT IN (SELECT value FROM json_each(?4))";
+        let shown = format!(
+            "{A_CHAT_SQL} AND r.network NOT IN (SELECT value FROM json_each(?3)) AND r.room_id NOT IN (SELECT value FROM json_each(?4))"
+        );
         let (networks, chats) = (json!(self.blocked.networks).to_string(), json!(self.blocked.chats).to_string());
         let mut st = self.store.db.prepare(&format!(
             "SELECT r.network, count(*),

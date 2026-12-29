@@ -2,6 +2,7 @@
 //! A case that fails is made as small as it gets and printed.
 
 use inbox::config::AgentAccess;
+use inbox::contacts::{AddressBooks, ContactFilter, Contacts};
 use inbox::kinds::file_name;
 use inbox::query::{ChatFilter, Reader, SearchFilter};
 use inbox::store::Store;
@@ -135,7 +136,9 @@ proptest! {
                 }
                 json!({"type":"m.room.message","event_id":format!("${n}"),"sender":format!("@{}:x", word(i)),"origin_server_ts":n,"content":content})
             }).collect();
-            let state = json!([{"type":"m.bridge","state_key":"b","content":{"protocol":{"id":NETWORKS[*network]}}},
+            // Someone in every chat of a network, and someone only in this one.
+            let member = |who: &str| json!({"type":"m.room.member","state_key":format!("@{who}:x"),"content":{"membership":"join","displayname":who}});
+            let state = json!([member("everywhere"), member(&word(i)), {"type":"m.bridge","state_key":"b","content":{"protocol":{"id":NETWORKS[*network]}}},
                 {"type":"m.room.name","state_key":"","content":{"name":word(i)}},
                 {"type":"m.room.topic","state_key":"","content":{"topic":word(i)}}]);
             ix.apply_sync(&json!({"rooms":{"join":{format!("!{i}:x"):{"state":{"events":state},"timeline":{"events":own}}}}})).unwrap();
@@ -150,6 +153,15 @@ proptest! {
             let read = r.read_chat(&format!("!{chat}:x"), 50, None, None, None);
             prop_assert_eq!(read.is_err(), hides(chat));
             said += &read.map(|c| c.to_string()).unwrap_or_default();
+        }
+        let contacts = Contacts::load(&r, AddressBooks::default()).unwrap();
+        said += &contacts.list(&ContactFilter { limit: 50, ..Default::default() }).unwrap().to_string();
+        for chat in 0..chats.len() {
+            let about = contacts.chat(&format!("!{chat}:x"), 50, &r.blocked);
+            prop_assert_eq!(about.is_err(), hides(chat));
+            let person = contacts.one(&word(chat)).map(|c| c.to_string()).ok();
+            prop_assert_eq!(person.is_none(), hides(chat));
+            said += &format!("{}{}", about.unwrap_or_default(), person.unwrap_or_default());
         }
         prop_assert!(!said.contains("secret"), "{}", said);
         prop_assert_eq!(said.contains("open"), (0..chats.len()).any(|c| !hides(c)));

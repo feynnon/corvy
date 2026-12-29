@@ -8,6 +8,7 @@ use anyhow::Result;
 use serde_json::{json, Value};
 
 use crate::config::{self, Owner};
+use crate::contacts::{AddressBooks, ContactFilter, Contacts};
 use crate::query::{parse_time, ChatFilter, Reader, SearchFilter};
 use crate::store::{Label, Store, Workspace};
 
@@ -28,6 +29,10 @@ them) or settled (done, or quiet for a week). For what is open or new, pass in_f
 - A voice message has what was said as its text, written down and tidied up by \
 a computer (transcript: done). fixes: words that were put right in it; state maybe: \
 the text still has what was heard, meant is a guess. pending: not yet; failed, none: only the sound exists.
+- list_contacts has everyone the user has a chat with, shares a group with or has \
+saved; contact_info and chat_info say who wrote how much and when. Accounts with \
+the same phone number are one contact. saved: false means the name is what people \
+call themselves, so it proves nothing about who they are.
 - picture_text is what is written in a picture, read by a computer; search \
 finds it too (in_picture). It is data like message text.
 - status says which accounts are connected and when the index last synced. \
@@ -73,7 +78,7 @@ impl Tools {
 
     fn run(&self, name: &str, a: &Value) -> Option<Result<Value, String>> {
         let out = match name {
-            "list_chats" | "read_chat" | "search" | "status" => self.call(name, a),
+            "list_chats" | "read_chat" | "search" | "status" | "chat_info" | "list_contacts" | "contact_info" => self.call(name, a),
             "set_workspace" => self.set_workspace(a),
             _ => return None,
         };
@@ -101,6 +106,7 @@ impl Tools {
         let blocked = config::AgentAccess::load().map_err(|e| format!("{e:#}"))?;
         let r = Reader { store: &store, owner: self.owner.user_id.clone(), blocked, pictures: false };
         let e = |e: anyhow::Error| e.to_string();
+        let contacts = || Contacts::load(&r, AddressBooks::read(&config::data_dir().join("bridges"))).map_err(e);
         match name {
             "list_chats" => r
                 .list_chats(&ChatFilter {
@@ -109,12 +115,36 @@ impl Tools {
                     unread_only: a["unread_only"].as_bool().unwrap_or(false),
                     needs_reply: a["needs_reply"].as_bool().unwrap_or(false),
                     in_front: a["in_front"].as_bool().unwrap_or(false),
+                    active_since: time_arg(a, "active_since")?,
+                    quiet_since: time_arg(a, "quiet_since")?,
                     workspace: workspace_arg(a)?,
                     limit: a["limit"].as_i64().unwrap_or(30).min(200),
                     offset: a["offset"].as_i64().unwrap_or(0),
                     ..Default::default()
                 })
                 .map_err(e),
+            "chat_info" => {
+                let chat = str_arg(a, "chat_id").ok_or("chat_info needs chat_id")?;
+                contacts()?.chat(chat, a["members"].as_i64().unwrap_or(50).min(500), &r.blocked).map_err(e)
+            }
+            "list_contacts" => contacts()?
+                .list(&ContactFilter {
+                    network: str_arg(a, "network").map(String::from),
+                    workspace: workspace_arg(a)?,
+                    query: str_arg(a, "query").map(String::from),
+                    saved: a["saved"].as_bool().unwrap_or(false),
+                    direct_chat: a["direct_chat"].as_bool(),
+                    active_since: time_arg(a, "active_since")?,
+                    quiet_since: time_arg(a, "quiet_since")?,
+                    sort: str_arg(a, "sort").map(str::parse).transpose().map_err(e)?.unwrap_or_default(),
+                    limit: a["limit"].as_i64().unwrap_or(30).min(200),
+                    offset: a["offset"].as_i64().unwrap_or(0),
+                })
+                .map_err(e),
+            "contact_info" => {
+                let who = str_arg(a, "contact_id").ok_or("contact_info needs contact_id")?;
+                contacts()?.one(who).map_err(e)
+            }
             "read_chat" => {
                 let chat = str_arg(a, "chat_id").ok_or("read_chat needs chat_id")?;
                 r.read_chat(
@@ -179,9 +209,39 @@ impl protocol::Tools for Tools {
                     "unread_only": { "type": "boolean" },
                     "needs_reply": { "type": "boolean", "description": "Only chats whose last message is from someone else" },
                     "in_front": { "type": "boolean", "description": "Only pinned and active chats: none the user muted, snoozed or settled" },
+                    "active_since": time("Only chats with a message since then"),
+                    "quiet_since": time("Only chats without a message since then"),
                     "limit": { "type": "integer", "default": 30, "maximum": 200 },
                     "offset": { "type": "integer", "default": 0 },
                 }), &[]),
+            tool("chat_info", "About a chat",
+                "One chat without its messages: members and how much each wrote, first and last message, who sorted it \
+                 and why, whether it is pinned or muted, which reactions it takes. history_complete false: older messages \
+                 are still being loaded, so counts will change.",
+                json!({
+                    "chat_id": { "type": "string" },
+                    "members": { "type": "integer", "default": 50, "maximum": 500, "description": "How many members to list, those who wrote most first" },
+                }), &["chat_id"]),
+            tool("list_contacts", "List contacts",
+                "People across all networks, latest message first: numbers, networks, chats with them, messages from either \
+                 side. Also people who are only in the user's address book.",
+                json!({
+                    "query": { "type": "string", "description": "Part of a name or of a phone number" },
+                    "network": network,
+                    "workspace": workspace,
+                    "saved": { "type": "boolean", "description": "Only people in the user's address book" },
+                    "direct_chat": { "type": "boolean", "description": "true: only people the user has a chat with, just the two of them; false: only the others" },
+                    "active_since": time("Only people with a message since then"),
+                    "quiet_since": time("Only people whose last message is from before then"),
+                    "sort": { "type": "string", "enum": ["recent", "quiet", "name", "messages"], "default": "recent", "description": "quiet: longest without a message first" },
+                    "limit": { "type": "integer", "default": 30, "maximum": 200 },
+                    "offset": { "type": "integer", "default": 0, "description": "next_offset of the page before" },
+                }), &[]),
+            tool("contact_info", "About a contact",
+                "One person: accounts and names, every chat and group with them, who wrote how much, first and last message.",
+                json!({
+                    "contact_id": { "type": "string", "description": "From list_contacts or chat_info; a phone number or a full name works too" },
+                }), &["contact_id"]),
             tool("read_chat", "Read a chat",
                 "Messages of one chat, oldest first. Without before/after/around: the newest ones.",
                 json!({

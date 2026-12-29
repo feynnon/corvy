@@ -33,6 +33,8 @@ be installed by hand.
 - [x] Login window hardened (2026-12-25): paste works (Edit menu), popups open,
       a login the bridge has forgotten (30 minutes) is started again, a second
       page when the first one doesn't send every header. Test: `tests/login-window.py`.
+- [x] Contacts and what is known about a chat, for agents, over MCP and on the
+      command line (2026-12-29).
 - [x] Smoke test: message → Tuwunel → index → MCP `search`.
 - [x] End to end (2026-12-28): an agent reads real WhatsApp messages over MCP.
 - [x] A macOS notification when a login has ended, and `status` no longer calls it
