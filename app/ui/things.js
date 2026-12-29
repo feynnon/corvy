@@ -1,0 +1,91 @@
+// What someone sent that is no picture, video or sound to be shown: a file, a
+// contact, and what isn't on this Mac at all. The index says which it is
+// (crates/inbox/src/bridged.rs), here it gets its place in the chat. All of it
+// is text from others: it is shown as text, and nothing opens by itself.
+// Loaded before app.js, whose functions it uses.
+'use strict';
+
+const THINGS = { image: ['Photo', 'photos'], video: ['Video', 'videos'], audio: ['Voice message', 'voice messages'], sticker: ['Sticker', 'stickers'], file: ['File', 'files'] };
+const absent = (m) => !!m.missing && !m.deleted;
+
+// "↷ Forwarded message" is the bridges' first line of what was passed on, or
+// "from" and an address nobody knows: whether it stands there, and the rest.
+function passedOn(text = '') {
+  const header = /^↷ Forwarded (message|from [^\n]*)(\n|$)/.exec(text)?.[0];
+  return [!!header, text.slice(header?.length || 0)];
+}
+
+// Whether it was passed on, and the words that stand below the thing itself: a
+// contact and a thing that is only named have theirs in it already.
+function saidOf(m) {
+  const [on, text] = passedOn(m.text);
+  if (isContact(m)) return [on, ''];
+  return [on, absent(m) && m.kind === 'other' ? text.split('\n').slice(1).join('\n') : text];
+}
+
+const passedOnLine = () => el('div', { class: 'on' }, drawing('reply'), 'Forwarded'); // the arrow of an answer, turned round
+
+// --- what isn't here -----------------------------------------------------------------
+
+// Photos nobody wrote anything about, one after the other: they take one line
+// together. Forty of them came as forty when a phone was linked.
+const bare = (m) => absent(m) && m.kind in THINGS && !m.text && !m.missing.name && !m.reply_to && !m.reactions?.length;
+function gatheredAbsent(groups) {
+  const out = [];
+  for (const parts of groups) {
+    const last = out.at(-1), m = parts[0], first = last?.[0];
+    const goOn = first && parts.length === 1 && last.every(bare) && bare(m) && m.from === first.from && m.picture === first.picture
+      && m.id !== state.newFrom && new Date(m.at).toDateString() === new Date(first.at).toDateString();
+    if (goOn) last.push(m); else out.push([...parts]);
+  }
+  return out;
+}
+
+// "Voice message, 1:25", "12 photos, 2 videos"
+function whatIsAbsent(all) {
+  const [m] = all;
+  if (all.length === 1) {
+    const s = Math.round((m.missing.duration || 0) / 1000);
+    const name = m.kind === 'other' ? passedOn(m.text)[1].split('\n')[0] : m.missing.name || THINGS[m.kind]?.[0] || 'Message';
+    return s ? `${name}, ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : name;
+  }
+  return Object.keys(THINGS).map((k) => [all.filter((x) => x.kind === k).length, THINGS[k]])
+    .filter(([n]) => n).map(([n, [one, many]]) => (n === 1 ? `1 ${one.toLowerCase()}` : `${n} ${many}`)).join(', ');
+}
+
+function whyAbsent(all) {
+  const app = state.info?.network ? `in ${netName(state.info.network)} on your phone` : 'on your phone';
+  const gone = all.filter((m) => m.missing.why === 'gone').length;
+  if (all[0].kind === 'other') return gone ? 'Can’t be opened any more' : `Look ${app}`;
+  if (gone === all.length) return 'Not on this Mac, and no longer on your phone';
+  if (gone) return `Not on this Mac, and ${gone} no longer on your phone`;
+  return `Not on this Mac, look ${app}`;
+}
+
+// The others' ids stand in it: an answer to one of them leads here.
+const absentLine = (all) => el('div', { class: 'thing' }, drawing(all[0].kind) || drawing('phone'),
+  el('div', {}, el('div', { class: 'name', text: whatIsAbsent(all) }), el('div', { class: 'how', text: whyAbsent(all) }), all.slice(1).map((m) => el('span', { id: 'm-' + m.id }))));
+
+// --- files and contacts ----------------------------------------------------------------
+
+const ENDINGS = { doc: 'Word', docx: 'Word', xls: 'Excel', xlsx: 'Excel', ppt: 'PowerPoint', pptx: 'PowerPoint', txt: 'Text', md: 'Text' };
+// "PDF, 1.2 MB": by the end of its name, which is what decides how it opens.
+function aboutFile({ name, size: bytes }) {
+  const end = /\.([a-z0-9]{1,5})$/i.exec(name || '')?.[1].toLowerCase();
+  return [end ? ENDINGS[end] || end.toUpperCase() : 'File', bytes && size(bytes)].filter(Boolean).join(', ');
+}
+const fileRow = (m) => saveButton(m, 'thing file', [drawing(m.kind) || drawing('file'),
+  el('span', {}, el('span', { class: 'name', text: m.attachment.name || 'File' }), el('span', { class: 'how', text: aboutFile(m.attachment) }))]);
+
+const isContact = (m) => m.kind === 'file' && /^text\/(x-)?(vcard|vcf|directory)\b/.test(m.attachment?.type || '');
+// The index has a name, then numbers and addresses, each in its line; an empty
+// line before the next person.
+function contact(m) {
+  const people = passedOn(m.text)[1].split('\n\n').map((p) => p.split('\n').filter(Boolean)).filter((p) => p.length);
+  if (!people.length) return [fileRow(m)];
+  return [
+    ...people.map(([name, ...ways]) => el('div', { class: 'thing' }, drawing('contact'),
+      el('div', {}, el('div', { class: 'name', text: name }), ways.map((w) => el('div', { class: 'way', text: w }))))),
+    el('div', { class: 'under' }, saveButton(m, 'small', 'Save contact')),
+  ];
+}

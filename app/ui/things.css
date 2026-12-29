@@ -1,0 +1,18 @@
+/* A file, a contact, something that isn't on this Mac (things.js): a sign, a name
+   and a second line. */
+.msg .thing { all: unset; box-sizing: border-box; display: grid; grid-template-columns: 32px minmax(0, 1fr); align-items: center; gap: 10px; max-width: 100%; margin: 2px 0; white-space: normal; cursor: default; }
+.msg .thing > .kind { box-sizing: border-box; width: 32px; height: 32px; padding: 8px; border-radius: var(--r); background: var(--chip); color: var(--soft); }
+.msg.me .thing > .kind { background: rgb(0 0 0 / .16); color: var(--me-text); }
+.msg .thing .name { display: block; font-weight: 500; line-height: 18px; overflow-wrap: anywhere; }
+.msg .thing .how { display: block; color: var(--quiet); font-size: var(--size-small); line-height: 16px; }
+.msg .thing .way { line-height: 18px; user-select: text; }
+.msg button.thing:hover .name { text-decoration: underline; text-underline-offset: 3px; }
+.msg button.thing:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; border-radius: var(--r); }
+.msg .thing:has(.way) { align-items: start; }
+.msg .on { color: var(--quiet); font-size: var(--size-small); }
+.msg .on .kind { width: 13px; height: 13px; margin-right: 4px; vertical-align: -2px; transform: scaleX(-1); }
+/* Only a line says that something was there: no ground, so it is quiet between
+   what people wrote. */
+.msg.absent { --quiet: var(--muted); background: none; color: var(--text); box-shadow: none; }
+.msg.absent::before { content: ''; position: absolute; inset: 0; border: 1px dashed var(--edge); border-radius: inherit; pointer-events: none; }
+.msg.absent .thing > .kind { background: none; color: var(--muted); padding: 7px; }
