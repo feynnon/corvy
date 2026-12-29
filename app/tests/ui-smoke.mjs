@@ -157,9 +157,9 @@ function answer(cmd, args) {
   switch (cmd) {
     case 'accounts': return cli('status').accounts;
     case 'status': return { ...cli('status'), agent_access: { networks: [], chats: [] } };
-    case 'list_chats': return cli('chats', ...(args.network ? [args.network] : []));
-    case 'read_chat': return cli('read', args.chatId, '80');
-    case 'search': return cli('search', ...args.query.split(/\s+/));
+    case 'list_chats': return cli('chats', '--include-hidden', ...(args.network ? [args.network] : [])).chats;
+    case 'read_chat': return cli('read', args.chatId, '80', '--include-hidden');
+    case 'search': return cli('search', '--include-hidden', ...args.query.split(/\s+/)).hits;
     default: return {}; // send, mark_read, set_agent_access, connect: recorded only
   }
 }
