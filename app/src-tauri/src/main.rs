@@ -11,6 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+#[cfg(target_os = "macos")]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{Emitter, Manager};
@@ -29,6 +31,38 @@ type Res = Result<Value, String>;
 
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
+}
+
+/// The window is on its way out of full screen and goes away after that.
+#[cfg(target_os = "macos")]
+static LEAVING: AtomicBool = AtomicBool::new(false);
+
+/// Hides the window. Hidden while it fills the screen, it would leave that
+/// screen black, so then it takes its own size back first.
+fn put_away(w: &tauri::Window) {
+    #[cfg(target_os = "macos")]
+    if w.is_fullscreen().unwrap_or(false) && w.set_fullscreen(false).is_ok() {
+        LEAVING.store(true, Ordering::Relaxed);
+        return;
+    }
+    let _ = w.hide();
+}
+
+/// The second half of `put_away`: macOS says when full screen has ended.
+#[cfg(target_os = "macos")]
+fn after_full_screen(app: tauri::AppHandle) {
+    use objc2_foundation::{NSNotification, NSNotificationCenter, NSString};
+    let ended = block2::RcBlock::new(move |_: std::ptr::NonNull<NSNotification>| {
+        if LEAVING.swap(false, Ordering::Relaxed) {
+            // From a thread, so that it comes after what the window itself
+            // still does at the end of full screen.
+            let app = app.clone();
+            std::thread::spawn(move || app.get_webview_window("main").map(|w| w.hide()));
+        }
+    });
+    let name = NSString::from_str("NSWindowDidExitFullScreenNotification");
+    // The centre keeps the observer for as long as the app runs.
+    unsafe { NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(Some(&name), None, None, &ended) };
 }
 
 fn with_reader<T>(f: impl FnOnce(&Reader) -> anyhow::Result<T>) -> Result<T, String> {
@@ -744,6 +778,8 @@ fn main() {
                     let _ = w.set_focus();
                 }
             }
+            #[cfg(target_os = "macos")]
+            after_full_screen(app.handle().clone());
             self_check(app.handle().clone());
             Ok(())
         })
@@ -752,7 +788,7 @@ fn main() {
         .on_window_event(|w, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                let _ = w.hide();
+                put_away(w);
                 // Nothing listens while no window shows it. The recording stays.
                 if let Some(id) = recorder::now() {
                     recorder::stop();
