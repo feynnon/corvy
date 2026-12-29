@@ -48,15 +48,22 @@ fn a_connected_bridge_is_not_removed_because_its_network_is_kept_from_agents() {
 
 #[test]
 fn a_bridge_stays_if_nobody_can_say_whether_it_is_connected() {
-    for inbox in ["echo 'agent-access.json is broken' >&2; exit 1", "echo 'no JSON'"] {
+    // The last one: it is there, but doesn't answer, as after a restart.
+    let silent = r#"echo '{"accounts":{"telegram":{"connected":null,"note":"connection refused"}}}'"#;
+    for inbox in ["echo 'agent-access.json is broken' >&2; exit 1", "echo 'no JSON'", "echo '{}'", "true", silent] {
         let (removed, said, home) = remove_telegram(inbox);
         assert!(!removed && login_is_there(&home), "{said}");
+        assert!(said.contains("nothing removed"), "{said}");
+        assert!(!home.path().join("asked").exists(), "nothing was stopped");
     }
 }
 
 #[test]
 fn a_bridge_without_an_account_goes_to_the_trash() {
-    let (removed, said, home) = remove_telegram(r#"echo '{"accounts":{"telegram":{"connected":false}}}'"#);
-    assert!(removed && !login_is_there(&home), "{said}");
-    assert!(std::fs::read_to_string(home.path().join("asked")).unwrap().contains("launchctl bootout"));
+    // Without its secret the bridge isn't in the answer at all.
+    for accounts in [r#"{"telegram":{"connected":false}}"#, r#"{"signal":{"connected":true}}"#] {
+        let (removed, said, home) = remove_telegram(&format!(r#"echo '{{"accounts":{accounts}}}'"#));
+        assert!(removed && !login_is_there(&home), "{said}");
+        assert!(std::fs::read_to_string(home.path().join("asked")).unwrap().contains("launchctl bootout"));
+    }
 }

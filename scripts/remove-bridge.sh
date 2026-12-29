@@ -13,14 +13,18 @@ port_for "$b" >/dev/null
 
 if [[ -x "$BIN/inbox" ]]; then
   # A network that is kept from agents has an account all the same.
-  if ! connected="$("$BIN/inbox" status --include-hidden | jq -r --arg b "$b" '.accounts[$b].connected')"; then
-    echo "can't tell whether $b has an account connected; nothing removed" >&2
-    exit 1
-  fi
-  if [[ "$connected" == true ]]; then
-    echo "$b still has an account connected; log out first" >&2
-    exit 1
-  fi
+  # Not in the answer: there is no bridge. null: there is, but it doesn't answer.
+  connected="$("$BIN/inbox" status --include-hidden |
+    jq -r --arg b "$b" '.accounts | objects | if has($b) then .[$b].connected else false end')" || connected=unknown
+  case "$connected" in
+    false) ;;
+    true)
+      echo "$b still has an account connected; log out first" >&2
+      exit 1 ;;
+    *)
+      echo "can't tell whether $b has an account connected; nothing removed. Try again once its bridge runs" >&2
+      exit 1 ;;
+  esac
 fi
 launchctl bootout "gui/$(id -u)/$LABEL_PREFIX.mautrix-$b" 2>/dev/null || true
 trash="$HOME/.Trash/Corvy $b $(date +%Y-%m-%d\ %H.%M.%S)"
