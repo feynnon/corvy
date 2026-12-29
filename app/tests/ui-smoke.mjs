@@ -775,6 +775,7 @@ if (!REAL) {
   await group('muted').click();
   await row('Nadia Vogt').waitFor();
   await row('Nadia Vogt').locator('.main').click();
+  await title('Nadia Vogt');
   const snoozed = page.locator('#marks .mark');
   await snoozed.waitFor();
   check((await snoozed.innerText()).includes('2031') && (await snoozed.getAttribute('aria-label')).startsWith('Snoozed until'), 'the open chat says until when, with the year when it is not this one');

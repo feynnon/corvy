@@ -50,7 +50,7 @@ export async function settingUp({ page, check, out, calls, latest, accounts, kep
 
   // Opening it, and back to where you were.
   await page.locator('.row', { hasText: 'Lea' }).click();
-  await page.waitForSelector('#reply');
+  await page.locator('#chat .title', { hasText: 'Lea' }).waitFor(); // until then the field is the one of the chat before
   await page.locator('#reply').fill('half a sent');
   const read = count('mark_read');
   check((await page.locator('.foot button').count()) === 1 && (await bar.innerText()).replace(/\s+/g, ' ') === 'Settings ⌘,', 'at the lower left there is one thing: the settings, with their key');
