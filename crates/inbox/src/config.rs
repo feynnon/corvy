@@ -105,14 +105,15 @@ impl Settings {
         data_dir().join("settings.json")
     }
 
-    /// What is set, or the usual if the file can't be read: that sends nothing
-    /// to anyone.
+    /// What is set. If the file can't be read, all of it is off: nobody knows
+    /// then what the user turned off, so that waits until it can be.
     pub fn load() -> Settings {
-        Self::load_strictly().unwrap_or_default()
+        let off = Settings { voice_text: false, ask_claude: false, picture_text: false, sort_chats: false };
+        Self::load_strictly().unwrap_or(off)
     }
 
-    /// For changing one of them: a file that can't be read is an error, so
-    /// the others in it aren't lost.
+    /// The same, but a file that can't be read is an error. For changing one of
+    /// them, so the others in it aren't lost.
     pub fn load_strictly() -> Result<Settings> {
         let path = Self::path();
         let broken = || format!("{} can't be read. Move it away to go back to the usual settings", path.display());

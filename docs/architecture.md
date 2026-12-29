@@ -130,8 +130,11 @@ The indexer has four more threads:
   words as heard stay in `transcripts.raw`, the words put right in
   `transcripts.fixes`. A result with fewer than half the words is not taken.
   With `ask_claude` in `settings.json` (the setting `voice-check`), it is `--web`
-  instead: the user's Claude Code checks the text. Where that fails, the message
-  is tidied here and checked later. Deleting a message deletes all of it.
+  instead: the user's Claude Code checks the text. Chats and networks that are kept
+  from agents are left out of that and tidied here, and so is everything while
+  `agent-access.json` can't be read. Where the check fails, the message is tidied
+  here and checked later, up to three times and once more when Claude answers
+  again. Deleting a message deletes all of it.
 - **Pictures** (JPEG, PNG, GIF, WebP, HEIC, told by their content): has Vision
   (`VNRecognizeTextRequest`, German and English) find the lines of text, joins
   the ones that were only wrapped and keeps the result in `picture_texts`, apart
@@ -159,18 +162,25 @@ protects the user. The page in the window, `inbox settings` and its help are mad
 from it, and a test fails if a field of `settings.json` has no entry or the README
 doesn't name one. Whether agents may read a network is in the same list as
 `agents.NETWORK`, one for each network there is. The indexer reads the file before
-each round, so a change needs no restart.
+each piece of work, so a change needs no restart and nothing more is begun after
+"off".
 
 The window and the commands change a setting through the same function. It holds a
 lock while it reads and writes the file, and a file it can't read is an error, never
 a reason to start from the defaults: that would let agents read again what the user
-keeps from them.
+keeps from them, and start work they turned off. So while `settings.json` can't be
+read, voice messages, pictures and sorting wait, and while `agent-access.json` can't,
+agents get nothing. The settings name the file; what is in the other one still works.
 
 What a command changes is also noted in the index (`changed:NAME` in `state`):
 when, and how the user had it. The window looks at the index every second, so the note
-is what makes it draw again. A note about something that protects the user stays until
-they press Undo or Keep it, also if the command turned it back itself meanwhile;
-the others go when the settings were open.
+is what makes it draw again. It is written before the file is, so nothing is ever
+changed without one. If a command turns on what protects the user while it is off, there
+is always a note, whatever stood there before: another command may have turned it off
+because the user asked. Such a note stays until they press Undo or Keep it, also if a
+command turned it off again meanwhile; the others go when the settings were open. The
+window sends the note back with the answer, and an answer to a note that has changed
+since does nothing: the user hasn't seen the new one.
 
 `change.rs` has the commands, also those for one chat (`mute`, `pin`, `snooze`,
 `settle`, `workspace`, `agents`). They call what the window calls, and no network
@@ -182,7 +192,10 @@ it may read.
 
 `terminal.rs` makes the command `corvy`: a link in `~/.local/bin` to `inbox` in the
 data folder and, if a new Terminal window wouldn't look there, one line in `.zprofile` or
-bash's own. It asks the user's shell where it looks. A file of another program is
+bash's own. It asks the user's shell where it looks and, for zsh, where it has its
+files (`ZDOTDIR`): each time the settings are opened, the shell is started once like in a
+new Terminal window, with whatever its files do, for ten seconds at most. Nothing is
+written until the user presses the button. A file of another program is
 never replaced.
 
 ## Dictating

@@ -1,7 +1,7 @@
 //! `inbox settings` and the commands for one chat, tried on the real program
 //! with made-up chats, in folders of their own.
 
-use inbox::config::AgentAccess;
+use inbox::config::{AgentAccess, Settings};
 use inbox::query::Reader;
 use inbox::settings::{self, By, What};
 use inbox::store::{Label, Store, Workspace};
@@ -70,6 +70,21 @@ fn notices(dir: &Path, store: &Store) -> Vec<Value> {
     in_window(dir, || settings::notices(&r).unwrap())
 }
 
+/// The user's answer in the window to a notice they have seen.
+fn answer(dir: &Path, store: &Store, notice: &Value, undo: bool) -> bool {
+    let text = |key: &str| notice[key].as_str().unwrap();
+    in_window(dir, || settings::answer(store, &What::from_key(text("key")).unwrap(), text("note"), undo).unwrap())
+}
+
+/// Leaves the settings after looking at them.
+fn look_at_the_page(dir: &Path, store: &Store) {
+    let r = Reader { store, owner: "@owner:x".into(), blocked: Default::default(), pictures: false };
+    in_window(dir, || {
+        let shown: Vec<String> = settings::list(&r).unwrap().0.iter().filter_map(|s| s["note"].as_str().map(String::from)).collect();
+        settings::page_seen(store, &shown).unwrap();
+    });
+}
+
 #[test]
 fn each_setting_is_listed_read_and_changed() {
     let dir = tempfile::tempdir().unwrap();
@@ -129,19 +144,22 @@ fn what_lets_others_see_more_is_told_until_the_user_answers() {
     run(&["settings", "agents.signal", "off"]);
     run(&["agents", "!chess:x", "off"]);
     assert!(notices().is_empty());
-    // As it was is none either, …
-    run(&["settings", "agents.signal", "on"]);
-    assert!(notices().is_empty());
-    // … but more than the user had is.
+    // More always is, also if a command only turns on again what another one
+    // turned off: the user may have asked for that, so off was the last word.
+    assert!(run(&["settings", "agents.signal", "on"]).contains("The window tells the user"));
+    assert!(run(&["agents", "!chess:x", "on"]).contains("The window tells the user"));
+    assert_eq!(notices().len(), 2);
+    // What the user does in the window is no news to them.
     in_window(dir.path(), || {
         settings::set(&store, &What::Network("signal".into()), false, By::Window).unwrap();
         settings::set(&store, &What::Chat("!chess:x".into()), false, By::Window).unwrap();
-        settings::undo(&store, &What::Chat("!chess:x".into())).unwrap();
-        settings::set(&store, &What::Chat("!chess:x".into()), false, By::Window).unwrap();
+        settings::set(&store, &What::Switch(&settings::SWITCHES[1]), true, By::Window).unwrap();
     });
-    assert!(run(&["settings", "agents.signal", "on"]).contains("The window tells the user"));
-    assert!(run(&["agents", "!chess:x", "on"]).contains("The window tells the user"));
-    run(&["settings", "voice-check", "on"]);
+    assert!(notices().is_empty());
+    run(&["settings", "voice-check", "off"]);
+    for args in [&["settings", "agents.signal", "on"][..], &["agents", "!chess:x", "on"], &["settings", "voice-check", "on"]] {
+        assert!(run(args).contains("The window tells the user"), "{args:?}");
+    }
     let all = notices();
     let title = |key: &str| all.iter().find(|n| n["key"] == key).unwrap()["title"].as_str().unwrap().to_string();
     assert_eq!(all.len(), 3);
@@ -150,18 +168,213 @@ fn what_lets_others_see_more_is_told_until_the_user_answers() {
     assert_eq!(title("voice-check"), "Voice messages are now checked with Claude");
     // Turning it off again doesn't hide that it was on, nor does looking at the page.
     run(&["settings", "agents.signal", "off"]);
-    in_window(dir.path(), || settings::page_seen(&store).unwrap());
+    look_at_the_page(dir.path(), &store);
+    assert_eq!(notices().len(), 3);
     let over = notices().into_iter().find(|n| n["key"] == "agents.signal").unwrap();
     assert!(over["title"] == "Agents could read Signal" && over["until"].is_string(), "{over}");
     // Undo puts it back, "keep it" leaves it; both end the notice.
-    in_window(dir.path(), || {
-        settings::undo(&store, &What::from_key("voice-check").unwrap()).unwrap();
-        settings::undo(&store, &What::from_key("agents.signal").unwrap()).unwrap();
-        settings::seen(&store, &What::from_key("chat:!chess:x").unwrap()).unwrap();
-    });
+    for n in notices() {
+        assert!(answer(dir.path(), &store, &n, n["key"] != "chat:!chess:x"));
+    }
     assert!(notices().is_empty());
     assert!(!on(dir.path(), "voice-check") && !on(dir.path(), "agents.signal"));
     in_window(dir.path(), || assert!(AgentAccess::load().unwrap().chats.is_empty()));
+}
+
+#[test]
+fn an_answer_is_only_about_what_the_user_saw() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = installed(dir.path());
+    let run = |args: &[&str]| shell(dir.path(), args).unwrap();
+    run(&["settings", "voice-check", "on"]);
+    let seen = notices(dir.path(), &store).remove(0);
+    // Meanwhile it is over: "keep it" would take that news away unread.
+    run(&["settings", "voice-check", "off"]);
+    for undo in [true, false] {
+        assert!(!answer(dir.path(), &store, &seen, undo));
+    }
+    let now = notices(dir.path(), &store).remove(0);
+    assert!(now["until"].is_string() && !on(dir.path(), "voice-check"));
+    assert!(answer(dir.path(), &store, &now, false));
+    // The same for what only the page shows: a change after the look stays news.
+    run(&["settings", "sort-chats", "off"]);
+    in_window(dir.path(), || settings::page_seen(&store, &["something older".into()]).unwrap());
+    let one: Value = serde_json::from_str(&run(&["settings", "sort-chats", "--json"])).unwrap();
+    assert!(one["changed"].is_string());
+}
+
+#[test]
+fn a_broken_file_takes_only_its_own_settings_away() {
+    let dir = tempfile::tempdir().unwrap();
+    installed(dir.path());
+    let run = |args: &[&str]| shell(dir.path(), args);
+    let names = || {
+        let all: Value = serde_json::from_str(&run(&["settings", "--json"]).unwrap()).unwrap();
+        let trouble = all["trouble"].as_array().unwrap().iter().map(|t| t.as_str().unwrap()).collect::<String>();
+        (all["settings"].as_array().unwrap().iter().filter(|s| s["network"].is_null()).count(), all["settings"].as_array().unwrap().len(), trouble)
+    };
+    let (access, set) = (dir.path().join("agent-access.json"), dir.path().join("settings.json"));
+    assert_eq!(names(), (4, 6, String::new()));
+
+    std::fs::write(&access, "{ broken").unwrap();
+    let (switches, all, why) = names();
+    assert!((switches, all) == (4, 4) && why.contains("agent-access.json"), "{why}");
+    assert!(run(&["settings"]).unwrap().contains(&format!("Some are missing here: {why}")));
+    run(&["settings", "voice-check", "on"]).unwrap();
+    run(&["settings", "voice-check", "off"]).unwrap();
+    for wrong in [&["settings", "agents.signal", "off"][..], &["settings", "agents.signal"], &["agents", "!chess:x", "off"]] {
+        assert!(run(wrong).unwrap_err().contains("agent-access.json"), "{wrong:?}");
+    }
+    assert_eq!(std::fs::read_to_string(&access).unwrap(), "{ broken");
+    std::fs::remove_file(&access).unwrap();
+
+    std::fs::write(&set, "{ broken").unwrap();
+    let (switches, all, why) = names();
+    assert!((switches, all) == (0, 2) && why.contains("settings.json"), "{why}");
+    run(&["settings", "agents.signal", "off"]).unwrap();
+    run(&["agents", "!chess:x", "off"]).unwrap();
+    assert!(run(&["settings", "voice-check"]).unwrap_err().contains("settings.json"), "it isn't said that it is off");
+    // Nobody knows what the user turned off, so none of it is done.
+    let s = in_window(dir.path(), Settings::load);
+    assert!(!(s.voice_text || s.ask_claude || s.picture_text || s.sort_chats));
+}
+
+#[test]
+fn changes_at_the_same_moment_are_all_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = installed(dir.path());
+    let all = ["voice-text", "voice-check", "picture-text", "sort-chats", "agents.signal", "agents.whatsapp", "agents.slack"];
+    let folder = dir.path();
+    let before = all.map(|name| on(dir.path(), name));
+    for round in 0..4 {
+        std::thread::scope(|s| {
+            for (name, was) in all.iter().zip(before) {
+                let to = if was == (round % 2 == 0) { "off" } else { "on" };
+                s.spawn(move || shell(folder, &["settings", name, to]).unwrap());
+            }
+        });
+        for (name, was) in all.iter().zip(before) {
+            assert_eq!(on(dir.path(), name), was != (round % 2 == 0), "{name} in round {round}");
+        }
+    }
+    // Each network and Claude were turned on once more: none of it is missing.
+    assert_eq!(notices(dir.path(), &store).len(), 4);
+}
+
+/// The real loops of the service that runs all the time. There is no server to
+/// get sounds and pictures from, so what they try shows as an error.
+#[test]
+fn off_stops_the_work_and_on_starts_it_without_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = installed(dir.path());
+    let ix = inbox::sync::Indexer { store: &store, owner: "@owner:x".into() };
+    let file = |id: &str, kind: &str, mime: &str| {
+        json!({"type":"m.room.message","event_id":id,"sender":"@signal_ada:x","origin_server_ts":1_798_000_000_000_i64,
+            "content":{"msgtype":kind,"body":"file","url":format!("mxc://x/{}", &id[1..]),"info":{"mimetype":mime}}})
+    };
+    ix.apply_sync(&json!({"next_batch":"t","rooms":{"join":{"!signal:x":{"timeline":{"events":[
+        file("$sound", "m.audio", "audio/ogg"), file("$picture", "m.image", "image/png")]}}}}}))
+    .unwrap();
+    let tried = || {
+        let db = rusqlite::Connection::open(dir.path().join("index.sqlite")).unwrap();
+        ["transcripts", "picture_texts"].map(|t| db.query_row(&format!("SELECT count(*) FROM {t}"), [], |r| r.get::<_, i64>(0)).unwrap())
+    };
+    for name in ["voice-text", "picture-text"] {
+        shell(dir.path(), &["settings", name, "off"]).unwrap();
+    }
+    struct Stopped(std::process::Child);
+    impl Drop for Stopped {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let mut c = Command::new(env!("CARGO_BIN_EXE_inbox"));
+    for var in ["DATA", "SECRETS", "LOGS", "AGENTS"] {
+        c.env(format!("LOCAL_INBOX_{var}"), dir.path());
+    }
+    c.arg("index").env("LOCAL_INBOX_LABELS", "org.local-inbox-none").env("HOME", dir.path()).env("LOCAL_INBOX_TRANSCRIBER", "/usr/bin/true");
+    let _index = Stopped(c.stderr(std::process::Stdio::null()).spawn().unwrap());
+    let within = |seconds: u64, want: [i64; 2]| {
+        let began = std::time::Instant::now();
+        while tried() != want && began.elapsed().as_secs() < seconds {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        tried()
+    };
+    assert_eq!(within(3, [1, 1]), [0, 0], "off");
+    shell(dir.path(), &["settings", "voice-text", "on"]).unwrap();
+    assert_eq!(within(30, [1, 0]), [1, 0], "voice messages are on, pictures still off");
+    if cfg!(target_os = "macos") {
+        shell(dir.path(), &["settings", "picture-text", "on"]).unwrap();
+        assert_eq!(within(30, [1, 1]), [1, 1], "and now pictures too");
+    }
+}
+
+/// A language model that puts every chat into Work and calls `asked` before it
+/// answers. Corvy says at which port it wants it.
+fn a_model(dir: &Path, asked: impl Fn() + Send + 'static) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::os::unix::fs::PermissionsExt;
+    let program = dir.join("model-server");
+    std::fs::write(&program, "#!/bin/sh\necho \"$6\" > \"$0.port.new\"; mv \"$0.port.new\" \"$0.port\"; exec sleep 60\n").unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (port, n) = (dir.join("model-server.port"), count.clone());
+    std::thread::spawn(move || {
+        let port = loop {
+            match std::fs::read_to_string(&port) {
+                Ok(p) => break p.trim().parse::<u16>().unwrap(),
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            }
+        };
+        let server = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+        for stream in server.incoming() {
+            let mut stream = stream.unwrap();
+            let mut r = BufReader::new(stream.try_clone().unwrap());
+            let (mut line, mut length) = (String::new(), 0);
+            while r.read_line(&mut line).unwrap() > 2 {
+                if let Some(l) = line.to_lowercase().strip_prefix("content-length:") {
+                    length = l.trim().parse().unwrap();
+                }
+                line.clear();
+            }
+            let mut body = vec![0; length];
+            r.read_exact(&mut body).unwrap();
+            if length > 0 {
+                n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                asked();
+            }
+            let answer = json!({"choices":[{"message":{"content":r#"{"workspace":"work","sure":true,"reason":"made up"}"#}}]}).to_string();
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len()).unwrap();
+        }
+    });
+    count
+}
+
+#[test]
+fn sorting_stops_when_it_is_turned_off() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let dir = tempfile::tempdir().unwrap();
+    let store = installed(dir.path());
+    let folder = dir.path().to_path_buf();
+    let asked = a_model(dir.path(), move || drop(shell(&folder, &["settings", "sort-chats", "off"]).unwrap()));
+    let sort = || {
+        in_window(dir.path(), || {
+            // SAFETY: as in `in_window`.
+            unsafe {
+                std::env::set_var("LOCAL_INBOX_LLAMA_SERVER", dir.path().join("model-server"));
+                std::env::set_var("LOCAL_INBOX_MODEL", dir.path().join("owner.json"));
+            }
+            inbox::sort_if_on("@owner:x").unwrap()
+        })
+    };
+    shell(dir.path(), &["settings", "sort-chats", "off"]).unwrap();
+    assert_eq!((sort(), asked.load(SeqCst)), ((0, 0), 0), "off: the model isn't even started");
+    shell(dir.path(), &["settings", "sort-chats", "on"]).unwrap();
+    assert_eq!((sort(), asked.load(SeqCst)), ((1, 0), 1), "turned off while it sorts the first of three");
+    let r = Reader { store: &store, owner: "@owner:x".into(), blocked: Default::default(), pictures: false };
+    assert_eq!(inbox::sorter::unsorted(&r).unwrap().len(), 2);
 }
 
 #[test]
@@ -175,7 +388,7 @@ fn other_changes_are_noted_until_the_page_was_seen() {
     assert!(!changed("sort-chats"));
     shell(dir.path(), &["settings", "sort-chats", "off"]).unwrap();
     assert!(changed("sort-chats") && notices(dir.path(), &store).is_empty());
-    in_window(dir.path(), || settings::page_seen(&store).unwrap());
+    look_at_the_page(dir.path(), &store);
     assert!(!changed("sort-chats") && !on(dir.path(), "sort-chats"));
 }
 
@@ -200,14 +413,28 @@ fn a_command_does_with_a_chat_what_the_window_does_and_back() {
         assert!(run(&words).unwrap().contains("nothing changed"));
     }
     run(&["mute", chess]).unwrap();
-    assert!(run(&["settle", chess]).unwrap_err().contains("is muted"), "in the window it can only be unmuted then");
+    // In the window it can only be unmuted then, …
+    for args in [&["settle", chess][..], &["settle", chess, "off"], &["snooze", chess, "2h"], &["snooze", chess, "off"], &["pin", chess]] {
+        assert!(run(args).unwrap_err().contains("“Çhess & friends” on WhatsApp is muted. First: "), "{args:?}");
+    }
+    assert!(run(&["pin", chess, "off"]).unwrap().contains("nothing changed"));
+    // … but a pin below that can be taken off.
+    run(&["mute", chess, "off"]).unwrap();
+    run(&["pin", chess]).unwrap();
+    run(&["mute", chess]).unwrap();
+    assert!(run(&["pin", chess, "off"]).unwrap().contains("no longer pinned"));
+    assert_eq!(state("!chess:x"), "muted");
+    run(&["mute", chess, "off"]).unwrap();
+    assert_eq!(state("!chess:x"), "active");
     for wrong in [&["mute"][..], &["mute", chess, "maybe"], &["snooze", chess], &["snooze", chess, "soon"], &["pin", "Nobody"], &["agents", chess], &["agents", chess, "yes"]] {
         assert!(run(wrong).is_err(), "{wrong:?}");
     }
     // Two chats have this name: nothing changes until it is clear which is meant.
     let two = run(&["pin", "Ada Example"]).unwrap_err();
     assert!(two.contains("!signal:x") && two.contains("!whatsapp:x"), "{two}");
-    run(&["pin", "Ada Example", "--network", "signal"]).unwrap();
+    // The answer says on which network it is, as the name doesn't tell.
+    let said = run(&["pin", "Ada Example", "--network", "signal"]).unwrap();
+    assert!(said.starts_with("“Ada Example” on Signal is pinned"), "{said}");
     assert_eq!((state("!signal:x").as_str(), state("!whatsapp:x").as_str()), ("pinned", "active"));
 }
 

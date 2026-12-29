@@ -96,9 +96,10 @@ pub fn unsorted(r: &Reader) -> Result<Vec<String>> {
         .collect())
 }
 
-/// Sorts what is unsorted. `each` hears about every chat; the result is how
-/// many went to work and how many to private.
-pub fn sort(owner: &str, limit: usize, mut each: impl FnMut(usize, usize)) -> Result<(usize, usize)> {
+/// Sorts what is unsorted. `each` hears about every chat before it is sorted, and
+/// says whether to go on; the result is how many went to work and how many to
+/// private.
+pub fn sort(owner: &str, limit: usize, mut each: impl FnMut(usize, usize) -> bool) -> Result<(usize, usize)> {
     let store = Store::open(&config::index_path())?;
     let r = Reader { store: &store, owner: owner.to_string(), blocked: Default::default(), pictures: false };
     let mut todo = Vec::new();
@@ -114,7 +115,9 @@ pub fn sort(owner: &str, limit: usize, mut each: impl FnMut(usize, usize)) -> Re
     let model = Model::start()?;
     let (mut work, mut private) = (0, 0);
     for (i, (chat, text, seen)) in todo.iter().enumerate() {
-        each(i + 1, todo.len());
+        if !each(i + 1, todo.len()) {
+            break;
+        }
         let label = model.ask(&system, text, &schema()).and_then(|a| label_from(&a, *seen)).unwrap_or_else(|e| {
             eprintln!("sorting a chat failed: {e:#}");
             // Kept, so it isn't tried forever; the review shows it.

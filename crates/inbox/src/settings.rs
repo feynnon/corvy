@@ -4,7 +4,8 @@
 //! `agent-access.json`. Each is on or off.
 //!
 //! What a command changed is noted in the index until the user has seen it in
-//! the window. The note is also what makes an open window look again.
+//! the window. Whatever a command turns on that lets others see more is always
+//! noted, whoever turned it off before.
 //!
 //! What stands with one chat (muted, pinned, its workspace) is not in here:
 //! change.rs has commands for it.
@@ -59,7 +60,7 @@ pub const SWITCHES: [Switch; 4] = [
         name: "voice-check",
         part: MESSAGES,
         title: "Check voice messages with Claude",
-        about: "Finds misheard words and looks names up on the web. The text of voice messages, the names in the chat and the words in Sokki’s dictionary then go to Anthropic.",
+        about: "Finds misheard words and looks names up on the web. The text of voice messages, the names in the chat and the words in Sokki’s dictionary then go to Anthropic. Chats kept from agents stay out of it.",
         field: |s| &mut s.ask_claude,
         guard: Some(Guard {
             now: "Voice messages are now checked with Claude",
@@ -119,6 +120,14 @@ struct Note {
     until: Option<i64>,
 }
 
+impl Note {
+    /// Goes to the window and comes back with the user's answer: that is about
+    /// this note, not about one a command wrote meanwhile.
+    fn token(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+}
+
 impl Switch {
     pub fn title(&self) -> &'static str {
         self.title
@@ -150,26 +159,33 @@ impl What {
         !matches!(self, What::Switch(Switch { guard: None, .. }))
     }
 
-    fn get(&self, settings: &mut Settings, access: &AgentAccess) -> bool {
-        match self {
-            What::Switch(s) => *(s.field)(settings),
-            What::Network(n) => !access.networks.contains(n),
-            What::Chat(id) => !access.chats.contains(id),
-        }
+    /// How it is now. Reads only the file it is in, so that a broken one
+    /// doesn't stand in the way of what is in the other.
+    pub fn get(&self) -> Result<bool> {
+        Ok(match self {
+            What::Switch(s) => *(s.field)(&mut Settings::load_strictly()?),
+            What::Network(n) => !AgentAccess::load()?.networks.contains(n),
+            What::Chat(id) => !AgentAccess::load()?.chats.contains(id),
+        })
     }
 
-    fn write(&self, on: bool, mut settings: Settings, mut access: AgentAccess) -> Result<()> {
-        let (list, key) = match self {
-            What::Switch(s) => {
-                *(s.field)(&mut settings) = on;
-                return settings.save();
+    fn write(&self, on: bool) -> Result<()> {
+        let hide = |list: &mut Vec<String>, key: &String| {
+            list.retain(|x| x != key);
+            if !on {
+                list.push(key.clone());
             }
-            What::Network(n) => (&mut access.networks, n),
-            What::Chat(id) => (&mut access.chats, id),
         };
-        list.retain(|x| x != key);
-        if !on {
-            list.push(key.clone());
+        if let What::Switch(s) = self {
+            let mut settings = Settings::load_strictly()?;
+            *(s.field)(&mut settings) = on;
+            return settings.save();
+        }
+        let mut access = AgentAccess::load()?;
+        match self {
+            What::Network(n) => hide(&mut access.networks, n),
+            What::Chat(id) => hide(&mut access.chats, id),
+            What::Switch(_) => {}
         }
         access.save()
     }
@@ -186,6 +202,12 @@ fn noted(key: &str) -> String {
 
 /// What to note after a command changed something from `was` to `on`.
 fn note_after(before: Option<Note>, was: bool, on: bool, guarded: bool, now: i64) -> Option<Note> {
+    if guarded && on {
+        // Always news, also if the user had it on before a command turned it
+        // off: that was their last word.
+        let at = before.filter(|n| !n.was).map_or(now, |n| n.at);
+        return Some(Note { at, was: false, until: None });
+    }
     let (at, was) = before.map_or((now, was), |n| (n.at, n.was));
     if on != was {
         Some(Note { at, was, until: None })
@@ -200,50 +222,76 @@ fn now() -> i64 {
     jiff::Timestamp::now().as_millisecond()
 }
 
-/// Turns something on or off. False if it already was.
-pub fn set(store: &Store, what: &What, on: bool, by: By) -> Result<bool> {
-    // The window and a command may change something at the same moment.
+/// The window and commands may change something at the same moment: one after
+/// the other. Until the result is dropped.
+fn alone() -> Result<std::fs::File> {
     let lock = std::fs::File::create(config::data_dir().join("settings.lock"))?;
     lock.lock()?;
-    let (mut settings, access) = (Settings::load_strictly()?, AgentAccess::load()?);
-    let was = what.get(&mut settings, &access);
+    Ok(lock)
+}
+
+/// Turns something on or off. False if it already was.
+pub fn set(store: &Store, what: &What, on: bool, by: By) -> Result<bool> {
+    let _alone = alone()?;
+    change(store, what, on, by)
+}
+
+/// The same for someone who holds the lock.
+fn change(store: &Store, what: &What, on: bool, by: By) -> Result<bool> {
+    let was = what.get()?;
     if was == on {
         return Ok(false);
     }
+    let before = what.note(store)?;
     let note = match by {
         By::Window => None,
-        By::Command => note_after(what.note(store)?, was, on, what.guarded(), now()),
+        By::Command => note_after(before.clone(), was, on, what.guarded(), now()),
     };
-    // The note first and for good last: nothing changes that nobody is told of.
-    let tx = store.db.unchecked_transaction()?;
-    match note {
-        Some(n) => store.set_state(&noted(&what.key()), &serde_json::to_string(&n)?)?,
-        None => forget(store, &what.key())?,
+    // A new note first and an old one gone last: whatever happens in between,
+    // nothing is changed that the user isn't told of.
+    if note.is_some() {
+        remember(store, what, note.as_ref())?;
     }
-    what.write(on, settings.clone(), access.clone())?;
-    if let Err(e) = tx.commit() {
-        what.write(was, settings, access)?;
-        return Err(e.into());
+    let done = what.write(on);
+    if let Err(e) = done {
+        if note.is_some() {
+            remember(store, what, before.as_ref())?;
+        }
+        return Err(e);
     }
+    if note.is_none()
+        && let Err(e) = remember(store, what, None)
+    {
+        what.write(was)?;
+        return Err(e);
+    }
+    if matches!(what, What::Switch(Switch { name: "voice-check", .. })) && on {
+        store.check_again()?;
+    }
+    // An open window looks again when the index changes, and it may have
+    // looked between the note and the file.
+    store.set_state("settings_at", &now().to_string())?;
     Ok(true)
 }
 
-fn forget(store: &Store, key: &str) -> Result<()> {
-    store.db.execute("DELETE FROM state WHERE key = ?1", [noted(key)])?;
-    Ok(())
-}
-
-/// The user takes back what a command changed.
-pub fn undo(store: &Store, what: &What) -> Result<()> {
-    if let Some(n) = what.note(store)? {
-        set(store, what, n.was, By::Window)?;
+fn remember(store: &Store, what: &What, note: Option<&Note>) -> Result<()> {
+    match note {
+        Some(n) => store.set_state(&noted(&what.key()), &n.token()),
+        None => store.db.execute("DELETE FROM state WHERE key = ?1", [noted(&what.key())]).map(|_| ()).map_err(Into::into),
     }
-    forget(store, &what.key())
 }
 
-/// The user has seen what a command changed, and leaves it.
-pub fn seen(store: &Store, what: &What) -> Result<()> {
-    forget(store, &what.key())
+/// The user's answer to a note: `undo` takes back what the command changed,
+/// else it stays. False if a command has written another one since: that one
+/// they haven't seen.
+pub fn answer(store: &Store, what: &What, note: &str, undo: bool) -> Result<bool> {
+    let _alone = alone()?;
+    let Some(n) = what.note(store)?.filter(|n| n.token() == note) else { return Ok(false) };
+    if undo {
+        change(store, what, n.was, By::Window)?;
+    }
+    remember(store, what, None)?;
+    Ok(true)
 }
 
 fn notes(store: &Store) -> Result<Vec<(String, Note)>> {
@@ -252,12 +300,16 @@ fn notes(store: &Store) -> Result<Vec<(String, Note)>> {
     Ok(all.into_iter().filter_map(|(k, n)| Some((k, serde_json::from_str(&n).ok()?))).collect())
 }
 
-/// The user has looked at the settings: what they saw there is no news any
-/// more. What let someone see more stays until they say so.
-pub fn page_seen(store: &Store) -> Result<()> {
+/// The user has looked at the settings. What they saw there (`shown`: the notes)
+/// is no news any more, and neither is that a chat was hidden: no row says so.
+/// What let someone see more stays until they answer.
+pub fn page_seen(store: &Store, shown: &[String]) -> Result<()> {
+    let _alone = alone()?;
     for (key, n) in notes(store)? {
-        if What::from_key(&key).map_or(true, |w| !w.guarded() || n.was) {
-            forget(store, &key)?;
+        let Ok(what) = What::from_key(&key) else { continue };
+        let seen = matches!(what, What::Chat(_)) || shown.contains(&n.token());
+        if seen && (n.was || !what.guarded()) {
+            remember(store, &what, None)?;
         }
     }
     Ok(())
@@ -283,7 +335,7 @@ pub fn notices(r: &Reader) -> Result<Vec<Value>> {
                 (reads(title.as_deref().unwrap_or("a chat")), "")
             }
         };
-        out.push(json!({ "key": key, "title": title, "means": means, "at": time(n.at), "until": n.until.map(time) }));
+        out.push(json!({ "key": key, "title": title, "means": means, "at": time(n.at), "until": n.until.map(time), "note": n.token() }));
     }
     Ok(out)
 }
@@ -323,56 +375,70 @@ fn networks(r: &Reader, access: &AgentAccess) -> Result<Vec<String>> {
     Ok(found.into_iter().collect())
 }
 
-/// Every setting and how it is now.
-pub fn list(r: &Reader) -> Result<Vec<Value>> {
-    let (mut settings, access) = (Settings::load_strictly()?, AgentAccess::load()?);
+/// Every setting and how it is now, and why some are missing: a file that
+/// can't be read says nothing about what is in the other.
+pub fn list(r: &Reader) -> Result<(Vec<Value>, Vec<String>)> {
+    let (mut out, mut trouble) = (vec![], vec![]);
+    let noted = |what: &What| Ok::<_, anyhow::Error>(what.note(r.store)?.filter(|n| n.until.is_none()));
     let mut usual = Settings::default();
-    let changed = |what: &What| Ok::<_, anyhow::Error>(what.note(r.store)?.filter(|n| n.until.is_none()).map(|n| time(n.at)));
-    let mut out = vec![];
-    for s in &SWITCHES {
-        let waits = waits(s.name, r.store);
-        out.push(json!({
-            "name": s.name,
-            "on": *(s.field)(&mut settings),
-            "usually": *(s.field)(&mut usual),
-            "title": s.title,
-            "about": s.about,
-            "part": s.part,
-            "protects_you": s.guard.is_some(),
-            "waits": waits.map(|(why, _)| why),
-            "helps": waits.map(|(_, helps)| helps).filter(|h| !h.is_empty()),
-            "changed": changed(&What::Switch(s))?,
-        }));
+    match Settings::load_strictly() {
+        Err(e) => trouble.push(format!("{e:#}. Until then voice messages and pictures aren’t read, and new chats aren’t sorted.")),
+        Ok(mut settings) => {
+            for s in &SWITCHES {
+                let waits = waits(s.name, r.store);
+                let note = noted(&What::Switch(s))?;
+                out.push(json!({
+                    "name": s.name,
+                    "on": *(s.field)(&mut settings),
+                    "usually": *(s.field)(&mut usual),
+                    "title": s.title,
+                    "about": s.about,
+                    "part": s.part,
+                    "protects_you": s.guard.is_some(),
+                    "waits": waits.map(|(why, _)| why),
+                    "helps": waits.map(|(_, helps)| helps).filter(|h| !h.is_empty()),
+                    "changed": note.as_ref().map(|n| time(n.at)),
+                    "note": note.map(|n| n.token()),
+                }));
+            }
+        }
     }
-    for n in networks(r, &access)? {
-        let what = What::Network(n.clone());
-        out.push(json!({
-            "name": what.key(),
-            "on": what.get(&mut settings, &access),
-            "usually": true,
-            "title": format!("Agents may read {}", network_name(&n)),
-            "about": "Off: they see nothing of it, neither chats nor people. A chat you kept from them yourself stays hidden either way.",
-            "part": ACCOUNTS,
-            "network": n,
-            "protects_you": true,
-            "waits": null,
-            "helps": null,
-            "changed": changed(&what)?,
-        }));
+    match AgentAccess::load() {
+        Err(e) => trouble.push(format!("{e:#}. Until then they see nothing.")),
+        Ok(access) => {
+            for n in networks(r, &access)? {
+                let what = What::Network(n.clone());
+                let note = noted(&what)?;
+                out.push(json!({
+                    "name": what.key(),
+                    "on": !access.networks.contains(&n),
+                    "usually": true,
+                    "title": format!("Agents may read {}", network_name(&n)),
+                    "about": "Off: they see nothing of it, neither chats nor people. A chat you kept from them yourself stays hidden either way.",
+                    "part": ACCOUNTS,
+                    "network": n,
+                    "protects_you": true,
+                    "waits": null,
+                    "helps": null,
+                    "changed": note.as_ref().map(|n| time(n.at)),
+                    "note": note.map(|n| n.token()),
+                }));
+            }
+        }
     }
-    Ok(out)
+    Ok((out, trouble))
 }
 
 /// The setting someone typed the name of.
 pub fn named(typed: &str, r: &Reader) -> Result<What> {
+    if let Some(s) = SWITCHES.iter().find(|s| s.name == typed) {
+        return Ok(What::Switch(s));
+    }
     let there = networks(r, &AgentAccess::load()?)?;
     if let Some(n) = typed.strip_prefix(AGENTS)
         && (config::BRIDGES.iter().any(|(b, _)| *b == n) || there.iter().any(|t| t == n))
     {
         return Ok(What::Network(n.into()));
-    }
-    if let Some(s) = SWITCHES.iter().find(|s| s.name == typed) {
-        return Ok(What::Switch(s));
     }
     let all = SWITCHES.iter().map(|s| s.name.to_string()).chain(there.iter().map(|n| format!("{AGENTS}{n}")));
     bail!("no setting is called {typed:?}; there are {}", all.collect::<Vec<_>>().join(", "))
@@ -430,10 +496,13 @@ mod tests {
         let over = note_after(open, true, false, true, 5);
         assert_eq!(over, note(1, false, Some(5)));
         assert_eq!(note_after(over, false, true, true, 7), note(1, false, None));
-        // The other way round, and for everything else, back is back.
+        // One turned it off, and another one turns it on again: that isn't back
+        // to how the user had it, off was their last word.
         let tight = note_after(None, true, false, true, 1);
         assert_eq!(tight, note(1, true, None));
-        assert_eq!(note_after(tight, false, true, true, 5), None);
+        assert_eq!(note_after(tight, false, true, true, 5), note(5, false, None));
+        // For everything else, back is back.
         assert_eq!(note_after(note(1, false, None), true, false, false, 5), None);
+        assert_eq!(note_after(note(1, true, None), false, true, false, 5), None);
     }
 }

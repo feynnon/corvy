@@ -142,8 +142,9 @@ here misses most misheard names, though. **Check voice messages with Claude** (i
 the [settings](#settings), off unless you turn it on) hands the text of voice
 messages, the names of the people in the chat and the words in Sokki's dictionary to
 your Claude Code, which finds misheard words and looks names of companies, products
-and places up on the web. Nothing else leaves this Mac. What Claude
-isn't sure of stays as heard, with a wavy line, until you decide.
+and places up on the web. Nothing else leaves this Mac, and voice messages from chats
+you keep from agents don't either. What Claude isn't sure of stays as heard, with a
+wavy line, until you decide.
 
 `inbox voice` does everything that is waiting at once.
 
@@ -196,7 +197,8 @@ corvy settings --json               # for programs
 
 `voice-check` and `agents.NETWORK` protect you while they are off. An agent is told to turn
 them on only if you ask for exactly that, but a shell is no lock. So if a command turns
-one on, the window says so below the list until you press **Keep it** or **Undo**.
+one on, the window says so below the list until you press **Keep it** or **Undo**. It
+does that every time, also if you had it on before.
 
 What belongs to one chat has commands too: `mute`, `pin`, `snooze`, `settle`,
 `workspace` and `agents` (whether agents may read it). They do what the buttons

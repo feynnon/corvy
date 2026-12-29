@@ -35,8 +35,9 @@ const settingsPage = (() => {
   } }, el('i'));
 
   // `sign`: before the words. `controls`: { key, make }, at the right. `on`: a
-  // switch there, null for none. `changed`: when a command did it.
-  function row(id, { sign, title, tag, about, bad, more, controls, on = null, off, changed }) {
+  // switch there, null for none. `changed`: when a command did it, `note`: the
+  // app's word for that change, which goes back with the answer.
+  function row(id, { sign, title, tag, about, bad, more, controls, on = null, off, changed, note }) {
     let r = now.rows.get(id);
     if (!r) {
       const [head, text, extra, right] = [el('div', { class: 'title' }), el('p'), el('div', { class: 'extra' }), el('div', { class: 'controls' })];
@@ -47,10 +48,10 @@ const settingsPage = (() => {
     if (r.text.textContent !== about) r.text.textContent = about;
     r.text.classList.toggle('bad', !!bad);
     const wrong = now.wrong.get(id);
-    fill(r.extra, [more || '', wrong, changed].join('|'), () => [
+    fill(r.extra, [more || '', wrong, note].join('|'), () => [
       more && el('p', { text: more }),
       wrong && el('p', { class: 'bad', role: 'alert', text: wrong }),
-      changed && el('div', { class: 'changed' }, el('span', { text: `Changed ${dayAndTime(changed)} on the command line` }), link('Undo', () => answer(id, true))),
+      changed && el('div', { class: 'changed' }, el('span', { text: `Changed ${dayAndTime(changed)} on the command line` }), link('Undo', () => answer(id, note, true))),
     ]);
     fill(r.right, `${controls ? controls.key : ''}|${on !== null}`, () => [controls && controls.make(), on !== null && toggle(title, id)]);
     const s = r.right.querySelector('.switch');
@@ -65,7 +66,7 @@ const settingsPage = (() => {
     // switch. What protects the user can always be turned off.
     const helps = !s.protects_you && s.on && s.helps;
     return row(s.name, {
-      title: s.title, tag: s.protects_you && 'Leaves this Mac', changed: s.changed,
+      title: s.title, tag: s.protects_you && 'Leaves this Mac', changed: s.changed, note: s.note,
       about: s.waits && !s.protects_you ? s.waits : s.about,
       more: s.protects_you && s.waits,
       controls: helps && { key: helps, make: () => button(SOKKI[helps], () => invoke('show_sokki', { page: helps === 'get-sokki' }).catch((e) => notice(String(e), true))) },
@@ -96,7 +97,7 @@ const settingsPage = (() => {
         : a.login_ended ? 'Logged out. New messages don’t arrive.' : 'Not connected';
       const out = a?.connected === false;
       return row(`agents.${n}`, {
-        sign: logo(n, true), title: netName(n), about, bad: out && a.login_ended && !now.connecting.has(n), changed: s?.changed,
+        sign: logo(n, true), title: netName(n), about, bad: out && a.login_ended && !now.connecting.has(n), changed: s?.changed, note: s?.note,
         controls: out && { key: 'connect ' + now.connecting.has(n), make: () => button('Connect', () => logIn(n), { 'aria-label': `Connect ${netName(n)}`, disabled: now.connecting.has(n) }) },
         on: s ? s.on : null,
       });
@@ -170,11 +171,11 @@ const settingsPage = (() => {
   }
 
   async function load() {
-    const list = await invoke('settings').catch((e) => e);
+    const got = await invoke('settings').catch((e) => ({ list: now.list, trouble: [String(e)] }));
     if (!now.open) return;
-    if (Array.isArray(list)) now.list = list;
+    now.list = got.list;
     now.loaded = true;
-    now.trouble.textContent = Array.isArray(list) ? '' : String(list);
+    now.trouble.replaceChildren(...got.trouble.map((text) => el('p', { text })));
     draw();
   }
 
@@ -211,7 +212,8 @@ const settingsPage = (() => {
     now.open = false;
     mark();
     // What a command changed was seen here.
-    if (now.list.some((s) => s.changed)) invoke('settings_seen').catch(() => {});
+    const notes = now.list.map((s) => s.note).filter(Boolean);
+    if (notes.length) invoke('settings_seen', { notes }).catch(() => {});
     if (chat) return;
     if (now.back) openChat(now.back);
     else $('chat').replaceChildren(grip(), el('div', { class: 'empty', text: 'Pick a chat.' }));
@@ -221,8 +223,8 @@ const settingsPage = (() => {
 
   // --- what a command let others see --------------------------------------------------
 
-  async function answer(key, undo) {
-    try { await invoke('answer_change', { key, undo }); } catch (e) { notice(String(e), true); }
+  async function answer(key, note, undo) {
+    try { await invoke('answer_change', { key, note, undo }); } catch (e) { notice(String(e), true); }
     await refreshStatus(); // first: the page says how many chats are kept
     if (now.open) await load();
     refreshHead();
@@ -233,7 +235,7 @@ const settingsPage = (() => {
     const by = 'on the command line, by an agent or by you.';
     fill($('told'), JSON.stringify(all), () => all.map((n) => el('div', { class: 'told' }, el('b', { text: n.title }),
       el('span', { text: [n.means, n.until ? `From ${clock(n.at)} to ${clock(n.until)}. Changed ${by}` : `Changed ${dayAndTime(n.at)} ${by}`].filter(Boolean).join(' ') }),
-      el('div', {}, ...(n.until ? [button('OK', () => answer(n.key, false))] : [button('Undo', () => answer(n.key, true)), button('Keep it', () => answer(n.key, false))])))));
+      el('div', {}, ...(n.until ? [button('OK', () => answer(n.key, n.note, false))] : [button('Undo', () => answer(n.key, n.note, true)), button('Keep it', () => answer(n.key, n.note, false))])))));
   }
   const clock = (iso) => (new Date(iso).toDateString() === new Date().toDateString() ? '' : new Date(iso).toLocaleDateString([], { day: 'numeric', month: 'long' }) + ', ') + new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 

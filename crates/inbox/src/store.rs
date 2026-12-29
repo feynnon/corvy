@@ -6,6 +6,8 @@ use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 
+use crate::config::AgentAccess;
+
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT);
 
@@ -246,6 +248,8 @@ pub struct Heard {
     pub room_id: String,
     pub raw: String,
     pub tidied: i64,
+    /// Claude may see it, too.
+    pub by_claude: bool,
 }
 
 /// A word in a transcript that was put right, or could be.
@@ -484,20 +488,37 @@ impl Store {
         Ok(())
     }
 
-    /// The next transcript that isn't as good as it can be: `want` is the
-    /// `tidied` it should have. Newest first, three tries.
-    pub fn next_untidied(&self, want: i64, now: i64) -> Result<Option<Heard>> {
+    /// The next transcript that isn't as good as it can be. `claude`: who may
+    /// be checked by Claude too, None for nobody. A chat that is kept from
+    /// agents is kept from this one as well. Newest first, three tries.
+    pub fn next_untidied(&self, claude: Option<&AgentAccess>, now: i64) -> Result<Option<Heard>> {
+        let kept = claude.cloned().unwrap_or_default();
+        let list = |l: &[String]| serde_json::to_string(l);
         Ok(self
             .db
             .query_row(
-                "SELECT t.event_id, e.room_id, t.raw, t.tidied FROM transcripts t JOIN events e ON e.event_id = t.event_id
-                 WHERE t.done = 1 AND t.raw IS NOT NULL AND t.tidied < ?2 AND e.redacted = 0
+                "SELECT t.event_id, e.room_id, t.raw, t.tidied, t.want FROM (
+                   SELECT t.*, CASE WHEN ?2 AND e.room_id NOT IN (SELECT value FROM json_each(?3))
+                       AND COALESCE(r.network, '') NOT IN (SELECT value FROM json_each(?4)) THEN 2 ELSE 1 END AS want
+                   FROM transcripts t JOIN events e ON e.event_id = t.event_id LEFT JOIN rooms r ON r.room_id = e.room_id) t
+                 JOIN events e ON e.event_id = t.event_id
+                 WHERE t.done = 1 AND t.raw IS NOT NULL AND t.tidied < t.want AND e.redacted = 0
                    AND t.tidy_tries < 3 AND (t.tidy_tries = 0 OR t.at < ?1 - 900 * t.tidy_tries)
                  ORDER BY e.ts DESC LIMIT 1",
-                [now, want],
-                |r| Ok(Heard { event_id: r.get(0)?, room_id: r.get(1)?, raw: r.get(2)?, tidied: r.get(3)? }),
+                params![now, claude.is_some(), list(&kept.chats)?, list(&kept.networks)?],
+                |r| {
+                    let by_claude = r.get::<_, i64>(4)? == 2;
+                    Ok(Heard { event_id: r.get(0)?, room_id: r.get(1)?, raw: r.get(2)?, tidied: r.get(3)?, by_claude })
+                },
             )
             .optional()?)
+    }
+
+    /// Those that were given up get one more try: Claude answers again, or was
+    /// turned on.
+    pub fn check_again(&self) -> Result<()> {
+        self.db.execute("UPDATE transcripts SET tidy_tries = 2 WHERE done = 1 AND tidied < 2 AND tidy_tries > 2", [])?;
+        Ok(())
     }
 
     /// Shows the readable version of a transcript, `how` well it was tidied.
@@ -865,6 +886,11 @@ impl Store {
         Ok(())
     }
 
+    /// Whether the user pinned it, also if it is muted or away now.
+    pub fn pinned(&self, room: &str) -> Result<bool> {
+        Ok(self.place(room)?.is_some_and(|p| p.pinned))
+    }
+
     fn place(&self, room: &str) -> Result<Option<Place>> {
         Ok(self
             .db
@@ -1097,26 +1123,68 @@ mod tests {
     fn a_transcript_is_tidied_and_the_words_as_heard_stay() {
         let (_d, st) = store();
         st.insert_event(&event("$v", "audio", "a caption", Some("mxc://x/1"), None)).unwrap();
-        assert!(st.next_untidied(1, 1000).unwrap().is_none());
+        assert!(st.next_untidied(None, 1000).unwrap().is_none());
         st.set_transcript("$v", Ok("ähm also bis Donnerstag"), 1000).unwrap();
-        assert_eq!(st.next_untidied(1, 1000).unwrap().unwrap().raw, "ähm also bis Donnerstag");
+        assert_eq!(st.next_untidied(None, 1000).unwrap().unwrap().raw, "ähm also bis Donnerstag");
         st.tidying_failed("$v", 1000).unwrap();
-        assert!(st.next_untidied(1, 1100).unwrap().is_none(), "not again at once");
+        assert!(st.next_untidied(None, 1100).unwrap().is_none(), "not again at once");
         assert!(st.heard("$v").unwrap().is_none());
-        assert!(st.next_untidied(1, 2000).unwrap().is_some());
+        assert!(st.next_untidied(None, 2000).unwrap().is_some());
         st.set_tidied("$v", "Bis Donnerstag.", &[], 1, 2000).unwrap();
-        assert!(st.next_untidied(1, 90_000).unwrap().is_none());
+        assert!(st.next_untidied(None, 90_000).unwrap().is_none());
         let body = || -> String { st.db.query_row("SELECT body FROM events WHERE event_id = '$v'", [], |r| r.get(0)).unwrap() };
         assert_eq!(body(), "a caption\nBis Donnerstag.");
         assert_eq!(st.heard("$v").unwrap().as_deref(), Some("ähm also bis Donnerstag"));
         assert_eq!((found(&st, "ähm"), found(&st, "donnerstag")), (0, 1));
         // The user turns on the check by Claude: once more, from the words as heard.
-        assert_eq!(st.next_untidied(2, 2001).unwrap().unwrap().tidied, 1);
+        assert_eq!(st.next_untidied(Some(&AgentAccess::default()), 2001).unwrap().unwrap().tidied, 1);
         st.set_tidied("$v", "Bis Dienstag.", &[], 2, 2001).unwrap();
         assert_eq!(body(), "a caption\nBis Dienstag.");
-        assert!(st.next_untidied(2, 90_000).unwrap().is_none());
+        assert!(st.next_untidied(Some(&AgentAccess::default()), 90_000).unwrap().is_none());
         st.redact("$v").unwrap();
         assert!(st.heard("$v").unwrap().is_none(), "a deleted message takes both along");
+    }
+
+    #[test]
+    fn what_is_kept_from_agents_is_not_checked_by_claude() {
+        let (_d, st) = store();
+        st.insert_event(&event("$v", "audio", "", Some("mxc://x/1"), None)).unwrap();
+        let room = event("$v", "audio", "", None, None).room_id;
+        st.ensure_room(&room, "join").unwrap();
+        st.set_room_field(&room, "network", Some("signal")).unwrap();
+        st.set_transcript("$v", Ok("ähm also bis Donnerstag"), 1000).unwrap();
+        let access = |networks: &[&str], chats: &[&str]| AgentAccess {
+            networks: networks.iter().map(|n| n.to_string()).collect(),
+            chats: chats.iter().map(|c| c.to_string()).collect(),
+        };
+        let by_claude = |a: &AgentAccess| st.next_untidied(Some(a), 1000).unwrap().map(|t| t.by_claude);
+        assert_eq!(by_claude(&access(&["whatsapp"], &["!other:x"])), Some(true));
+        assert_eq!(st.next_untidied(None, 1000).unwrap().map(|t| t.by_claude), Some(false), "off");
+        // It is still made readable here, and then it is as good as it can be.
+        for kept in [access(&["signal"], &[]), access(&[], &[&room])] {
+            assert_eq!(by_claude(&kept), Some(false));
+        }
+        st.set_tidied("$v", "Bis Donnerstag.", &[], 1, 1000).unwrap();
+        for kept in [access(&["signal"], &[]), access(&[], &[&room])] {
+            assert_eq!(by_claude(&kept), None);
+        }
+        assert_eq!(by_claude(&access(&[], &[])), Some(true), "the user lets agents read it again");
+    }
+
+    #[test]
+    fn what_was_given_up_is_checked_once_claude_answers_again() {
+        let (_d, st) = store();
+        st.insert_event(&event("$v", "audio", "", Some("mxc://x/1"), None)).unwrap();
+        st.set_transcript("$v", Ok("bis Donnerstag"), 0).unwrap();
+        let due = |now| st.next_untidied(Some(&AgentAccess::default()), now).unwrap().is_some();
+        for _ in 0..3 {
+            st.tidying_failed("$v", 1000).unwrap();
+        }
+        assert!(!due(900_000), "given up");
+        st.check_again().unwrap();
+        assert!(!due(1100) && due(3000), "again, but not at once");
+        st.tidying_failed("$v", 3000).unwrap();
+        assert!(!due(900_000));
     }
 
     #[test]
@@ -1159,7 +1227,7 @@ mod tests {
         }
         for _ in 0..2 {
             let st = Store::open(&path).unwrap();
-            assert_eq!(st.next_untidied(1, 1).unwrap().unwrap().raw, "bis Donnerstag");
+            assert_eq!(st.next_untidied(None, 1).unwrap().unwrap().raw, "bis Donnerstag");
         }
     }
 

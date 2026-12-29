@@ -1,13 +1,16 @@
 //! The command `corvy` in a Terminal: a link in `~/.local/bin` to `inbox` in the
 //! data folder. No password is needed for that, unlike for `/usr/local/bin`. If
 //! new Terminal windows don't look there yet, one line in the shell's own
-//! file adds it. Nothing happens unless the user presses the button.
+//! file adds it. Nothing is written unless the user presses the button. To see
+//! how things stand, the user's shell is started as in a new Terminal window,
+//! with its own files, each time the settings are opened.
 
 use anyhow::{bail, Context, Result};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::config;
@@ -33,10 +36,9 @@ fn folder(home: &Path) -> PathBuf {
     home.join(".local/bin")
 }
 
-/// Whether `path` leads to a Corvy.
+/// Whether `path` leads to a Corvy, or did before that was moved away.
 fn ours(path: &Path) -> bool {
-    let Ok(real) = path.canonicalize() else { return false };
-    real.file_name().is_some_and(|n| n == "inbox") && real.parent().is_some_and(|d| d.ends_with("local-inbox/bin"))
+    path.canonicalize().or_else(|_| path.read_link()).is_ok_and(|to| to.ends_with("local-inbox/bin/inbox"))
 }
 
 fn runs(path: &Path) -> bool {
@@ -48,7 +50,8 @@ fn look(home: &Path, path: &str, shell: &Path) -> Is {
     if let Some(found) = path.split(':').filter(|d| !d.is_empty()).map(|d| Path::new(d).join(NAME)).find(|p| runs(p)) {
         return if ours(&found) { Is::Ready } else { Is::Taken { by: found } };
     }
-    if ours(&folder(home).join(NAME)) { Is::Unfound { can_add: profile(home, shell).is_some() } } else { Is::Missing }
+    let link = folder(home).join(NAME);
+    if runs(&link) && ours(&link) { Is::Unfound { can_add: profile(home, shell).is_some() } } else { Is::Missing }
 }
 
 /// The user's shell, as macOS starts it in a new Terminal window.
@@ -56,13 +59,20 @@ fn shell() -> PathBuf {
     std::env::var_os("SHELL").map(PathBuf::from).filter(|s| s.is_file()).unwrap_or_else(|| "/bin/zsh".into())
 }
 
-/// Where a new Terminal window looks for commands. Its files may do anything
-/// at all, so this takes ten seconds at most.
-fn path_in_terminal(shell: &Path) -> Result<String> {
+/// What a new Terminal window goes by.
+struct Terminal {
+    /// Where it looks for commands.
+    path: String,
+    /// Where zsh has its files, if not in the home folder.
+    zdotdir: Option<PathBuf>,
+}
+
+/// Its files may do anything at all, so this takes ten seconds at most.
+fn ask(shell: &Path) -> Result<Terminal> {
     const EDGE: &str = "corvy-path";
     let out = tempfile("path")?;
     let mut child = Command::new(shell)
-        .args(["-l", "-i", "-c", &format!("echo {EDGE}; /usr/bin/printenv PATH; echo {EDGE}")])
+        .args(["-l", "-i", "-c", &format!("echo {EDGE}; /usr/bin/printenv PATH; echo {EDGE}; echo \"$ZDOTDIR\"; echo {EDGE}")])
         .env("TERM", "dumb")
         .stdin(Stdio::null())
         .stdout(std::fs::File::create(&out)?)
@@ -87,19 +97,22 @@ fn path_in_terminal(shell: &Path) -> Result<String> {
     }
     let said = String::from_utf8_lossy(&std::fs::read(&out)?).into_owned();
     let _ = std::fs::remove_file(&out);
-    let path = said.split(EDGE).nth(1).map(str::trim).filter(|p| !p.is_empty());
-    path.map(String::from).context("the shell didn't say where it looks for commands")
+    let part = |n: usize| said.split(EDGE).nth(n).map(str::trim).filter(|p| !p.is_empty()).map(String::from);
+    let path = part(1).context("the shell didn't say where it looks for commands")?;
+    Ok(Terminal { path, zdotdir: part(2).map(PathBuf::from).filter(|d| d.is_dir()) })
 }
 
-/// A file for a moment, in the user's own folder.
+/// A file for a moment, in the user's own folder. Each call has one of its own.
 fn tempfile(what: &str) -> Result<PathBuf> {
+    static N: AtomicU32 = AtomicU32::new(0);
     let dir = config::data_dir();
     std::fs::create_dir_all(&dir)?;
-    Ok(dir.join(format!("{what}-{}.tmp", std::process::id())))
+    Ok(dir.join(format!("{what}-{}-{}.tmp", std::process::id(), N.fetch_add(1, Ordering::Relaxed))))
 }
 
 /// The file that says where new Terminal windows look, if we know the shell.
 /// bash reads only the first of its three, so a new one must not hide another.
+/// `home`: for zsh the folder it has its files in.
 fn profile(home: &Path, shell: &Path) -> Option<PathBuf> {
     match shell.file_name()?.to_str()? {
         "zsh" => Some(home.join(".zprofile")),
@@ -113,16 +126,20 @@ fn profile(home: &Path, shell: &Path) -> Option<PathBuf> {
 
 pub fn state() -> Result<Is> {
     let shell = shell();
-    Ok(look(&config::home(), &path_in_terminal(&shell)?, &shell))
+    Ok(look(&config::home(), &ask(&shell)?.path, &shell))
 }
 
 /// Does the next thing that is missing: the link, or the line that has it
 /// found. Then says how things stand.
 pub fn set_up() -> Result<Is> {
     let (home, shell) = (config::home(), shell());
-    match state()? {
+    let terminal = ask(&shell)?;
+    match look(&home, &terminal.path, &shell) {
         Is::Missing => link(&home, &config::programs_dir().join("inbox"))?,
-        Is::Unfound { can_add: true } => add_line(&profile(&home, &shell).context("unknown shell")?)?,
+        Is::Unfound { can_add: true } => {
+            let files = terminal.zdotdir.filter(|_| shell.ends_with("zsh")).unwrap_or(home);
+            add_line(&profile(&files, &shell).context("unknown shell")?)?
+        }
         is => return Ok(is),
     }
     state()
@@ -134,9 +151,9 @@ fn link(home: &Path, program: &Path) -> Result<()> {
     }
     let link = folder(home).join(NAME);
     std::fs::create_dir_all(folder(home))?;
-    // An old link of ours may lead nowhere; anything else isn't ours to replace.
+    // Ours may lead nowhere by now; anything else isn't ours to replace.
     match link.symlink_metadata() {
-        Ok(m) if m.is_symlink() && (ours(&link) || !link.exists()) => std::fs::remove_file(&link)?,
+        Ok(m) if m.is_symlink() && ours(&link) => std::fs::remove_file(&link)?,
         Ok(_) => bail!("there is something else at {}; it stays as it is", link.display()),
         Err(_) => {}
     }
@@ -216,6 +233,12 @@ mod tests {
         assert_eq!(look(&home, &bin.display().to_string(), Path::new("/bin/zsh")), Is::Missing);
         link(&home, &mine).unwrap();
         assert_eq!(look(&home, &bin.display().to_string(), Path::new("/bin/zsh")), Is::Ready);
+        // One of another program stays, also if that is on a disk that isn't there now.
+        std::fs::remove_file(bin.join(NAME)).unwrap();
+        std::os::unix::fs::symlink("/Volumes/Tools/corvy", bin.join(NAME)).unwrap();
+        assert!(link(&home, &mine).unwrap_err().to_string().contains("something else"));
+        assert_eq!(bin.join(NAME).read_link().unwrap(), Path::new("/Volumes/Tools/corvy"));
+        std::fs::remove_file(bin.join(NAME)).unwrap();
         assert!(link(&home, &dir.path().join("nowhere")).is_err());
     }
 

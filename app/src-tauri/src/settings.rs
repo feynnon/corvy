@@ -16,10 +16,10 @@ fn changing(f: impl FnOnce(&Store) -> anyhow::Result<()>) -> Res {
     Ok(Value::Null)
 }
 
-/// Every setting and how it is now.
+/// Every setting and how it is now, and why some are missing.
 #[tauri::command(async)]
 pub fn settings() -> Res {
-    with_reader(settings::list).map(|s| json!(s))
+    with_reader(settings::list).map(|(list, trouble)| json!({ "list": list, "trouble": trouble }))
 }
 
 #[tauri::command(async)]
@@ -28,18 +28,18 @@ pub fn set_setting(name: String, on: bool) -> Res {
 }
 
 /// The user's answer to what a command changed: take it back, or leave it.
+/// `note`: what they saw. If a command has changed it once more since, nothing
+/// happens, and the window shows what is new.
 #[tauri::command(async)]
-pub fn answer_change(key: String, undo: bool) -> Res {
-    changing(|store| {
-        let what = What::from_key(&key)?;
-        if undo { settings::undo(store, &what) } else { settings::seen(store, &what) }
-    })
+pub fn answer_change(key: String, note: String, undo: bool) -> Res {
+    changing(|store| settings::answer(store, &What::from_key(&key)?, &note, undo).map(|_| ()))
 }
 
-/// The user has looked at the settings and closed them.
+/// The user has looked at the settings and closed them. `notes`: what stood
+/// there about changes.
 #[tauri::command(async)]
-pub fn settings_seen() -> Res {
-    changing(settings::page_seen)
+pub fn settings_seen(notes: Vec<String>) -> Res {
+    changing(|store| settings::page_seen(store, &notes))
 }
 
 /// Whether `corvy` works in a Terminal. `set_up`: does the next thing that is

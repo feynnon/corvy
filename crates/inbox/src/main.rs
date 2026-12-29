@@ -85,7 +85,10 @@ fn run() -> Result<()> {
         "picture-text" => inbox::ocr::read_stdin(),
         "sort" => {
             let limit = args.get(1).map(|n| n.parse()).transpose()?.unwrap_or(usize::MAX);
-            let (work, private) = inbox::sorter::sort(&Owner::load()?.user_id, limit, |i, n| eprintln!("{i} of {n}"))?;
+            let (work, private) = inbox::sorter::sort(&Owner::load()?.user_id, limit, |i, n| {
+                eprintln!("{i} of {n}");
+                true
+            })?;
             println!("{work} work, {private} private");
             Ok(())
         }

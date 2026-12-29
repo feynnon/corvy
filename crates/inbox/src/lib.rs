@@ -22,7 +22,7 @@ pub mod terminal;
 
 use serde_json::{json, Value};
 
-use config::{Owner, Settings};
+use config::{AgentAccess, Owner, Settings};
 use matrix::Client;
 use store::Store;
 use sync::Indexer;
@@ -188,10 +188,11 @@ fn notify_ended(network: &str) {
         .output();
 }
 
-/// Does the next piece of work unless the user turned that kind off. What is
-/// turned off stays undone, and `inbox voice` or `inbox pictures` still do it.
-fn unless_off(on: bool, next: impl FnOnce() -> anyhow::Result<bool>) -> anyhow::Result<bool> {
-    if on { next() } else { Ok(false) }
+/// Does the next piece of work unless the user turned that kind off, or nobody
+/// can tell because the file is broken. What is turned off stays undone, and
+/// `inbox voice` or `inbox pictures` still do it.
+fn unless_off(on: fn(&Settings) -> bool, next: impl FnOnce() -> anyhow::Result<bool>) -> anyhow::Result<bool> {
+    if on(&Settings::load_strictly()?) { next() } else { Ok(false) }
 }
 
 /// Writes down voice messages as they arrive, and the ones already there.
@@ -199,7 +200,7 @@ pub fn write_down_voice_messages() {
     let wait = |s| std::thread::sleep(std::time::Duration::from_secs(s));
     loop {
         // New ones first: their words matter more than their paragraphs.
-        match unless_off(Settings::load().voice_text, || Ok(transcribe_next()? || tidy_next()?)) {
+        match unless_off(|s| s.voice_text, || Ok(transcribe_next()? || tidy_next()?)) {
             Ok(true) => {}
             Ok(false) => wait(5),
             Err(e) => {
@@ -232,9 +233,11 @@ fn tidy_next() -> anyhow::Result<bool> {
     const BY_CLAUDE: i64 = 2;
     let store = Store::open(&config::index_path())?;
     let now = || jiff::Timestamp::now().as_second();
-    let ask_claude = Settings::load().ask_claude;
-    let want = if ask_claude { BY_CLAUDE } else { ON_THIS_MAC };
-    let Some(t) = store.next_untidied(want, now())? else { return Ok(false) };
+    // Nobody knows what is kept from agents if the list is broken: then
+    // nothing goes to Claude.
+    let access = AgentAccess::load().ok().filter(|_| Settings::load().ask_claude);
+    let Some(t) = store.next_untidied(access.as_ref(), now())? else { return Ok(false) };
+    let (ask_claude, want) = (t.by_claude, if t.by_claude { BY_CLAUDE } else { ON_THIS_MAC });
     let Some(program) = sokki::tidier() else { return Ok(false) };
     if sokki::in_meeting() || !sokki::memory_free() {
         return Ok(false);
@@ -244,6 +247,9 @@ fn tidy_next() -> anyhow::Result<bool> {
     let mut done = sokki::tidy(&program, &t.raw, &people, ask_claude);
     if ask_claude && done.is_err() != claude_failed(&store) {
         store.set_state(CLAUDE_FAILED, if done.is_err() { "1" } else { "" })?;
+        if done.is_ok() {
+            store.check_again()?;
+        }
     }
     if let (Err(e), true) = (&done, ask_claude && t.tidied == 0) {
         // Claude's limit, or no network: readable now, checked later.
@@ -307,7 +313,7 @@ pub fn read_pictures() {
         wait(3600);
     }
     loop {
-        match unless_off(Settings::load().picture_text, read_next_picture) {
+        match unless_off(|s| s.picture_text, read_next_picture) {
             // Half a second of work each: leaves room for everything else.
             Ok(true) => std::thread::sleep(std::time::Duration::from_millis(300)),
             Ok(false) => wait(5),
@@ -364,17 +370,23 @@ fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
 pub fn sort_new_chats() {
     loop {
         std::thread::sleep(std::time::Duration::from_secs(3600));
-        if !Settings::load().sort_chats || sokki::Model::installed().is_none() || sokki::in_meeting() || !sokki::memory_free() {
+        if sokki::Model::installed().is_none() || sokki::in_meeting() || !sokki::memory_free() {
             continue;
         }
         let Ok(owner) = Owner::load() else { continue };
-        // A new account brings hundreds of chats: a part each hour.
-        match sorter::sort(&owner.user_id, 100, |_, _| {}) {
+        match sort_if_on(&owner.user_id) {
             Ok((0, 0)) => {}
             Ok((work, private)) => eprintln!("sorted new chats: {work} work, {private} private"),
             Err(e) => eprintln!("sorting new chats failed: {e:#}"),
         }
     }
+}
+
+/// A part of them, as a new account brings hundreds. Stops when the user turns
+/// it off. How many went to work and to private.
+pub fn sort_if_on(owner: &str) -> anyhow::Result<(usize, usize)> {
+    let on = || Settings::load().sort_chats;
+    if on() { sorter::sort(owner, 100, |_, _| on()) } else { Ok((0, 0)) }
 }
 
 #[cfg(test)]

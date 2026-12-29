@@ -8,25 +8,27 @@ import { fileURLToPath } from 'node:url';
 const code = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../../crates/inbox/src/settings.rs'), 'utf8');
 const words = Object.fromEntries([...code.matchAll(/^const (\w+): &str = "([^"]+)";/gm)].map(([, name, text]) => [name, text]));
 const LIST = [...code.slice(code.indexOf('pub const SWITCHES')).matchAll(/Switch \{\s*name: "([^"]+)",\s*part: (\w+),\s*title: "([^"]+)",\s*about: "([^"]+)",[^]*?guard: (None|Some)/g)]
-  .map(([, name, part, title, about, guard]) => ({ name, part: words[part], title, about, protects_you: guard === 'Some', on: guard !== 'Some', usually: guard !== 'Some', waits: null, helps: null, changed: null }));
-const NETWORKS = ['linkedin', 'signal', 'whatsapp'].map((n) => ({ name: `agents.${n}`, network: n, part: 'Accounts', title: `Agents may read ${n}`, about: '', protects_you: true, on: true, usually: true, waits: null, helps: null, changed: null }));
+  .map(([, name, part, title, about, guard]) => ({ name, part: words[part], title, about, protects_you: guard === 'Some', on: guard !== 'Some', usually: guard !== 'Some', waits: null, helps: null, changed: null, note: null }));
+const NETWORKS = ['linkedin', 'signal', 'whatsapp'].map((n) => ({ name: `agents.${n}`, network: n, part: 'Accounts', title: `Agents may read ${n}`, about: '', protects_you: true, on: true, usually: true, waits: null, helps: null, changed: null, note: null }));
 
-const it = { list: [...LIST, ...NETWORKS], told: [], terminal: { is: 'missing' }, broken: null, slow: 0 };
+const it = { list: [...LIST, ...NETWORKS], told: [], terminal: { is: 'missing' }, broken: null, trouble: [] };
 const find = (name) => it.list.find((s) => s.name === name);
 export const agentAccess = () => it.list.filter((s) => s.network && !s.on).map((s) => s.network);
 export const notices = () => it.told;
 
 export function setting(cmd, args) {
   switch (cmd) {
-    case 'settings': return it.list;
-    case 'set_setting': if (it.broken) throw it.broken; Object.assign(find(args.name), { on: args.on, changed: null }); return {};
+    case 'settings': return { list: it.trouble.length ? it.list.filter((s) => s.network) : it.list, trouble: it.trouble };
+    case 'set_setting': if (it.broken) throw it.broken; Object.assign(find(args.name), { on: args.on, changed: null, note: null }); return {};
+    // An answer counts only for the note that was seen, as in the app.
     case 'answer_change': {
-      it.told = it.told.filter((n) => n.key !== args.key);
-      const s = find(args.key);
-      if (s) Object.assign(s, { on: args.undo ? !s.on : s.on, changed: null });
+      const s = find(args.key), told = it.told.find((n) => n.key === args.key);
+      if (typeof args.note !== 'string' || args.note !== (told || s)?.note) return {};
+      it.told = it.told.filter((n) => n !== told);
+      if (s) Object.assign(s, { on: args.undo ? !s.on : s.on, changed: null, note: null });
       return {};
     }
-    case 'settings_seen': for (const s of it.list) s.changed = null; return {};
+    case 'settings_seen': for (const s of it.list) if (args.notes.includes(s.note) && !s.protects_you) s.changed = s.note = null; return {};
     case 'terminal_command':
       if (args.setUp) it.terminal = it.terminal.is === 'missing' ? { is: 'unfound', can_add: true } : { is: 'ready' };
       return it.terminal;
@@ -135,25 +137,28 @@ export async function settingUp({ page, check, out, calls, accounts, kept }) {
   check(true, 'and what is in its way is said');
 
   // What a command changes shows at once, and goes when the page is closed.
-  await byCommand(() => Object.assign(find('picture-text'), { on: false, changed: new Date().toISOString() }));
+  const changed = (note) => ({ changed: new Date().toISOString(), note });
+  await byCommand(() => Object.assign(find('picture-text'), { on: false, ...changed('1') }));
   await row('picture-text').getByText(/^Changed at .+ on the command line$/).waitFor();
   check(!(await on('picture-text')) && (await told.count()) === 0, 'what a command changed shows in the open window, with when');
   await page.screenshot({ path: join(out, '4-settings-changed.png') });
   await row('picture-text').getByRole('button', { name: 'Undo' }).click();
   await page.waitForFunction(() => document.querySelector('[data-id="picture-text"] .switch').ariaChecked === 'true');
   check((await row('picture-text').locator('.changed').count()) === 0, 'and can be taken back there');
-  await byCommand(() => Object.assign(find('picture-text'), { changed: new Date().toISOString() }));
+  await byCommand(() => Object.assign(find('picture-text'), changed('2')));
   await row('picture-text').locator('.changed').waitFor();
+  Object.assign(find('sort-chats'), changed('3')); // the page hasn't heard of this one
   await page.keyboard.press('Escape');
   await page.locator('#reply').waitFor();
-  check(find('picture-text').changed === null, 'once the page was closed it is no news any more');
+  check(find('picture-text').changed === null && find('sort-chats').note === '3', 'once the page was closed it is no news any more, but only what stood there');
+  Object.assign(find('sort-chats'), { changed: null, note: null });
 
   // What lets others see more is said without opening anything.
   const at = new Date().toISOString();
   await byCommand(() => {
-    Object.assign(find('voice-check'), { on: true, changed: at });
-    it.told = [{ key: 'voice-check', title: 'Voice messages are now checked with Claude', means: 'Their text leaves this Mac.', at, until: null },
-      { key: 'agents.signal', title: 'Agents could read Signal', means: '', at, until: at }];
+    Object.assign(find('voice-check'), { on: true, changed: at, note: '4' });
+    it.told = [{ key: 'voice-check', title: 'Voice messages are now checked with Claude', means: 'Their text leaves this Mac.', at, until: null, note: '4' },
+      { key: 'agents.signal', title: 'Agents could read Signal', means: '', at, until: at, note: '5' }];
   });
   await told.first().waitFor();
   check(/Their text leaves this Mac\. Changed at .+ on the command line, by an agent or by you\./.test(await told.first().innerText()) && /From .+ to .+\. Changed on/.test(await told.nth(1).innerText()), 'what a command let others see is said in the column, also when it is over');
@@ -163,6 +168,16 @@ export async function settingUp({ page, check, out, calls, accounts, kept }) {
   await page.keyboard.press('Meta+b');
   await told.nth(1).getByRole('button', { name: 'OK' }).click();
   await page.waitForFunction(() => document.querySelectorAll('.told').length === 1);
+  // A command was faster than the click: that is a change they haven't seen.
+  it.told = [{ ...it.told[0], title: 'Voice messages were checked with Claude', until: at, note: '6' }];
+  Object.assign(find('voice-check'), { on: false, changed: null, note: null });
+  await told.getByRole('button', { name: 'Undo' }).click();
+  await told.getByText('Voice messages were checked with Claude').waitFor();
+  check(!find('voice-check').on && (await told.getByRole('button').allInnerTexts()).join() === 'OK', 'an answer counts only for what stood there; what is new is shown');
+  await byCommand(() => {
+    Object.assign(find('voice-check'), { on: true, changed: at, note: '7' });
+    it.told = [{ ...it.told[0], title: 'Voice messages are now checked with Claude', until: null, note: '7' }];
+  });
   await told.getByRole('button', { name: 'Undo' }).click();
   await page.waitForFunction(() => !document.querySelector('.told'));
   check(!find('voice-check').on, 'it is taken back with one click');
@@ -178,6 +193,14 @@ export async function settingUp({ page, check, out, calls, accounts, kept }) {
   await page.waitForFunction(() => !document.querySelector('[data-id="voice-check"] .switch').disabled);
   check(true, 'what protects the user can always be turned off');
   await byCommand(() => { find('voice-check').on = false; for (const n of ['voice-text', 'voice-check']) Object.assign(find(n), { waits: null, helps: null }); });
+
+  // A file that can't be read takes only its own settings away, and says so.
+  await byCommand(() => { it.trouble = ['/data/settings.json can’t be read.']; });
+  await box.getByRole('alert').getByText('settings.json can’t be read').waitFor();
+  check((await row('voice-text').count()) === 0 && (await knob('agents.whatsapp').isEnabled()), 'a broken file is named, and the other settings still work');
+  await page.screenshot({ path: join(out, '4-settings-trouble.png') });
+  await byCommand(() => { it.trouble = []; });
+  await row('voice-text').waitFor();
 
   // Small, and closed by another chat.
   await page.setViewportSize({ width: 760, height: 480 });
