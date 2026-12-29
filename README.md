@@ -218,7 +218,8 @@ Signal's address book. Someone with the same number on both is one contact; the 
 never is. All of it is on this Mac already, so no network is asked
 ([more](docs/research/2026-12-29-contacts.md)).
 
-What you keep from agents is left out here as well, and each list says how much. You see it with
+What you keep from agents is left out here as well, and each list says how much. `inbox notes`
+fails if you keep Signal or your Note to Self from agents. You see everything with
 `--include-hidden`. An agent could add that too, and the help asks it not to: a shell is no lock.
 
 ### Agents that write to you

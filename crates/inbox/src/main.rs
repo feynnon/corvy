@@ -1,7 +1,7 @@
 use anyhow::{bail, Result};
 use std::time::Duration;
 
-use inbox::config::{self, Owner};
+use inbox::config::{self, AgentAccess, Owner};
 use inbox::matrix::Client;
 use inbox::query::Reader;
 use inbox::store::{Label, Store};
@@ -18,7 +18,6 @@ Look things up (each says more with --help; the answers are JSON):
 Change something:
   inbox workspace CHAT_ID work|private   Put a chat into a workspace
   inbox note [--html FILE]     Write stdin into your own Note to Self on Signal
-  inbox notes                  What you wrote there lately
 
 Set up and keep running:
   inbox login BRIDGE [--flow F] Connect an account (whatsapp, signal, …)
@@ -32,7 +31,9 @@ Set up and keep running:
 
 fn main() {
     if let Err(e) = run() {
-        eprintln!("inbox: {e:#}");
+        // It may name people and chats.
+        let said = format!("{e:#}");
+        eprintln!("inbox: {}", said.split('\n').map(inbox::kinds::in_a_line).collect::<Vec<_>>().join("\n"));
         std::process::exit(1);
     }
 }
@@ -42,18 +43,11 @@ fn help() -> String {
     inbox::cli::as_called(&HELP.replace("{read}", &inbox::cli::overview()))
 }
 
-fn print(v: &serde_json::Value) {
-    println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
-}
-
 fn run() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cmd = args.first().cloned().unwrap_or("help".into());
-    if args.iter().skip(1).any(|a| a == "--help" || a == "-h")
-        && let Some(help) = inbox::cli::help(&cmd)
-    {
-        print!("{help}");
-        return Ok(());
+    if let Some(help) = inbox::cli::help_asked(&args) {
+        return inbox::cli::print(&help);
     }
     match cmd.as_str() {
         read if inbox::cli::has(read) => inbox::cli::run(&args),
@@ -65,9 +59,13 @@ fn run() -> Result<()> {
         }
         "index" => index(args.iter().any(|a| a == "--once")),
         "workspace" => {
-            let (Some(chat), Some(w)) = (args.get(1), args.get(2)) else { bail!("inbox workspace CHAT_ID work|private") };
+            // A chat the user keeps from agents is theirs to move.
+            let (hidden, words): (Vec<&String>, Vec<&String>) = args[1..].iter().partition(|a| *a == "--include-hidden");
+            let [chat, w] = words[..] else { bail!("inbox workspace CHAT_ID work|private [--include-hidden]") };
+            let access = AgentAccess::load()?;
+            let blocked = if hidden.is_empty() { access } else { AgentAccess::default() };
             let store = Store::open(&config::index_path())?;
-            Reader { store: &store, owner: Owner::load()?.user_id, blocked: Default::default(), pictures: false }.chat_info(chat)?;
+            Reader { store: &store, owner: Owner::load()?.user_id, blocked, pictures: false }.chat_info(chat)?;
             store.set_workspace(chat, &Label { workspace: w.parse()?, by_you: true, reason: None, sure: true, seen: None })?;
             Ok(())
         }
@@ -81,12 +79,6 @@ fn run() -> Result<()> {
             };
             let text = std::io::read_to_string(std::io::stdin())?;
             println!("{}", inbox::note::write(&Owner::load()?, &text, html.as_deref())?);
-            Ok(())
-        }
-        "notes" => {
-            let owner = Owner::load()?;
-            let store = Store::open_read(&config::index_path())?;
-            print(&inbox::note::read(&store, &owner, 50)?.into());
             Ok(())
         }
         "voice" => {
@@ -106,8 +98,7 @@ fn run() -> Result<()> {
             Ok(())
         }
         "-h" | "--help" | "help" => {
-            print!("{}", args.get(1).and_then(|c| inbox::cli::help(c)).unwrap_or_else(help));
-            Ok(())
+            inbox::cli::print(&args.get(1).and_then(|c| inbox::cli::help(c)).unwrap_or_else(help))
         }
         "--version" => {
             println!("inbox {}", env!("CARGO_PKG_VERSION"));

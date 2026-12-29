@@ -24,14 +24,22 @@ pub fn is_sound(file: &[u8]) -> bool {
         || matches!(file, [0xff, b, ..] if b & 0xe0 == 0xe0)
 }
 
+/// Whether a character shows nothing and can change how the text around it reads.
+pub fn unseen(c: char) -> bool {
+    matches!(c, '\u{61c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+}
+
+/// Text from someone else as a part of one line in a terminal: no line breaks,
+/// no control codes, nothing unseen.
+pub fn in_a_line(text: &str) -> String {
+    text.chars().filter(|c| !unseen(*c)).map(|c| if c.is_control() { ' ' } else { c }).collect()
+}
+
 /// A file's name from someone else's message, as it is shown and saved: no
 /// folders, no marks that make "fdp.exe" look like "exe.pdf", and still with
 /// its ending when it is shortened.
 pub fn file_name(name: &str) -> String {
     const LONGEST: usize = 120;
-    let unseen = |c: char| {
-        matches!(c, '\u{61c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
-    };
     let last = name.rsplit(['/', '\\']).next().unwrap_or("");
     let clean: String = last.chars().filter(|c| !unseen(*c) && *c != ':').collect();
     let words: Vec<&str> = clean.split(|c: char| c.is_whitespace() || c.is_control()).filter(|w| !w.is_empty()).collect();

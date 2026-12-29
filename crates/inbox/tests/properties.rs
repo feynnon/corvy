@@ -109,39 +109,85 @@ proptest! {
         }
     }
 
-    /// Chats are hidden from agents one by one or by network, and messages
-    /// answer each other across chats. Whatever an agent asks, no word of a
-    /// hidden one comes back.
+    /// Chats are hidden from agents one by one or by network, messages answer
+    /// each other across chats, and the address books know everyone. Whatever
+    /// an agent asks, no word and no number of a hidden chat comes back.
     #[test]
     fn nothing_of_a_hidden_chat_comes_back(
-        chats in vec(0..NETWORKS.len(), 1..6),
+        chats in vec(chat(), 1..6),
+        // Two chats that are with one person.
+        same in proptest::option::of((0..6usize, 0..6usize)),
         messages in vec((0..6usize, proptest::option::of(0..20usize), any::<bool>()), 1..20),
         networks in proptest::sample::subsequence(NETWORKS.to_vec(), 0..3),
         hidden in vec(any::<bool>(), 6),
     ) {
-        let (_dir, store) = store();
+        let (dir, store) = store();
         let ix = Indexer { store: &store, owner: "@owner:x".into() };
         let blocked = AgentAccess {
             networks: networks.iter().map(|n| n.to_string()).collect(),
             chats: (0..chats.len()).filter(|i| hidden[*i]).map(|i| format!("!{i}:x")).collect(),
         };
-        let hides = |chat: usize| hidden[chat] || networks.contains(&NETWORKS[chats[chat]]);
+        let hides = |i: usize| hidden[i] || networks.contains(&NETWORKS[chats[i].network]);
         // Every word of a chat says which one it is from.
-        let word = |chat: usize| format!("{}{}", if hides(chat) { "secret" } else { "open" }, ["one", "two", "three", "four", "five", "six"][chat]);
-        for (i, network) in chats.iter().enumerate() {
+        let word = |i: usize| format!("{}{}", if hides(i) { "secret" } else { "open" }, ["one", "two", "three", "four", "five", "six"][i]);
+        let same = same.filter(|(a, b)| a.max(b) < &chats.len() && chats[*a].network != chats[*b].network);
+        let number = |i: usize| format!("1202555010{}", same.filter(|(_, b)| *b == i).map_or(i, |(a, _)| a));
+        // Whoever is saved is known without a group, so also if it is hidden.
+        let saved = |i: usize| chats[i].saved && !(chats[i].group && hides(i));
+        // The person's id on the network, and what the address book has.
+        let mut books = [("signal", SIGNAL.to_string()), ("whatsapp", WHATSAPP.to_string())];
+        let id = |i: usize| match (NETWORKS[chats[i].network], chats[i].known_by) {
+            ("whatsapp", 2) => number(i),
+            ("whatsapp", _) => format!("lid-{}", word(i)),
+            ("signal", 1) => format!("pni_{}", word(i)),
+            _ => word(i),
+        };
+        for i in 0..chats.len() {
+            let (w, n) = (word(i), number(i));
+            let name = if saved(i) { w.clone() } else { String::new() };
+            match (NETWORKS[chats[i].network], chats[i].known_by) {
+                ("whatsapp", by) => {
+                    if by == 0 {
+                        books[1].1 += &format!("INSERT INTO whatsmeow_lid_map VALUES ('{w}', '{n}');");
+                    }
+                    books[1].1 += &format!("INSERT INTO whatsmeow_contacts VALUES ('{n}@s.whatsapp.net', '', '{name}', 'push{w}', '');
+                        INSERT INTO whatsmeow_contacts VALUES ('{w}@lid', '', '', 'push{w}', '');");
+                }
+                ("signal", 1) => books[0].1 += &format!("INSERT INTO signalmeow_recipients VALUES (NULL, '{w}', '+{n}', '', '{name}', 'push{w}');"),
+                ("signal", _) => books[0].1 += &format!("INSERT INTO signalmeow_recipients VALUES ('{w}', NULL, '+{n}', '', '{name}', 'push{w}');"),
+                _ => {}
+            }
+        }
+        for (network, sql) in books {
+            let folder = dir.path().join(network);
+            std::fs::create_dir(&folder).unwrap();
+            rusqlite::Connection::open(folder.join("bridge.db")).unwrap().execute_batch(&format!("PRAGMA synchronous = OFF; BEGIN; {sql} COMMIT;")).unwrap();
+        }
+        for (i, c) in chats.iter().enumerate() {
+            let network = NETWORKS[c.network];
+            // As Matrix writes ids: "_" is "__".
+            let person = format!("@{network}_{}:x", id(i).replace('_', "__"));
             let own: Vec<Value> = messages.iter().enumerate().filter(|(_, m)| m.0 % chats.len() == i).map(|(n, (_, about, file))| {
                 let mut content = json!({"msgtype": if *file { "m.image" } else { "m.text" }, "body": word(i), "url": "mxc://x/y"});
                 if let Some(a) = about {
                     content["m.relates_to"] = json!({"m.in_reply_to": {"event_id": format!("${a}")}});
                 }
-                json!({"type":"m.room.message","event_id":format!("${n}"),"sender":format!("@{}:x", word(i)),"origin_server_ts":n,"content":content})
+                json!({"type":"m.room.message","event_id":format!("${n}"),"sender":person,"origin_server_ts":n,"content":content})
             }).collect();
-            // Someone in every chat of a network, and someone only in this one.
-            let member = |who: &str| json!({"type":"m.room.member","state_key":format!("@{who}:x"),"content":{"membership":"join","displayname":who}});
-            let state = json!([member("everywhere"), member(&word(i)), {"type":"m.bridge","state_key":"b","content":{"protocol":{"id":NETWORKS[*network]}}},
-                {"type":"m.room.name","state_key":"","content":{"name":word(i)}},
-                {"type":"m.room.topic","state_key":"","content":{"topic":word(i)}}]);
-            ix.apply_sync(&json!({"rooms":{"join":{format!("!{i}:x"):{"state":{"events":state},"timeline":{"events":own}}}}})).unwrap();
+            let member = |id: &str, name: &str| json!({"type":"m.room.member","state_key":id,"content":{"membership":"join","displayname":name}});
+            let mut state = vec![member(&person, &word(i)), json!({"type":"m.bridge","state_key":"b","content":{"protocol":{"id":network}}}),
+                json!({"type":"m.room.name","state_key":"","content":{"name":word(i)}}),
+                json!({"type":"m.room.topic","state_key":"","content":{"topic":word(i)}})];
+            if c.group {
+                // Someone in every group of a network.
+                state.push(member(&format!("@{network}_everywhere:x"), "everywhere"));
+            }
+            let room = format!("!{i}:x");
+            ix.apply_sync(&json!({"rooms":{"join":{&room:{"state":{"events":state},"timeline":{"events":own}}}}})).unwrap();
+            store.set_room_flag(&room, "is_dm", (c.marked && !c.group) as i64).unwrap();
+            if c.left {
+                store.ensure_room(&room, "leave").unwrap();
+            }
         }
         let r = Reader { store: &store, owner: "@owner:x".into(), blocked, pictures: false };
         let mut said = r.list_chats(&ChatFilter { limit: 50, ..Default::default() }).unwrap().to_string();
@@ -149,24 +195,60 @@ proptest! {
         for words in ["secret", "open"] {
             said += &r.search(words, &SearchFilter { limit: 50, ..Default::default() }).unwrap().to_string();
         }
-        for chat in 0..chats.len() {
-            let read = r.read_chat(&format!("!{chat}:x"), 50, None, None, None);
-            prop_assert_eq!(read.is_err(), hides(chat));
+        for i in 0..chats.len() {
+            let read = r.read_chat(&format!("!{i}:x"), 50, None, None, None);
+            prop_assert_eq!(read.is_err(), hides(i));
             said += &read.map(|c| c.to_string()).unwrap_or_default();
         }
-        let contacts = Contacts::load(&r, AddressBooks::default()).unwrap();
+        let contacts = Contacts::load(&r, AddressBooks::read(dir.path())).unwrap();
         said += &contacts.list(&ContactFilter { limit: 50, ..Default::default() }).unwrap().to_string();
-        for chat in 0..chats.len() {
-            let about = contacts.chat(&format!("!{chat}:x"), 50, &r.blocked);
-            prop_assert_eq!(about.is_err(), hides(chat));
-            let person = contacts.one(&word(chat)).map(|c| c.to_string()).ok();
-            prop_assert_eq!(person.is_none(), hides(chat));
-            said += &format!("{}{}", about.unwrap_or_default(), person.unwrap_or_default());
+        for (i, c) in chats.iter().enumerate() {
+            let about = contacts.chat(&format!("!{i}:x"), 50, &r.blocked);
+            prop_assert_eq!(about.is_err(), hides(i) || c.left);
+            said += &about.unwrap_or_default().to_string();
+            for who in [word(i), format!("push{}", word(i)), format!("{}:{}", NETWORKS[c.network], id(i))] {
+                let person = contacts.one(&who).map(|c| c.to_string()).ok();
+                if hides(i) {
+                    prop_assert_eq!(&person, &None, "{}", who);
+                } else if !c.left && who.contains(':') {
+                    prop_assert!(person.is_some(), "{} is lost", who);
+                }
+                said += &person.unwrap_or_default();
+            }
         }
         prop_assert!(!said.contains("secret"), "{}", said);
-        prop_assert_eq!(said.contains("open"), (0..chats.len()).any(|c| !hides(c)));
+        for i in (0..chats.len()).filter(|i| hides(*i)) {
+            let open_elsewhere = (0..chats.len()).any(|j| !hides(j) && number(j) == number(i));
+            prop_assert!(open_elsewhere || !said.contains(&number(i)), "{}: {}", number(i), said);
+        }
+        prop_assert_eq!(said.contains("open"), (0..chats.len()).any(|i| !hides(i)));
         for network in networks {
             prop_assert!(!said.contains(network), "{}: {}", network, said);
         }
     }
+}
+
+const WHATSAPP: &str = "CREATE TABLE user_login (id TEXT); CREATE TABLE whatsmeow_lid_map (lid TEXT, pn TEXT);
+    CREATE TABLE whatsmeow_contacts (their_jid TEXT, first_name TEXT, full_name TEXT, push_name TEXT, business_name TEXT);";
+const SIGNAL: &str = "CREATE TABLE user_login (id TEXT); CREATE TABLE signalmeow_recipients
+    (aci_uuid TEXT, pni_uuid TEXT, e164_number TEXT, nickname TEXT, contact_name TEXT, profile_name TEXT);";
+
+/// A chat with one person, or a group with one more.
+#[derive(Debug, Clone)]
+struct Chat {
+    network: usize,
+    group: bool,
+    /// The server says it is a chat of two; it doesn't always.
+    marked: bool,
+    /// WhatsApp: an id of its own with the number (0) or without (1), or the
+    /// number (2). Signal: its id, or one that only stands for the number (1).
+    known_by: u8,
+    saved: bool,
+    /// The user has left it.
+    left: bool,
+}
+
+fn chat() -> impl Strategy<Value = Chat> {
+    (0..NETWORKS.len(), any::<bool>(), any::<bool>(), 0..3u8, any::<bool>(), proptest::bool::weighted(0.2))
+        .prop_map(|(network, group, marked, known_by, saved, left)| Chat { network, group, marked, known_by, saved, left })
 }

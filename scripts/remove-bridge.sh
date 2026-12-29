@@ -11,9 +11,16 @@ source "$here/scripts/lib.sh"
 b="${1:?usage: scripts/remove-bridge.sh NETWORK}"
 port_for "$b" >/dev/null
 
-if [[ -x "$BIN/inbox" ]] && "$BIN/inbox" status | jq -e --arg b "$b" '.accounts[$b].connected == true' >/dev/null; then
-  echo "$b still has an account connected; log out first" >&2
-  exit 1
+if [[ -x "$BIN/inbox" ]]; then
+  # A network that is kept from agents has an account all the same.
+  if ! connected="$("$BIN/inbox" status --include-hidden | jq -r --arg b "$b" '.accounts[$b].connected')"; then
+    echo "can't tell whether $b has an account connected; nothing removed" >&2
+    exit 1
+  fi
+  if [[ "$connected" == true ]]; then
+    echo "$b still has an account connected; log out first" >&2
+    exit 1
+  fi
 fi
 launchctl bootout "gui/$(id -u)/$LABEL_PREFIX.mautrix-$b" 2>/dev/null || true
 trash="$HOME/.Trash/Corvy $b $(date +%Y-%m-%d\ %H.%M.%S)"

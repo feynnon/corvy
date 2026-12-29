@@ -6,7 +6,7 @@ use jiff::civil::{Date, DateTime};
 use jiff::{tz::TimeZone, Timestamp};
 use rusqlite::{params, params_from_iter, types::Value as Sql, OptionalExtension};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use crate::kinds::file_name;
 use crate::store::{Store, Workspace};
@@ -47,7 +47,7 @@ fn parse_time_in(zone: TimeZone, s: &str) -> Result<i64> {
 pub struct Reader<'a> {
     pub store: &'a Store,
     pub owner: String,
-    /// What agents may not see (empty for the app and the CLI).
+    /// What agents may not see (empty for the app).
     pub blocked: crate::config::AgentAccess,
     /// For the app: adds the address of each chat's and sender's picture, and
     /// which reactions a chat takes.
@@ -228,7 +228,7 @@ impl<'a> Reader<'a> {
 
     /// The chats that match, as SQL after `FROM`, and its arguments: ?1 is the
     /// owner, the rest are positional after it.
-    fn matching(&self, f: &ChatFilter, now: i64) -> (String, Vec<Sql>) {
+    fn matching(&self, f: &ChatFilter, now: i64) -> Result<(String, Vec<Sql>)> {
         let mut sql = format!(
             "rooms r LEFT JOIN workspaces w ON w.room_id = r.room_id LEFT JOIN places p ON p.room_id = r.room_id
              WHERE {A_CHAT_SQL}"
@@ -266,7 +266,7 @@ impl<'a> Reader<'a> {
         if f.needs_reply {
             sql.push_str(
                 " AND (SELECT e.sender FROM events e WHERE e.room_id = r.room_id AND e.replaces IS NULL
-                   ORDER BY e.ts DESC LIMIT 1) != ?1",
+                   AND e.kind != 'notice' ORDER BY e.ts DESC LIMIT 1) != ?1",
             );
         }
         for n in &self.blocked.networks {
@@ -278,8 +278,8 @@ impl<'a> Reader<'a> {
             args.push(Sql::Text(c.clone()));
         }
         if let Some(q) = &f.query {
-            sql.push_str(&format!(" AND {TITLE_SQL} LIKE ?"));
-            args.push(Sql::Text(format!("%{q}%")));
+            sql.push_str(" AND r.room_id IN (SELECT value FROM json_each(?))");
+            args.push(Sql::Text(json!(self.titled(q)?).to_string()));
         }
         if let Some(d) = f.direct {
             sql.push_str(if d { " AND r.is_dm = 1" } else { " AND r.is_dm = 0" });
@@ -292,12 +292,28 @@ impl<'a> Reader<'a> {
             sql.push_str(&format!(" AND {LAST_MESSAGE_SQL} < ?"));
             args.push(Sql::Integer(t));
         }
-        (sql, args)
+        Ok((sql, args))
+    }
+
+    /// The chats with this in their title. Not with LIKE, which takes % for
+    /// anything and doesn't know that Ö is a big ö.
+    fn titled(&self, part: &str) -> Result<Vec<String>> {
+        let part = part.to_lowercase();
+        let mut st = self.store.db.prepare_cached(&format!("SELECT r.room_id, {TITLE_SQL} FROM rooms r WHERE {A_CHAT_SQL}"))?;
+        let all = st.query_map([&self.owner], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<Vec<(String, String)>, _>>()?;
+        Ok(all.into_iter().filter(|(_, title)| title.to_lowercase().contains(&part)).map(|(id, _)| id).collect())
+    }
+
+    /// What to say about something that isn't there. The same for what is
+    /// hidden: a difference would tell which it is.
+    fn none(&self, what: &str, id: &str) -> String {
+        let kept = !self.blocked.networks.is_empty() || !self.blocked.chats.is_empty();
+        format!("no {what} {id:?}{}", if kept { " that agents may see" } else { "" })
     }
 
     /// How many chats match, on all pages together.
     pub fn count_chats(&self, f: &ChatFilter) -> Result<i64> {
-        let (matching, args) = self.matching(f, now());
+        let (matching, args) = self.matching(f, now())?;
         // The owner is only named where a filter needs it: SQLite wants every
         // argument used.
         let sql = number_params(&format!("SELECT count(*) FROM {matching} AND ?1 IS NOT NULL"));
@@ -306,19 +322,24 @@ impl<'a> Reader<'a> {
 
     /// The networks there are chats on.
     pub fn networks(&self) -> Result<Vec<String>> {
-        let mut st = self.store.db.prepare(&format!("SELECT DISTINCT r.network FROM rooms r WHERE {A_CHAT_SQL} ORDER BY 1"))?;
-        let all = st.query_map([], |r| r.get(0))?.collect::<Result<Vec<String>, _>>()?;
-        Ok(all.into_iter().filter(|n| !self.blocked.networks.contains(n)).collect())
+        let mut st = self.store.db.prepare(&format!("SELECT r.room_id, r.network FROM rooms r WHERE {A_CHAT_SQL}"))?;
+        let all = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<Vec<(String, String)>, _>>()?;
+        let shown = all.into_iter().filter(|(id, network)| !self.blocked.hides(id, Some(network)));
+        Ok(shown.map(|(_, network)| network).collect::<BTreeSet<_>>().into_iter().collect())
     }
 
     /// Where a message's attachment is (mxc://…).
     pub fn attachment(&self, message: &str) -> Result<String> {
-        let room: Option<String> =
-            self.store.db.query_row("SELECT room_id FROM events WHERE event_id = ?1", [message], |r| r.get(0)).optional()?;
-        if let Some(room) = room {
-            self.chat_info(&room)?;
-        }
-        self.store.media_url(message)?.ok_or_else(|| anyhow::anyhow!("no attachment in {message:?}"))
+        let of: Option<(String, Option<String>)> = self
+            .store
+            .db
+            .query_row("SELECT e.room_id, r.network FROM events e LEFT JOIN rooms r ON r.room_id = e.room_id WHERE e.event_id = ?1", [message], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?;
+        let hidden = of.is_some_and(|(room, network)| self.blocked.hides(&room, network.as_deref()));
+        let url = if hidden { None } else { self.store.media_url(message)? };
+        url.ok_or_else(|| anyhow::anyhow!(self.none("attachment in", message)))
     }
 
     /// How many chats the user keeps from agents, whatever was asked for: a
@@ -330,7 +351,7 @@ impl<'a> Reader<'a> {
 
     pub fn list_chats(&self, f: &ChatFilter) -> Result<Value> {
         let now = now();
-        let (matching, mut args) = self.matching(f, now);
+        let (matching, mut args) = self.matching(f, now)?;
         let mut sql = format!(
             "SELECT r.room_id, {TITLE_SQL}, r.network, r.is_dm, r.unread, r.last_ts,
                (SELECT count(*) FROM members m WHERE m.room_id = r.room_id AND m.membership = 'join'
@@ -449,12 +470,10 @@ impl<'a> Reader<'a> {
                 },
             )
             .optional()?;
-        let Some((mut info, network, bot)) = row else {
-            bail!("no chat {room:?}; list_chats gives the ids");
+        let shown = row.filter(|(_, network, _)| !self.blocked.hides(room, network.as_deref()));
+        let Some((mut info, _, bot)) = shown else {
+            bail!("{}; a list of chats gives the ids", self.none("chat", room));
         };
-        if self.blocked.hides(room, network.as_deref()) {
-            bail!("the user hasn't shared this chat with agents");
-        }
         let mut members: Vec<String> = self
             .members(room)?
             .into_iter()
@@ -1096,6 +1115,30 @@ mod tests {
         assert_eq!(r.chat_info("!li:x").unwrap()["state"], "muted");
         st.set_muted_rooms(&[]).unwrap();
         assert_eq!(r.chat_info("!li:x").unwrap()["state"], "settled");
+    }
+
+    #[test]
+    fn chats_are_found_by_any_name_and_a_notice_is_no_reply() {
+        let (_d, st) = filled();
+        st.set_room_field("!li:x", "name", Some("Özlem 100%")).unwrap();
+        st.set_room_field("!wa:x", "name", Some("Chess_club")).unwrap();
+        let r = Reader { store: &st, owner: "@owner:x".into(), blocked: Default::default(), pictures: false };
+        let found = |q: &str| {
+            let f = ChatFilter { query: Some(q.into()), limit: 10, ..Default::default() };
+            let all = r.list_chats(&f).unwrap();
+            assert_eq!(all.as_array().unwrap().len() as i64, r.count_chats(&f).unwrap());
+            all.as_array().unwrap().iter().map(|c| c["chat_id"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!((found("özlem"), found("CHESS_"), found("%"), found("_")), (vec!["!li:x".into()], vec!["!wa:x".into()], vec!["!li:x".into()], vec!["!wa:x".into()]));
+        assert_eq!(found("s?c"), [] as [String; 0]);
+
+        let waiting = || r.count_chats(&ChatFilter { needs_reply: true, ..Default::default() }).unwrap();
+        assert_eq!(waiting(), 1);
+        st.insert_event(&crate::store::Event {
+            event_id: "$n".into(), room_id: "!wa:x".into(), sender: "@whatsappbot:x".into(), ts: 9, kind: "notice".into(),
+            body: Some("Ada joined".into()), ..Default::default()
+        }).unwrap();
+        assert_eq!(waiting(), 1, "the last message there is still the user's");
     }
 
     #[test]

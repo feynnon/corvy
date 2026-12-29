@@ -5,7 +5,7 @@
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::Value;
 
-use crate::config::{self, Owner};
+use crate::config::{self, AgentAccess, Owner};
 use crate::matrix::{self, Client};
 use crate::query::Reader;
 use crate::store::Store;
@@ -51,10 +51,22 @@ pub fn write(owner: &Owner, text: &str, html: Option<&str>) -> Result<String> {
     sent["event_id"].as_str().map(String::from).ok_or_else(|| anyhow!("the note got no id"))
 }
 
-/// What the user wrote there lately, oldest first.
-pub fn read(store: &Store, owner: &Owner, limit: i64) -> Result<Vec<Value>> {
-    let Some(room) = store.get_state("note_room")? else { return Ok(vec![]) };
-    let r = Reader { store, owner: owner.user_id.clone(), blocked: Default::default(), pictures: false };
+/// What the user wrote there lately, oldest first. Fails if they keep it from
+/// agents, unless `include_hidden`. What a note quotes from another chat that
+/// is kept from agents is left out in any case.
+pub fn read(store: &Store, owner: &Owner, limit: i64, access: &AgentAccess, include_hidden: bool) -> Result<Vec<Value>> {
+    let room = store.get_state("note_room")?;
+    if !include_hidden && access.hides(room.as_deref().unwrap_or(""), Some(BRIDGE)) {
+        bail!("the user keeps their notes from agents (--include-hidden, only if they ask for it)");
+    }
+    let Some(room) = room else { return Ok(vec![]) };
+    let mut blocked = access.clone();
+    if blocked.networks.iter().any(|n| n == BRIDGE) {
+        blocked.networks.retain(|n| n != BRIDGE);
+        blocked.chats.extend(store.rooms_on(BRIDGE)?);
+    }
+    blocked.chats.retain(|c| *c != room);
+    let r = Reader { store, owner: owner.user_id.clone(), blocked, pictures: false };
     let mut chat = r.read_chat(&room, limit, None, None, None)?;
     let all = chat["messages"].as_array_mut().map(std::mem::take).unwrap_or_default();
     Ok(all.into_iter().filter(from_user).collect())
@@ -93,7 +105,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("i.sqlite")).unwrap();
         let owner = Owner { homeserver: String::new(), user_id: "@owner:x".into(), access_token: String::new() };
-        assert!(read(&store, &owner, 50).unwrap().is_empty());
+        let read = |access: &AgentAccess| read(&store, &owner, 50, access, false);
+        assert!(read(&AgentAccess::default()).unwrap().is_empty());
+        let hidden = AgentAccess { networks: vec![BRIDGE.into()], chats: vec![] };
+        assert!(read(&hidden).is_err(), "not the same as having no notes");
         let event = |id: &str, body: &str, ts| crate::store::Event {
             event_id: id.into(), room_id: "!note:x".into(), sender: "@owner:x".into(), ts, kind: "text".into(),
             body: Some(body.into()), ..Default::default()
@@ -102,7 +117,7 @@ mod tests {
         store.insert_event(&event("$1", "Call the dentist", 1)).unwrap();
         store.insert_event(&event("$2", "🤖 Noted.", 2)).unwrap();
         store.set_state("note_room", "!note:x").unwrap();
-        let notes = read(&store, &owner, 50).unwrap();
+        let notes = read(&AgentAccess::default()).unwrap();
         assert_eq!(notes.iter().map(|n| n["id"].as_str().unwrap()).collect::<Vec<_>>(), ["$1"]);
     }
 }

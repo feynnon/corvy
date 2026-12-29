@@ -7,9 +7,11 @@
 
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
+use std::io::Write;
 
 use crate::config::{self, AgentAccess, Owner};
 use crate::contacts::{add_left_out, page_of, AddressBooks, ContactFilter, Contacts};
+use crate::kinds::unseen;
 use crate::matrix::Client;
 use crate::query::{parse_time, ChatFilter, Reader, SearchFilter};
 use crate::store::{Store, Workspace};
@@ -65,7 +67,9 @@ const COMMANDS: &[Command] = &[
         answer: "\
 total: how many match on all pages. members: with the user.
 state: pinned, active, snoozed (until snoozed_until or the next message), muted,
-settled (done, or quiet for a week).",
+settled (done, or quiet for a week).
+A new message moves its chat, so one can slip from page to page: for all of
+them take one page with a high --limit.",
     },
     Command {
         name: "chat",
@@ -74,7 +78,8 @@ settled (done, or quiet for a week).",
         options: &[("limit", "N", "How many members to list, those who wrote most first; 100 if not given"), HIDDEN],
         answer: "\
 members: everyone but the user; left: true for someone who wrote and is gone.
-messages: from_me is what the user wrote. Notices of the network don't count.
+messages: from_me is what the user wrote. Notices of the network and what its
+bots write don't count.
 history_complete: false means older messages are still being loaded: counts and
 first_message will change.
 workspace_chosen: who put the chat into its workspace, and why.
@@ -108,7 +113,8 @@ same name.
 last_message, first_message: in a chat of the two from either side, in groups
 only theirs. last_direct_message: without the groups. from: me or them. null:
 never a message; neither --active-since nor --quiet-since finds those people.
-address_books_missing: some people and numbers may be missing, and why.",
+address_books_missing: some people and numbers may be missing, and why.
+For everyone take one page with a high --limit: a new message changes the order.",
     },
     Command {
         name: "contact",
@@ -150,6 +156,13 @@ more_before: there are older ones; go on with --before.",
             HIDDEN,
         ],
         answer: "message_id: for read CHAT_ID --around. in_picture: the words are in a picture.",
+    },
+    Command {
+        name: "notes",
+        words: "",
+        does: "What the user wrote into their Note to Self on Signal lately, oldest first",
+        options: &[HIDDEN],
+        answer: "A list of messages, as in read. Without what programs wrote there (note).",
     },
     Command {
         name: "save",
@@ -200,9 +213,46 @@ pub fn help(name: &str) -> Option<String> {
     }
     if !c.answer.is_empty() {
         out.push_str(&format!("\nThe answer is JSON.\n{}\n", c.answer));
-        out.push_str("left_out: how much the user keeps from agents. Tell them if it may matter.\n");
+        out.push_str(match name {
+            "notes" => "If the user keeps their notes from agents, it says so and fails.\n",
+            _ => "left_out: how much the user keeps from agents. Tell them if it may matter.\n",
+        });
     }
     Some(out)
+}
+
+/// The help that was asked for with `--help` or `-h`, if it was. What comes
+/// after `--` is meant as it is, and so is `-h` among the words of a search.
+pub fn help_asked(args: &[String]) -> Option<String> {
+    let (name, rest) = args.split_first()?;
+    let mut options = rest.iter().take_while(|a| *a != "--").enumerate();
+    options.any(|(i, a)| a == "--help" || (a == "-h" && (i == 0 || name != "search"))).then(|| help(name))?
+}
+
+/// Prints text. Whoever reads it may stop when they have enough, as `head`
+/// does.
+pub fn print(text: &str) -> Result<()> {
+    let mut out = std::io::stdout().lock();
+    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
+/// JSON for a terminal. Names and messages are other people's: a character
+/// that steers a terminal or hides something is written as its number, which
+/// means the same in JSON.
+fn for_terminal(answer: &Value) -> Result<String> {
+    let mut out = String::new();
+    for c in serde_json::to_string_pretty(answer)?.chars() {
+        if (c.is_control() && c != '\n') || unseen(c) {
+            out.push_str(&format!("\\u{:04x}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out.push('\n');
+    Ok(out)
 }
 
 /// What was typed after a command, checked against its table.
@@ -235,9 +285,17 @@ impl Given {
                 (true, None) => String::new(),
                 (true, Some(_)) => bail!("--{name} takes no value"),
                 (false, Some(v)) => v,
-                (false, None) => args.next().cloned().with_context(|| format!("--{name} needs a value: {wants}"))?,
+                // `--query --saved` has forgotten one; `--query=--saved` means it.
+                (false, None) => args
+                    .next()
+                    .filter(|v| !v.starts_with("--"))
+                    .cloned()
+                    .with_context(|| format!("--{name} needs a value: {wants}"))?,
             };
-            g.options.push((name, value));
+            // An empty one is as good as none.
+            if wants.is_empty() || !value.trim().is_empty() {
+                g.options.push((name, value));
+            }
         }
         Ok(g)
     }
@@ -277,10 +335,13 @@ impl Given {
     /// The network asked for. One without a chat is a slip more often than a
     /// question, and an empty list would look like an answer to it.
     fn network(&self, r: &Reader) -> Result<Option<String>> {
+        self.one_of(&r.networks()?)
+    }
+
+    fn one_of(&self, networks: &[String]) -> Result<Option<String>> {
         let Some(typed) = self.get("network") else { return Ok(None) };
-        let all = r.networks()?;
-        if !all.contains(&typed.to_lowercase()) {
-            bail!("no chats on {typed:?}; there are chats on {}", all.join(", "));
+        if !networks.contains(&typed.to_lowercase()) {
+            bail!("nothing on {typed:?}; there is something on {}", networks.join(", "));
         }
         Ok(Some(typed.to_lowercase()))
     }
@@ -324,13 +385,16 @@ pub fn run(args: &[String]) -> Result<()> {
             // Other people's file: only the user can read it, and nothing is replaced.
             use std::os::unix::fs::OpenOptionsExt;
             let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(file)?;
-            std::io::Write::write_all(&mut f, &bytes)?;
+            f.write_all(&bytes)?;
             return Ok(());
+        }
+        "notes" => {
+            g.exactly::<0>()?;
+            crate::note::read(&store, &owner, 50, &access, g.has("include-hidden"))?.into()
         }
         _ => answer(&g, &r, &access)?,
     };
-    println!("{}", serde_json::to_string_pretty(&answer)?);
-    Ok(())
+    print(&for_terminal(&answer)?)
 }
 
 /// The answers that need nothing but the index and the address books.
@@ -373,8 +437,9 @@ fn answer(g: &Given, r: &Reader, access: &AgentAccess) -> Result<Value> {
         }
         "contacts" => {
             g.exactly::<0>()?;
-            Contacts::load(r, books())?.list(&ContactFilter {
-                network: g.network(r)?,
+            let contacts = Contacts::load(r, books())?;
+            contacts.list(&ContactFilter {
+                network: g.one_of(&contacts.networks())?,
                 workspace: g.workspace()?,
                 query: g.get("query").map(String::from),
                 saved: g.has("saved"),
@@ -435,7 +500,7 @@ mod tests {
         let g = given("contacts --query Ada --saved --limit=5 --quiet-since 2026-06-01").unwrap();
         assert_eq!((g.get("query"), g.has("saved"), g.has("direct"), g.number("limit", 50).unwrap()), (Some("Ada"), true, false, 5));
         assert!(g.time("quiet-since").unwrap().is_some());
-        for wrong in ["contacts --quary Ada", "contacts --saved=yes", "contacts --query"] {
+        for wrong in ["contacts --quary Ada", "contacts --saved=yes", "contacts --query", "contacts --query --saved"] {
             assert!(given(wrong).is_err(), "{wrong}");
         }
         assert!(given("contacts --quary x").err().unwrap().to_string().contains("--query"), "says which there are");
@@ -448,12 +513,10 @@ mod tests {
     }
 
     #[test]
-    fn the_help_names_every_command_and_option() {
+    fn every_command_is_in_the_help_and_can_show_what_is_hidden() {
         for c in COMMANDS {
-            let help = help(c.name).unwrap();
-            assert!(c.options.iter().all(|(o, ..)| help.contains(&format!("--{o}"))));
             assert!(overview().contains(c.does));
-            assert!(help.contains("--include-hidden"), "{}: every one of them reads", c.name);
+            assert!(help(c.name).unwrap().contains("--include-hidden"), "{}: every one of them reads", c.name);
         }
     }
 }

@@ -353,6 +353,13 @@ impl Store {
         Ok(Store { db })
     }
 
+    /// Every chat of a network, also those the user has left.
+    pub fn rooms_on(&self, network: &str) -> Result<Vec<String>> {
+        let mut st = self.db.prepare("SELECT room_id FROM rooms WHERE network = ?1")?;
+        let rooms = st.query_map([network], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        Ok(rooms)
+    }
+
     pub fn get_state(&self, key: &str) -> Result<Option<String>> {
         Ok(self
             .db

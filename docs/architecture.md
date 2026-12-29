@@ -71,8 +71,14 @@ is asked ([why not over their API](research/2026-12-29-contacts.md)). One phone 
 is one person. `cli.rs` has the commands that read, `inbox mcp` the same answers as
 tools. Both leave out what the user keeps from agents (`agent-access.json`): a hidden
 chat, everyone known only from hidden ones, and people in the address book whose own
-chat is hidden. They say how much is missing, always the whole number, so that nobody
-can find out who it is by asking for names. `--include-hidden` is for the user.
+chat is hidden, also if the user has left it. In doubt a chat counts as one with a
+single person, and an entry with the same name as theirs. What can't be seen: the
+network doesn't say whose number it is, and the user saved them under another name;
+then the address book still has them, without a word about the chat. Both say how much
+is missing, always the whole number, and answer about a hidden chat as about one that
+doesn't exist, so that nobody can find out who it is by asking. `--include-hidden` is
+for the user, and scripts that must know about every account need it
+(`remove-bridge.sh`).
 
 Pictures stay on the Matrix server. The index holds their addresses (`mxc://…`):
 a chat's in `rooms.avatar`, a person's in `members.avatar`. The app asks the
