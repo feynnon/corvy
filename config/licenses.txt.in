@@ -20,7 +20,7 @@ Libraries.txt lists the libraries inside all of them and their licences.
 The source code of everything here, in exactly these versions and with the
 scripts that build it, lies next to the app, free of charge:
 
-  https://github.com/feynnon/corvy/releases/download/v@VERSION@/Corvy-@VERSION@-source.tar.xz
+  https://github.com/feynnon/corvy/releases/download/v@VERSION@/Corvy-source.tar.xz
 
 Corvy itself: github.com/feynnon/corvy, commit @COMMIT@
 
