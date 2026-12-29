@@ -74,7 +74,9 @@ room in a small window, and the pictures stay large enough to know people by.
 - In the list: pinned chats, then the active ones. Snoozed, Muted and Settled are
   groups at the end, folded; their headings stay in sight at the bottom.
 - Below it: what the window has to say (a login that has ended, a notice, Undo),
-  then settings, accounts and where the messages are.
+  then settings and accounts. Beside them stands nothing while all is well: no time
+  of the last look for news, no word that all is on this Mac (the owner's decision,
+  2026-12-29). Only while older messages are loading, it says so there.
 - Without the column (⌘B) what has to be said stands at the top of the chat.
 - Messages and the field you write in share their edges: 736 at most with 20 on
   each side, in the middle.
@@ -168,6 +170,7 @@ No state is told by colour alone, and none is faded out.
 | under the pointer | `--hover`, and the buttons at the right |
 | pinned | on top, with a pin after the name |
 | logged out | a line above the foot with the network and Connect, without a click |
+| nothing arrives any more | a line above the foot in `--alert`: since when, and what to do |
 | snoozed | in the group Snoozed, with the time it returns instead of its own |
 | muted | in the group Muted; never 600, never gold; the heading says "1 unread" in `--muted` |
 | settled | in the group Settled, otherwise a row like any other |

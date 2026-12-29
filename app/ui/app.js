@@ -169,9 +169,29 @@ function renderSide() {
   // A login that has ended means messages are missing, so it says so itself.
   const ended = Object.keys(state.accounts).filter((n) => state.accounts[n].connected === false && state.accounts[n].login_ended);
   $('ended').replaceChildren(...ended.map((n) => el('div', { class: 'notice' }, logo(n, true), el('span', { text: `${netName(n)} is logged out` }), el('button', { type: 'button', class: 'btn', text: 'Connect', onclick: () => connect(n) }))));
+  // While all is well, there is nothing to say about how messages get here.
+  const last = stoppedAt(s.last_sync), stopped = last ? `Messages stopped arriving ${dayAndTime(last)}. If this stays, restart your Mac.` : '';
+  // Only when it changes, so VoiceOver reads it once.
+  if ($('stopped').textContent !== stopped) $('stopped').replaceChildren(...(stopped ? [el('div', { class: 'notice bad', text: stopped })] : []));
   const loading = s.networks.reduce((a, n) => a + n.chats_still_loading_history, 0);
-  $('foot').textContent = (s.ask_claude ? 'On this Mac, voice messages also with Claude' : 'All on this Mac')
-    + (loading ? `, loading older messages of ${loading} chats…` : s.last_sync ? `, synced ${when(s.last_sync)}` : '');
+  $('foot').textContent = loading ? `Older messages of ${loading === 1 ? 'one chat' : `${loading} chats`} are still loading.` : '';
+}
+
+// "at 11:23", "on 28 December at 11:23"
+function dayAndTime(iso) {
+  const d = new Date(iso), time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return (d.toDateString() === new Date().toDateString() ? '' : `on ${d.toLocaleDateString([], { day: 'numeric', month: 'long' })} `) + `at ${time}`;
+}
+
+// The indexer looks for news every half minute and writes down that it did,
+// also when there was none. When its last look stays minutes old, nothing
+// arrives any more. Right after sleep it is old too, for a moment: so the window
+// has to see it for a minute, on a clock that stands still while the Mac sleeps.
+let stale = null;
+function stoppedAt(last) {
+  if (!last || Date.now() - new Date(last) < 3 * 60e3) stale = null;
+  else if (stale?.last !== last) stale = { last, since: performance.now() };
+  return stale && performance.now() - stale.since > 60e3 ? last : null;
 }
 
 // Which chats the list shows. The networks are here too, and one that isn't
@@ -752,7 +772,8 @@ async function changed() {
 listen('index-changed', changed);
 startKeys();
 addEventListener('resize', fit);
-setInterval(refreshAccounts, 30000);
+// The index says when it changes, but not when it no longer does.
+setInterval(() => { refreshAccounts(); refreshStatus(); }, 30000);
 refreshAccounts();
 
 refresh();

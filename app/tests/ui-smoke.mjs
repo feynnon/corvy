@@ -48,7 +48,7 @@ const FIXES = [
   { heard: 'Thirsty', meant: 'Thursday', searched: false, state: 'done' },
   { heard: 'agenda', meant: 'addenda', searched: true, state: 'maybe' },
 ];
-let asks = false;
+let asks = false, loading = 0, lastLook = null;
 const accounts = { linkedin: { connected: true }, whatsapp: { connected: true }, signal: { connected: null }, instagram: { connected: null }, telegram: { connected: false } };
 const MESSAGES = [
   { id: '$1', from: 'Jonas Weber', at: ago(60), text: 'Do you have 20 minutes next week? Tuesday or Thursday? <b>not bold</b>' },
@@ -65,9 +65,9 @@ const MESSAGES = [
 function made(cmd, args) {
   switch (cmd) {
     case 'status': return {
-      networks: CHATS.filter((c) => !args.workspace || c.workspace === args.workspace).map((c) => ({ network: c.network, chats: 1, unread: c.unread, chats_still_loading_history: 0 })),
+      networks: CHATS.filter((c) => !args.workspace || c.workspace === args.workspace).map((c) => ({ network: c.network, chats: 1, unread: c.unread, chats_still_loading_history: loading })),
       workspaces: { work: 1, private: 2, to_review: reviewing().length },
-      ask_claude: asks, last_sync: ago(0), agent_access: { networks: [], chats: [...kept] },
+      ask_claude: asks, last_sync: lastLook ?? ago(0), agent_access: { networks: [], chats: [...kept] },
     };
     // Slower than anything else, as when the bridges have just started.
     case 'accounts': return new Promise((r) => setTimeout(r, 1500, accounts));
@@ -391,10 +391,36 @@ if (!REAL) {
   await page.locator('#settings').click();
   check(await page.locator('#ask-claude').isChecked() === false, 'nothing goes to Claude unless the user turns it on');
   await page.locator('#ask-claude').click();
-  await page.waitForFunction(() => document.getElementById('foot').innerText.includes('also with Claude'));
-  check(calls.includes('set_ask_claude'), 'and the window says so when it does');
+  await page.waitForFunction(() => state.status.ask_claude);
+  await page.keyboard.press('Escape');
+  await page.locator('#settings').click();
+  check(calls.includes('set_ask_claude') && await page.locator('#ask-claude').isChecked(), 'and the settings say so when it does');
   await page.screenshot({ path: join(out, '2-settings.png') });
   await page.keyboard.press('Escape');
+
+  // What is said about how messages get here.
+  const looked = () => page.evaluate(() => refreshStatus()).then(() => page.evaluate(() => ['stopped', 'foot'].map((id) => document.getElementById(id).innerText)));
+  const minuteLater = () => page.evaluate(() => { stale.since -= 61e3; });
+  check((await looked()).join('') === '' && !(await page.locator('#stopped *').count()), 'while all is well, nothing is said below the list');
+  loading = 1;
+  check((await looked())[1] === 'Older messages of 3 chats are still loading.', 'while older messages are loading, it says so');
+  await page.screenshot({ path: join(out, '2-loading.png') });
+  loading = 0;
+  lastLook = new Date(Date.now() - 2 * 3600e3).toISOString();
+  check((await looked())[0] === '', 'right after sleep, an old look for news is not an alarm yet');
+  await minuteLater();
+  const stopped = (await looked())[0];
+  check(/^Messages stopped arriving (on .+ )?at \d.+\. If this stays, restart your Mac\.$/.test(stopped), 'when nothing arrives any more, it says since when and what to do: ' + stopped);
+  await page.screenshot({ path: join(out, '2-stopped.png') });
+  await page.keyboard.press('Meta+b');
+  check(await page.locator('#stopped').isVisible(), 'also without the column');
+  await page.keyboard.press('Meta+b');
+  lastLook = '2026-01-05T09:30:00Z';
+  await looked();
+  await minuteLater();
+  check(/ on (5 January|January 5) at /.test((await looked())[0]), 'and on which day, if it was not today');
+  lastLook = null;
+  check((await looked())[0] === '', 'and it goes when messages arrive again');
   check((await page.locator('#m-\\$new').innerText()).includes('Transcribing'), 'a new voice message says it is being transcribed');
   await page.locator('.file', { hasText: 'agenda.pdf' }).click();
   await page.waitForTimeout(200);
