@@ -84,12 +84,12 @@ export async function locations({ page, check, out, chats, slowly, switchMaps, o
   check(!(await card('$old').innerText()).includes('Follow it'), 'one that is long over can’t be followed any more');
   const cafe = (await card('$cafe').innerText()).replace(/\s+/g, ' ');
   check(['Café Möwe', 'Ankergasse 4', 'The one with the blue door'].every((w) => cafe.includes(w)) && !cafe.includes('https'), 'a place has its name, its address and what was written with it');
-  check((await card('$where').locator('button.file').count()) === 0 && (await card('$where').innerText()).includes('Somewhere by the pier'), 'a place without coordinates is only a name');
+  check((await card('$where').locator('button.thing').count()) === 0 && (await card('$where').innerText()).includes('Somewhere by the pier'), 'a place without coordinates is only a name');
   await page.screenshot({ path: join(out, '9-places-off.png') });
-  await card('$cafe').locator('.file').click();
+  await card('$cafe').locator('button.thing').click();
   check((await page.locator('.menu [role=menuitem]').allInnerTexts()).map((t) => t.split('\n')[0]).join() === 'Open in Maps,Show places on a map here', 'a click offers the Maps app and the setting');
   await page.getByRole('menuitem', { name: 'Open in Maps' }).click();
-  await card('$cafe').locator('.file').click();
+  await card('$cafe').locator('button.thing').click();
   await page.getByRole('menuitem', { name: /Show places/ }).click();
   await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Show places on a map');
   const about = await page.locator('.srow[data-id=maps]').innerText();
@@ -329,7 +329,7 @@ export async function locations({ page, check, out, chats, slowly, switchMaps, o
   await page.waitForFunction(() => !document.querySelector('.map'));
   const asked = it.squares.length + it.asked.length;
   await settled();
-  check(!(await atlas.isVisible()) && (await card('$mia').locator('.file').count()) === 1 && it.squares.length + it.asked.length === asked, 'turned off, all maps are gone and nobody is asked');
+  check(!(await atlas.isVisible()) && (await card('$mia').locator('button.thing').count()) === 1 && it.squares.length + it.asked.length === asked, 'turned off, all maps are gone and nobody is asked');
   // On again: what the window had read is gone too.
   it.here = [];
   it.fails = true;

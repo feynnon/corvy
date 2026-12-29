@@ -56,19 +56,16 @@ const locations = (() => {
     { text: 'Show places on a map here', hint: 'Settings…', go: true, sign: 'settings', run: () => settingsPage.open('maps') },
   ], at);
 
-  // What a message with a place has instead of its text.
+  // What a message with a place has instead of its text. Without a map it looks
+  // like a file or a contact (things.js).
   function parts(m) {
-    const p = m.place, passed = /^↷ [^\n]*/.exec(m.text || ''), below = line(m), more = p.words;
-    const shown = p.at && on();
-    return [
-      passed && el('div', { class: 'att', text: passed[0] }),
-      shown && card(m),
-      p.at && !shown ? el('button', { type: 'button', class: 'file', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (e) => choices(m, e.currentTarget) }, drawing('location'), title(m))
-        : el('b', { class: 'called' }, shown ? null : drawing('location'), title(m)),
-      // In the line, so that the time stands beside the last of it.
-      below && el(more ? 'div' : 'span', { class: 'quiet', text: below }),
-      more && el('span', { text: more }),
-    ].filter(Boolean);
+    const p = m.place, below = line(m), words = p.words && el('div', { text: p.words });
+    if (!p.at || !on()) {
+      const what = [drawing('location'), el('span', {}, el('span', { class: 'name', text: title(m) }), below && el('span', { class: 'how', text: below }))];
+      return [p.at ? el('button', { type: 'button', class: 'thing', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (e) => choices(m, e.currentTarget) }, what) : el('div', { class: 'thing' }, what), words].filter(Boolean);
+    }
+    // In the line, so that the time stands beside the last of it.
+    return [card(m), el('b', { class: 'called', text: title(m) }), below && el(words ? 'div' : 'span', { class: 'quiet', text: below }), words].filter(Boolean);
   }
 
   // --- as large as the window -----------------------------------------------------
