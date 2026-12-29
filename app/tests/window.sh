@@ -11,6 +11,7 @@
 # rest, all through the real window.
 # X,Y places the window, for example on a hidden display.
 # OPEN=CHAT_ID opens that chat instead of the first; its sounds play muted.
+# OPEN=settings opens the settings and prints how each is set.
 set -euo pipefail
 here="$(cd "$(dirname "$0")/../.." && pwd)"
 app="${APP:-$here/target/release/bundle/macos/Corvy.app}"

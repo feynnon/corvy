@@ -22,7 +22,8 @@ docs/design.md how it looks and speaks.
 |---|---|
 | `crates/inbox` | index, MCP server, command line (`inbox`) |
 | `app/src-tauri` | the window's commands: reads the index, sends as the owner |
-| `app/ui` | the window: plain HTML, CSS and JavaScript, no build step. `tokens.css` has every colour and size, `keys.js` every shortcut and the menu bar, `reply.js` the field you write in, `dictate.js` dictating with Sokki, `sound.js` the player for voice messages, `places.js` settle, snooze, mute and pin, `app.js` the rest |
+| `app/ui` | the window: plain HTML, CSS and JavaScript, no build step. `tokens.css` has every colour and size, `keys.js` every shortcut and the menu bar, `reply.js` the field you write in, `dictate.js` dictating with Sokki, `sound.js` the player for voice messages, `places.js` settle, snooze, mute and pin, `settings.js` the settings, `app.js` the rest |
+| `crates/inbox/src/settings.rs` | every setting, in one list: the window, the command line and its help are made from it. `change.rs` has the commands, `terminal.rs` sets up the command `corvy` |
 | `scripts`, `versions.env` | installing and updating the parts, and the launchd services that keep them running |
 
 Internally everything is still called `local-inbox` (data folder, services,
@@ -41,7 +42,8 @@ scripts/holes.sh                                   # known holes in our librarie
 A change to the window comes with a check in `ui-smoke.mjs`; one to the index
 with a test beside the code. A button or a line of a menu that has a key shows it,
 from the table in `keys.js`. What is about the open chat goes into its menu
-(`chatMenu` in `places.js`), not into the header or the field you write in.
+(`chatMenu` in `places.js`), not into the header or the field you write in. Something
+new to set goes into the list in `settings.rs` and into the README's table, nowhere else.
 
 `holes.sh` needs `cargo install --locked cargo-deny`. If it finds something: update
 the library. An exception goes into `deny.toml`, with its reason.

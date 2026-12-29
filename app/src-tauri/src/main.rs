@@ -15,6 +15,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{Emitter, Manager};
 
+mod settings;
+
 use inbox::config::{self, AgentAccess, Owner};
 use inbox::kinds;
 use inbox::matrix::Client;
@@ -150,15 +152,6 @@ fn set_fix(message_id: String, index: usize, on: bool) -> Res {
     Ok(json!({ "text": text, "fixes": store.fixes(&message_id).map_err(err)? }))
 }
 
-/// Whether the user's Claude Code checks voice messages for misheard words.
-#[tauri::command(async)]
-fn set_ask_claude(on: bool) -> Res {
-    let mut s = config::Settings::load();
-    s.ask_claude = on;
-    s.save().map_err(err)?;
-    Ok(Value::Null)
-}
-
 /// The user agrees with how agents sorted these chats.
 #[tauri::command(async)]
 fn confirm_workspaces(chat_ids: Vec<String>) -> Res {
@@ -172,8 +165,8 @@ fn status(workspace: Option<String>) -> Res {
     let workspace = workspace_from(workspace)?;
     let mut s = with_reader(|r| r.stats(workspace))?;
     s["agent_access"] = serde_json::to_value(AgentAccess::load().ok()).map_err(err)?;
-    s["ask_claude"] = json!(config::Settings::load().ask_claude);
-    s["can_tidy"] = json!(sokki::tidier().is_some());
+    // What a command let others see, until the user has answered to it.
+    s["notices"] = json!(with_reader(inbox::settings::notices).unwrap_or_default());
     Ok(s)
 }
 
@@ -251,18 +244,11 @@ fn follow_dictation(app: tauri::AppHandle) {
 /// Shares (or stops sharing) a chat or a whole network with agents.
 #[tauri::command(async)]
 fn set_agent_access(chat_id: Option<String>, network: Option<String>, allowed: bool) -> Res {
-    let mut a = AgentAccess::load().map_err(|e| format!("{e:#}"))?;
-    let (list, key) = match (chat_id, network) {
-        (Some(c), _) => (&mut a.chats, c),
-        (None, Some(n)) => (&mut a.networks, n),
-        _ => return Err("chat_id or network".into()),
-    };
-    list.retain(|x| *x != key);
-    if !allowed {
-        list.push(key);
-    }
-    a.save().map_err(err)?;
-    serde_json::to_value(&a).map_err(err)
+    use inbox::settings::{set, By, What};
+    let what = chat_id.map(What::Chat).or(network.map(What::Network)).ok_or("chat_id or network")?;
+    let store = Store::open(&config::index_path()).map_err(err)?;
+    set(&store, &what, allowed, By::Window).map_err(|e| format!("{e:#}"))?;
+    serde_json::to_value(AgentAccess::load().map_err(|e| format!("{e:#}"))?).map_err(err)
 }
 
 /// Opens the login window for a network (the `inbox login` helper) and
@@ -498,11 +484,12 @@ fn watch(app: tauri::AppHandle) {
 /// how long after the start it first showed it, to FILE and quits.
 fn self_check(app: tauri::AppHandle) {
     let Some(file) = std::env::var_os("LOCAL_INBOX_SELFTEST") else { return };
-    // Opens the first chat (or LOCAL_INBOX_OPEN) and its first picture, so
+    // Opens the first chat (or LOCAL_INBOX_OPEN; `settings` opens those) and its first picture, so
     // messages, pictures and sounds are checked too. Sounds play muted. Only counts come back,
     // never what a chat says. In a block, because it runs many times over.
     let open = json!(std::env::var("LOCAL_INBOX_OPEN").ok());
-    let js = "{ if (!document.querySelector('.msg')) { const c = OPEN; c ? openChat(c) : document.querySelector('.row .main')?.click(); } \
+    let js = "{ if (OPEN === 'settings') { if (!settingsPage.isOpen()) settingsPage.open(); } \
+              else if (!document.querySelector('.msg')) { const c = OPEN; c ? openChat(c) : document.querySelector('.row .main')?.click(); } \
               for (const a of document.querySelectorAll('audio')) if (a.paused && !a.currentTime) { a.muted = true; a.play().catch(() => {}); } \
               document.querySelector('.small[aria-pressed=false]')?.click(); \
               if (!viewer.box.open) document.querySelector('.enlarge')?.click(); \
@@ -518,8 +505,10 @@ fn self_check(app: tauri::AppHandle) {
               networks: (state.status?.networks || []).map((n) => n.network + ' ' + n.chats), ended: document.querySelectorAll('#ended .notice').length, \
               faces: ((all) => ({ rows: all.filter((i) => i.closest('.row')).length, shown: all.filter((i) => i.naturalWidth).length, chat: all.filter((i) => i.closest('#chat') && i.naturalWidth).length }))([...document.querySelectorAll('.avatar img')]), \
               groups: [...document.querySelectorAll('.group')].map((g) => g.innerText.replace(/\\s+/g, ' ')), column: [document.querySelector('.side').offsetWidth, document.getElementById('sidebar').getBoundingClientRect().top], buttons: document.querySelectorAll('#chat header button').length, menu: menuBar.ready ? Object.keys(inMenu).length : 0, \
-              rows: document.querySelectorAll('.row').length, errors: document.querySelectorAll('.error').length, list: document.getElementById('chats').innerText.length, \
-              foot: document.getElementById('foot').innerText, styled: getComputedStyle(document.querySelector('.app')).display, \
+              rows: document.querySelectorAll('.row').length, errors: document.querySelectorAll('.error:not(:empty)').length, list: document.getElementById('chats').innerText.length, \
+              foot: document.getElementById('loading').innerText, styled: getComputedStyle(document.querySelector('.app')).display, \
+              settings: Object.fromEntries([...document.querySelectorAll('.srow')].map((r) => [r.dataset.id, r.querySelector('.switch')?.ariaChecked ?? r.querySelector('.btn')?.innerText])), \
+              command: document.querySelector('.say')?.innerText, changed: document.querySelectorAll('.changed').length, told: document.querySelectorAll('.told').length, \
               size: [innerWidth, innerHeight], visible: document.visibilityState, dictate: document.getElementById('dictate')?.innerText }) }"
         .replace("OPEN", &open.to_string());
     // On a copy of the index it may also change something: it snoozes a chat,
@@ -587,7 +576,12 @@ fn main() {
             put_back,
             heard,
             set_fix,
-            set_ask_claude,
+            settings::settings,
+            settings::set_setting,
+            settings::answer_change,
+            settings::settings_seen,
+            settings::terminal_command,
+            settings::show_sokki,
             confirm_workspaces,
             status,
             accounts,

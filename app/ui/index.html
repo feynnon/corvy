@@ -5,6 +5,7 @@
 <title>Corvy</title>
 <link rel="stylesheet" href="tokens.css">
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="settings.css">
 </head>
 <body>
 <div class="app">
@@ -23,14 +24,14 @@
     <div id="review"></div>
     <div class="says">
       <div id="stopped" role="status"></div>
+      <div id="told" role="status"></div>
       <div id="ended"></div>
       <div id="notice"></div>
       <div id="toast"></div>
     </div>
+    <div id="loading"></div>
     <div class="foot">
-      <button id="settings" class="act" type="button" aria-label="Settings" aria-haspopup="menu"></button>
-      <button id="accounts" class="act" type="button" aria-label="Accounts" title="Accounts" aria-haspopup="menu"></button>
-      <div id="foot"></div>
+      <button id="settings" class="bar" type="button" aria-keyshortcuts="Meta+,"></button>
     </div>
   </nav>
   <main class="chat" id="chat">
@@ -46,6 +47,7 @@
 <script src="dictate.js"></script>
 <script src="emoji.js"></script>
 <script src="react.js"></script>
+<script src="settings.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

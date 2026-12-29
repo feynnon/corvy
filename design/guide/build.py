@@ -72,7 +72,7 @@ worst = {ink: w for ink, _, w in table(day, night)}
 ABOUT = re.findall(r'^  --([\w-]+): (?:light-dark\(#|#)[^;]+;(?:\s*/\* (.+?) \*/)?', css, re.M)
 GERMAN = {'side': 'Spalte mit den Chats', 'bg': 'Knöpfe mit Rand', 'pane': 'der offene Chat', 'bubble': 'Antwortfeld, Sprachnachricht', 'float': 'Menüs', 'float-line': 'Rand von Menüs', 'new-ink': '„2 new“ in der Liste', 'me': 'was du schreibst, der eine blaue Knopf', 'hover': 'unter dem Zeiger',
           'active': 'der offene Chat', 'chip': 'Schildchen, Knopfgruppen', 'chip-on': 'der gedrückte Knopf darin', 'text': 'Namen, Nachrichten', 'soft': 'zweite Zeile, Zeichen', 'muted': 'Uhrzeiten, Zahlen, Hinweise', 'me-text': 'deine Nachrichten',
-          'me-soft': 'Uhrzeit in deinen Nachrichten', 'line': 'zwischen Flächen', 'edge': 'Rand von Feldern in Menüs', 'accent': 'was man anklicken kann, Tastatur-Ring', 'new': 'neu für dich, sonst nichts',
+          'me-soft': 'Uhrzeit in deinen Nachrichten', 'line': 'zwischen Flächen', 'edge': 'Rand von Feldern in Menüs, ausgeschalteter Schalter', 'accent': 'was man anklicken kann, Tastatur-Ring', 'new': 'neu für dich, sonst nichts',
           'new-line': 'Linie über neuen Nachrichten', 'new-text': 'Zahl auf Gold', 'alert': 'etwas ging schief', 'hit': 'gefundenes Wort'}
 sw = lambda c: f'<span class="sw-in"><span class="sw" style="--c: {c}"></span></span><code>{c}</code>'
 de = lambda r: f'{r:.1f}'.replace('.', ',')

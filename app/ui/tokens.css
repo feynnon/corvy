@@ -27,7 +27,7 @@
   /* Lines. */
   --line: light-dark(#dfe1ec, #2b2f48);      /* between areas */
   --float-line: light-dark(#dfe1ec, #363b59);  /* around what floats */
-  --edge: light-dark(#7f85a3, #7178a2);      /* around fields in menus */
+  --edge: light-dark(#7f85a3, #7178a2);      /* around fields in menus; a switch that is off */
 
   /* Signals: each has one meaning. */
   --accent: light-dark(#4351b4, #a9b3ff);    /* can be clicked; where the keyboard is */

@@ -74,9 +74,13 @@ room in a small window, and the pictures stay large enough to know people by.
 - In the list: pinned chats, then the active ones. Snoozed, Muted and Settled are
   groups at the end, folded; their headings stay in sight at the bottom.
 - Below it: what the window has to say (a login that has ended, a notice, Undo),
-  then settings and accounts. Beside them stands nothing while all is well: no time
+  then one bar for the settings. While all is well nothing else stands there: no time
   of the last look for news, no word that all is on this Mac (the owner's decision,
   2026-12-29). Only while older messages are loading, it says so there.
+- The settings are one page in the place of the open chat, 640 wide at most; the
+  chats stay beside it (the owner's pick from four, 2026-12-29). They have no window
+  and no sections to click through: what there is fits on one page. A click on a chat
+  or esc leads back.
 - Without the column (⌘B) what has to be said stands at the top of the chat.
 - Messages and the field you write in share their edges: 736 at most with 20 on
   each side, in the middle.
@@ -114,6 +118,9 @@ decision, 2026-12-29). Colours, gold, signs, icon and logos stay Corvy's.
 | dictating | the button says Stop, with a dot in `--alert`, then "Writing…"; Send is faint meanwhile. Sokki shows the words itself, so there is nothing about them here |
 | menu | on `--float`, corners of 12, 4 inside; 32 for each line, with sign, name and key. A hint that says what a click does ("Connect") has `--accent` |
 | menu of a chat | the same behind "…" and under a right click on the header or a row. Each line says what it does and, in `--muted` at the right, how it is now: "Unpin · Pinned", "Move to Work · In Private", "Keep from agents · They may read". A second click on "…" closes it |
+| settings | the bar below the list: 32 high, with sign, word and key, `--active` while they are open. On the page a heading of 13 in 600 over each card; in the card a row for each setting, its name in 500, below it in `--muted` what it does and what leaves this Mac |
+| switch | 28 × 16, white on `--edge` when off and on `--me` when on, with a thin edge in `--accent`. It works at once, there is no Save. A setting that is on but can't work has a button in its place that helps ("Get Sokki") |
+| changed by a command | in the settings, "Changed … on the command line" and Undo below that row. If it lets others see more, also a card with a line in `--accent` below the list, with Undo and Keep it, until the user has answered |
 | button | 28 high, corners of 8, 12 in 500, a `--line` around it, its key at the right |
 
 ### Keys
@@ -177,8 +184,8 @@ No state is told by colour alone, and none is faded out.
 | open | `--active` across the row, no stripe at its side |
 | under the pointer | `--hover`, and the buttons at the right |
 | pinned | on top, with a pin after the name |
-| logged out | a line above the foot with the network and Connect, without a click |
-| nothing arrives any more | a line above the foot in `--alert`: since when, and what to do |
+| logged out | a line above the settings with the network and Connect, without a click |
+| nothing arrives any more | a line above the settings in `--alert`: since when, and what to do |
 | snoozed | in the group Snoozed, with the time it returns instead of its own |
 | muted | in the group Muted; never 600, never gold; the heading says "1 unread" in `--muted` |
 | settled | in the group Settled, otherwise a row like any other |

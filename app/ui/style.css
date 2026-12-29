@@ -30,7 +30,6 @@ kbd.fill { background: rgb(0 0 0 / .22); color: inherit; }
 kbd.hold { display: none; }
 .keys kbd.hold, .keys .row[data-jump]::after { position: absolute; z-index: 2; display: inline-grid; place-items: center; height: 18px; padding: 0 5px; border-radius: var(--r-tag); background: var(--text); color: var(--bg); font: var(--size-tiny)/1 var(--font); letter-spacing: .04em; }
 .keys kbd.hold { left: 50%; bottom: -11px; transform: translateX(-50%); }
-.keys .foot kbd.hold { bottom: auto; top: -11px; }
 .keys .row[data-jump]::after { content: attr(data-jump); right: 8px; top: 8px; }
 .keys .row[data-jump] .time, .keys .row .acts { visibility: hidden; }
 .time, .count, .meta, .hint, .fresh, #sub { font-variant-numeric: tabular-nums; }
@@ -120,8 +119,8 @@ kbd.hold { display: none; }
 .toast button span { text-decoration: underline; text-underline-offset: 3px; }
 .toast kbd { color: inherit; background: color-mix(in srgb, currentColor 18%, transparent); }
 .toast button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
-.foot { display: flex; align-items: center; gap: 4px; padding-top: 6px; }
-#foot { flex: 1; padding: 0 10px 0 4px; text-align: right; text-wrap: balance; color: var(--muted); font-size: var(--size-tiny); line-height: 1.3; }
+.foot { padding-top: 6px; }
+#loading:not(:empty) { padding: 6px 10px 2px; color: var(--muted); font-size: var(--size-tiny); line-height: 1.3; }
 
 /* Without the column (⌘B) there is still room for what has to be said. */
 #sidebar { position: absolute; left: 284px; top: 8px; }
@@ -158,10 +157,6 @@ kbd.hold { display: none; }
 .menu form { display: flex; gap: 8px; padding: 4px; }
 .menu input:not([type=checkbox]) { height: 28px; padding: 0 8px; border: 1px solid var(--edge); border-radius: var(--r); font: inherit; background: var(--bg); color: var(--text); }
 .menu form .btn { border-color: transparent; background: var(--me); color: var(--me-text); }
-.menu .ask { display: flex; align-items: flex-start; gap: 10px; width: 300px; padding: 8px 10px; }
-.menu .ask input { flex-shrink: 0; margin: 3px 0 0; }
-.menu .ask b { display: block; font-weight: 500; }
-.menu .ask .about { color: var(--muted); font-size: var(--size-small); }
 
 /* Reacting: six emojis and a plus, each with its key below it, also on top of a
    message's menu. Then all of them (react.js). */

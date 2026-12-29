@@ -14,6 +14,7 @@ import { deflateSync, crc32 } from 'node:zlib';
 import { webkit } from 'playwright-core';
 import { dictating, dictate } from './dictate.mjs';
 import { reactor, reacting } from './react.mjs';
+import { agentAccess, notices, setting, settingUp } from './settings.mjs';
 
 const ui = join(dirname(fileURLToPath(import.meta.url)), '..', 'ui');
 const inbox = process.env.INBOX_BIN || join(homedir(), 'Library/Application Support/local-inbox/bin/inbox');
@@ -48,7 +49,7 @@ const FIXES = [
   { heard: 'Thirsty', meant: 'Thursday', searched: false, state: 'done' },
   { heard: 'agenda', meant: 'addenda', searched: true, state: 'maybe' },
 ];
-let asks = false, loading = 0, lastLook = null;
+let loading = 0, lastLook = null;
 const accounts = { linkedin: { connected: true }, whatsapp: { connected: true }, signal: { connected: null }, instagram: { connected: null }, telegram: { connected: false } };
 const MESSAGES = [
   { id: '$1', from: 'Jonas Weber', at: ago(60), text: 'Do you have 20 minutes next week? Tuesday or Thursday? <b>not bold</b>' },
@@ -67,7 +68,7 @@ function made(cmd, args) {
     case 'status': return {
       networks: CHATS.filter((c) => !args.workspace || c.workspace === args.workspace).map((c) => ({ network: c.network, chats: 1, unread: c.unread, chats_still_loading_history: loading })),
       workspaces: { work: 1, private: 2, to_review: reviewing().length },
-      ask_claude: asks, last_sync: lastLook ?? ago(0), agent_access: { networks: keptNetworks, chats: [...kept] },
+      last_sync: lastLook ?? ago(0), agent_access: { networks: [...agentAccess(), ...keptNetworks], chats: [...kept] }, notices: notices(),
     };
     // Slower than anything else, as when the bridges have just started.
     case 'accounts': return new Promise((r) => setTimeout(r, 1500, accounts));
@@ -91,11 +92,10 @@ function made(cmd, args) {
       return { text: `Hi, just calling about ${said(FIXES[0])}. I still need:\n\n- the ${said(FIXES[1])}\n- the room`, fixes: FIXES };
     }
     case 'set_agent_access': kept[args.allowed ? 'delete' : 'add'](args.chatId); return null;
-    case 'set_ask_claude': asks = args.on; return null;
     case 'heard': return 'um hi just calling about Thursday';
     case 'connect': return { network: args.bridge, ok: false, message: 'login window closed before the login finished' };
     case 'react': case 'reactions': return reactor(cmd, args, GROUP);
-    default: return dictating(cmd, args) ?? {};
+    default: return setting(cmd, args) ?? dictating(cmd, args) ?? {};
   }
 }
 const REAL = process.env.REAL === '1';
@@ -133,11 +133,12 @@ SOUND.write('RIFF', 0); SOUND.writeUInt32LE(36 + 32000, 4); SOUND.write('WAVEfmt
 SOUND.writeUInt16LE(1, 20); SOUND.writeUInt16LE(1, 22); SOUND.writeUInt32LE(8000, 24); SOUND.writeUInt32LE(8000, 28);
 SOUND.writeUInt16LE(1, 32); SOUND.writeUInt16LE(8, 34); SOUND.write('data', 36); SOUND.writeUInt32LE(32000, 40);
 
-// Each call has to fit its command in main.rs: the name, no argument it doesn't
+// Each call has to fit its command in the app: the name, no argument it doesn't
 // know, none missing. Tauri says so only when the button is pressed.
-const rust = await readFile(join(ui, '..', 'src-tauri', 'src', 'main.rs'), 'utf8');
+const src = join(ui, '..', 'src-tauri', 'src');
+const rust = (await Promise.all(['main.rs', 'settings.rs'].map((f) => readFile(join(src, f), 'utf8')))).join('\n');
 const listed = rust.slice(rust.indexOf('generate_handler!['), rust.indexOf('])', rust.indexOf('generate_handler![')));
-const COMMANDS = Object.fromEntries([...rust.matchAll(/#\[tauri::command[^\]]*\]\s*(?:async )?fn (\w+)\(([^)]*)\)/g)]
+const COMMANDS = Object.fromEntries([...rust.matchAll(/#\[tauri::command[^\]]*\]\s*(?:pub )?(?:async )?fn (\w+)\(([^)]*)\)/g)]
   .filter(([, name]) => new RegExp(`\\b${name}\\b`).test(listed))
   .map(([, name, args]) => [name, [...args.matchAll(/(\w+): (Option)?/g)].filter(([, a]) => a !== 'app').map(([, a, optional]) => [a.replace(/_(\w)/g, (_, c) => c.toUpperCase()), !!optional])]));
 const wrong = new Set();
@@ -388,18 +389,8 @@ if (!REAL) {
   await marks('Thirsty,agenda');
   await voice.getByText('Use', { exact: true }).click();
   check((await marks('Thirsty,addenda')) && (await voice.innerText()).includes('Thirsty'), 'one is taken back, the other one taken');
-  await page.locator('#settings').click();
-  check(await page.locator('#ask-claude').isChecked() === false, 'nothing goes to Claude unless the user turns it on');
-  await page.locator('#ask-claude').click();
-  await page.waitForFunction(() => state.status.ask_claude);
-  await page.keyboard.press('Escape');
-  await page.locator('#settings').click();
-  check(calls.includes('set_ask_claude') && await page.locator('#ask-claude').isChecked(), 'and the settings say so when it does');
-  await page.screenshot({ path: join(out, '2-settings.png') });
-  await page.keyboard.press('Escape');
-
   // What is said about how messages get here.
-  const looked = () => page.evaluate(() => refreshStatus()).then(() => page.evaluate(() => ['stopped', 'foot'].map((id) => document.getElementById(id).innerText)));
+  const looked = () => page.evaluate(() => refreshStatus()).then(() => page.evaluate(() => ['stopped', 'loading'].map((id) => document.getElementById(id).innerText)));
   const minuteLater = () => page.evaluate(() => { stale.since -= 61e3; });
   check((await looked()).join('') === '' && !(await page.locator('#stopped *').count()), 'while all is well, nothing is said below the list');
   loading = 1;
@@ -429,10 +420,6 @@ if (!REAL) {
 await page.screenshot({ path: join(out, '2-chat.png') });
 if (!REAL) {
   const line = async (n) => (await page.locator('.menu [role=menuitem]', { hasText: n }).locator('.hint').allInnerTexts()).join();
-  await page.locator('#accounts').click();
-  check((await line('Signal')) === 'Not answering yet' && (await line('Telegram')) === 'Connect' && (await line('WhatsApp')) === 'Connected', 'the accounts say how they are, and one that does not answer is not offered as "Connect"');
-  await page.screenshot({ path: join(out, '4-accounts.png') });
-  await page.keyboard.press('Escape');
   await page.locator('#filter').click();
   check((await line('Signal')) === '1' && (await line('Instagram')) === '', 'the filter has the networks with their chats');
   check((await page.locator('.menu .eye:not(.none)').count()) === 1, 'and the golden eye at Unread');
@@ -462,6 +449,8 @@ if (!REAL) {
   await page.screenshot({ path: join(out, '4-login-failed.png') });
   await page.locator('#notice button').click();
 }
+
+if (!REAL) await settingUp({ page, check, out, calls, accounts, kept });
 
 if (!REAL) {
   const names = () => page.locator('.row .name').allInnerTexts();

@@ -1,0 +1,241 @@
+// The settings: one page in the place of the open chat, and below the list
+// what a command changed that lets others see more. What can be set, its words
+// and how it is now come from the app (crates/inbox/src/settings.rs), and the
+// command line has the same list; so a new one shows here by itself.
+// Loaded before app.js, whose parts it uses.
+'use strict';
+
+const settingsPage = (() => {
+  // `back`: the chat that was open. `rows` stay the same elements while the page
+  // is open, so a switch moves and the keyboard stays where it is.
+  const now = { open: false, back: null, list: [], command: null, rows: new Map(), wrong: new Map(), connecting: new Set() };
+  const button = (text, onclick, more = {}) => el('button', { type: 'button', class: 'btn', onclick, ...more }, text);
+  const link = (text, onclick) => el('button', { type: 'button', class: 'link', onclick, text });
+
+  // Puts new things into a box only if they are others than before.
+  function fill(box, key, make) {
+    if (box.dataset.key === key) return;
+    box.dataset.key = key;
+    box.replaceChildren(...[make()].flat().filter(Boolean));
+  }
+
+  // Moving an element would take the keyboard from it, so only when it must be.
+  function arrange(box, kids) {
+    if (kids.length !== box.children.length || kids.some((k, i) => box.children[i] !== k)) box.replaceChildren(...kids);
+  }
+
+  // --- a row ----------------------------------------------------------------
+
+  const toggle = (name, id) => el('button', { type: 'button', class: 'switch', role: 'switch', 'aria-label': name, onclick: async (e) => {
+    const b = e.currentTarget, on = b.ariaChecked !== 'true';
+    b.ariaChecked = String(on);
+    now.wrong.delete(id);
+    try { await invoke('set_setting', { name: id, on }); } catch (err) { now.wrong.set(id, `Not saved, so it is still ${on ? 'off' : 'on'}: ${err}`); }
+    await Promise.all([load(), refreshStatus()]);
+  } }, el('i'));
+
+  // `sign`: before the words. `controls`: { key, make }, at the right. `on`: a
+  // switch there, null for none. `changed`: when a command did it.
+  function row(id, { sign, title, tag, about, bad, more, controls, on = null, off, changed }) {
+    let r = now.rows.get(id);
+    if (!r) {
+      const [head, text, extra, right] = [el('div', { class: 'title' }), el('p'), el('div', { class: 'extra' }), el('div', { class: 'controls' })];
+      r = { box: el('div', { class: 'srow', 'data-id': id }, sign, el('div', { class: 'words' }, head, text, extra), right), head, text, extra, right };
+      now.rows.set(id, r);
+    }
+    fill(r.head, title + (tag || ''), () => [el('span', { text: title }), tag && el('span', { class: 'tag', text: tag })]);
+    if (r.text.textContent !== about) r.text.textContent = about;
+    r.text.classList.toggle('bad', !!bad);
+    const wrong = now.wrong.get(id);
+    fill(r.extra, [more || '', wrong, changed].join('|'), () => [
+      more && el('p', { text: more }),
+      wrong && el('p', { class: 'bad', role: 'alert', text: wrong }),
+      changed && el('div', { class: 'changed' }, el('span', { text: `Changed ${dayAndTime(changed)} on the command line` }), link('Undo', () => answer(id, true))),
+    ]);
+    fill(r.right, `${controls ? controls.key : ''}|${on !== null}`, () => [controls && controls.make(), on !== null && toggle(title, id)]);
+    const s = r.right.querySelector('.switch');
+    if (s) { s.ariaChecked = String(on); s.disabled = !!off; }
+    r.box.classList.toggle('off', !!off);
+    return r.box;
+  }
+
+  const SOKKI = { 'get-sokki': 'Get Sokki', 'open-sokki': 'Open Sokki' };
+  function settingRow(s) {
+    // Something that is on but can't happen has what helps in place of its
+    // switch. What protects the user can always be turned off.
+    const helps = !s.protects_you && s.on && s.helps;
+    return row(s.name, {
+      title: s.title, tag: s.protects_you && 'Leaves this Mac', changed: s.changed,
+      about: s.waits && !s.protects_you ? s.waits : s.about,
+      more: s.protects_you && s.waits,
+      controls: helps && { key: helps, make: () => button(SOKKI[helps], () => invoke('show_sokki', { page: helps === 'get-sokki' }).catch((e) => notice(String(e), true))) },
+      on: helps ? null : s.on, off: s.protects_you && !s.on && !!s.waits,
+    });
+  }
+
+  // --- accounts, and whether agents may read them -----------------------------
+
+  async function logIn(n) {
+    now.connecting.add(n);
+    draw();
+    await connect(n);
+    now.connecting.delete(n);
+    load();
+  }
+
+  function accountRows() {
+    const may = new Map(now.list.filter((s) => s.network).map((s) => [s.network, s]));
+    const all = [...new Set([...may.keys(), ...Object.keys(state.accounts)])].sort((a, b) => may.has(b) - may.has(a) || netName(a).localeCompare(netName(b)));
+    const known = Object.keys(state.accounts).length;
+    return all.map((n) => {
+      const s = may.get(n), a = state.accounts[n];
+      const about = now.connecting.has(n) ? 'Log in in the window that just opened.'
+        : !a ? (known ? 'Not connected any more. Its chats stay.' : '')
+        : a.connected === null ? 'Not answering yet. It starts again by itself.'
+        : a.connected ? (s && !s.on ? 'Connected. Agents see nothing of it.' : 'Connected')
+        : a.login_ended ? 'Logged out. New messages don’t arrive.' : 'Not connected';
+      const out = a?.connected === false;
+      return row(`agents.${n}`, {
+        sign: logo(n, true), title: netName(n), about, bad: out && a.login_ended && !now.connecting.has(n), changed: s?.changed,
+        controls: out && { key: 'connect ' + now.connecting.has(n), make: () => button('Connect', () => logIn(n), { 'aria-label': `Connect ${netName(n)}`, disabled: now.connecting.has(n) }) },
+        on: s ? s.on : null,
+      });
+    });
+  }
+
+  function keptChats() {
+    const n = (state.status?.agent_access?.chats || []).length;
+    return n && `${n === 1 ? 'One chat is' : `${n} chats are`} kept from agents one by one. ${n === 1 ? 'It stays' : 'They stay'} hidden, whatever is switched here.`;
+  }
+
+  // --- the command line ------------------------------------------------------------
+
+  const COMMAND = 'corvy settings';
+  let copied;
+  function copyCommand(e) {
+    const b = e.currentTarget, show = (sign, text) => { b.firstChild.replaceWith(drawing(sign)); b.ariaLabel = b.title = text; };
+    navigator.clipboard.writeText(COMMAND).then(() => {
+      show('copied', 'Copied');
+      clearTimeout(copied);
+      copied = setTimeout(show, 1500, 'copy', 'Copy the command');
+    }, (x) => notice(String(x), true));
+  }
+  const code = () => el('code', { class: 'cmd' }, el('span', { text: COMMAND }), el('button', { type: 'button', class: 'act', 'aria-label': 'Copy the command', title: 'Copy the command', onclick: copyCommand }, drawing('copy')));
+
+  async function askTerminal(setUp) {
+    try { now.command = await invoke('terminal_command', { setUp }); } catch (e) { now.command = { is: setUp ? 'failed' : 'unknown', why: String(e) }; }
+    draw();
+  }
+
+  function commandLine() {
+    if (!now.open) return;
+    const c = now.command || { is: 'asking' };
+    const all = 'Your agents can change all of this too';
+    const does = (text) => button(text, (e) => { e.currentTarget.disabled = true; askTerminal(true); });
+    const [text, make] = {
+      ready: [`${all}. Ask them, or type it yourself.`, code],
+      missing: [`${all}, with the command corvy. It isn’t set up on this Mac yet.`, () => does('Set up')],
+      unfound: c.can_add ? ['The command corvy is set up, but new Terminal windows don’t find it yet.', () => does('Add it to the PATH')]
+        : ['The command corvy is set up, but new Terminal windows don’t find it yet. Add ~/.local/bin to your PATH.'],
+      taken: [`Another program called corvy comes first in Terminal: ${c.by}. Remove it to use this one.`],
+      failed: [`The command corvy could not be set up: ${c.why}`, () => does('Try again')],
+    }[c.is] || [`${all}, with the command corvy.`];
+    fill(now.say, c.is + text, () => [drawing('agents'), el('span', { text }), make?.()]);
+  }
+
+  // --- the page ------------------------------------------------------------------
+
+  // The headings come from the list, in its order; accounts have their own.
+  function draw() {
+    commandLine();
+    if (!now.open || !now.loaded) return;
+    const parts = new Map([['Accounts', accountRows()]]);
+    for (const s of now.list) if (!s.network) parts.set(s.part, [...(parts.get(s.part) || []), settingRow(s)]);
+    const accounts = parts.get('Accounts');
+    if (accounts.length) {
+      const kept = keptChats();
+      accounts.unshift(now.head);
+      if (kept) { now.kept.textContent = kept; accounts.push(now.kept); }
+    } else parts.delete('Accounts');
+    for (const [title, rows] of parts) {
+      let card = now.cards.get(title);
+      if (!card) {
+        card = el('div', { class: 'card' });
+        now.cards.set(title, card);
+        el('section', { 'aria-label': title }, el('h2', { text: title }), card);
+      }
+      arrange(card, rows);
+    }
+    arrange(now.column, [now.say, now.trouble, ...[...parts.keys()].map((title) => now.cards.get(title).parentElement)]);
+  }
+
+  async function load() {
+    const list = await invoke('settings').catch((e) => e);
+    if (!now.open) return;
+    if (Array.isArray(list)) now.list = list;
+    now.loaded = true;
+    now.trouble.textContent = Array.isArray(list) ? '' : String(list);
+    draw();
+  }
+
+  function open() {
+    closeMenu();
+    if (dictation && !dictation.ended) endDictation();
+    hush();
+    // Without an open chat its keys do nothing, and nothing counts as read.
+    Object.assign(now, { open: true, loaded: false, back: state.chat, list: [], rows: new Map(), cards: new Map(), wrong: new Map() });
+    state.chat = state.info = null;
+    now.say = el('div', { class: 'say' });
+    now.trouble = el('div', { class: 'error', role: 'alert' });
+    now.head = el('div', { class: 'thead', 'aria-hidden': 'true', text: 'Agents may read' });
+    now.kept = el('p', { class: 'fine' });
+    now.column = el('div', { class: 'col' }, now.say, now.trouble);
+    const page = el('div', { class: 'page', tabindex: '-1', role: 'region', 'aria-label': 'Settings' }, now.column);
+    $('chat').replaceChildren(
+      el('header', { 'data-tauri-drag-region': 'deep' }, el('div', { class: 'crumb' }, el('span', { class: 'title', text: 'Settings' })),
+        el('div', { class: 'acts' }, el('button', { type: 'button', class: 'act', 'aria-label': 'Close the settings', title: 'Close the settings (esc)', 'aria-keyshortcuts': 'Escape', onclick: () => close() }, drawing('close'), kbd('esc')))),
+      page);
+    for (const r of document.querySelectorAll('.row')) r.setAttribute('aria-current', 'false');
+    mark();
+    menuFor(null);
+    page.focus({ preventScroll: true });
+    commandLine();
+    load();
+    refreshAccounts().then(draw);
+    askTerminal(false);
+  }
+
+  // `chat`: the one that is opened instead; else back to the one before.
+  function close(chat) {
+    if (!now.open) return;
+    now.open = false;
+    mark();
+    // What a command changed was seen here.
+    if (now.list.some((s) => s.changed)) invoke('settings_seen').catch(() => {});
+    if (chat) return;
+    if (now.back) openChat(now.back);
+    else $('chat').replaceChildren(grip(), el('div', { class: 'empty', text: 'Pick a chat.' }));
+  }
+
+  const mark = () => $('settings').setAttribute('aria-current', String(now.open));
+
+  // --- what a command let others see --------------------------------------------------
+
+  async function answer(key, undo) {
+    try { await invoke('answer_change', { key, undo }); } catch (e) { notice(String(e), true); }
+    await refreshStatus(); // first: the page says how many chats are kept
+    if (now.open) await load();
+    refreshHead();
+  }
+
+  // Below the list until the user has answered, also after a restart.
+  function drawNotices(all) {
+    const by = 'on the command line, by an agent or by you.';
+    fill($('told'), JSON.stringify(all), () => all.map((n) => el('div', { class: 'told' }, el('b', { text: n.title }),
+      el('span', { text: [n.means, n.until ? `From ${clock(n.at)} to ${clock(n.until)}. Changed ${by}` : `Changed ${dayAndTime(n.at)} ${by}`].filter(Boolean).join(' ') }),
+      el('div', {}, ...(n.until ? [button('OK', () => answer(n.key, false))] : [button('Undo', () => answer(n.key, true)), button('Keep it', () => answer(n.key, false))])))));
+  }
+  const clock = (iso) => (new Date(iso).toDateString() === new Date().toDateString() ? '' : new Date(iso).toLocaleDateString([], { day: 'numeric', month: 'long' }) + ', ') + new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+  return { open, close, draw, drawNotices, refresh: () => now.open && load(), isOpen: () => now.open, toggle: () => (now.open ? close() : open()) };
+})();

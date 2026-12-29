@@ -17,7 +17,7 @@ const onChat = (key) => ({ can: () => !!chat(), run: () => {
 const COMMANDS = {
   search: { key: '⌘K', menu: 'Search', run: () => { showSide(true); $('q').focus(); $('q').select(); } },
   filter: { key: '⇧⌘F', menu: 'Filter…', run: () => { showSide(true); filterMenu(); } },
-  settings: { key: '⌘,', menu: 'Settings…', run: () => { showSide(true); settingsMenu(); } },
+  settings: { key: '⌘,', menu: 'Settings…', run: () => settingsPage.toggle() },
   'space-all': { key: '⌥⌘1', menu: 'Work and Private', run: space(null) },
   'space-work': { key: '⌥⌘2', menu: 'Only Work', run: space('work') },
   'space-private': { key: '⌥⌘3', menu: 'Only Private', run: space('private') },
@@ -108,6 +108,7 @@ function onKey(e) {
   }
   const jump = /^⌘([1-9])$/.exec(pressed);
   if (jump) { e.preventDefault(); press(listed()[jump[1] - 1]); return; }
+  if (pressed === 'esc' && settingsPage.isOpen() && !(typing && e.target.value)) { e.preventDefault(); settingsPage.close(); return; }
   if (pressed === '⌘F') { e.preventDefault(); run('search'); return; } // what other apps call it
   const id = Object.keys(COMMANDS).find((k) => COMMANDS[k].key === pressed);
   if (id && !(id === 'confirm' && typing)) { if (run(id)) e.preventDefault(); return; }

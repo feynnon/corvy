@@ -1,0 +1,191 @@
+// The settings in the window, for ui-smoke.mjs: a stand-in for what the app
+// knows and does (crates/inbox/src/settings.rs), and the checks.
+import { readFileSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+// The real list, read from the code: what is added there has to show here too.
+const code = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../../crates/inbox/src/settings.rs'), 'utf8');
+const words = Object.fromEntries([...code.matchAll(/^const (\w+): &str = "([^"]+)";/gm)].map(([, name, text]) => [name, text]));
+const LIST = [...code.slice(code.indexOf('pub const SWITCHES')).matchAll(/Switch \{\s*name: "([^"]+)",\s*part: (\w+),\s*title: "([^"]+)",\s*about: "([^"]+)",[^]*?guard: (None|Some)/g)]
+  .map(([, name, part, title, about, guard]) => ({ name, part: words[part], title, about, protects_you: guard === 'Some', on: guard !== 'Some', usually: guard !== 'Some', waits: null, helps: null, changed: null }));
+const NETWORKS = ['linkedin', 'signal', 'whatsapp'].map((n) => ({ name: `agents.${n}`, network: n, part: 'Accounts', title: `Agents may read ${n}`, about: '', protects_you: true, on: true, usually: true, waits: null, helps: null, changed: null }));
+
+const it = { list: [...LIST, ...NETWORKS], told: [], terminal: { is: 'missing' }, broken: null, slow: 0 };
+const find = (name) => it.list.find((s) => s.name === name);
+export const agentAccess = () => it.list.filter((s) => s.network && !s.on).map((s) => s.network);
+export const notices = () => it.told;
+
+export function setting(cmd, args) {
+  switch (cmd) {
+    case 'settings': return it.list;
+    case 'set_setting': if (it.broken) throw it.broken; Object.assign(find(args.name), { on: args.on, changed: null }); return {};
+    case 'answer_change': {
+      it.told = it.told.filter((n) => n.key !== args.key);
+      const s = find(args.key);
+      if (s) Object.assign(s, { on: args.undo ? !s.on : s.on, changed: null });
+      return {};
+    }
+    case 'settings_seen': for (const s of it.list) s.changed = null; return {};
+    case 'terminal_command':
+      if (args.setUp) it.terminal = it.terminal.is === 'missing' ? { is: 'unfound', can_add: true } : { is: 'ready' };
+      return it.terminal;
+    default: return undefined;
+  }
+}
+
+export async function settingUp({ page, check, out, calls, accounts, kept }) {
+  const bar = page.locator('#settings'), box = page.getByRole('region', { name: 'Settings' });
+  const row = (id) => box.locator(`[data-id="${id}"]`), knob = (id) => row(id).getByRole('switch');
+  const on = (id) => knob(id).getAttribute('aria-checked').then((v) => v === 'true');
+  const count = (cmd) => calls.filter((c) => c === cmd).length;
+  const told = page.locator('.told');
+  // As the app says it when a command changed something.
+  const byCommand = async (change) => { change(); await page.evaluate(() => refreshStatus().then(() => settingsPage.refresh())); };
+
+  // Opening it, and back to where you were.
+  await page.locator('.row', { hasText: 'Lea' }).click();
+  await page.waitForSelector('#reply');
+  await page.locator('#reply').fill('half a sent');
+  const read = count('mark_read');
+  check((await page.locator('.foot button').count()) === 1 && (await bar.innerText()).replace(/\s+/g, ' ') === 'Settings ⌘,', 'at the lower left there is one thing: the settings, with their key');
+  await bar.click();
+  await box.waitFor();
+  check((await page.locator('#reply').count()) === 0 && (await bar.getAttribute('aria-current')) === 'true' && !(await page.locator('.row[aria-current=true]').count()), 'the settings are in the place of the open chat, and the list stays');
+  await page.keyboard.press('Meta+e');
+  check((await page.locator('.toast').count()) === 0, 'the keys for the open chat do nothing meanwhile');
+  await page.keyboard.press('Escape');
+  await page.locator('#reply').waitFor();
+  check((await page.locator('#reply').inputValue()) === 'half a sent' && count('mark_read') === read, 'esc leads back to the chat, with what was written');
+  await page.locator('#reply').fill('');
+  await page.keyboard.press('Meta+,');
+  await box.waitFor();
+  await row('sort-chats').waitFor();
+
+  // Everything in the app's own list, under its heading.
+  check(LIST.length >= 4 && LIST.every((s) => s.part && s.about), `the app has a list of ${LIST.length} settings`);
+  for (const s of LIST) {
+    const inPart = box.getByRole('region', { name: s.part }).locator(`[data-id="${s.name}"]`);
+    check((await inPart.innerText()).includes(s.title) && (await on(s.name)) === s.usually, `${s.name} is there, under ${s.part}`);
+  }
+  check((await box.locator('h2').allInnerTexts()).join() === 'Accounts,Voice messages and pictures,Chats', 'the headings are in the order of the list');
+  check((await bar.evaluate((b) => { b.style.transition = 'none'; return getComputedStyle(b).backgroundColor; })) === (await page.evaluate(() => { const p = document.body.appendChild(el('div', { style: { background: 'var(--active)' } })), c = getComputedStyle(p).backgroundColor; p.remove(); return c; })), 'the bar shows that it is open');
+  check((await row('voice-check').innerText()).includes('Leaves this Mac') && !(await on('voice-check')), 'nothing goes to Claude unless the user turns it on, and it says what leaves the Mac');
+  await page.screenshot({ path: join(out, '4-settings.png') });
+
+  // A switch, with the pointer and with the keyboard, which stays on it.
+  await knob('sort-chats').click();
+  await page.waitForFunction(() => document.querySelector('[data-id="sort-chats"] .switch').ariaChecked === 'false');
+  await knob('sort-chats').focus();
+  await page.keyboard.press('Space');
+  await page.waitForFunction(() => document.activeElement.matches('[data-id="sort-chats"] .switch[aria-checked=true]'));
+  check(count('set_setting') === 2 && find('sort-chats').on, 'a switch works with a click and with the space bar, and keeps the keyboard');
+  it.broken = 'the disk is full';
+  await knob('sort-chats').click();
+  await row('sort-chats').getByRole('alert').waitFor();
+  check((await on('sort-chats')) && (await row('sort-chats').innerText()).includes('Not saved, so it is still on: the disk is full'), 'what could not be saved goes back and says why');
+  it.broken = null;
+  await knob('sort-chats').click();
+  await page.waitForFunction(() => !document.querySelector('[data-id="sort-chats"] [role=alert]'));
+  await knob('sort-chats').click();
+  await page.waitForFunction(() => document.querySelector('[data-id="sort-chats"] .switch').ariaChecked === 'true');
+
+  // Accounts, and whether agents may read them.
+  await page.waitForFunction(() => document.querySelector('[data-id="agents.telegram"]'));
+  const says = async (n) => (await row(`agents.${n}`).innerText()).split('\n').filter(Boolean);
+  check((await says('whatsapp'))[1] === 'Connected' && (await says('signal'))[1] === 'Not answering yet. It starts again by itself.' && (await says('telegram')).join('|').includes('Not connected|Connect'), 'the accounts say how they are, and one that does not answer is not offered as "Connect"');
+  check((await knob('agents.telegram').count()) === 0 && (await knob('agents.whatsapp').getAttribute('aria-label')) === 'WhatsApp' && (await box.getByText('Agents may read', { exact: true }).count()) === 1, 'one without chats has no switch for agents');
+  await knob('agents.whatsapp').click();
+  await row('agents.whatsapp').getByText('Agents see nothing of it.').waitFor();
+  check(agentAccess().join() === 'whatsapp', 'a network is kept from agents with its switch');
+  await knob('agents.whatsapp').click();
+  await row('agents.whatsapp').getByText('Connected', { exact: true }).waitFor();
+  kept.add('!lea:x').add('!jonas:x');
+  await byCommand(() => {});
+  await box.getByText('2 chats are kept from agents one by one. They stay hidden, whatever is switched here.').waitFor();
+  kept.clear();
+  await byCommand(() => {});
+  check((await box.getByText('one by one').count()) === 0, 'and it says how many chats are kept from them on their own');
+  accounts.whatsapp = { connected: false, login_ended: true };
+  await page.evaluate(() => refreshAccounts());
+  await row('agents.whatsapp').getByText('Logged out. New messages don’t arrive.').waitFor();
+  await page.screenshot({ path: join(out, '4-settings-logged-out.png') });
+  const logins = count('connect');
+  await row('agents.whatsapp').getByRole('button', { name: 'Connect WhatsApp' }).click();
+  await page.waitForSelector('.notice.bad');
+  await page.waitForFunction(() => !document.querySelector('[data-id="agents.whatsapp"] .btn').disabled);
+  check(count('connect') === logins + 1, 'a login is started from here, and can be tried again');
+  accounts.whatsapp = { connected: true };
+  await page.evaluate(() => refreshAccounts());
+  await page.locator('#notice button').click();
+
+  // The user should know that agents can do this too.
+  const line = box.locator('.say');
+  check(/Your agents can change all of this too.*isn’t set up/.test(await line.innerText()), 'it says that agents can change all of this, and that the command is missing');
+  await line.getByRole('button', { name: 'Set up' }).click();
+  await line.getByRole('button', { name: 'Add it to the PATH' }).click();
+  await line.getByText('corvy settings', { exact: true }).waitFor();
+  check(/Ask them, or type it yourself/.test(await line.innerText()) && (await line.getByRole('button', { name: 'Copy the command' }).count()) === 1, 'once it works, the command is there to copy');
+  for (const [is, text] of [[{ is: 'taken', by: '/usr/local/bin/corvy' }, 'Another program called corvy'], [{ is: 'unfound', can_add: false }, 'Add ~/.local/bin to your PATH.'], [{ is: 'ready' }, 'Ask them']]) {
+    it.terminal = is;
+    await page.keyboard.press('Meta+,');
+    await page.keyboard.press('Meta+,');
+    await line.getByText(text).waitFor();
+  }
+  check(true, 'and what is in its way is said');
+
+  // What a command changes shows at once, and goes when the page is closed.
+  await byCommand(() => Object.assign(find('picture-text'), { on: false, changed: new Date().toISOString() }));
+  await row('picture-text').getByText(/^Changed at .+ on the command line$/).waitFor();
+  check(!(await on('picture-text')) && (await told.count()) === 0, 'what a command changed shows in the open window, with when');
+  await page.screenshot({ path: join(out, '4-settings-changed.png') });
+  await row('picture-text').getByRole('button', { name: 'Undo' }).click();
+  await page.waitForFunction(() => document.querySelector('[data-id="picture-text"] .switch').ariaChecked === 'true');
+  check((await row('picture-text').locator('.changed').count()) === 0, 'and can be taken back there');
+  await byCommand(() => Object.assign(find('picture-text'), { changed: new Date().toISOString() }));
+  await row('picture-text').locator('.changed').waitFor();
+  await page.keyboard.press('Escape');
+  await page.locator('#reply').waitFor();
+  check(find('picture-text').changed === null, 'once the page was closed it is no news any more');
+
+  // What lets others see more is said without opening anything.
+  const at = new Date().toISOString();
+  await byCommand(() => {
+    Object.assign(find('voice-check'), { on: true, changed: at });
+    it.told = [{ key: 'voice-check', title: 'Voice messages are now checked with Claude', means: 'Their text leaves this Mac.', at, until: null },
+      { key: 'agents.signal', title: 'Agents could read Signal', means: '', at, until: at }];
+  });
+  await told.first().waitFor();
+  check(/Their text leaves this Mac\. Changed at .+ on the command line, by an agent or by you\./.test(await told.first().innerText()) && /From .+ to .+\. Changed on/.test(await told.nth(1).innerText()), 'what a command let others see is said in the column, also when it is over');
+  await page.screenshot({ path: join(out, '4-told.png') });
+  await page.keyboard.press('Meta+b');
+  check(await told.first().isVisible(), 'also without the column');
+  await page.keyboard.press('Meta+b');
+  await told.nth(1).getByRole('button', { name: 'OK' }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.told').length === 1);
+  await told.getByRole('button', { name: 'Undo' }).click();
+  await page.waitForFunction(() => !document.querySelector('.told'));
+  check(!find('voice-check').on, 'it is taken back with one click');
+
+  // What is on but can't happen says so, and what helps.
+  Object.assign(find('voice-text'), { waits: 'Needs Sokki, a free app.', helps: 'get-sokki' });
+  Object.assign(find('voice-check'), { waits: 'Needs Sokki, which writes the voice messages down first.' });
+  await bar.click();
+  await row('voice-text').getByRole('button', { name: 'Get Sokki' }).click();
+  await page.waitForTimeout(100);
+  check(calls.includes('show_sokki') && (await knob('voice-text').count()) === 0 && (await knob('voice-check').isDisabled()) && (await row('voice-check').innerText()).includes('Anthropic'), 'without Sokki it offers Sokki, and still says what the check would send');
+  await byCommand(() => { find('voice-check').on = true; });
+  await page.waitForFunction(() => !document.querySelector('[data-id="voice-check"] .switch').disabled);
+  check(true, 'what protects the user can always be turned off');
+  await byCommand(() => { find('voice-check').on = false; for (const n of ['voice-text', 'voice-check']) Object.assign(find(n), { waits: null, helps: null }); });
+
+  // Small, and closed by another chat.
+  await page.setViewportSize({ width: 760, height: 480 });
+  const wide = await box.evaluate((b) => [b.scrollWidth, b.clientWidth]);
+  check(wide[0] <= wide[1], 'nothing is cut off in the smallest window ' + wide);
+  await page.screenshot({ path: join(out, '4-settings-small.png') });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.locator('.row', { hasText: 'Jonas' }).click();
+  await page.waitForSelector('#reply');
+  check((await box.count()) === 0 && (await bar.getAttribute('aria-current')) === 'false', 'a click on a chat leaves the settings');
+}

@@ -100,7 +100,6 @@ const DRAWINGS = {
   search: 'M7 2.4a4.6 4.6 0 1 0 0 9.2 4.6 4.6 0 0 0 0-9.2zM10.4 10.4l3.4 3.4',
   sidebar: 'M3 2.8h10a1.2 1.2 0 0 1 1.2 1.2v8a1.2 1.2 0 0 1-1.2 1.2H3A1.2 1.2 0 0 1 1.8 12V4A1.2 1.2 0 0 1 3 2.8zM6.2 2.8v10.4',
   settings: 'M8 5.8a2.2 2.2 0 1 0 0 4.4 2.2 2.2 0 0 0 0-4.4zM8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.6L5 5M11 11l1.4 1.4M3.6 12.4L5 11M11 5l1.4-1.4',
-  plug: 'M5.8 1.8v3.4M10.2 1.8v3.4M4 5.2h8v2.4a4 4 0 0 1-8 0zM8 11.6v2.6',
   // The views in the filter; `reply` is above.
   all: 'M2 8.8l2-5.6h8l2 5.6v3.8H2zM2 8.8h3.4l1 1.8h3.2l1-1.8H14',
   official: 'M2.8 3.6h10.4a1 1 0 0 1 1 1v6.8a1 1 0 0 1-1 1H2.8a1 1 0 0 1-1-1V4.6a1 1 0 0 1 1-1zM2.2 4.4L8 8.8l5.8-4.4',
@@ -171,10 +170,11 @@ function renderSide() {
   $('ended').replaceChildren(...ended.map((n) => el('div', { class: 'notice' }, logo(n, true), el('span', { text: `${netName(n)} is logged out` }), el('button', { type: 'button', class: 'btn', text: 'Connect', onclick: () => connect(n) }))));
   // While all is well, there is nothing to say about how messages get here.
   const last = stoppedAt(s.last_sync), stopped = last ? `Messages stopped arriving ${dayAndTime(last)}. If this stays, restart your Mac.` : '';
+  settingsPage.drawNotices(s.notices || []);
   // Only when it changes, so VoiceOver reads it once.
   if ($('stopped').textContent !== stopped) $('stopped').replaceChildren(...(stopped ? [el('div', { class: 'notice bad', text: stopped })] : []));
   const loading = s.networks.reduce((a, n) => a + n.chats_still_loading_history, 0);
-  $('foot').textContent = loading ? `Older messages of ${loading === 1 ? 'one chat' : `${loading} chats`} are still loading.` : '';
+  $('loading').textContent = loading ? `Older messages of ${loading === 1 ? 'one chat' : `${loading} chats`} are still loading.` : '';
 }
 
 // "at 11:23", "on 28 December at 11:23"
@@ -206,25 +206,6 @@ function filterMenu() {
     ...s.networks.map((n) => ({ text: netName(n.network), network: n.network, hint: n.chats, on: state.network === n.network, run: () => show('all', n.network) })),
     ...Object.keys(state.accounts).filter((n) => state.accounts[n].connected === false && !s.networks.some((x) => x.network === n)).map((n) => ({ text: netName(n), network: n, hint: 'Connect', go: true, run: () => connect(n) })),
   ]);
-}
-
-function accountsMenu() {
-  const blocked = access().networks;
-  menu($('accounts'), 'Accounts', Object.entries(state.accounts).map(([n, a]) => ({
-    text: netName(n), network: n, run: () => connect(n), off: a.connected !== false, go: a.connected === false,
-    hint: a.connected === null ? 'Not answering yet' : !a.connected ? (a.login_ended ? 'Connect again' : 'Connect') : blocked.includes(n) ? 'Hidden from agents' : 'Connected',
-  })));
-}
-
-function settingsMenu() {
-  const s = state.status || {};
-  menu($('settings'), 'Settings', [el('label', { class: 'ask' },
-    el('input', { type: 'checkbox', id: 'ask-claude', checked: !!s.ask_claude, onchange: async (e) => {
-      try { await invoke('set_ask_claude', { on: e.target.checked }); } catch (err) { e.target.checked = !e.target.checked; notice(String(err), true); }
-      refreshStatus();
-    } }),
-    el('span', {}, el('b', { text: 'Claude checks voice messages' }),
-      el('span', { class: 'about', text: 'It finds misheard words and looks names up on the web. The text of voice messages, the names in the chat and the words in Sokki’s dictionary then go to Anthropic.' + (s.ask_claude && s.can_tidy === false ? ' Starts when Sokki is up to date.' : '') })))]);
 }
 
 async function connect(n) {
@@ -355,7 +336,7 @@ async function renderList() {
       const chats = await invoke('list_chats', { view: state.view, network: state.network, query: null, workspace: state.space });
       if (state.query || asked !== [state.view, state.network, state.space].join() || state.dragging) return;
       const none = state.network || state.space || state.view !== 'all' ? el('div', { class: 'empty', text: 'No chats here.' })
-        : el('div', { class: 'empty' }, 'No chats yet.', el('button', { type: 'button', class: 'btn', text: 'Connect an account', onclick: accountsMenu }));
+        : el('div', { class: 'empty' }, 'No chats yet.', el('button', { type: 'button', class: 'btn', text: 'Connect an account', onclick: () => settingsPage.open() }));
       $('chats').replaceChildren(...filtered(), ...(chats.length ? grouped(chats) : [none]));
     }
   } catch (e) {
@@ -641,6 +622,7 @@ const grip = () => el('div', { class: 'grip', 'data-tauri-drag-region': true });
 
 async function openChat(id, focus) {
   closeMenu(); // it was about the chat before
+  settingsPage.close(id);
   state.chat = id;
   let data;
   try {
@@ -649,6 +631,7 @@ async function openChat(id, focus) {
     $('chat').replaceChildren(grip(), el('div', { class: 'error', text: String(e) }));
     return;
   }
+  if (settingsPage.isOpen()) return; // opened meanwhile
   const c = data.chat;
   state.isGroup = c.kind === 'group';
   if (state.shown !== id || c.unread) state.newFrom = firstNew(data.messages, c.unread);
@@ -722,12 +705,15 @@ async function loadOlder() {
 // --- wiring ----------------------------------------------------------------
 
 document.querySelector('.search').prepend(drawing('search'));
-for (const [id, sign, open] of [['sidebar', 'sidebar', COMMANDS.sidebar.run], ['filter', 'filter', filterMenu], ['settings', 'settings', settingsMenu], ['accounts', 'plug', accountsMenu]]) {
+for (const [id, sign, open] of [['sidebar', 'sidebar', COMMANDS.sidebar.run], ['filter', 'filter', filterMenu]]) {
   const key = COMMANDS[id]?.key;
   $(id).append(drawing(sign), ...(key ? [kbd(key, 'hold')] : []));
   $(id).addEventListener('click', open);
   if (key) { $(id).title = `${$(id).getAttribute('aria-label')} (${key})`; $(id).setAttribute('aria-keyshortcuts', spoken(key)); }
 }
+
+$('settings').append(drawing('settings'), el('span', { text: 'Settings' }), kbd(COMMANDS.settings.key));
+$('settings').addEventListener('click', COMMANDS.settings.run);
 
 // Draw what is known at once; nothing waits for a slow part. The bridges can
 // take seconds to answer while they start.
@@ -751,6 +737,7 @@ async function refreshAccounts() {
     for (const [n, a] of Object.entries(now)) if (a.connected === null && state.accounts[n]) now[n] = state.accounts[n];
     state.accounts = now;
     renderSide();
+    settingsPage.draw();
   } catch (e) { /* asked again below */ }
 }
 
@@ -767,7 +754,7 @@ async function changed() {
   if (busy) { again = true; return; }
   busy = true;
   await refresh();
-  await Promise.all([refreshHead(), refreshMessages()]);
+  await Promise.all([refreshHead(), refreshMessages(), settingsPage.refresh()]);
   setTimeout(() => { busy = false; if (again) { again = false; changed(); } }, 2000);
 }
 listen('index-changed', changed);

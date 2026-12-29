@@ -14,12 +14,13 @@ PAIRS = [  # ink, grounds, needs
     ('muted', GROUNDS + ['bubble', 'float'], 4.5),
     ('accent', GROUNDS + ['bubble'], 4.5),
     ('alert', ['bg', 'side', 'pane', 'bubble'], 4.5),
+    ('me-text', ['edge'], 3),  # a switch that is off
     ('me-text', ['me'], 4.5),
     ('me-soft', ['me'], 4.5),
     ('new-text', ['new'], 4.5),
     ('new-ink', ['side', 'hover', 'active'], 4.5),
     ('new-line', ['pane'], 3),
-    ('edge', ['bg', 'side', 'pane'], 3),
+    ('edge', ['bg', 'side', 'pane', 'bubble'], 3),
     ('me', ['pane'], 3),
 ]
 
