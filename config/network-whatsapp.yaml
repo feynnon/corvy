@@ -6,6 +6,11 @@ network:
     history_sync:
         max_initial_conversations: -1
         request_full_sync: true
+        # Not to ask the phone for each old file that WhatsApp no longer has.
+        # With years of chats that is thousands of requests within minutes, and
+        # the bridge drops what the phone sends (mautrix/whatsapp #1106).
+        media_requests:
+            auto_request_media: false
     # Messages from people and groups only. Channels have no switch here; the
     # indexer leaves them out (is_feed in crates/inbox/src/sync.rs).
     enable_status_broadcast: false

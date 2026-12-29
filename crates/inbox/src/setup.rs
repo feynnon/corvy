@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use crate::config::{self, Owner, BRIDGES};
 
 mod takeover;
-pub use takeover::{connecting, undo, Connecting};
+pub use takeover::{connecting, copy_from_before, undo, Connecting};
 
 const SERVER: &str = "tuwunel";
 const INDEX: &str = "index";
@@ -60,8 +60,8 @@ pub enum State {
     Ready,
     /// Nothing set up yet.
     New,
-    /// Opened from the disk image or from where macOS put a copy of a
-    /// download: a service can't be started from there.
+    /// Opened from the disk image, from Downloads or from anywhere else that
+    /// is no Applications folder: the services need a place that stays.
     MoveApp,
     /// A window without the programs, built from source.
     NoPrograms,
@@ -72,7 +72,7 @@ pub fn state() -> State {
         return State::Ready;
     }
     match config::app_bundle() {
-        Some(app) if !stays(&app) => State::MoveApp,
+        Some(app) if !installed(&app) => State::MoveApp,
         Some(_) => State::New,
         None if program(SERVER).exists() => State::New,
         None => State::NoPrograms,
@@ -101,22 +101,11 @@ pub fn move_app() -> Result<()> {
     run("/usr/bin/open", &["-n".as_ref(), there.as_os_str()])
 }
 
-/// Whether an app will still be where it is tomorrow.
-fn stays(app: &Path) -> bool {
-    let place = app.to_string_lossy();
-    if place.contains("/AppTranslocation/") {
-        return false;
-    }
-    // A disk image can't be written to.
-    let Some(folder) = app.parent() else { return false };
-    !place.starts_with("/Volumes/") || writable(folder)
-}
-
-fn writable(folder: &Path) -> bool {
-    let probe = folder.join(format!(".corvy-{}", std::process::id()));
-    let made = fs::File::create(&probe).is_ok();
-    let _ = fs::remove_file(probe);
-    made
+/// In /Applications, or in the user's own Applications folder. Only such an app
+/// starts services: they have to find it again tomorrow, and a build that
+/// somebody tries out must not take over the ones that are at work.
+fn installed(app: &Path) -> bool {
+    app.parent().is_some_and(|folder| folder.ends_with("Applications"))
 }
 
 fn program(name: &str) -> PathBuf {
@@ -209,9 +198,7 @@ fn full(path: &Path) -> bool {
 /// from source run here, the app takes them over.
 pub fn run(start: &[&str], say: &dyn Fn(Step)) -> Result<()> {
     whole()?;
-    if let Some(app) = config::app_bundle().filter(|a| !stays(a)) {
-        bail!("Move Corvy to your Applications folder first; it is open from {}.", app.display());
-    }
+    not_from_elsewhere()?;
     for p in [SERVER, "inbox"] {
         if !program(p).exists() {
             bail!("{p} is missing in {}", config::programs_dir().display());
@@ -225,10 +212,71 @@ pub fn run(start: &[&str], say: &dyn Fn(Step)) -> Result<()> {
     }
     private_folders()?;
     let _alone = alone()?;
-    if config::app_bundle().is_some() && !takeover::from_source().is_empty() {
-        return takeover::take_over(start, say);
+    // Without an account there is nothing yet that could be lost.
+    if config::app_bundle().is_some() && Owner::load().is_ok() {
+        if takeover::is_going_back() {
+            takeover::finish_going_back()?;
+        }
+        if takeover::is_moving() || !takeover::from_source().is_empty() {
+            return takeover::take_over(start, say);
+        }
     }
     set_up(start, say)
+}
+
+const SERVER_CONFIG: &str = include_str!("../../../config/tuwunel.toml.in");
+
+/// What an installation from before has different in its configs: the file, and
+/// what puts that right. The rest of the file stays, some may be the user's.
+fn renewal(service: &str) -> Option<(PathBuf, fn(&str) -> String)> {
+    let data = config::data_dir();
+    match service {
+        SERVER => Some((data.join("tuwunel/tuwunel.toml"), with_limit)),
+        "mautrix-whatsapp" => Some((data.join("bridges/whatsapp/config.yaml"), without_requests)),
+        _ => None,
+    }
+}
+
+/// True if the service has to start again to see it.
+fn renew_config(service: &str) -> Result<bool> {
+    let Some((file, renewed)) = renewal(service).filter(|(f, _)| f.exists()) else { return Ok(false) };
+    let text = fs::read_to_string(&file)?;
+    let new = renewed(&text);
+    if new != text {
+        rewrite(&file, &new)?;
+    }
+    Ok(new != text)
+}
+
+/// For WhatsApp's bridge: while it copies old chats, not to ask the phone for
+/// each file that WhatsApp no longer has. Why: config/network-whatsapp.yaml.
+fn without_requests(conf: &str) -> String {
+    conf.replace(" auto_request_media: true\n", " auto_request_media: false\n")
+}
+
+/// Without a word in the config on how large a file may be, the server stops at
+/// 24 MiB.
+fn with_limit(conf: &str) -> String {
+    const KEY: &str = "max_request_size";
+    if conf.lines().any(|l| !l.trim_start().starts_with('#') && l.contains(KEY)) {
+        return conf.into();
+    }
+    let line = SERVER_CONFIG.lines().find(|l| l.starts_with(KEY)).unwrap_or_default();
+    let mut lines: Vec<&str> = conf.lines().collect();
+    match lines.iter().position(|l| l.trim() == "[global.http]") {
+        Some(n) => lines.insert(n + 1, line),
+        None => lines.extend(["", "[global.http]", line]),
+    }
+    lines.join("\n") + "\n"
+}
+
+fn not_from_elsewhere() -> Result<()> {
+    match config::app_bundle() {
+        Some(app) if !installed(&app) => {
+            bail!("Move Corvy to your Applications folder first; it is open from {}.", app.display())
+        }
+        _ => Ok(()),
+    }
 }
 
 /// One at a time.
@@ -248,8 +296,9 @@ fn set_up(start: &[&str], say: &dyn Fn(Step)) -> Result<()> {
     let conf = data.join("tuwunel/tuwunel.toml");
     if !conf.exists() {
         pick_ports()?;
-        write_file(&conf, &fill(include_str!("../../../config/tuwunel.toml.in"), &[])?, 0o644)?;
+        write_file(&conf, &fill(SERVER_CONFIG, &[])?, 0o644)?;
     }
+    let mut news = renew_config(SERVER)?;
     secret("registration-token", 40)?;
     secret("owner-password", 40)?;
     let puppets = data.join("appservices/doublepuppet.yaml");
@@ -258,7 +307,6 @@ fn set_up(start: &[&str], say: &dyn Fn(Step)) -> Result<()> {
     }
     // The server reads the bridges' registrations when it starts, so all the
     // app has are made now, not only the ones to start.
-    let mut news = false;
     let with_app = config::app_bundle().is_some();
     for b in BRIDGES {
         if start.contains(&b) || with_app && program(&bridge_service(b)).exists() {
@@ -293,39 +341,67 @@ fn set_up(start: &[&str], say: &dyn Fn(Step)) -> Result<()> {
     Ok(())
 }
 
-/// For the app at every start. Puts services back that are gone or belong to
-/// an app that is no longer there, because Corvy was moved, or deleted and
-/// installed again. And takes over an installation that was built from source
-/// (takeover.rs), once nobody is connecting an account. Only an app in an
-/// Applications folder does that, not a build somebody tries out.
+/// For the app at every start. Finishes what was cut off (takeover.rs). Puts
+/// services back that are gone or belong to an app that is no longer there,
+/// because Corvy was moved, or deleted and installed again. And takes over an
+/// installation that was built from source.
 pub fn resume() -> Result<()> {
-    let Some(app) = config::app_bundle().filter(|a| stays(a)) else { return Ok(()) };
+    let Some(app) = config::app_bundle() else { return Ok(()) };
     if state() != State::Ready {
         return Ok(());
     }
-    if !takeover::from_source().is_empty() {
-        if !installed(&app) || takeover::is_declined() {
+    let works = |s: &str| installed_program(s).is_some_and(|p| p.exists());
+    if !installed(&app) {
+        if works(SERVER) {
             return Ok(());
         }
-        loop {
-            match run(&[], &|_| {}) {
-                Err(e) if e.is::<Connecting>() => std::thread::sleep(Duration::from_secs(5)),
-                done => return done,
-            }
-        }
+        bail!("Nothing new arrives here: Corvy works in the background only from your Applications folder. Move it there and open it again.");
     }
-    if installed_program(SERVER).is_some_and(|p| p.exists()) {
+    takeover::clear_old_copy();
+    if takeover::is_going_back() {
+        return patiently(|| {
+            let _alone = alone()?;
+            takeover::finish_going_back()
+        });
+    }
+    if takeover::is_moving() || !takeover::from_source().is_empty() {
+        // Nor is anything repaired by moving it to the app after all.
+        if takeover::is_declined() {
+            return Ok(());
+        }
+        return patiently(|| run(&[], &|_| {}));
+    }
+    // Also back from an app that somebody only tried out.
+    let elsewhere = |s: &str| {
+        let app = installed_program(s).and_then(|p| config::bundle_of(&p));
+        app.is_some_and(|a| !installed(&a))
+    };
+    if works(SERVER) && services().iter().all(|s| works(s) && !elsewhere(s)) {
         return Ok(());
     }
-    // A bridge that ran before has a database.
-    let ran = |b: &&str| config::data_dir().join("bridges").join(b).join("bridge.db").exists();
-    let before: Vec<&str> = BRIDGES.into_iter().filter(|b| ran(b) && program(&bridge_service(b)).exists()).collect();
-    run(&before, &|_| {})
+    run(&used_bridges(), &|_| {})
 }
 
-/// In /Applications, or in the user's own Applications folder.
-fn installed(app: &Path) -> bool {
-    app.parent().is_some_and(|folder| folder.ends_with("Applications"))
+/// Those of the app's bridges that have run here: they have a database.
+fn used_bridges() -> Vec<&'static str> {
+    let ran = |b: &&str| config::data_dir().join("bridges").join(b).join("bridge.db").exists();
+    BRIDGES.into_iter().filter(|b| ran(b) && program(&bridge_service(b)).exists()).collect()
+}
+
+/// Waits until nobody is connecting an account, and a while for services that
+/// are only just starting.
+fn patiently(work: impl Fn() -> Result<()>) -> Result<()> {
+    let mut tries = 0;
+    loop {
+        match work() {
+            Err(e) if e.is::<Connecting>() => std::thread::sleep(Duration::from_secs(5)),
+            Err(e) if e.is::<takeover::NotRunning>() && tries < 5 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_secs(60));
+            }
+            done => return done,
+        }
+    }
 }
 
 /// Starts a bridge that comes with the app but has not been needed so far.
@@ -353,7 +429,12 @@ pub fn start_bridge(bridge: &str) -> Result<()> {
 fn run_bridge(bridge: &str) -> Result<()> {
     let dir = config::data_dir().join("bridges").join(bridge);
     let file = |f: &str| dir.join(f).to_string_lossy().into_owned();
-    service(&bridge_service(bridge), &["-c", &file("config.yaml"), "-r", &file("registration.yaml")], &dir)?;
+    let name = bridge_service(bridge);
+    let news = renew_config(&name)?;
+    let started = service(&name, &["-c", &file("config.yaml"), "-r", &file("registration.yaml")], &dir)?;
+    if news && !started {
+        restart(&name)?;
+    }
     Ok(())
 }
 
@@ -532,13 +613,31 @@ pub fn private_folders() -> Result<()> {
     Ok(())
 }
 
-/// Whole or not at all, and never readable for others in between.
+/// Whole or not at all, also if the power goes, and never readable for others
+/// in between.
 fn write_file(path: &Path, text: &str, mode: u32) -> Result<()> {
+    Ok(fs::rename(write_beside(path, text, mode)?, path)?)
+}
+
+/// The same for a file that is there: who may read it stays as it is.
+fn rewrite(path: &Path, text: &str) -> Result<()> {
+    write_file(path, text, path.metadata()?.permissions().mode() & 0o777)
+}
+
+/// Everything of `write_file` that can fail on a full disk.
+fn write_beside(path: &Path, text: &str, mode: u32) -> Result<PathBuf> {
     let tmp = path.with_file_name(format!("{}.new", path.file_name().unwrap_or_default().to_string_lossy()));
     let _ = fs::remove_file(&tmp);
-    let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&tmp)?;
-    f.write_all(text.as_bytes())?;
-    Ok(fs::rename(tmp, path)?)
+    let write = || -> std::io::Result<()> {
+        let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()
+    };
+    if let Err(e) = write() {
+        let _ = fs::remove_file(&tmp);
+        return Err(e).with_context(|| format!("{} can't be written", path.display()));
+    }
+    Ok(tmp)
 }
 
 /// A secret of `len` random hex digits, made if it is missing.
@@ -655,8 +754,19 @@ fn service(name: &str, args: &[&str], dir: &Path) -> Result<bool> {
 fn load(name: &str, text: &str) -> Result<()> {
     let file = plist_path(name);
     fs::create_dir_all(config::agents_dir())?;
-    unload(name)?;
-    write_file(&file, text, 0o644)?;
+    // Before anything stops: on a full disk the service goes on as it is. The
+    // file changes only once it has stopped, so the two always belong together.
+    let new = if fs::read_to_string(&file).is_ok_and(|t| t == text) { None } else { Some(write_beside(&file, text, 0o644)?) };
+    let stopped = unload(name).and_then(|()| takeover::keep_copy(name));
+    if let Some(new) = new {
+        if let Err(e) = stopped {
+            let _ = fs::remove_file(new);
+            return Err(e);
+        }
+        fs::rename(new, &file)?;
+    } else {
+        stopped?;
+    }
     let mut said = String::new();
     for _ in 0..5 {
         let r = launchctl(&["bootstrap", &session()?, &file.to_string_lossy()])?;
@@ -741,7 +851,10 @@ pub fn watch_app() {
 fn watch(app: &Path, every: Duration, patience: u32) {
     let first = stamp(app);
     let (mut before, mut missing) = (first.clone(), 0);
-    loop {
+    for round in 0u64.. {
+        if round.is_multiple_of(360) {
+            takeover::clear_old_copy();
+        }
         std::thread::sleep(every);
         let now = stamp(app);
         if now.is_some() {
@@ -864,6 +977,26 @@ mod tests {
     }
 
     #[test]
+    fn the_config_of_the_server_gets_the_limit_once_and_keeps_the_rest() {
+        let limit = "max_request_size = \"200 MiB\"";
+        let before = "[global]\nserver_name = \"inbox.localhost\"\n\n[global.http.listen]\nport = 29300\n";
+        assert_eq!(with_limit(before), format!("{before}\n[global.http]\n{limit}\n"));
+        assert_eq!(with_limit("[global.http]\nmine = 1\n"), format!("[global.http]\n{limit}\nmine = 1\n"));
+        assert_eq!(with_limit("# max_request_size = 1\n"), format!("# max_request_size = 1\n\n[global.http]\n{limit}\n"));
+        for has_one in [SERVER_CONFIG, &with_limit(before), "[global.http]\nmax_request_size = \"1 GiB\"\n"] {
+            assert_eq!(with_limit(has_one), has_one);
+        }
+    }
+
+    #[test]
+    fn the_phone_is_not_asked_for_old_files() {
+        let conf = |ask| format!("network:\n    history_sync:\n        media_requests:\n            # auto_request_media: why\n            auto_request_media: {ask}\n            request_method: immediate\n");
+        assert_eq!(without_requests(&conf(true)), conf(false));
+        assert_eq!(without_requests(&conf(false)), conf(false));
+        assert!(include_str!("../../../config/network-whatsapp.yaml").contains(" auto_request_media: false\n"));
+    }
+
+    #[test]
     fn only_folders_of_corvy_are_ever_deleted() {
         let top = std::env::temp_dir().canonicalize().unwrap().join(format!("corvy-delete-{}", std::process::id()));
         let make = |name: &str, holds: &str| {
@@ -911,18 +1044,18 @@ mod tests {
     }
 
     #[test]
-    fn only_an_installed_app_takes_over_what_was_built_from_source() {
-        assert!(installed(Path::new("/Applications/Corvy.app")));
-        assert!(installed(Path::new("/somewhere/Applications/Corvy.app")));
-        assert!(!installed(Path::new("/somewhere/corvy/build/arm64/Corvy.app")));
-        assert!(!installed(Path::new("/somewhere/Downloads/Corvy.app")));
-    }
-
-    #[test]
-    fn an_app_that_macos_runs_from_a_hidden_copy_has_to_move() {
-        assert!(!stays(Path::new("/private/var/folders/xy/T/AppTranslocation/ABC/d/Corvy.app")));
-        assert!(!stays(Path::new("/Volumes/no such disk/Corvy.app")));
-        assert!(stays(Path::new("/Applications/Corvy.app")));
+    fn only_an_app_in_an_applications_folder_starts_services() {
+        for there in ["/Applications/Corvy.app", "/somewhere/Applications/Corvy.app"] {
+            assert!(installed(Path::new(there)), "{there}");
+        }
+        for elsewhere in [
+            "/somewhere/corvy/build/arm64/Corvy.app",
+            "/somewhere/Downloads/Corvy.app",
+            "/Volumes/Corvy/Corvy.app",
+            "/private/var/folders/xy/T/AppTranslocation/ABC/d/Corvy.app",
+        ] {
+            assert!(!installed(Path::new(elsewhere)), "{elsewhere}");
+        }
     }
 
     #[test]

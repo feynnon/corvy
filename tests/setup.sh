@@ -12,14 +12,16 @@ set -euo pipefail
 app="$(cd "$1" && pwd)"
 everything=false; [[ "${2:-}" == "--everything" ]] && everything=true
 # A space, like in "Application Support".
-home="$(cd "$(mktemp -d)" && pwd -P)/fresh Mac"
+# In two steps: `cd ""` succeeds, and this folder is deleted at the end.
+top="$(mktemp -d)"; top="$(cd "${top:?}" && pwd -P)"
+home="$top/fresh Mac"
 mkdir -p "$home"
 # Named as they always are: only a folder of this name is ever deleted.
 data="$home/data/local-inbox" secrets="$home/secrets/local-inbox" logs="$home/logs/local-inbox"
 export LOCAL_INBOX_DATA="$data" LOCAL_INBOX_SECRETS="$secrets" LOCAL_INBOX_LOGS="$logs"
 export LOCAL_INBOX_AGENTS="$home/agents" LOCAL_INBOX_LABELS="org.local-inbox-test-$$"
 export INBOX_LOGIN_HIDDEN=1
-mine="$home/Corvy.app"; inbox="$mine/Contents/Helpers/inbox"
+mine="$home/Applications/Corvy.app"; inbox="$mine/Contents/Helpers/inbox"
 uid=$(id -u)
 
 services() { launchctl list | awk -v p="$LOCAL_INBOX_LABELS." 'index($3, p) == 1 { print substr($3, length(p) + 1) }' | sort | xargs; }
@@ -28,7 +30,7 @@ pids() { for s in $(services); do echo "$s=$(pid "$s")"; done | xargs; }
 clean_up() {
   for s in $(services); do launchctl bootout "gui/$uid/$LOCAL_INBOX_LABELS.$s" || true; done
   pkill -f "$home/" || true
-  rm -rf "$(dirname "$home")"
+  rm -rf "${top:?}"
 }
 trap clean_up EXIT
 ok() { echo "ok   $1"; }
@@ -41,8 +43,12 @@ within() {  # SECONDS WHAT COMMAND…
   ok "$what"
 }
 server() { curl -fsS "http://127.0.0.1:$(cat "$data/port" 2>/dev/null || echo 29300)/_matrix/client/versions"; }
-put_app() { rm -rf "$mine"; ditto "$app" "$mine"; }
+put_app() { rm -rf "$mine"; mkdir -p "$(dirname "$mine")"; ditto "$app" "$mine"; }
 
+ditto "$app" "$home/Corvy.app"
+! "$home/Corvy.app/Contents/Helpers/inbox" setup 2>"$home/elsewhere.log" || fail "an app set itself up in a folder where it can't stay"
+is "from anywhere but an Applications folder it doesn't set itself up" "yes" "$(grep -q "Move Corvy to your Applications folder" "$home/elsewhere.log" && [[ ! -e "$data" ]] && echo yes)"
+rm -rf "$home/Corvy.app"
 put_app
 "$inbox" setup 2>/dev/null
 is "the server and the indexer run, nothing else" "index tuwunel" "$(services)"
@@ -51,6 +57,7 @@ is "nobody else can read the secrets" "" "$(find "$secrets" -type f ! -perm 600;
 is "every network of the app is offered" "facebook instagram signal slack whatsapp" "$("$inbox" status | jq -r '.accounts | keys | join(" ")')"
 is "… nor look into the folders" "700 700 700" "$(stat -f %Lp "$data" "$secrets" "$logs" | xargs)"
 is "pictures are read, locked in, on macOS $(sw_vers -productVersion)" "0 pictures read" "$("$inbox" pictures 2>&1)"
+is "files up to 200 MB go through, and the phone isn't asked for old ones" "200 MiB false" "$(sed -n 's/^max_request_size = "\(.*\)"/\1/p' "$data/tuwunel/tuwunel.toml") $(sed -n 's/^ *auto_request_media: //p' "$data/bridges/whatsapp/config.yaml")"
 before="$(pids)"
 "$inbox" setup 2>/dev/null
 is "setting up again changes nothing" "$before" "$(pids)"

@@ -77,6 +77,10 @@ fn run() -> Result<()> {
                 bail!("unknown bridge {b:?}");
             }
             inbox::setup::run(&start, &|step| eprintln!("{step:?}"))?;
+            if let Some((copy, until)) = inbox::setup::copy_from_before() {
+                let day = jiff::tz::TimeZone::system().to_datetime(jiff::Timestamp::from_second(until)?).date();
+                println!("A copy of everything from before the app is in {} until {day}.", copy.display());
+            }
             println!("Corvy is running. Connect an account: inbox login {}", start.first().unwrap_or(&"whatsapp"));
             Ok(())
         }

@@ -1,6 +1,6 @@
 // New versions: looks once a day, unless that is turned off in the settings,
 // and when asked to. Without a key for updates (src/updates.rs) it does nothing.
-// The same bar says when the app could not take over the services that ran on
+// The same bar says whether the app could take over the services that ran on
 // this Mac before it. Loaded after app.js, whose parts it uses.
 'use strict';
 
@@ -49,10 +49,24 @@ async function servicesTrouble() {
   const again = async () => {
     updateBar('Trying again. That can take a few minutes…');
     const r = await invoke('set_up').catch((e) => ({ ok: false, message: String(e) }));
-    if (r.ok) updateBar('Done. Everything runs from the app now.', [], 5);
+    if (r.ok) { updateBar('Done. Everything runs from the app now.', [], 5); setTimeout(copyFromBefore, 6000); }
     else updateBar(r.message, [close, ['Try again', again]]);
   };
   updateBar(said, [close, ['Try again', again]]);
 }
 listen('services-trouble', servicesTrouble);
 servicesTrouble();
+
+// After the app has taken over, once: there is a copy of the chats on this Mac
+// that nobody would look for, and when it goes.
+async function copyFromBefore() {
+  const copy = await invoke('copy_from_before').catch(() => null);
+  if (!copy || remembered('copy') === String(copy.until) || updateAt.firstChild) return;
+  const day = new Date(copy.until).toLocaleDateString([], { day: 'numeric', month: 'long' });
+  updateBar(`The app has taken over. A copy of your chats from before stays until ${day}.`, [
+    ['Show', () => invoke('show_copy')],
+    ['Close', () => { remember('copy', String(copy.until)); updateAt.replaceChildren(); }],
+  ]);
+}
+listen('services-ready', copyFromBefore);
+copyFromBefore();

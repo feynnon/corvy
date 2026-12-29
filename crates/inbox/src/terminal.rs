@@ -1,5 +1,5 @@
 //! The command `corvy` in a Terminal: a link in `~/.local/bin` to `inbox` in
-//! the app or the data folder. No password is needed for that, unlike for `/usr/local/bin`. If
+//! the data folder. No password is needed for that, unlike for `/usr/local/bin`. If
 //! new Terminal windows don't look there yet, one line in the shell's own
 //! file adds it. Nothing is written unless the user presses the button. To see
 //! how things stand, the user's shell is started as in a new Terminal window,
@@ -36,8 +36,8 @@ fn folder(home: &Path) -> PathBuf {
     home.join(".local/bin")
 }
 
-/// Whether `path` leads to a Corvy, or did before that was moved away: the one
-/// in the app, or built from source.
+/// Whether `path` leads to a Corvy, or did before that was moved away. In the
+/// data folder is one built from source, or a link to the one in the app.
 fn ours(path: &Path) -> bool {
     path.canonicalize().or_else(|_| path.read_link()).is_ok_and(|to| {
         to.ends_with("local-inbox/bin/inbox") || to.ends_with("Corvy.app/Contents/Helpers/inbox")
@@ -138,7 +138,7 @@ pub fn set_up() -> Result<Is> {
     let (home, shell) = (config::home(), shell());
     let terminal = ask(&shell)?;
     match look(&home, &terminal.path, &shell) {
-        Is::Missing => link(&home, &config::programs_dir().join("inbox"))?,
+        Is::Missing => link(&home, &config::data_dir().join("bin/inbox"))?,
         Is::Unfound { can_add: true } => {
             let files = terminal.zdotdir.filter(|_| shell.ends_with("zsh")).unwrap_or(home);
             add_line(&profile(&files, &shell).context("unknown shell")?)?
@@ -150,7 +150,7 @@ pub fn set_up() -> Result<Is> {
 
 fn link(home: &Path, program: &Path) -> Result<()> {
     if !runs(program) {
-        bail!("{} isn't there; scripts/install.sh puts it there", program.display());
+        bail!("{} isn't there: Corvy isn't set up yet", program.display());
     }
     let link = folder(home).join(NAME);
     std::fs::create_dir_all(folder(home))?;
@@ -242,8 +242,6 @@ mod tests {
         program(&helpers.join("inbox"));
         std::fs::remove_file(&mine).unwrap();
         std::os::unix::fs::symlink(helpers.join("inbox"), &mine).unwrap();
-        assert_eq!(look(&home, &bin.display().to_string(), Path::new("/bin/zsh")), Is::Ready);
-        link(&home, &helpers.join("inbox")).unwrap();
         assert_eq!(look(&home, &bin.display().to_string(), Path::new("/bin/zsh")), Is::Ready);
         // One of another program stays, also if that is on a disk that isn't there now.
         std::fs::remove_file(bin.join(NAME)).unwrap();

@@ -123,21 +123,24 @@ jobs:
         with: { name: 'seen-${{ matrix.os }}', path: seen, if-no-files-found: ignore, retention-days: 7 }
 
   takeover:
-    name: From the scripts to the app (${{ matrix.arch }})
+    name: From the scripts to the app${{ matrix.what }} (${{ matrix.arch }})
     needs: app
     if: ${{ !cancelled() }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { arch: arm64, os: macos-26 }
-          - { arch: x86_64, os: macos-26-intel }
+          - { arch: arm64, os: macos-26, test: takeover }
+          - { arch: x86_64, os: macos-26-intel, test: takeover }
+          - { arch: arm64, os: macos-26, test: takeover-trouble, what: ', with trouble' }
+          - { arch: x86_64, os: macos-26-intel, test: takeover-trouble, what: ', with trouble' }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: 'Corvy-${{ matrix.arch }}' }
       - run: tar -xf Corvy.app.tar
-      - run: tests/takeover.sh Corvy.app
+      - run: tests/${{ matrix.test }}.sh Corvy.app
+        env: { KEEP_GOING: 1 }

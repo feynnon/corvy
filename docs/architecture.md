@@ -56,20 +56,38 @@ Corvy.app/Contents
   missing external disk only makes it wait. So nothing keeps running after the
   app is deleted, and Homebrew needs no `uninstall launchctl:`, which would also
   run at every upgrade.
-- **When the window opens** and the services are gone or belong to an app that is
-  no longer there, it puts them back (`setup::resume`).
-- **From the disk image** or a folder where macOS runs a hidden copy, the app first
-  offers to move to Applications: the services need a place that stays.
+- **When the window opens** and the services are gone, or belong to an app that is
+  no longer there or in no Applications folder, it puts them back (`setup::resume`).
+- **Only from an Applications folder** (`/Applications`, or the user's own) does an
+  app start services: they need a place that stays. From the disk image, from
+  Downloads or where macOS runs a hidden copy, it offers to move there. A build that
+  somebody tries out elsewhere never touches the services that are at work.
 - **An installation from source** (`scripts/install.sh`) has its programs in `bin/`
   of the data folder instead of the app and is otherwise the same. The finished app
   takes it over when it is opened from an Applications folder (`setup/takeover.rs`):
-  same labels, chats and logins, only the programs are the app's. From any other
-  folder, a build somebody tries out, it leaves it alone. It waits while an account
-  is being connected. The launchd files and the `inbox` of before are kept in
-  `before-app` in the data folder; if a service that ran before doesn't run
-  afterwards, everything is put back at once, the window says so, and only a newer
-  version tries again by itself. `inbox setup --undo` goes back later, for good.
-  `tests/takeover.sh` goes through all of that.
+  same labels, chats and logins, only the programs are the app's.
+  - It begins only if every service runs, nobody is connecting an account, the app's
+    programs open and none is older than what runs, and the disk has 1 GB free.
+  - Two configs change by a line, the rest of them stays (`renewal` in `setup.rs`): the
+    server takes files up to 200 MB, and WhatsApp's bridge no longer asks the phone for
+    each old file while it copies chats.
+  - `before-app` in the data folder keeps the way back: the launchd files, the
+    `inbox` and those two configs of before, and a copy of the databases, each made
+    while its service is stopped (a clone on APFS, so without space or waiting). The
+    copy is readable for the user only; the window says that it is there, and it is
+    deleted after 14 days.
+  - `before-app/stage.json` is written before the first change and says "moved" only
+    when every service with a launchd file was seen running for five seconds, within
+    a minute: macOS now and then ends a new program at its first start. What
+    was cut off, on the way there or back, goes on at the next start of the app.
+  - If one doesn't run, everything goes back at once, through all services whatever
+    fails, and the window says so. Only a newer version tries again by itself. A
+    network whose database only the newer program opens gets the copy of minutes ago;
+    what it replaces stays in `before-app/replaced` for the same 14 days.
+  - `inbox setup --undo` goes back later, for good. The copy isn't used for that, it
+    would lose what came since: if an old program doesn't open the data any more,
+    everything goes forward to the app again.
+  - `tests/takeover.sh` and `tests/takeover-trouble.sh` go through all of that.
 - **Deleting everything** (`setup::uninstall`) looks at all three folders before it
   touches anything. Each has to be called `local-inbox`, hold what Corvy puts there,
   and be no link; an empty or strange path or variable stops it. Then the accounts

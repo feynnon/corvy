@@ -444,7 +444,8 @@ scripts/remove-bridge.sh instagram      # and off again
 
 scripts/build-app.sh       # the whole app, as in a release: build/<arch>/Corvy.app
 tests/setup.sh build/arm64/Corvy.app    # installs it next to yours, tries everything, removes it
-WINDOW_AT=40,40 tests/takeover.sh build/arm64/Corvy.app   # moving from the scripts to the app, and back; 15 minutes, with windows
+WINDOW_AT=40,40 tests/takeover.sh build/arm64/Corvy.app   # moving from the scripts to the app, and back; 10 minutes, with windows
+WINDOW_AT=40,40 tests/takeover-trouble.sh build/arm64/Corvy.app   # the same with a full disk, power cuts, broken programs; half an hour
 ```
 
 Releases are built by [GitHub](.github/workflows/build.yml) from this repository,

@@ -379,6 +379,20 @@ fn services_trouble(app: tauri::AppHandle) -> Res {
     Ok(json!(app.state::<Trouble>().0.lock().map_err(err)?.take()))
 }
 
+/// The copy from before the app took over, as long as there is one.
+#[tauri::command(async)]
+fn copy_from_before() -> Res {
+    Ok(setup::copy_from_before().map_or(Value::Null, |(_, until)| json!({ "until": until * 1000 })))
+}
+
+#[tauri::command(async)]
+fn show_copy() -> Res {
+    if let Some((folder, _)) = setup::copy_from_before() {
+        Command::new("/usr/bin/open").arg("-R").arg(folder).status().map_err(err)?;
+    }
+    Ok(Value::Null)
+}
+
 #[tauri::command(async)]
 fn open_login_items() -> Res {
     let pane = "x-apple.systempreferences:com.apple.LoginItems-Settings.extension";
@@ -815,6 +829,8 @@ fn main() {
             setup_state,
             set_up,
             services_trouble,
+            copy_from_before,
+            show_copy,
             open_login_items,
             move_app,
             uninstall,
@@ -856,6 +872,8 @@ fn main() {
                         *t = Some(format!("{e:#}"));
                     }
                     let _ = window.emit("services-trouble", ());
+                } else {
+                    let _ = window.emit("services-ready", ());
                 }
             });
             watch(app.handle().clone());

@@ -13,7 +13,8 @@ set -euo pipefail
 # back in front of whoever works here.
 [[ -n "${WINDOW_AT:=${CI:+40,40}}" ]] || { echo "Say where its windows may be, on a display nobody looks at: WINDOW_AT=X,Y (or 40,40, if they may be in your way)" >&2; exit 1; }
 here="$(cd "$(dirname "$0")/.." && pwd)"
-work="$(cd "$(mktemp -d)" && pwd -P)"
+# In two steps: `cd ""` succeeds, and this folder is deleted at the end.
+work="$(mktemp -d)"; work="$(cd "${work:?}" && pwd -P)"
 port=$((30000 + $$ % 10000))
 id=org.local-inbox.update-test-$$  # its own, so the window's memory is too
 forget() { rm -rf "$HOME/Library/WebKit/$id" "$HOME/Library/Caches/$id" "$HOME/Library/HTTPStorages/$id" "$HOME/Library/Saved Application State/$id.savedState" "$HOME/Library/Preferences/$id.plist"; }
