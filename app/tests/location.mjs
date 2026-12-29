@@ -25,7 +25,7 @@ const TOUR = Array.from({ length: 40 }, (_, i) => place(`$stop${i}`, 'Mia Sommer
 
 // What the app does for maps. `here`: around which places there is one on this
 // Mac, as many squares of it as the app loads.
-const it = { on: () => false, here: [], asked: [], squares: [], opened: [], licences: 0, serve: null, everywhere: false, fails: false, takes: 0 };
+const it = { on: () => false, here: [], asked: [], squares: [], had: new Set(), opened: [], licences: 0, serve: null, everywhere: false, fails: false, takes: 0 };
 const spot = ([lat, long]) => [(long + 180) / 360 * 16384, (1 - Math.asinh(Math.tan(lat * Math.PI / 180)) / Math.PI) / 2 * 16384];
 const isHere = (z, ...at) => it.everywhere || it.here.some((p) => spot(p).every((n, i) => { const by = 2 ** (14 - z), d = Math.abs(Math.floor(n / by) - at[i]); return Math.min(d, 2 ** z - d) <= (z > 11 ? 5 / by : 1); }));
 export const mapsAreOn = (on) => { it.on = on; };
@@ -44,6 +44,7 @@ export function mapSquare(path) {
   const [z, x, y] = path.slice('map/'.length).split('/').map(Number);
   it.squares.push(path);
   if (!it.on() || !isHere(z, x, y)) return null;
+  it.had.add(path);
   return it.serve ? it.serve(z, x, y) : square(z, x, y);
 }
 
@@ -111,10 +112,10 @@ export async function locations({ page, check, out, chats, slowly, switchMaps, o
   check(Math.abs(pinned[0] - 182) < 3 && pinned[1] > 94 && pinned[1] < 120 && pinned[2] === 364 && pinned[3] === 188, 'the pin is in the middle of it ' + pinned);
   check((await ground('$mia').innerText()).includes('OpenFreeMap © OpenMapTiles Data from OpenStreetMap'), 'whose map it is stands on it');
   await page.screenshot({ path: join(out, '9-places.png') });
-  const again = it.squares.length;
+  const [again, had] = [it.squares.length, new Set(it.had)];
   check(await page.evaluate(() => { const c = document.querySelector('[id="m-$mia"] canvas'); drawMessages(); return document.querySelector('[id="m-$mia"] canvas') === c && c.isConnected; }), 'drawing the chat anew keeps the map');
   await settled();
-  check(it.squares.slice(again).every((s) => !it.squares.slice(0, again).includes(s)), 'and reads nothing twice');
+  check(it.squares.slice(again).every((s) => !had.has(s)), 'and reads nothing twice');
   await page.evaluate(() => { $('msgs').scrollTop = 0; });
   await page.waitForFunction(() => document.querySelector('[id="m-$old"] .map.there'));
   check(old(), 'an older one is loaded once it is scrolled to');
@@ -132,8 +133,15 @@ export async function locations({ page, check, out, chats, slowly, switchMaps, o
     for (let i = 0; i < 12; i++) { box.scrollTop = i % 2 ? 1e6 : 0; await frame(); }
     box.scrollTop = 1e6;
   });
-  check(it.asked.length > calls && it.asked.length <= calls + 5, `a card that is on its way isn’t asked for again (${it.asked.length - calls})`);
-  await page.waitForTimeout(1600);
+  await settled();
+  check(it.asked.length === calls + 1, `while one is on its way nothing else is asked for (${it.asked.length - calls})`);
+  check((await ground('$mia').locator('.trouble').innerText()) === 'Loading the map…', 'and the card says so');
+  await page.screenshot({ path: join(out, '9-places-loading.png') });
+  it.takes = 200;
+  it.asked.length = calls;
+  await page.waitForFunction(() => [...document.querySelectorAll('.map')].filter((m) => m.matches('.there:not(.bare)')).length >= 2);
+  await page.waitForTimeout(900);
+  check(it.asked.length > calls && !it.asked.slice(calls).some((a) => by(a, MESSAGES[0].place.at)), 'then only what is in sight, not what was scrolled past');
   it.takes = 0;
 
   // Large, with the others. Nothing is here yet: it is asked for where they are.
@@ -294,8 +302,22 @@ export async function locations({ page, check, out, chats, slowly, switchMaps, o
   await ground('$mia').click();
   await atlas.getByText('The map could not be loaded.').waitFor();
   check((await atlas.locator('.pin').count()) === 2, 'without a connection it says so, and the names stay');
-  it.fails = false;
   await page.keyboard.press('Escape');
+  // The cards too, and they try again once they come back into sight.
+  await switchMaps(false);
+  await page.evaluate(() => refreshStatus());
+  await switchMaps(true);
+  await page.evaluate(() => refreshStatus());
+  await ground('$mia').getByText('The map could not be loaded.').waitFor();
+  it.fails = false;
+  const tried = it.asked.length;
+  await settled();
+  check(it.asked.length === tried, 'a card says so too, and doesn’t ask on and on');
+  await page.evaluate(() => { $('msgs').scrollTop = 0; });
+  await settled();
+  await page.evaluate(() => { $('msgs').scrollTop = 1e6; });
+  await ground('$mia').locator('.map.there:not(.bare)').waitFor();
+  check(!(await ground('$mia').locator('.trouble').isVisible()), 'when it comes back into sight it is tried again');
 
   // Off again, also by a command: the maps go.
   it.here = [at(0, 0)];

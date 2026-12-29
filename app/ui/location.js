@@ -24,9 +24,18 @@ const locations = (() => {
   // --- in the message ---------------------------------------------------------
 
   // The same map again when the chat is drawn anew, so nothing flickers. Only
-  // one that is looked at is loaded.
-  const cards = new Map(), looked = new WeakMap();
-  const looking = new IntersectionObserver((all) => { for (const e of all) if (e.isIntersecting) looked.get(e.target)(); });
+  // one that is in sight is loaded, one after the other: what was scrolled past
+  // meanwhile isn't asked for. One that failed is tried again when it comes back
+  // into sight, or by the large map after a click.
+  const cards = new Map(), loads = new WeakMap(), waiting = new Set();
+  const looking = new IntersectionObserver((all) => { for (const e of all) waiting[e.isIntersecting ? 'add' : 'delete'](e.target); next(); });
+  let busy = false;
+  async function next() {
+    if (busy) return;
+    busy = true;
+    for (const box of waiting) { waiting.delete(box); if (box.isConnected) await loads.get(box)(); }
+    busy = false;
+  }
   function card(m) {
     const key = JSON.stringify([m.place, m.from, m.picture]), known = cards.get(m.id);
     if (known?.key === key) return known.box;
@@ -35,7 +44,7 @@ const locations = (() => {
     small.pins([pin(m, 'card')]);
     small.show([m.place.at], 15);
     let done = false;
-    looked.set(box, async () => { if (!done) done = await small.load(); });
+    loads.set(box, async () => { if (!done) done = await small.load(); });
     looking.observe(box);
     if (cards.size > 60) for (const [id, old] of cards) if (!old.box.isConnected) cards.delete(id);
     cards.set(m.id, { key, box });

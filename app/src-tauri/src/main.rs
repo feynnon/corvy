@@ -280,7 +280,9 @@ fn open_place(message_id: String) -> Res {
 }
 
 fn open(what: &[&str], trouble: &str) -> Res {
-    let done = Command::new("/usr/bin/open").args(what).status().map_err(err)?;
+    // A test puts nothing in front of the user.
+    let quiet: &[&str] = if std::env::var_os("LOCAL_INBOX_SELFTEST").is_some() { &["-g", "-j"] } else { &[] };
+    let done = Command::new("/usr/bin/open").args(quiet).args(what).status().map_err(err)?;
     if done.success() { Ok(Value::Null) } else { Err(trouble.into()) }
 }
 

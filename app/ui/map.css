@@ -5,8 +5,9 @@
 .map .by { position: absolute; right: 0; bottom: 0; padding: 0 6px; border-top-left-radius: var(--r-tag); background: color-mix(in srgb, var(--map-land) 82%, transparent); color: var(--muted); font-size: 9px; line-height: 16px; }
 .map .by button { all: unset; text-decoration: underline; cursor: pointer; }
 .map .by button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.map .trouble { position: absolute; left: 0; right: 0; bottom: 24px; text-align: center; color: var(--muted); font-size: var(--size-small); }
-.map.there .trouble { display: none; }
+.map:not(.there) .by { display: none; }
+.map .trouble { position: absolute; left: 50%; bottom: 20px; translate: -50%; padding: 3px 10px; border: 1px solid var(--float-line); border-radius: var(--r-tag); background: var(--float); color: var(--text); font-size: var(--size-small); line-height: 18px; white-space: nowrap; }
+.map:not(.bare) .trouble, .map .trouble:empty { display: none; }
 
 /* The point is where the place is; the face stands above it. */
 .pins { position: absolute; inset: 0; pointer-events: none; }

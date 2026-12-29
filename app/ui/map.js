@@ -166,8 +166,8 @@ const map = (() => {
     fetch(`media://localhost/map%2F${encodeURIComponent(key)}`)
       .then(async (r) => (r.ok ? square(await unpack(r), z) : null))
       .then((s) => {
-        if (!s) lost.add(key);
-        else if (kept.has(key)) { kept.set(key, s); for (const m of all) if (m.uses().has(key)) m.draw(); }
+        if (!s) lost.add(key); else if (kept.has(key)) kept.set(key, s);
+        for (const m of all) if (m.uses().has(key)) m.draw();
       }, () => { /* damaged: the coarser one shows there */ });
     return null;
   }
@@ -352,7 +352,7 @@ const map = (() => {
     const from = still ? 'OpenStreetMap' : el('button', { type: 'button', title: 'The licence of its data, in the browser', onclick: () => invoke('open_licence').catch((e) => notice(String(e), true)) }, 'OpenStreetMap');
     const box = el('div', { class: 'map' }, canvas, holder, el('div', { class: 'by' }, 'OpenFreeMap © OpenMapTiles Data from ', from), trouble);
     const c = canvas.getContext('2d');
-    let v = { x: 0.5, y: 0.5, z: 3 }, want = null, pins = [], names = [], due = 0, naming = 0, w = 0, h = 0, uses = new Set(), loading = null;
+    let v = { x: 0.5, y: 0.5, z: 3 }, want = null, pins = [], names = [], due = 0, naming = 0, w = 0, h = 0, uses = new Set(), loading = null, none = false, failed = false;
 
     function draw(fresh = true) {
       if (fresh && !naming) naming = setTimeout(() => { naming = 0; names = null; draw(false); }, names?.length ? 150 : 0);
@@ -365,6 +365,8 @@ const map = (() => {
       const squares = paint(c, v, w, h, uses);
       sweep();
       box.classList.toggle('there', squares.length > 0);
+      none = lost.has(middle()) || (kept.get(middle()) ? false : none); // while it comes, as it was
+      say();
       names ??= name(c, squares, v, w, h, still);
       write(c, names, v, w, h);
       const n = 2 ** v.z * SIDE;
@@ -379,6 +381,14 @@ const map = (() => {
       const z = Math.min(Math.max(v.z + by, WIDEST), CLOSEST), n = 2 ** v.z * SIDE, m = 2 ** z * SIDE;
       go({ x: v.x + (x - w / 2) * (1 / n - 1 / m), y: v.y + (y - h / 2) * (1 / n - 1 / m), z });
       moved?.();
+    }
+    // The square in the middle.
+    function middle() { const z = Math.min(Math.max(Math.floor(v.z + 0.3), FAR), NEAR), n = 2 ** z; return `${z}/${Math.floor(v.x * n)}/${Math.floor(v.y * n)}`; }
+    function say() {
+      box.classList.toggle('bare', none);
+      // Only shows where there is no map. One in a message may still wait for others.
+      const text = failed && !loading ? 'The map could not be loaded.' : loading || still ? 'Loading the map…' : '';
+      if (trouble.textContent !== text) trouble.textContent = text;
     }
     function measure() {
       if (box.clientWidth === w && box.clientHeight === h) return;
@@ -420,28 +430,21 @@ const map = (() => {
       zoom: (by) => { want = null; zoom(by); },
       push: (dx, dy) => { want = null; const n = 2 ** v.z * SIDE; go({ x: v.x - dx / n, y: v.y - dy / n, z: v.z }); moved?.(); },
       // Whether what is in the middle was looked for and isn't on this Mac.
-      bare: () => { const z = Math.min(Math.max(Math.floor(v.z + 0.3), FAR), NEAR), n = 2 ** z; return lost.has(`${z}/${Math.floor(v.x * n)}/${Math.floor(v.y * n)}`); },
+      bare: () => lost.has(middle()),
       pins: (list) => {
         pins = list.map((p) => { const [x, y] = project(p.at); return { x, y, box: el('div', { class: 'pin' + (p.quiet ? ' was' : '') }, p.sign, p.label && el('span', { class: 'tagged', text: p.label })) }; });
         holder.replaceChildren(...pins.map((p) => p.box));
         draw();
       },
-      load: () => (loading ??= (async () => {
+      load: () => {
         measure();
-        if (!w) return false; // it has no middle yet
+        if (!w) return Promise.resolve(false); // it has no middle yet
         const [lat, long] = back([v.x, v.y]);
-        trouble.textContent = 'Loading the map…';
-        try {
-          const { on } = await invoke('load_map', { lat, long });
-          trouble.textContent = '';
-          return on;
-        } catch (e) {
-          trouble.textContent = 'The map could not be loaded.';
-          return false;
-        } finally {
-          again(); // of one that failed something may have come too
-        }
-      })().finally(() => { loading = null; })),
+        loading ??= invoke('load_map', { lat, long }).then(({ on }) => { failed = false; return on; }, () => { failed = true; return false; })
+          .finally(() => { loading = null; say(); again(); }); // of one that failed something may have come too
+        say();
+        return loading;
+      },
     };
     return self;
   }
