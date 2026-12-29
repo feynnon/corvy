@@ -39,6 +39,7 @@
 | `~/Library/Application Support/local-inbox/bridges/<name>/` | bridge config, registration, bridge database |
 | `~/Library/Application Support/local-inbox/appservices/` | registrations Tuwunel loads (`appservice_dir`) |
 | `~/Library/Application Support/local-inbox/index.sqlite` | the search index (WAL), and what only you can say: which chats are work (`workspaces`) and which are settled, snoozed, muted or pinned (`places`). A new sync can't bring those two tables back |
+| `~/Library/Application Support/local-inbox/settings.json`, `agent-access.json` | what the user has set, and what agents may not read |
 | `~/.config/local-inbox/` (700) | owner password and access token, registration token, double-puppet token; `work.md`: what counts as work for you |
 | `~/Library/Logs/local-inbox/` | logs |
 
@@ -61,7 +62,8 @@
 messages into SQLite, then pages back through each room's history with
 `/messages` until it reaches the start. Agents and the app read the index. Agents
 write only a chat's workspace; the app also writes where you put a chat, the
-corrections you take back in a voice message and your own reactions. If the
+corrections you take back in a voice message and your own reactions, and the
+commands below what the app would. If the
 indexer is not running, `inbox mcp` runs one sync pass itself before answering.
 
 **Contacts** (`contacts.rs`) are worked out when asked for, from the members and
@@ -127,7 +129,7 @@ The indexer has four more threads:
   if this Sokki has it, with the names of the people in the chat as a hint; the
   words as heard stay in `transcripts.raw`, the words put right in
   `transcripts.fixes`. A result with fewer than half the words is not taken.
-  With `ask_claude` in `settings.json` (the switch in the app), it is `--web`
+  With `ask_claude` in `settings.json` (the setting `voice-check`), it is `--web`
   instead: the user's Claude Code checks the text. Where that fails, the message
   is tidied here and checked later. Deleting a message deletes all of it.
 - **Pictures** (JPEG, PNG, GIF, WebP, HEIC, told by their content): has Vision
@@ -147,7 +149,41 @@ The indexer has four more threads:
   messages is asked about again once it has ten.
 
 A label is `you` or `agent`. An agent's label never replaces yours, nor one you
-confirmed in the review.
+confirmed in the review. `inbox workspace` writes `agent`, and only with
+`--user-asked` `you`.
+
+## Settings
+
+`settings.rs` has the one list: name, words, where it is kept, and whether it
+protects the user. The page in the window, `inbox settings` and its help are made
+from it, and a test fails if a field of `settings.json` has no entry or the README
+doesn't name one. Whether agents may read a network is in the same list as
+`agents.NETWORK`, one for each network there is. The indexer reads the file before
+each round, so a change needs no restart.
+
+The window and the commands change a setting through the same function. It holds a
+lock while it reads and writes the file, and a file it can't read is an error, never
+a reason to start from the defaults: that would let agents read again what the user
+keeps from them.
+
+What a command changes is also noted in the index (`changed:NAME` in `state`):
+when, and how the user had it. The window looks at the index every second, so the note
+is what makes it draw again. A note about something that protects the user stays until
+they press Undo or Keep it, also if the command turned it back itself meanwhile;
+the others go when the settings were open.
+
+`change.rs` has the commands, also those for one chat (`mute`, `pin`, `snooze`,
+`settle`, `workspace`, `agents`). They call what the window calls, and no network
+hears of it. About a hidden chat they answer as about one that doesn't exist, too.
+Only `agents CHAT on` finds one, by its id or whole name, and then the window tells
+the user; that several have the name isn't said without `--include-hidden`. There is no
+MCP tool for any of this but `set_workspace`: an agent without a shell can't change what
+it may read.
+
+`terminal.rs` makes the command `corvy`: a link in `~/.local/bin` to `inbox` in the
+data folder and, if a new Terminal window wouldn't look there, one line in `.zprofile` or
+bash's own. It asks the user's shell where it looks. A file of another program is
+never replaced.
 
 ## Dictating
 

@@ -54,6 +54,8 @@ be installed by hand.
 - [x] The app says how a login ended.
 - [x] The window draws at once and doesn't wait for the bridges (before, slow
       bridges left it empty). Test in the real window: `app/tests/window.sh`.
+- [x] Settings on one page, and all of them on the command line, for agents too
+      (2026-12-29, `research/2026-12-29-settings.md`).
 
 ### 3. More chats
 - [x] WhatsApp connected; people show with the names from your own contacts.

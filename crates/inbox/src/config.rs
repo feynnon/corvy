@@ -77,14 +77,27 @@ pub struct AgentAccess {
     pub chats: Vec<String>,
 }
 
-/// What the user turned on in the app. Kept next to the index.
-#[derive(Debug, Clone, Default, serde::Serialize, Deserialize)]
+/// What the user can turn on and off. Kept next to the index. Each one is also
+/// in the list in settings.rs, which has its name and what it does.
+#[derive(Debug, Clone, serde::Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settings {
+    /// Writes down what is said in voice messages.
+    pub voice_text: bool,
     /// The user's Claude Code checks voice messages for misheard words and
     /// looks names up on the web. Their text then leaves this Mac, so it is
     /// off unless the user turns it on.
-    #[serde(default)]
     pub ask_claude: bool,
+    /// Reads the text in pictures.
+    pub picture_text: bool,
+    /// Sorts new chats into Work and Private.
+    pub sort_chats: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings { voice_text: true, ask_claude: false, picture_text: true, sort_chats: true }
+    }
 }
 
 impl Settings {
@@ -92,11 +105,22 @@ impl Settings {
         data_dir().join("settings.json")
     }
 
+    /// What is set, or the usual if the file can't be read: that sends nothing
+    /// to anyone.
     pub fn load() -> Settings {
-        std::fs::read_to_string(Self::path())
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default()
+        Self::load_strictly().unwrap_or_default()
+    }
+
+    /// For changing one of them: a file that can't be read is an error, so
+    /// the others in it aren't lost.
+    pub fn load_strictly() -> Result<Settings> {
+        let path = Self::path();
+        let broken = || format!("{} can't be read. Move it away to go back to the usual settings", path.display());
+        match std::fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str(&text).with_context(broken),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
+            Err(e) => Err(e).with_context(broken),
+        }
     }
 
     pub fn save(&self) -> Result<()> {

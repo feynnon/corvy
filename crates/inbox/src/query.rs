@@ -311,6 +311,11 @@ impl<'a> Reader<'a> {
         format!("no {what} {id:?}{}", if kept { " that agents may see" } else { "" })
     }
 
+    /// The same for a chat, by its id or its name.
+    pub fn no_chat(&self, who: &str) -> String {
+        format!("{}; a list of chats gives the ids", self.none("chat", who))
+    }
+
     /// How many chats match, on all pages together.
     pub fn count_chats(&self, f: &ChatFilter) -> Result<i64> {
         let (matching, args) = self.matching(f, now())?;
@@ -472,7 +477,7 @@ impl<'a> Reader<'a> {
             .optional()?;
         let shown = row.filter(|(_, network, _)| !self.blocked.hides(room, network.as_deref()));
         let Some((mut info, _, bot)) = shown else {
-            bail!("{}; a list of chats gives the ids", self.none("chat", room));
+            bail!(self.no_chat(room));
         };
         let mut members: Vec<String> = self
             .members(room)?
@@ -613,7 +618,7 @@ impl<'a> Reader<'a> {
             m["transcript"] = json!(match heard {
                 Some(true) => "done",
                 Some(false) => "failed",
-                None if crate::sokki::transcriber().is_some() => "pending",
+                None if crate::config::Settings::load().voice_text && crate::sokki::transcriber().is_some() => "pending",
                 None => "none",
             });
             if tidied == Some(true) {

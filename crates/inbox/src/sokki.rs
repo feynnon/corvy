@@ -44,6 +44,11 @@ pub fn transcriber() -> Option<PathBuf> {
     )
 }
 
+/// Whether Sokki is on this Mac at all, however old.
+pub fn app_there() -> bool {
+    transcriber().is_some() || Path::new(APP).ancestors().any(|p| p.extension().is_some_and(|e| e == "app") && p.exists())
+}
+
 /// Whether Sokki is recording or processing a meeting. Heavy work waits then:
 /// both need the same chip.
 pub fn in_meeting() -> bool {

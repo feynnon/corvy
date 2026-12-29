@@ -3,12 +3,14 @@
 //! MCP server does, unless `--include-hidden` is given.
 //!
 //! Each command's options are in one table: what isn't in it is refused, and
-//! the help is made from it.
+//! the help is made from it. The ones that change something have theirs in
+//! change.rs.
 
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::io::Write;
 
+use crate::change;
 use crate::config::{self, AgentAccess, Owner};
 use crate::contacts::{add_left_out, page_of, AddressBooks, ContactFilter, Contacts};
 use crate::kinds::unseen;
@@ -16,23 +18,24 @@ use crate::matrix::Client;
 use crate::query::{parse_time, ChatFilter, Reader, SearchFilter};
 use crate::store::{Store, Workspace};
 
-struct Command {
-    name: &'static str,
+pub struct Command {
+    pub name: &'static str,
     /// What comes after the name, besides options.
-    words: &'static str,
-    does: &'static str,
-    options: &'static [Opt],
-    /// What the answer looks like, as far as the names in it don't say.
-    answer: &'static str,
+    pub words: &'static str,
+    pub does: &'static str,
+    pub options: &'static [Opt],
+    /// What the answer looks like, as far as the names in it don't say; for
+    /// one that changes something, what else there is to know.
+    pub answer: &'static str,
 }
 
 /// An option, what its value is ("" if it has none), and what it does.
-type Opt = (&'static str, &'static str, &'static str);
+pub type Opt = (&'static str, &'static str, &'static str);
 
-const NETWORK: Opt = ("network", "NAME", "Only this network: whatsapp, signal, slack, …");
+pub(crate) const NETWORK: Opt = ("network", "NAME", "Only this network: whatsapp, signal, slack, …");
 const WORK: Opt = ("work", "", "Only the workspace Work");
 const PRIVATE: Opt = ("private", "", "Only the workspace Private");
-const HIDDEN: Opt = ("include-hidden", "", "Also what the user keeps from agents. Agents: only if the user asks for exactly that");
+pub(crate) const HIDDEN: Opt = ("include-hidden", "", "Also what the user keeps from agents. Agents: only if the user asks for exactly that");
 const OFFSET: Opt = ("offset", "N", "Skip the first N: next_offset of the page before");
 
 const COMMANDS: &[Command] = &[
@@ -174,7 +177,7 @@ more_before: there are older ones; go on with --before.",
 ];
 
 /// What this program was called as: `corvy`, or `inbox` where it has no link.
-fn me() -> String {
+pub(crate) fn me() -> String {
     let path = std::env::args().next().unwrap_or_default();
     let name = std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned());
     name.unwrap_or_else(|| "inbox".into())
@@ -186,17 +189,28 @@ pub fn as_called(help: &str) -> String {
 }
 
 fn command(name: &str) -> Option<&'static Command> {
-    COMMANDS.iter().find(|c| c.name == name)
+    COMMANDS.iter().chain(change::COMMANDS).find(|c| c.name == name)
 }
 
-/// Whether this module has a command of that name.
+/// Whether there is a command of that name here or in change.rs.
 pub fn has(name: &str) -> bool {
     command(name).is_some()
 }
 
 /// One line for each command, for the general help.
 pub fn overview() -> String {
-    COMMANDS.iter().map(|c| format!("  inbox {:<22} {}\n", format!("{} {}", c.name, c.words), c.does)).collect()
+    lines(COMMANDS)
+}
+
+/// The same for the ones that change something.
+pub fn changes() -> String {
+    lines(change::COMMANDS)
+}
+
+fn lines(all: &[Command]) -> String {
+    let what = |c: &Command| format!("{} {}", c.name, c.words);
+    let wide = all.iter().map(|c| what(c).chars().count()).max().unwrap_or(0).max(22);
+    all.iter().map(|c| format!("  inbox {:<wide$} {}\n", what(c), c.does)).collect()
 }
 
 /// Everything about one command; None if it isn't here.
@@ -211,7 +225,9 @@ pub fn help(name: &str) -> Option<String> {
     if c.options.iter().any(|(_, value, _)| *value == "DATE") {
         out.push_str("\nDATE: 2026-12-14 or 2026-12-14T10:00, local time.\n");
     }
-    if !c.answer.is_empty() {
+    if change::COMMANDS.iter().any(|x| x.name == name) {
+        out.push_str(&change::more(c));
+    } else if !c.answer.is_empty() {
         out.push_str(&format!("\nThe answer is JSON.\n{}\n", c.answer));
         out.push_str(match name {
             "notes" => "If the user keeps their notes from agents, it says so and fails.\n",
@@ -256,9 +272,9 @@ fn for_terminal(answer: &Value) -> Result<String> {
 }
 
 /// What was typed after a command, checked against its table.
-struct Given {
-    command: &'static Command,
-    words: Vec<String>,
+pub struct Given {
+    pub command: &'static Command,
+    pub words: Vec<String>,
     options: Vec<(&'static str, String)>,
 }
 
@@ -300,11 +316,11 @@ impl Given {
         Ok(g)
     }
 
-    fn has(&self, name: &str) -> bool {
+    pub fn has(&self, name: &str) -> bool {
         self.get(name).is_some()
     }
 
-    fn get(&self, name: &str) -> Option<&str> {
+    pub fn get(&self, name: &str) -> Option<&str> {
         debug_assert!(self.command.options.iter().any(|(n, ..)| *n == name), "{name} is missing in the table");
         self.options.iter().rev().find(|(n, _)| *n == name).map(|(_, v)| v.as_str())
     }
@@ -334,7 +350,7 @@ impl Given {
 
     /// The network asked for. One without a chat is a slip more often than a
     /// question, and an empty list would look like an answer to it.
-    fn network(&self, r: &Reader) -> Result<Option<String>> {
+    pub fn network(&self, r: &Reader) -> Result<Option<String>> {
         self.one_of(&r.networks()?)
     }
 
@@ -347,12 +363,12 @@ impl Given {
     }
 
     /// Exactly these words, or how the command is used.
-    fn exactly<const N: usize>(&self) -> Result<[&str; N]> {
+    pub fn exactly<const N: usize>(&self) -> Result<[&str; N]> {
         let words: Vec<&str> = self.words.iter().map(String::as_str).collect();
         words.try_into().map_err(|_| self.usage())
     }
 
-    fn usage(&self) -> anyhow::Error {
+    pub fn usage(&self) -> anyhow::Error {
         let c = self.command;
         anyhow::anyhow!("{} {} {}; {} {} --help says more", me(), c.name, c.words, me(), c.name)
     }
@@ -362,6 +378,9 @@ impl Given {
 pub fn run(args: &[String]) -> Result<()> {
     let command = args.first().and_then(|n| command(n)).context("no such command")?;
     let g = Given::parse(command, &args[1..])?;
+    if change::COMMANDS.iter().any(|c| c.name == command.name) {
+        return change::run(&g);
+    }
     let owner = Owner::load()?;
     let access = AgentAccess::load()?;
     let blocked = if g.has("include-hidden") { AgentAccess::default() } else { access.clone() };

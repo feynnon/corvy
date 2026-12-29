@@ -138,11 +138,11 @@ the words as heard, and the player above plays the voice. Messages written down
 before are tidied once your Sokki can do it.
 
 This happens on this Mac, whatever Sokki uses for your dictations. The model
-here misses most misheard names, though. **Claude checks voice messages** (in
-Settings, ⌘, or the sign at the lower left; off unless you turn it on) hands the
-text of voice messages, the names of the people in the chat and the words in
-Sokki's dictionary to your Claude Code, which finds misheard words and looks names
-of companies, products and places up on the web. Nothing else leaves this Mac. What Claude
+here misses most misheard names, though. **Check voice messages with Claude** (in
+the [settings](#settings), off unless you turn it on) hands the text of voice
+messages, the names of the people in the chat and the words in Sokki's dictionary to
+your Claude Code, which finds misheard words and looks names of companies, products
+and places up on the web. Nothing else leaves this Mac. What Claude
 isn't sure of stays as heard, with a wavy line, until you decide.
 
 `inbox voice` does everything that is waiting at once.
@@ -168,10 +168,48 @@ Slack is work, everything else private, unless someone says otherwise:
   (`inbox sort` does it at once). It uses the model Sokki brings, or your own
   (`LOCAL_INBOX_LLAMA_SERVER`, `LOCAL_INBOX_MODEL`). Say what counts as work for
   you in `~/.config/local-inbox/work.md`.
-- **Your agents**, with `set_workspace`.
+- **Your agents**, with `set_workspace`. If you told them to, it counts as your own
+  choice (`corvy workspace CHAT work --user-asked`).
 
 What a model or an agent put into Work, or wasn't sure about, waits under
 **Check sorting** in the app, with the reason.
+
+## Settings
+
+⌘, or the bar at the lower left opens them, all on one page. Everything there can
+also be set on the command line, **so your agents can do it for you**: ask yours to
+turn something on or off, or type it yourself.
+
+```sh
+corvy settings                      # all of them, how each is set and what it does
+corvy settings picture-text off     # change one; an open window shows it at once
+corvy settings --json               # for programs
+```
+
+| | What | Usually |
+|---|---|---|
+| `voice-text` | Write down voice messages, with Sokki | on |
+| `voice-check` | Check voice messages with Claude; their text then leaves this Mac | off |
+| `picture-text` | Read the text in pictures | on |
+| `sort-chats` | Sort new chats into Work and Private | on |
+| `agents.NETWORK` | Agents may read this network, for example `agents.signal` | on |
+
+`voice-check` and `agents.NETWORK` protect you while they are off. An agent is told to turn
+them on only if you ask for exactly that, but a shell is no lock. So if a command turns
+one on, the window says so below the list until you press **Keep it** or **Undo**.
+
+What belongs to one chat has commands too: `mute`, `pin`, `snooze`, `settle`,
+`workspace` and `agents` (whether agents may read it). They do what the buttons
+do, and each answers with the way back:
+
+```sh
+corvy snooze "Ada Lovelace" "tomorrow 14:00"
+corvy settle "Ada Lovelace" off
+corvy agents "Ada Lovelace" off
+```
+
+To get the command `corvy`, press **Set up** at the top of the settings. That puts a
+link into `~/.local/bin` and needs no password.
 
 ## Logging in
 

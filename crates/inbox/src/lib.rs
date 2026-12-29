@@ -1,6 +1,7 @@
 //! Corvy: index bridged chats from a local Matrix server and read them.
 #![allow(clippy::type_complexity)]
 
+pub mod change;
 pub mod cli;
 pub mod config;
 pub mod contacts;
@@ -12,6 +13,7 @@ pub mod note;
 pub mod ocr;
 pub mod query;
 pub mod react;
+pub mod settings;
 pub mod sokki;
 pub mod sorter;
 pub mod store;
@@ -20,7 +22,7 @@ pub mod terminal;
 
 use serde_json::{json, Value};
 
-use config::Owner;
+use config::{Owner, Settings};
 use matrix::Client;
 use store::Store;
 use sync::Indexer;
@@ -145,7 +147,7 @@ pub fn can_send(network: &str, owner: &Owner) -> anyhow::Result<()> {
         Ok(whoami) => cannot_send(&whoami),
         Err(_) => Some("isn’t running right now. Try again in a moment"),
     };
-    why.map_or(Ok(()), |why| Err(anyhow::anyhow!("{} {why}", name_of(network))))
+    why.map_or(Ok(()), |why| Err(anyhow::anyhow!("{} {why}", network_name(network))))
 }
 
 /// A short break in the connection is no reason: what is sent then goes out later.
@@ -161,7 +163,8 @@ fn cannot_send(whoami: &Value) -> Option<&'static str> {
     }
 }
 
-fn name_of(network: &str) -> &str {
+/// What people call a network.
+pub(crate) fn network_name(network: &str) -> &str {
     match network {
         "whatsapp" => "WhatsApp",
         "linkedin" => "LinkedIn",
@@ -175,7 +178,7 @@ fn name_of(network: &str) -> &str {
 }
 
 fn notify_ended(network: &str) {
-    let name = name_of(network);
+    let name = network_name(network);
     eprintln!("the {network} login has ended");
     // The text goes in as arguments, never as part of the script.
     let _ = std::process::Command::new("/usr/bin/osascript")
@@ -185,12 +188,18 @@ fn notify_ended(network: &str) {
         .output();
 }
 
+/// Does the next piece of work unless the user turned that kind off. What is
+/// turned off stays undone, and `inbox voice` or `inbox pictures` still do it.
+fn unless_off(on: bool, next: impl FnOnce() -> anyhow::Result<bool>) -> anyhow::Result<bool> {
+    if on { next() } else { Ok(false) }
+}
+
 /// Writes down voice messages as they arrive, and the ones already there.
 pub fn write_down_voice_messages() {
     let wait = |s| std::thread::sleep(std::time::Duration::from_secs(s));
     loop {
         // New ones first: their words matter more than their paragraphs.
-        match transcribe_next().and_then(|did| if did { Ok(true) } else { tidy_next() }) {
+        match unless_off(Settings::load().voice_text, || Ok(transcribe_next()? || tidy_next()?)) {
             Ok(true) => {}
             Ok(false) => wait(5),
             Err(e) => {
@@ -210,13 +219,20 @@ pub fn write_down_waiting() -> anyhow::Result<usize> {
     Ok(n)
 }
 
+/// Whether the last check of a voice message by Claude gave nothing: the
+/// settings say so, or the user would think it is checked.
+const CLAUDE_FAILED: &str = "claude_failed";
+pub(crate) fn claude_failed(store: &Store) -> bool {
+    store.get_state(CLAUDE_FAILED).ok().flatten().is_some_and(|f| f == "1")
+}
+
 /// Makes one transcript readable. False if there is none to do now.
 fn tidy_next() -> anyhow::Result<bool> {
     const ON_THIS_MAC: i64 = 1;
     const BY_CLAUDE: i64 = 2;
     let store = Store::open(&config::index_path())?;
     let now = || jiff::Timestamp::now().as_second();
-    let ask_claude = config::Settings::load().ask_claude;
+    let ask_claude = Settings::load().ask_claude;
     let want = if ask_claude { BY_CLAUDE } else { ON_THIS_MAC };
     let Some(t) = store.next_untidied(want, now())? else { return Ok(false) };
     let Some(program) = sokki::tidier() else { return Ok(false) };
@@ -226,6 +242,9 @@ fn tidy_next() -> anyhow::Result<bool> {
     let people = store.people(&t.room_id, &Owner::load()?.user_id)?;
     let mut how = want;
     let mut done = sokki::tidy(&program, &t.raw, &people, ask_claude);
+    if ask_claude && done.is_err() != claude_failed(&store) {
+        store.set_state(CLAUDE_FAILED, if done.is_err() { "1" } else { "" })?;
+    }
     if let (Err(e), true) = (&done, ask_claude && t.tidied == 0) {
         // Claude's limit, or no network: readable now, checked later.
         eprintln!("a transcript could not be checked by Claude: {e:#}");
@@ -288,7 +307,7 @@ pub fn read_pictures() {
         wait(3600);
     }
     loop {
-        match read_next_picture() {
+        match unless_off(Settings::load().picture_text, read_next_picture) {
             // Half a second of work each: leaves room for everything else.
             Ok(true) => std::thread::sleep(std::time::Duration::from_millis(300)),
             Ok(false) => wait(5),
@@ -345,7 +364,7 @@ fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
 pub fn sort_new_chats() {
     loop {
         std::thread::sleep(std::time::Duration::from_secs(3600));
-        if sokki::Model::installed().is_none() || sokki::in_meeting() || !sokki::memory_free() {
+        if !Settings::load().sort_chats || sokki::Model::installed().is_none() || sokki::in_meeting() || !sokki::memory_free() {
             continue;
         }
         let Ok(owner) = Owner::load() else { continue };
