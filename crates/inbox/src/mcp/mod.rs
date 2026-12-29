@@ -234,7 +234,7 @@ impl protocol::Tools for Tools {
                     "saved": { "type": "boolean", "description": "Only people in the user's address book" },
                     "direct_chat": { "type": "boolean", "description": "true: only people the user has a chat with, just the two of them; dates and order then go by that chat, not by groups. false: only the others" },
                     "active_since": time("Only people with a message since then"),
-                    "quiet_since": time("Only people whose last message is from before then"),
+                    "quiet_since": time("Only people whose last message is from before then. For who the user is out of touch with, add direct_chat: true: otherwise a message to a group they share counts"),
                     "sort": { "type": "string", "enum": ["recent", "quiet", "name", "messages"], "default": "recent", "description": "quiet: longest without a message first" },
                     "limit": { "type": "integer", "default": 30, "maximum": 200 },
                     "offset": { "type": "integer", "default": 0, "description": "next_offset of the page before" },
