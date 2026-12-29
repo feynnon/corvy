@@ -160,6 +160,34 @@ fn turning_maps_off_deletes_them_whoever_does_it() {
     assert!(!in_window(dir.path(), || inbox::map::load(40.0, -30.0).unwrap()));
 }
 
+/// `LOCAL_INBOX_DATA=$NOTHING inbox …`: that isn't the folder someone is in.
+#[test]
+fn a_folder_without_a_name_is_the_usual_one() {
+    let home = tempfile::tempdir().unwrap();
+    let usual = home.path().join("Library/Application Support/local-inbox");
+    std::fs::create_dir_all(&usual).unwrap();
+    drop(installed(&usual));
+    let secrets = home.path().join(".config/local-inbox");
+    std::fs::create_dir_all(&secrets).unwrap();
+    std::fs::rename(usual.join("owner.json"), secrets.join("owner.json")).unwrap();
+    let here = home.path().join("Projects");
+    std::fs::create_dir_all(here.join("maps")).unwrap();
+    std::fs::write(here.join("maps/mine.txt"), "mine").unwrap();
+    let mut c = Command::new(env!("CARGO_BIN_EXE_inbox"));
+    c.args(["settings", "sort-chats", "off"]).current_dir(&here).env("HOME", home.path()).env("LOCAL_INBOX_LABELS", "org.local-inbox-none");
+    for var in ["DATA", "SECRETS"] {
+        c.env(format!("LOCAL_INBOX_{var}"), "");
+    }
+    for var in ["LOGS", "AGENTS"] {
+        c.env(format!("LOCAL_INBOX_{var}"), home.path());
+    }
+    let out = c.output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let left: Vec<_> = std::fs::read_dir(&here).unwrap().map(|f| f.unwrap().file_name()).collect();
+    assert_eq!((left.len(), here.join("maps/mine.txt").exists()), (1, true), "{left:?}");
+    assert!(std::fs::read_to_string(usual.join("settings.json")).unwrap().contains("\"sort_chats\": false"));
+}
+
 #[test]
 fn an_older_file_keeps_what_was_set() {
     let dir = tempfile::tempdir().unwrap();

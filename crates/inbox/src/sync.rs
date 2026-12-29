@@ -915,6 +915,31 @@ mod tests {
         assert_eq!(place(2), Value::Null);
         let left: i64 = st.db.query_row("SELECT count(*) FROM events WHERE geo IS NOT NULL", [], |r| r.get(0)).unwrap();
         assert_eq!(left, 2, "nor in any of its moves");
+        sent("$m3", 6, json!({ "msgtype": "m.location", "body": "* ", "m.new_content": live("48.6,12.0"), "m.relates_to": { "rel_type": "m.replace", "event_id": "$live" } }));
+        let left: i64 = st.db.query_row("SELECT count(*) FROM events WHERE geo IS NOT NULL", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 2, "nor in one that only comes then");
+    }
+
+    #[test]
+    fn a_place_that_came_late_was_not_moved() {
+        let first = json!({ "msgtype": "m.notice", "body": "Decrypting message from WhatsApp failed, waiting for sender to re-send... (See https://example.org)" });
+        let then = |at: &str| json!({ "msgtype": "m.location", "body": "* ", "m.new_content": { "msgtype": "m.location", "body": "Live location: 1", "geo_uri": format!("geo:{at}") }, "m.relates_to": { "rel_type": "m.replace", "event_id": "$late" } });
+        // History brings the newest first.
+        for order in [[0, 1, 2], [2, 1, 0]] {
+            let (_d, st) = store();
+            let ix = Indexer { store: &st, owner: "@owner:x".into() };
+            st.ensure_room("!a:x", "join").unwrap();
+            let place = || crate::query::Reader { store: &st, owner: "@owner:x".into(), blocked: Default::default(), pictures: false }.read_chat("!a:x", 9, None, None, None).unwrap()["messages"][0]["place"].clone();
+            let all = [("$late", 1, first.clone()), ("$came", 2, then("48.1,11.5")), ("$on", 3, then("48.2,11.6"))];
+            for (n, i) in order.into_iter().enumerate() {
+                let (id, ts, content) = &all[i];
+                ix.apply_timeline("!a:x", &json!({ "type": "m.room.message", "event_id": id, "sender": "@mia:x", "origin_server_ts": ts, "content": content })).unwrap();
+                if order[0] == 0 && n == 1 {
+                    assert_eq!(place(), json!({ "at": [48.1, 11.5], "live": true }));
+                }
+            }
+            assert_eq!((&place()["at"], place()["moved"].is_string()), (&json!([48.2, 11.6]), true), "then someone went on");
+        }
     }
 
     #[test]

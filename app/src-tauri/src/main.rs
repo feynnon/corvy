@@ -643,7 +643,7 @@ fn self_check(app: tauri::AppHandle) {
     // On a copy of the index it may also change something: it snoozes a chat,
     // settles another and takes that back; then it corrects the first chat in
     // the review and confirms the rest.
-    let js = if std::env::var_os("LOCAL_INBOX_DATA").is_some() {
+    let js = if inbox::config::moved("LOCAL_INBOX_DATA").is_some() {
         format!(
             "{{ const b = (s, t) => [...document.querySelectorAll(s)].find((x) => x.textContent.startsWith(t)); \
              const ids = [...document.querySelectorAll('.row[data-state=active]')].map((r) => r.dataset.id); \

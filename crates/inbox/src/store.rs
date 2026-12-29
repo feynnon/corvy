@@ -411,6 +411,8 @@ impl Store {
         db.pragma_update(None, "synchronous", "NORMAL")?;
         db.execute_batch(SCHEMA)?;
         add_missing(&db)?;
+        // Not in SCHEMA: an older index gets the column only now.
+        db.execute_batch("CREATE INDEX IF NOT EXISTS events_place ON events (event_id) WHERE geo IS NOT NULL;")?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -687,6 +689,13 @@ impl Store {
             self.pair_copy(first)?;
         }
         Ok(n > 0)
+    }
+
+    /// Where something was that is deleted by now. An older Corvy doesn't know
+    /// that it has to forget that too.
+    pub(crate) fn forget_deleted_places(&self) -> Result<()> {
+        self.db.execute("UPDATE events SET geo = NULL WHERE geo IS NOT NULL AND redacted = 1", [])?;
+        Ok(())
     }
 
     /// What a message says about its file, for one whose file is here.
@@ -1852,7 +1861,7 @@ mod tests {
     fn an_index_from_before_what_is_missing_gets_the_column() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("i.sqlite");
-        Store::open(&path).unwrap().db.execute_batch("ALTER TABLE events DROP COLUMN missing; ALTER TABLE events DROP COLUMN info; ALTER TABLE events DROP COLUMN geo;").unwrap();
+        Store::open(&path).unwrap().db.execute_batch("DROP INDEX events_place; ALTER TABLE events DROP COLUMN missing; ALTER TABLE events DROP COLUMN info; ALTER TABLE events DROP COLUMN geo;").unwrap();
         for id in ["$a", "$b"] {
             let st = Store::open(&path).unwrap();
             st.db

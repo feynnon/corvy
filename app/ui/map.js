@@ -5,11 +5,13 @@
 // are only ever drawn as text.
 // Loaded before app.js, whose el() and invoke() it uses.
 //
-//   map.make({ still, moved })  a map; `still`: it can't be moved
+//   map.make({ still, moved, gone })  a map; `still`: it can't be moved; `gone`
+//                             is called when what is in the middle isn't on this Mac
 //     .box                      the element
 //     .pins(list)               [{ at: [lat, long], sign: element, label }]
-//     .show(ats, zoom)          puts these places in the middle, not nearer than `zoom`; the
-//                               first alone, if they are too far apart for one map
+//     .show(ats, zoom, left)    puts these places in the middle, not nearer than `zoom`; the
+//                               first alone, if they are too far apart for one map.
+//                               `left`: so much of it has something over it on that side
 //     .load()                   has the map around the middle loaded; false: it couldn't be, or maps are off
 //   map.forget()                nothing of it stays in the window
 'use strict';
@@ -346,7 +348,7 @@ const map = (() => {
 
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { colours = null; for (const m of all) m.draw(); });
 
-  function make({ still, moved } = {}) {
+  function make({ still, moved, gone } = {}) {
     const canvas = el('canvas', { 'aria-hidden': 'true' }), holder = el('div', { class: 'pins' }), trouble = el('div', { class: 'trouble', role: 'status' });
     // Where it can be clicked, whose map it is leads to its licence.
     const from = still ? 'OpenStreetMap' : el('button', { type: 'button', title: 'The licence of its data, in the browser', onclick: () => invoke('open_licence').catch((e) => notice(String(e), true)) }, 'OpenStreetMap');
@@ -367,6 +369,7 @@ const map = (() => {
       box.classList.toggle('there', squares.length > 0);
       none = lost.has(middle()) || (kept.get(middle()) ? false : none); // while it comes, as it was
       say();
+      if (self.bare() && !loading) gone?.();
       names ??= name(c, squares, v, w, h, still);
       write(c, names, v, w, h);
       const n = 2 ** v.z * SIDE;
@@ -396,17 +399,17 @@ const map = (() => {
       const ratio = devicePixelRatio || 1;
       [canvas.width, canvas.height] = [Math.round(w * ratio), Math.round(h * ratio)];
     }
-    function show(ats, closest) {
-      want = [ats, closest];
+    function show(ats, closest, left = 0) {
+      want = [ats, closest, left];
       measure();
       if (!w || !ats.length) return;
       const at = ats.map(project), [xs, ys] = [at.map((p) => at[0][0] + short(p[0] - at[0][0])), at.map((p) => p[1])];
       const [l, r, t, b] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
       // Room around them, more above: that is where the faces stand.
-      const fits = Math.log2(Math.min((w - 120) / SIDE / Math.max(r - l, 1e-9), (h - 140) / SIDE / Math.max(b - t, 1e-9)));
+      const fits = Math.log2(Math.min((Math.max(w - left, 240) - 120) / SIDE / Math.max(r - l, 1e-9), (h - 140) / SIDE / Math.max(b - t, 1e-9)));
       const z = Math.min(closest, fits);
-      if (z < WIDEST && ats.length > 1) { show(ats.slice(0, 1), closest); return; }
-      go({ x: (l + r) / 2, y: (t + b) / 2 - 14 / SIDE / 2 ** z, z });
+      if (z < WIDEST && ats.length > 1) { show(ats.slice(0, 1), closest, left); return; }
+      go({ x: (l + r) / 2 - left / 2 / SIDE / 2 ** z, y: (t + b) / 2 - 14 / SIDE / 2 ** z, z });
     }
 
     new ResizeObserver(() => { measure(); if (want && w) show(...want); else draw(); }).observe(box);

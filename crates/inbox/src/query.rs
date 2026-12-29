@@ -606,22 +606,20 @@ impl<'a> Reader<'a> {
     }
 
     /// Where a location message points: where it was moved to last and when, if
-    /// the network says so.
+    /// the network says so. One that came late, in place of "hasn't arrived
+    /// yet", began with the first that has coordinates; that is no move.
     pub fn place(&self, id: &str) -> Result<Value> {
         let (body, geo): (Option<String>, Option<String>) = self.store.db.query_row(
             &format!("SELECT {BODY_SQL}, e.geo FROM events e WHERE e.event_id = ?1 AND e.kind = 'location' AND e.redacted = 0"),
             [id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        let moved: Option<(String, i64)> = self
-            .store
-            .db
-            .query_row("SELECT geo, ts FROM events WHERE replaces = ?1 AND geo IS NOT NULL ORDER BY ts DESC LIMIT 1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
-            .optional()?;
-        let at = moved.as_ref().map(|(geo, _)| geo).or(geo.as_ref());
+        let mut st = self.store.db.prepare_cached("SELECT geo, ts FROM events WHERE replaces = ?1 AND geo IS NOT NULL ORDER BY ts DESC LIMIT 2")?;
+        let later = st.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<Vec<(String, i64)>, _>>()?;
+        let at = later.first().map(|(geo, _)| geo).or(geo.as_ref());
         let mut p = place::described(body.as_deref().unwrap_or(""), at.map(String::as_str));
-        if let Some((_, ts)) = moved {
-            p["moved"] = json!(time(ts));
+        if let Some((_, ts)) = later.first().filter(|_| geo.is_some() || later.len() > 1) {
+            p["moved"] = json!(time(*ts));
         }
         Ok(p)
     }

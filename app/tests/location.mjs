@@ -20,12 +20,14 @@ const MESSAGES = [
 // Too far apart for one map, and on both sides of where the day changes.
 const FAR = [place('$west', 'Mia Sommer', 40, [12, -44]), place('$east', 'Ben Weber', 35, [12, 47])];
 const DATELINE = [place('$left', 'Mia Sommer', 40, [-24, 179.99]), place('$right', 'Ben Weber', 35, [-24, -179.99])];
+// One in the lower left corner, where the names stand.
+const CORNERS = [place('$low', 'Mia Sommer', 40, at(-6, 4)), place('$high', 'Ben Weber', 35, at(9, -5)), place('$between', 'Lea Krause', 33, at(-5.5, 2.5))];
 // More areas in one chat than the window keeps squares of.
 const TOUR = Array.from({ length: 40 }, (_, i) => place(`$stop${i}`, 'Mia Sommer', 60 * 24 * 3 - i, [30 - i * 1.3, -50 + i * 1.7]));
 
 // What the app does for maps. `here`: around which places there is one on this
 // Mac, as many squares of it as the app loads.
-const it = { on: () => false, here: [], asked: [], squares: [], had: new Set(), opened: [], licences: 0, serve: null, everywhere: false, fails: false, takes: 0 };
+const it = { on: () => false, here: [], asked: [], squares: [], had: new Set(), opened: [], licences: 0, serve: null, everywhere: false, lost: false, fails: false, takes: 0 };
 const spot = ([lat, long]) => [(long + 180) / 360 * 16384, (1 - Math.asinh(Math.tan(lat * Math.PI / 180)) / Math.PI) / 2 * 16384];
 const isHere = (z, ...at) => it.everywhere || it.here.some((p) => spot(p).every((n, i) => { const by = 2 ** (14 - z), d = Math.abs(Math.floor(n / by) - at[i]); return Math.min(d, 2 ** z - d) <= (z > 11 ? 5 / by : 1); }));
 export const mapsAreOn = (on) => { it.on = on; };
@@ -43,7 +45,7 @@ export function locating(cmd, args) {
 export function mapSquare(path) {
   const [z, x, y] = path.slice('map/'.length).split('/').map(Number);
   it.squares.push(path);
-  if (!it.on() || !isHere(z, x, y)) return null;
+  if (!it.on() || it.lost || !isHere(z, x, y)) return null;
   it.had.add(path);
   return it.serve ? it.serve(z, x, y) : square(z, x, y);
 }
@@ -93,7 +95,7 @@ export async function locations({ page, check, out, chats, slowly, switchMaps, o
   await page.getByRole('menuitem', { name: /Show places/ }).click();
   await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Show places on a map');
   const about = await page.locator('.srow[data-id=maps]').innerText();
-  check(it.opened.join() === '$cafe' && about.includes('Leaves this Mac') && about.includes('OpenFreeMap'), 'the settings open at the switch, which says who learns what');
+  check(it.opened.join() === '$cafe' && about.includes('Leaves this Mac') && about.includes('OpenFreeMap') && about.includes('near which large city'), 'the settings open at the switch, which says who learns what');
 
   // On.
   await page.keyboard.press('Space');
@@ -130,7 +132,8 @@ export async function locations({ page, check, out, chats, slowly, switchMaps, o
   await page.evaluate(async () => {
     await refreshStatus();
     const [box, frame] = [$('msgs'), () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 40)))];
-    for (let i = 0; i < 12; i++) { box.scrollTop = i % 2 ? 1e6 : 0; await frame(); }
+    // Not the old one first: that would be asked for, and rightly.
+    for (let i = 0; i < 12; i++) { box.scrollTop = i % 2 ? 0 : 1e6; await frame(); }
     box.scrollTop = 1e6;
   });
   await settled();
@@ -151,7 +154,10 @@ export async function locations({ page, check, out, chats, slowly, switchMaps, o
   const cards = it.asked.length;
   await ground('$mia').click();
   await page.waitForFunction(() => document.querySelector('.atlas .map.there'));
-  check(it.asked.length === cards + 1 && by(it.asked.at(-1), middle), 'opened large, the map around them is loaded, not another one ' + it.asked.at(-1));
+  // Those in the messages behind it are gone too, and come again. Its own middle
+  // is a little to the left of them: that is where the names stand.
+  const others = it.asked.slice(cards).filter((a) => Math.abs(a[0] - middle[0]) > 0.002 || Math.abs(a[1] - middle[1]) > 0.01);
+  check(it.asked.length - cards === others.length + 1 && others.every((a) => MESSAGES.some((m) => m.place?.at && by(a, m.place.at))), 'opened large, the map around them is loaded, not another one ' + others);
   await atlas.waitFor();
   await page.waitForFunction(() => document.querySelector('.atlas .map.there'));
   await settled();
@@ -204,6 +210,7 @@ export async function locations({ page, check, out, chats, slowly, switchMaps, o
   // Far apart, and across the line where the day changes.
   add('!far:x', 'Greetings from afar', FAR);
   add('!line:x', 'South Sea', DATELINE);
+  add('!wide:x', 'All over town', CORNERS);
   add('!tour:x', 'Round the world', TOUR);
   await page.evaluate(() => refresh());
   const shown = () => atlas.evaluate((d) => { const m = d.querySelector('.map').getBoundingClientRect(); return [...d.querySelectorAll('.pin')].filter((p) => { const r = p.getBoundingClientRect(); return r.x > m.x && r.x < m.right && r.y > m.y && r.y < m.bottom; }).map((p) => p.querySelector('.tagged').innerText).sort().join(); });
@@ -220,6 +227,16 @@ export async function locations({ page, check, out, chats, slowly, switchMaps, o
   await settled();
   check((await shown()) === 'Ben,Mia', 'two on both sides of the date line are beside each other ' + (await shown()));
   await page.keyboard.press('Escape');
+  await open('All over town');
+  for (const [width, height] of [[1280, 800], [760, 480]]) {
+    await page.setViewportSize({ width, height });
+    await ground('$low').click();
+    await settled();
+    const under = await atlas.evaluate((d) => { const m = d.querySelector('.map').getBoundingClientRect(), f = d.querySelector('.folk').getBoundingClientRect(); return [...d.querySelectorAll('.pin')].filter((p) => { const r = p.querySelector('.avatar').getBoundingClientRect(); return (r.x < f.right && r.bottom > f.y) || r.x < m.x || r.y < m.y || r.right > m.right || r.bottom > m.bottom; }).map((p) => p.innerText); });
+    check((await atlas.locator('.pin').count()) === 3 && !under.length, `nobody is under the names or outside, ${width} wide ${under}`);
+    await page.keyboard.press('Escape');
+  }
+  await page.setViewportSize({ width: 1280, height: 800 });
 
   // Many areas in one chat: only what is in sight is drawn, and it comes to rest.
   await open('Round the world');
@@ -318,6 +335,23 @@ export async function locations({ page, check, out, chats, slowly, switchMaps, o
   await page.evaluate(() => { $('msgs').scrollTop = 1e6; });
   await ground('$mia').locator('.map.there:not(.bare)').waitFor();
   check(!(await ground('$mia').locator('.trouble').isVisible()), 'when it comes back into sight it is tried again');
+
+  // Only so much is kept: another map took the room of this one meanwhile.
+  await page.evaluate(() => { $('msgs').scrollTop = 0; });
+  await settled();
+  it.here = [];
+  const kept = it.asked.length;
+  await page.evaluate(() => { map.forget(); $('msgs').scrollTop = 1e6; });
+  await page.waitForTimeout(1200);
+  check(it.asked.slice(kept).some((a) => by(a, at(-2.2, 1.7))) && (await ground('$mia').locator('.map.there:not(.bare)').count()) === 1, `one that is gone from this Mac is loaded again (${it.asked.length - kept})`);
+  // And if it doesn't stay, that is not tried on and on.
+  it.lost = true;
+  await page.evaluate(() => { map.forget(); });
+  await page.waitForTimeout(600);
+  const rest = it.asked.length;
+  await page.waitForTimeout(1200);
+  check(it.asked.length === rest, 'and one that doesn’t stay is not asked for on and on');
+  it.lost = false;
 
   // Off again, also by a command: the maps go.
   it.here = [at(0, 0)];

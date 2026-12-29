@@ -89,7 +89,7 @@ pub const SWITCHES: [Switch; 5] = [
         name: "maps",
         part: CHATS,
         title: "Show places on a map",
-        about: "Loads the map around a place from OpenFreeMap, a free service, when you look at it. The service learns your internet address and the area, 4 to 20 kilometres across, but not the place, the chat or who sent it. Whoever sent a place can find out that it was looked at. Turned off, the maps on this Mac are deleted.",
+        about: "Loads the map around a place from OpenFreeMap, a free service, when you look at it. The service learns your internet address and the area, 4 to 20 kilometres across, but not the place, the chat or who sent it. Whoever sent a place can find out that it was looked at, and near which large city. Turned off, the maps on this Mac are deleted.",
         field: |s| &mut s.maps,
         guard: Some(Guard {
             now: "Places are now shown on a map",

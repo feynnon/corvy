@@ -14,15 +14,19 @@ pub fn programs_dir() -> PathBuf {
     data_dir().join("bin")
 }
 
+/// The folder this variable names. Set but empty is like not set, as in
+/// `scripts/lib.sh`: it would be whichever folder someone is in.
+pub fn moved(var: &str) -> Option<PathBuf> {
+    std::env::var_os(var).filter(|dir| !dir.is_empty()).map(PathBuf::from)
+}
+
 pub fn data_dir() -> PathBuf {
-    std::env::var_os("LOCAL_INBOX_DATA")
-        .map(PathBuf::from)
+    moved("LOCAL_INBOX_DATA")
         .unwrap_or_else(|| home().join("Library/Application Support/local-inbox"))
 }
 
 pub fn secrets_dir() -> PathBuf {
-    std::env::var_os("LOCAL_INBOX_SECRETS")
-        .map(PathBuf::from)
+    moved("LOCAL_INBOX_SECRETS")
         .unwrap_or_else(|| home().join(".config/local-inbox"))
 }
 

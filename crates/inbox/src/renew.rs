@@ -96,6 +96,7 @@ impl Indexer<'_> {
                 }
                 if last.is_none() {
                     self.better_pictures(pass.done)?;
+                    self.store.forget_deleted_places()?;
                     pass.done = pass.top;
                 }
                 pass.at = last;
@@ -492,6 +493,24 @@ mod tests {
         let r = Reader { store: &o.st, owner: "@owner:x".into(), blocked: Default::default(), pictures: false };
         let there = r.read_chat("!a:x", 9, None, None, None).unwrap()["messages"][0].clone();
         assert_eq!((&there["place"], &there["kind"]), (&json!({ "at": [48.1, 11.5], "name": "Lake Café" }), &json!("location")));
+    }
+
+    #[test]
+    fn places_are_read_again_where_all_was_read_before_there_were_any() {
+        let mut o = old();
+        o.chat("!a:x");
+        o.add("!a:x", "$pier", 1, json!({ "msgtype": "m.location", "body": "Location: Pier", "geo_uri": "geo:48.1,11.5" }));
+        // As the Corvy left it that didn't know about coordinates.
+        o.st.set_state("renewed:1", r#"{"done":1000,"top":1000,"at":null}"#).unwrap();
+        let (client, _) = server(o.has.clone());
+        while o.renew(&client, 9).unwrap() {}
+        let geo = |id: &str| -> Option<String> { o.st.db.query_row("SELECT geo FROM events WHERE event_id = ?1", [id], |r| r.get(0)).unwrap() };
+        assert_eq!(geo("$pier").as_deref(), Some("48.1,11.5"));
+        // That one deletes it, and then this one runs again.
+        o.st.db.execute("UPDATE events SET redacted = 1, body = NULL WHERE event_id = '$pier'", []).unwrap();
+        o.st.insert_event(&Event { event_id: "$new".into(), room_id: "!a:x".into(), sender: "@mia:x".into(), ts: 2, kind: "text".into(), ..Default::default() }).unwrap();
+        while o.renew(&client, 9).unwrap() {}
+        assert_eq!(geo("$pier"), None, "nobody needs to know any more where it was");
     }
 
     #[test]

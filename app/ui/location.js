@@ -26,9 +26,13 @@ const locations = (() => {
   // The same map again when the chat is drawn anew, so nothing flickers. Only
   // one that is in sight is loaded, one after the other: what was scrolled past
   // meanwhile isn't asked for. One that failed is tried again when it comes back
-  // into sight, or by the large map after a click.
-  const cards = new Map(), loads = new WeakMap(), waiting = new Set();
-  const looking = new IntersectionObserver((all) => { for (const e of all) waiting[e.isIntersecting ? 'add' : 'delete'](e.target); next(); });
+  // into sight, or by the large map after a click. So is one that was here and
+  // is gone, because only so much of all maps is kept.
+  const cards = new Map(), loads = new WeakMap(), waiting = new Set(), fresh = new WeakSet();
+  const looking = new IntersectionObserver((all) => {
+    for (const { target, isIntersecting } of all) if (isIntersecting) { fresh.add(target); waiting.add(target); } else waiting.delete(target);
+    next();
+  });
   let busy = false;
   async function next() {
     if (busy) return;
@@ -39,11 +43,11 @@ const locations = (() => {
   function card(m) {
     const key = JSON.stringify([m.place, m.from, m.picture]), known = cards.get(m.id);
     if (known?.key === key) return known.box;
-    const small = map.make({ still: true });
+    let done = false;
+    const small = map.make({ still: true, gone: () => { if (done && fresh.delete(box)) { done = false; waiting.add(box); next(); } } });
     const box = el('button', { type: 'button', class: 'ground', 'aria-label': `${title(m)}: show the map large`, title: 'Show the map large', onclick: () => large().open(m) }, small.box);
     small.pins([pin(m, 'card')]);
     small.show([m.place.at], 15);
-    let done = false;
     loads.set(box, async () => { if (!done) done = await small.load(); });
     looking.observe(box);
     if (cards.size > 60) for (const [id, old] of cards) if (!old.box.isConnected) cards.delete(id);
@@ -118,7 +122,8 @@ const locations = (() => {
         el('b', { text: p.from === 'me' ? 'You' : p.from }), el('span', { text: `Here ${dayAndTime(time(p))}` }))))] : []));
       choose(x);
       box.showModal();
-      now.show(all.map((p) => p.place.at), 16);
+      const names = stage.querySelector('.folk');
+      now.show(all.map((p) => p.place.at), 16, names ? names.offsetLeft + names.offsetWidth : 0);
       load();
     }
     box.addEventListener('close', () => { clearTimeout(late); stage.replaceChildren(); });
