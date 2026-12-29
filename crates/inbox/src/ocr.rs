@@ -135,12 +135,21 @@ pub fn read_stdin() -> Result<()> {
     Ok(())
 }
 
+/// Vision's thorough way, or its quick one where that fails: on a virtual Mac
+/// with macOS 27 it does, whatever is asked. The quick one reads screenshots
+/// nearly as well, but misses more in photos.
 #[cfg(target_os = "macos")]
 fn lines(picture: &[u8]) -> Result<Vec<Line>> {
+    use objc2_vision::VNRequestTextRecognitionLevel as Level;
+    recognize(picture, Level::Accurate).or_else(|e| recognize(picture, Level::Fast).map_err(|_| e))
+}
+
+#[cfg(target_os = "macos")]
+fn recognize(picture: &[u8], level: objc2_vision::VNRequestTextRecognitionLevel) -> Result<Vec<Line>> {
     use objc2::rc::autoreleasepool;
     use objc2::AnyThread;
     use objc2_foundation::{NSArray, NSData, NSDictionary, NSString};
-    use objc2_vision::{VNImageRequestHandler, VNRecognizeTextRequest, VNRequest, VNRequestTextRecognitionLevel};
+    use objc2_vision::{VNImageRequestHandler, VNRecognizeTextRequest, VNRequest};
 
     // Vision gives 0.3 to what it guesses in leaves and brickwork.
     const SURE_ENOUGH: f32 = 0.45;
@@ -150,7 +159,7 @@ fn lines(picture: &[u8]) -> Result<Vec<Line>> {
         let handler =
             VNImageRequestHandler::initWithData_options(VNImageRequestHandler::alloc(), &data, &NSDictionary::new());
         let request = VNRecognizeTextRequest::new();
-        request.setRecognitionLevel(VNRequestTextRecognitionLevel::Accurate);
+        request.setRecognitionLevel(level);
         request.setUsesLanguageCorrection(true);
         request.setAutomaticallyDetectsLanguage(true);
         request.setRecognitionLanguages(&NSArray::from_retained_slice(&[
@@ -260,6 +269,15 @@ mod tests {
     fn bubbles_on_both_sides_stay_apart() {
         let chat = [line("Are you coming?", 0.05, 0.4, 0.1), line("Yes, at eight", 0.6, 0.95, 0.125)];
         assert_eq!(put_together(&chat), "Are you coming?\nYes, at eight");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_quick_way_reads_a_screenshot_too() {
+        let quick = |picture| recognize(picture, objc2_vision::VNRequestTextRecognitionLevel::Fast);
+        let text = put_together(&quick(include_bytes!("../tests/screenshot.png")).unwrap());
+        assert!(text.contains("Paket kommt am Freitag") && text.contains("Übergabe"), "{text}");
+        assert!(quick(b"\xff\xd8\xff only the start").is_err());
     }
 
     #[test]
