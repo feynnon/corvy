@@ -53,12 +53,13 @@ export async function filing({ page, check, out, sent, open }) {
   const send = () => page.locator('.compose [type=submit] span').innerText();
   const card = (name) => page.locator('.compose').screenshot({ path: join(out, name) });
   const middle = async (s) => { const r = await page.locator(s).first().boundingBox(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; };
-  // Does something and waits until Corvy has been asked for it.
-  const until = async (cmd, does) => {
-    const before = asked(cmd).length;
+  // Does something and waits until Corvy has been asked for it: that comes after
+  // what the window shows.
+  const until = async (cmd, does, times = 1) => {
+    const wanted = asked(cmd).length + times;
     await does();
-    for (let i = 0; i < 200 && asked(cmd).length === before; i++) await page.waitForTimeout(10);
-    return asked(cmd).length > before;
+    for (let i = 0; i < 200 && asked(cmd).length < wanted; i++) await page.waitForTimeout(10);
+    return asked(cmd).length >= wanted;
   };
   const dropped = async (files, errors = []) => {
     Object.assign(desk, { next: files, errors });
@@ -114,8 +115,8 @@ export async function filing({ page, check, out, sent, open }) {
   await page.screenshot({ path: join(out, 'f3-files.png') });
   await page.locator('#unsent .act').click();
   check(!(await page.locator('#unsent').count()), 'the reason can be put away');
-  await page.getByLabel('Remove Beach.jpg').click();
-  check(await settled('IMG_1.jpg,Boat.MOV …,Offer.pdf') && desk.asked.at(-1).cmd === 'detach', 'each can be taken away');
+  const beach = [...desk.here.values()].find((f) => f.name === 'Beach.jpg').id;
+  check((await until('detach', () => page.getByLabel('Remove Beach.jpg').click())) && asked('detach').at(-1).id === beach && await settled('IMG_1.jpg,Boat.MOV …,Offer.pdf'), 'each can be taken away');
 
   // Elsewhere meanwhile: they wait where they are.
   await page.fill('#reply', 'From the lake');
@@ -215,10 +216,7 @@ export async function filing({ page, check, out, sent, open }) {
   await page.waitForFunction(() => document.getElementById('reply').disabled);
   await page.getByLabel('Stop getting the files').click();
   check((await free()) && (await page.inputValue('#reply')) === 'Never mind' && (await page.locator('#files').innerText()) === '' && asked('send_files').length === 4 && sent.length === words, 'waiting for files can be stopped: nothing goes, and the words stay');
-  const detached = asked('detach').length;
-  far();
-  await page.waitForTimeout(150);
-  check((await names()) === '' && asked('detach').length === detached + 2, 'and when they come after all, they are let go');
+  check((await until('detach', far, 2)) && (await names()) === '', 'and when they come after all, they are let go');
 
   // Taken away while they go: Rust passes it over, or it is too late.
   await dropped([['Left.jpg', 1000, 'picture'], ['Right.jpg', 1000, 'picture']]);

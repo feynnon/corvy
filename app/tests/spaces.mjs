@@ -187,7 +187,9 @@ export async function filtering({ page, check, out, chats, calls, latest }) {
   space('rename_space', { id: 'boulders', name: 'Climbing' }, chats);
   await page.evaluate(() => refreshStatus());
   await line('Boulders').click();
-  check(await shows(all) && !(await page.locator('.chip').count()), 'a space that is gone leaves no empty list behind');
+  // The list is still the old one until the answer is there; the chip goes with it.
+  const off = await page.locator('.chip').waitFor({ state: 'detached', timeout: 3000 }).then(() => true, () => false);
+  check(off && await shows(all), 'a space that is gone leaves no empty list behind');
   await page.keyboard.press('Escape');
   // The window hears of its own renaming before the answer is there.
   await page.keyboard.press('Alt+Meta+4');
