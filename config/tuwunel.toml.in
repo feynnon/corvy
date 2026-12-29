@@ -8,6 +8,11 @@ database_path = "@DATA@/tuwunel/db"
 # The bridges' registration files.
 appservice_dir = "@DATA@/appservices"
 
+# The largest file that can be sent; the default is 24 MiB. A video for
+# WhatsApp or Signal may be larger than that.
+[global.http]
+max_request_size = "200 MiB"
+
 [global.http.listen]
 address = ["127.0.0.1"]
 port = 29300
