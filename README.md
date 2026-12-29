@@ -85,15 +85,18 @@ Drag files into the open chat, paste them with ⌘V (a screenshot, or what you c
 the Finder), or press the paperclip (⌘O). They wait above your words until you press
 Send, each can be taken out again, and they stay with their chat when you go to
 another. The words go with the first file, as in WhatsApp, and all of it can answer a
-message.
+message. What you add after pressing Send is for the next message.
 
 - **Pictures and videos** go without the place and the camera. Photos from an iPhone
   (HEIC, MOV) become JPEG and MP4, which everyone can open, and a video too large for
-  the chat is made smaller.
-- **All other files** go exactly as they are. To send a photo as the original, with all
-  that is in it, compress it first.
+  the chat is made smaller. One that Corvy can't read (AVI, a TIFF with several pages) is
+  not sent, because nobody would notice the place in it.
+- **All other files** go exactly as they are, with all that is in them. That includes
+  sounds, a camera's raw photos, Photoshop files, and WebM and MKV videos. To send a photo
+  as the original, compress it first.
 - What a chat doesn't take is said before you send. If something can't be sent, it stays
-  where it was, with the reason; nothing goes twice.
+  where it was, with the reason; nothing goes twice. One you take away while it is being
+  sent doesn't go, or Corvy says that it was too late.
 - 200 MB is the most for one file, less where the network takes less (Signal 100 MB).
 
 ## Reacting with an emoji

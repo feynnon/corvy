@@ -11,14 +11,14 @@ use rusqlite::OptionalExtension;
 use serde_json::{json, Map, Value};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::matrix::{answer_to, text_message, Client, NoAnswer};
 use crate::store::Store;
-use crate::{kinds, picture, video};
+use crate::{kinds, moving, picture, video};
 
 const PICTURE: &str = "m.image";
 const VIDEO: &str = "m.video";
@@ -174,12 +174,14 @@ pub struct Preparing<'a> {
 impl Preparing<'_> {
     pub fn ready(&self, original: &Path) -> Result<Ready> {
         let (name, size) = glance(original)?;
-        let mut start = Vec::new();
-        let read = std::fs::File::open(original).and_then(|f| f.take(4096).read_to_end(&mut start));
-        read.map_err(|e| anyhow!("“{name}” can’t be read: {e}."))?;
-        let mime = kinds::mime(&start, &name);
+        let unread = |e: std::io::Error| anyhow!("“{name}” can’t be read: {e}.");
+        let mime = kind_of(original, &name).map_err(unread)?;
+        if let ("application/octet-stream", Some(what)) = (mime, kinds::named_like(&name)) {
+            bail!("{}", unreadable(&name, what));
+        }
         let most = match mime {
-            "image/jpeg" | "image/png" | "image/webp" | "image/heic" | "image/tiff" | "image/bmp" | "image/avif" | "image/gif" => MOST_PICTURE,
+            "image/jpeg" | "image/png" | "image/webp" | "image/heic" | "image/tiff" | "image/bmp" | "image/avif" | "image/gif" | "image/jxl"
+            | "image/jp2" => MOST_PICTURE,
             "video/mp4" | "video/quicktime" | "video/3gpp" => MOST_VIDEO,
             _ => self.taken.most(FILE, self.server).max(self.taken.most(SOUND, self.server)),
         };
@@ -192,19 +194,27 @@ impl Preparing<'_> {
             "video/mp4" | "video/3gpp" => "original.mp4",
             _ => "original",
         });
-        std::fs::copy(original, &path).map_err(|e| anyhow!("“{name}” can’t be read: {e}."))?;
+        std::fs::copy(original, &path).map_err(unread)?;
+        unlock(&path);
         let file = Ready::file(&name, mime, path);
+        // From here on only the copy counts: the original may have been saved
+        // anew, or swapped, while it was made.
+        ensure!(file.size <= most && kind_of(&file.path, &name).map_err(unread)? == mime, "“{name}” was changed just now. Add it again.");
         match mime {
             "image/gif" => self.gif(file),
             _ if most == MOST_PICTURE => self.picture(file),
+            // A recording may call itself a video, and has no picture in it.
+            "video/mp4" if video::only_sound(&file.path) => self.sound(Ready { mime: "audio/mp4".into(), ..file }),
             _ if most == MOST_VIDEO => self.video(file),
             _ if mime.starts_with("video/") => self.as_file(file, VIDEO),
-            _ if mime.starts_with("audio/") => {
-                let ms = seconds_of(&file.path).map(|s| (s * 1000.0) as u64);
-                self.as_file(Ready { ms, ..file }, SOUND)
-            }
+            _ if mime.starts_with("audio/") => self.sound(file),
             _ => self.as_file(file, FILE),
         }
+    }
+
+    fn sound(&self, file: Ready) -> Result<Ready> {
+        let ms = seconds_of(&file.path).map(|s| (s * 1000.0) as u64);
+        self.as_file(Ready { ms, ..file }, SOUND)
     }
 
     /// As this kind of message if the chat takes that, else as a plain file.
@@ -232,13 +242,18 @@ impl Preparing<'_> {
         let png = self.taken.level(PICTURE, "image/png") > 1;
         let draw = |png| {
             picture::made_ready(self.program, &original, png, LONGEST)
-                .map_err(|_| anyhow!("“{}” can’t be read as a picture. To send it as it is, compress it first.", file.name))
+                .map_err(|_| anyhow!(unreadable(&file.name, "picture")))
         };
         let mut made = draw(png)?;
-        // Pages of a scan, or a picture that moves: drawn anew, one would be left.
-        if made.about.frames > 1 && matches!(file.mime.as_str(), "image/tiff" | "image/webp") {
-            let kind = if file.mime == "image/tiff" { FILE } else { PICTURE };
-            return self.as_file(with_picture(file, &made), kind);
+        // Drawn anew, one of its pages would be left; and each can say where it
+        // was taken.
+        ensure!(
+            made.about.frames < 2 || file.mime != "image/tiff",
+            "“{}” has several pages. Save it as a PDF, or compress it to send it as it is.",
+            file.name
+        );
+        if made.about.frames > 1 && file.mime == "image/webp" {
+            return self.moving(file, &original, &made);
         }
         if made.about.mime == "image/png" && made.bytes.len() as u64 > self.taken.most(PICTURE, self.server) {
             made = draw(false)?;
@@ -250,14 +265,17 @@ impl Preparing<'_> {
         self.as_file(with_picture(ready, &made), PICTURE)
     }
 
-    /// One that moves goes as it is.
     fn gif(&self, file: Ready) -> Result<Ready> {
-        let made = picture::made_ready(self.program, &std::fs::read(&file.path)?, true, LONGEST);
-        match made {
-            Ok(made) if made.about.frames < 2 => self.picture(file),
-            Ok(made) => self.as_file(with_picture(file, &made), PICTURE),
-            Err(_) => bail!("“{}” can’t be read as a picture. To send it as it is, compress it first.", file.name),
-        }
+        let original = std::fs::read(&file.path)?;
+        let made = picture::made_ready(self.program, &original, true, LONGEST).map_err(|_| anyhow!(unreadable(&file.name, "picture")))?;
+        if made.about.frames < 2 { self.picture(file) } else { self.moving(file, &original, &made) }
+    }
+
+    /// Its pictures go as they are, and nothing that is written beside them.
+    fn moving(&self, file: Ready, original: &[u8], made: &picture::Made) -> Result<Ready> {
+        let bare = moving::bare(original).map_err(|_| anyhow!(unreadable(&file.name, "picture")))?;
+        std::fs::write(&file.path, &bare)?;
+        self.as_file(with_picture(Ready { size: bare.len() as u64, ..file }, made), PICTURE)
     }
 
     fn video(&self, file: Ready) -> Result<Ready> {
@@ -265,7 +283,7 @@ impl Preparing<'_> {
         let kind = if self.taken.level(VIDEO, "video/mp4") > 0 { VIDEO } else { FILE };
         let most = self.taken.most(kind, self.server);
         let (path, film) = video::made_ready(&file.path, self.folder, most, self.percent, self.stop)
-            .map_err(|_| anyhow!("“{}” can’t be read as a video. To send it as it is, compress it first.", file.name))?
+            .map_err(|_| anyhow!(unreadable(&file.name, "video")))?
             .with_context(|| format!("“{}” is too long: even made small, it is larger than {}.", file.name, megabytes(most)))?;
         let still = video::still(&path, self.folder, 640).and_then(|png| picture::made_ready(self.program, &png, false, 640));
         let small = still.ok().map(|made| (made.small, made.about.mime, small_sides(made.about.width, made.about.height)));
@@ -274,6 +292,24 @@ impl Preparing<'_> {
         let sides = Some((film.width, film.height));
         self.as_file(Ready { name, mime: "video/mp4".into(), path, size, sides, ms: Some(film.ms), small, ..file }, kind)
     }
+}
+
+fn kind_of(file: &Path, name: &str) -> std::io::Result<&'static str> {
+    let mut start = Vec::new();
+    std::fs::File::open(file)?.take(4096).read_to_end(&mut start)?;
+    Ok(kinds::mime(&start, name))
+}
+
+/// The copy of a locked file is locked too, and one from another disk keeps who
+/// may delete it: then it would stay here for good.
+fn unlock(copy: &Path) {
+    for (program, how) in [("/usr/bin/chflags", "0"), ("/bin/chmod", "-N")] {
+        let _ = Command::new(program).arg(how).arg(copy).stderr(Stdio::null()).status();
+    }
+}
+
+fn unreadable(name: &str, what: &str) -> String {
+    format!("“{name}” can’t be read as a {what}. To send it as it is, compress it first.")
 }
 
 fn with_picture(file: Ready, made: &picture::Made) -> Ready {
@@ -291,7 +327,8 @@ fn small_sides(width: u32, height: u32) -> (u32, u32) {
 /// "IMG_1.HEIC" was turned into a JPEG: "IMG_1.jpg". An ending that says the
 /// same stays, as in "photo.jpeg".
 fn with_ending(name: &str, mime: &str) -> String {
-    const OTHERS: [&str; 11] = ["heic", "heif", "tif", "tiff", "bmp", "webp", "avif", "gif", "mov", "qt", "3gp"];
+    const OTHERS: [&str; 17] =
+        ["heic", "heif", "hif", "tif", "tiff", "bmp", "webp", "avif", "jxl", "jp2", "j2k", "jpe", "gif", "mov", "qt", "3gp", "3g2"];
     let good: &[&str] = match mime {
         "image/png" => &["png"],
         "image/jpeg" => &["jpg", "jpeg"],
@@ -320,10 +357,33 @@ fn megabytes(size: u64) -> String {
     }
 }
 
+/// What a program of macOS says, if it is done in time and all went well: a
+/// broken file mustn't stop everything that waits behind it. No more than a few
+/// lines, as nobody reads them before the end.
+pub(crate) fn within(patience: Duration, command: &mut Command) -> Result<Vec<u8>> {
+    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let start = Instant::now();
+    let ended = loop {
+        match child.try_wait()? {
+            Some(status) => break status,
+            None if start.elapsed() > patience => {
+                child.kill()?;
+                child.wait()?;
+                bail!("it took too long");
+            }
+            None => std::thread::sleep(Duration::from_millis(10)),
+        }
+    };
+    ensure!(ended.success(), "it didn't work ({ended})");
+    let mut said = Vec::new();
+    child.stdout.take().context("no stdout")?.take(64 << 10).read_to_end(&mut said)?;
+    Ok(said)
+}
+
 /// "estimated duration: 1.650083 sec"
 fn seconds_of(sound: &Path) -> Option<f64> {
-    let said = Command::new("/usr/bin/afinfo").arg(sound).output().ok()?;
-    let said = String::from_utf8_lossy(&said.stdout);
+    let said = within(Duration::from_secs(10), Command::new("/usr/bin/afinfo").arg(sound)).ok()?;
+    let said = String::from_utf8_lossy(&said);
     said.split("estimated duration: ").nth(1)?.split(' ').next()?.parse().ok()
 }
 
@@ -895,6 +955,15 @@ mod tests {
             assert_eq!(c.send(&mut [file], text, None), Outcome::default());
             assert!(c.sent().is_empty());
         }
+    }
+
+    #[test]
+    fn a_program_that_never_ends_is_ended() {
+        let start = Instant::now();
+        assert!(within(Duration::from_millis(100), Command::new("/bin/sleep").arg("30")).is_err());
+        assert!(start.elapsed() < Duration::from_secs(5));
+        assert_eq!(within(Duration::from_secs(9), Command::new("/bin/echo").arg("made up")).unwrap(), b"made up\n");
+        assert!(within(Duration::from_secs(9), &mut Command::new("/usr/bin/false")).is_err());
     }
 
     #[test]

@@ -7,7 +7,9 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use crate::files::within;
 
 /// What an MP4 or a MOV says about itself.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -17,6 +19,9 @@ pub struct Film {
     pub ms: u64,
     /// H.264 with AAC or without sound: what every phone plays.
     pub everywhere: bool,
+    /// Something else lies in it beside pictures and sound: titles, chapters, or
+    /// where the camera was at each moment, as drones note it.
+    pub more: bool,
 }
 
 /// From the largest to the smallest, and how much a second of it can take.
@@ -25,12 +30,15 @@ const SIZES: [(&str, u64); 3] = [("Preset1920x1080", 12_000_000 / 8), ("Preset12
 /// Writes the video as an MP4 of at most `most` bytes into `folder`. If its
 /// pictures can stay as they are, they do; else it is as large as fits.
 /// avconvert leaves out what the camera noted: the place, its name, the time.
+/// But with the pictures it can leave a track of notes, so nothing is taken
+/// that has more than pictures and sound.
 /// `percent` hears how far it is; `stop` ends it. None: too long for that.
 pub fn made_ready(video: &Path, folder: &Path, most: u64, percent: &dyn Fn(u8), stop: &AtomicBool) -> Result<Option<(PathBuf, Film)>> {
     let film = look(video)?.context("not a video this Mac can read")?;
     let out = folder.join("ready.mp4");
     let seconds = film.ms / 1000 + 1;
     let same = film.everywhere.then_some("PresetPassthrough");
+    let mut noted = false;
     // The smallest one is tried even if it looks too long for it.
     let fitting = SIZES.iter().enumerate().filter(|(i, (_, rate))| i + 1 == SIZES.len() || rate.saturating_mul(seconds) <= most);
     for preset in same.into_iter().chain(fitting.map(|(_, (preset, _))| *preset)) {
@@ -41,12 +49,17 @@ pub fn made_ready(video: &Path, folder: &Path, most: u64, percent: &dyn Fn(u8), 
         convert(video, preset, &out, percent, stop)?;
         // What comes out is looked at, not believed.
         let film = look(&out)?.filter(|f| f.everywhere && f.width > 0).context("the video can't be converted")?;
-        if std::fs::metadata(&out)?.len() <= most {
+        noted = film.more;
+        if !noted && std::fs::metadata(&out)?.len() <= most {
             return Ok(Some((out, film)));
         }
     }
+    ensure!(!noted, "it keeps what the camera noted");
     Ok(None)
 }
+
+/// So long it may get no further, not by a hundredth of a percent.
+const STUCK: Duration = Duration::from_secs(120);
 
 fn convert(video: &Path, preset: &str, out: &Path, percent: &dyn Fn(u8), stop: &AtomicBool) -> Result<()> {
     let mut child = Command::new("/usr/bin/avconvert")
@@ -68,21 +81,25 @@ fn convert(video: &Path, preset: &str, out: &Path, percent: &dyn Fn(u8), stop: &
                 let text = String::from_utf8_lossy(&some[..n]).into_owned();
                 let number = text.rsplit_once('%').and_then(|(before, _)| before.rsplit(' ').next()?.parse::<f32>().ok());
                 if let Some(n) = number {
-                    let _ = tx.send(n.clamp(0.0, 100.0) as u8);
+                    let _ = tx.send(n);
                 }
             }
         });
+        let mut last = (-1.0, Instant::now());
         let ended = loop {
             if let Some(status) = child.try_wait()? {
                 break status;
             }
-            if stop.load(Ordering::Relaxed) {
+            if stop.load(Ordering::Relaxed) || last.1.elapsed() > STUCK {
                 child.kill()?;
                 child.wait()?;
-                bail!("taken away");
+                bail!("taken away, or stuck");
             }
             if let Ok(n) = rx.recv_timeout(Duration::from_millis(50)) {
-                percent(n);
+                if n != last.0 {
+                    last = (n, Instant::now());
+                }
+                percent(n.clamp(0.0, 100.0) as u8);
             } else {
                 // Without its voice the channel doesn't wait.
                 std::thread::sleep(Duration::from_millis(20));
@@ -95,15 +112,8 @@ fn convert(video: &Path, preset: &str, out: &Path, percent: &dyn Fn(u8), stop: &
 
 /// One picture of the video, as a PNG no longer than `longest`.
 pub fn still(video: &Path, folder: &Path, longest: u32) -> Result<Vec<u8>> {
-    let done = Command::new("/usr/bin/qlmanage")
-        .args(["-t", "-s", &longest.to_string(), "-o"])
-        .arg(folder)
-        .arg(video)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()?;
-    ensure!(done.success(), "no picture of the video");
+    let mut command = Command::new("/usr/bin/qlmanage");
+    within(Duration::from_secs(20), command.args(["-t", "-s", &longest.to_string(), "-o"]).arg(folder).arg(video))?;
     let mut name = video.file_name().context("no name")?.to_os_string();
     name.push(".png");
     let picture = folder.join(name);
@@ -117,6 +127,18 @@ const MOST_CONTENTS: u64 = 64 << 20;
 
 /// None if it isn't an MP4 or a MOV, or has no picture in it.
 pub fn look(video: &Path) -> Result<Option<Film>> {
+    Ok(contents(video)?.and_then(|c| film_in(&c)))
+}
+
+/// Whether it is built like a film and holds nothing but sound.
+pub fn only_sound(file: &Path) -> bool {
+    let kinds = |c: Vec<u8>| tracks(&c).map(|t| kind(t).map(<[u8]>::to_vec)).collect::<Vec<_>>();
+    let kinds = contents(file).ok().flatten().map(kinds).unwrap_or_default();
+    !kinds.is_empty() && kinds.iter().all(|k| k.as_deref() == Some(b"soun"))
+}
+
+/// Its table of contents.
+fn contents(video: &Path) -> Result<Option<Vec<u8>>> {
     let mut file = std::fs::File::open(video)?;
     let end = file.metadata()?.len();
     let mut at = 0u64;
@@ -141,7 +163,7 @@ pub fn look(video: &Path) -> Result<Option<Film>> {
         if &head[4..8] == b"moov" {
             let mut contents = Vec::new();
             file.take((long - skip).min(MOST_CONTENTS)).read_to_end(&mut contents)?;
-            return Ok(film_in(&contents));
+            return Ok(Some(contents));
         }
         at = at.saturating_add(long);
     }
@@ -169,6 +191,15 @@ fn part<'a>(bytes: &'a [u8], path: &[&[u8; 4]]) -> Option<&'a [u8]> {
     path.iter().try_fold(bytes, |inside, name| parts(inside).find(|(n, _)| n == &name.as_slice()).map(|(_, p)| p))
 }
 
+fn tracks(contents: &[u8]) -> impl Iterator<Item = &[u8]> {
+    parts(contents).filter(|(name, _)| *name == b"trak").map(|(_, track)| track)
+}
+
+/// "vide", "soun", or something else.
+fn kind(track: &[u8]) -> Option<&[u8]> {
+    part(track, &[b"mdia", b"hdlr"]).and_then(|h| h.get(8..12))
+}
+
 fn film_in(contents: &[u8]) -> Option<Film> {
     let about = part(contents, &[b"mvhd"])?;
     // Newer ones have times twice as long.
@@ -180,10 +211,9 @@ fn film_in(contents: &[u8]) -> Option<Film> {
     };
     let mut film = Film { ms: length.saturating_mul(1000) / u64::from(scale).max(1), ..Default::default() };
     let (mut pictures, mut plays) = (false, true);
-    for (_, track) in parts(contents).filter(|(name, _)| *name == b"trak") {
-        let kind = part(track, &[b"mdia", b"hdlr"]).and_then(|h| h.get(8..12));
+    for track in tracks(contents) {
         let format = part(track, &[b"mdia", b"minf", b"stbl", b"stsd"]).and_then(|s| s.get(12..16));
-        match kind {
+        match kind(track) {
             Some(b"vide") => {
                 plays &= matches!(format, Some(b"avc1" | b"avc3"));
                 let head = part(track, &[b"tkhd"])?;
@@ -198,7 +228,7 @@ fn film_in(contents: &[u8]) -> Option<Film> {
                 pictures = true;
             }
             Some(b"soun") => plays &= format == Some(b"mp4a"),
-            _ => {}
+            _ => film.more = true,
         }
     }
     film.everywhere = plays;
@@ -216,6 +246,11 @@ mod tests {
 
     /// A film of 12.5 seconds, 1920 × 1080, turned or not.
     fn film(picture: &[u8; 4], sound: Option<&[u8; 4]>, turned: bool) -> Vec<u8> {
+        let sound = sound.map(|s| (b"soun", s));
+        with_tracks(&[Some((b"vide", picture)), sound].into_iter().flatten().collect::<Vec<_>>(), turned)
+    }
+
+    fn with_tracks(tracks: &[(&[u8; 4], &[u8; 4])], turned: bool) -> Vec<u8> {
         let track = |kind: &[u8; 4], format: &[u8; 4]| {
             let mut head = vec![0; 84];
             let one = 0x10000u32.to_be_bytes();
@@ -229,8 +264,8 @@ mod tests {
         let mut about = vec![0; 100];
         about[12..16].copy_from_slice(&600u32.to_be_bytes());
         about[16..20].copy_from_slice(&7500u32.to_be_bytes());
-        let sound = sound.map(|s| track(b"soun", s)).unwrap_or_default();
-        a(b"moov", &[a(b"mvhd", &about), track(b"vide", picture), sound].concat())
+        let tracks: Vec<u8> = tracks.iter().flat_map(|(kind, format)| track(kind, format)).collect();
+        a(b"moov", &[a(b"mvhd", &about), tracks].concat())
     }
 
     fn seen(bytes: &[u8]) -> Option<Film> {
@@ -245,15 +280,30 @@ mod tests {
         // Its pictures come first, with a length for very large files.
         let data = [&[0, 0, 0, 1], b"mdat".as_slice(), &20u64.to_be_bytes(), &[7; 4]].concat();
         let all = |f: Vec<u8>| [start.clone(), data.clone(), f].concat();
-        let normal = Film { width: 1920, height: 1080, ms: 12_500, everywhere: true };
+        let normal = Film { width: 1920, height: 1080, ms: 12_500, everywhere: true, more: false };
         assert_eq!(seen(&all(film(b"avc1", Some(b"mp4a"), false))), Some(normal));
         assert_eq!(seen(&all(film(b"avc1", None, true))), Some(Film { width: 1080, height: 1920, ..normal }));
         for (picture, sound) in [(b"hvc1", None), (b"avc1", Some(b"lpcm")), (b"ap4h", Some(b"mp4a"))] {
             assert_eq!(seen(&all(film(picture, sound, false))), Some(Film { everywhere: false, ..normal }));
         }
+        for note in [b"text", b"meta", b"tmcd"] {
+            let noted = with_tracks(&[(b"vide", b"avc1"), (note, b"some")], false);
+            assert_eq!(seen(&all(noted)), Some(Film { more: true, ..normal }), "{note:?}");
+        }
         for no in [&b""[..], b"moov", &start, b"\0\0\0\x02moov1234", &a(b"moov", b""), b"hello, this is text"] {
             assert_eq!(seen(no), None, "{no:?}");
         }
+    }
+
+    #[test]
+    fn a_recording_has_no_pictures() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        for (tracks, is) in [(&[(b"soun", b"mp4a")][..], true), (&[(b"soun", b"mp4a"), (b"text", b"some")], false), (&[(b"vide", b"avc1"), (b"soun", b"mp4a")], false), (&[], false)] {
+            std::fs::write(file.path(), with_tracks(tracks, false)).unwrap();
+            assert_eq!(only_sound(file.path()), is, "{tracks:?}");
+        }
+        std::fs::write(file.path(), "hello").unwrap();
+        assert!(!only_sound(file.path()));
     }
 
     proptest! {

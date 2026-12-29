@@ -39,6 +39,8 @@ pub fn in_a_line(text: &str) -> String {
 /// bytes where that decides what is done with it, else by its ending.
 pub fn mime(start: &[u8], name: &str) -> &'static str {
     let at = |from: usize, what: &[u8]| start.get(from..from + what.len()) == Some(what);
+    // The parts of a film start with their length, a text ("The wide …") doesn't.
+    let part = start.get(..4).is_some_and(|long| !long.iter().all(|b| matches!(b, b' '..=b'~' | b'\t' | b'\n' | b'\r')));
     // MP4 and what is built like it say who they are for.
     let brand = if at(4, b"ftyp") { start.get(8..12).unwrap_or(b"") } else { b"" };
     match brand {
@@ -52,7 +54,7 @@ pub fn mime(start: &[u8], name: &str) -> &'static str {
         b"crx " => return "application/octet-stream",
         _ => return "video/mp4",
     }
-    let known: [(usize, &[u8], &str); 20] = [
+    let known: [(usize, &[u8], &str); 27] = [
         (0, b"\xff\xd8\xff", "image/jpeg"),
         (0, b"\x89PNG\r\n\x1a\n", "image/png"),
         (0, b"GIF87a", "image/gif"),
@@ -64,6 +66,13 @@ pub fn mime(start: &[u8], name: &str) -> &'static str {
         (4, b"moov", "video/quicktime"),
         (4, b"mdat", "video/quicktime"),
         (4, b"wide", "video/quicktime"),
+        (4, b"free", "video/quicktime"),
+        (4, b"skip", "video/quicktime"),
+        (4, b"pnot", "video/quicktime"),
+        (0, b"\xff\x0a", "image/jxl"),
+        (0, b"\0\0\0\x0cJXL \r\n\x87\n", "image/jxl"),
+        (0, b"\0\0\0\x0cjP  \r\n\x87\n", "image/jp2"),
+        (0, b"\xff\x4f\xff\x51", "image/jp2"),
         (0, b"OggS", "audio/ogg"),
         (0, b"ID3", "audio/mpeg"),
         (0, b"\xff\xfb", "audio/mpeg"),
@@ -76,7 +85,7 @@ pub fn mime(start: &[u8], name: &str) -> &'static str {
         (6, b"\0\0\0\0", "image/bmp"),
     ];
     let found = known.iter().find(|(from, what, mime)| {
-        at(*from, what) && (*from != 8 || at(0, b"RIFF")) && (*mime != "image/bmp" || at(0, b"BM"))
+        at(*from, what) && (*from != 8 || at(0, b"RIFF")) && (*mime != "image/bmp" || at(0, b"BM")) && (*from != 4 || part)
     });
     // Raw photos of many cameras are TIFFs inside. Who sends one wants just that.
     const RAW: [&str; 14] = ["nef", "nrw", "cr2", "arw", "sr2", "dng", "pef", "srw", "3fr", "iiq", "erf", "kdc", "dcr", "mos"];
@@ -113,6 +122,18 @@ pub fn mime(start: &[u8], name: &str) -> &'static str {
         "numbers" => "application/vnd.apple.numbers",
         "key" => "application/vnd.apple.keynote",
         _ => "application/octet-stream",
+    }
+}
+
+/// What a file is by its name alone, for one whose content says nothing: a
+/// "picture" or a "video". Not those that are made for further work, such as a
+/// camera's raw pictures: who sends one wants just that.
+pub fn named_like(name: &str) -> Option<&'static str> {
+    let ending = name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default();
+    match ending.as_str() {
+        "jpg" | "jpeg" | "jpe" | "png" | "heic" | "heif" | "hif" | "gif" | "webp" | "tif" | "tiff" | "bmp" | "avif" | "jxl" | "jp2" | "j2k" => Some("picture"),
+        "mov" | "mp4" | "m4v" | "qt" | "3gp" | "3g2" | "avi" | "mkv" | "webm" | "mpg" | "mpeg" | "mts" | "m2ts" | "wmv" | "flv" => Some("video"),
+        _ => None,
     }
 }
 
@@ -181,6 +202,12 @@ mod tests {
             (b"\x1a\x45\xdf\xa3\x9f\x42\x82\x84webm", "a", "video/webm"),
             (b"BM\x36\0\x0c\0\0\0\0\0", "a", "image/bmp"),
             (b"BMW drives", "cars.txt", "text/plain"),
+            (b"Get free tickets", "a.txt", "text/plain"),
+            (b"The wide sea", "a.txt", "text/plain"),
+            (b"Hi,\nfree tickets", "a.txt", "text/plain"),
+            (b"\0\0\0\x08free\0\0", "a.mov", "video/quicktime"),
+            (b"\xff\x0a\x41", "a.jxl", "image/jxl"),
+            (b"\0\0\0\x0cjP  \r\n\x87\n\0", "a", "image/jp2"),
             // A raw photo and a Word file.
             (b"II*\0\x08\0", "DSC1.NEF", "application/octet-stream"),
             (b"II*\0\x08\0", "Scan 1.2", "image/tiff"),
@@ -190,6 +217,13 @@ mod tests {
             (b"\0\0\0\x18ftyp", "", "application/octet-stream"),
         ] {
             assert_eq!(mime(start, name), is, "{name} {start:?}");
+        }
+    }
+
+    #[test]
+    fn a_name_can_promise_a_picture_or_a_video() {
+        for (name, what) in [("a.JPG", Some("picture")), ("b.m2ts", Some("video")), ("c.nef", None), ("d.psd", None), ("app.ts", None), ("mov", None)] {
+            assert_eq!(named_like(name), what, "{name}");
         }
     }
 

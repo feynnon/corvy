@@ -123,14 +123,22 @@ its own (`max_request_size` in `tuwunel.toml`), asked for before each file.
 - A **picture** is drawn anew by a process of its own (`corvy picture-ready`) in the
   sandbox that text recognition uses, and only the pixels are written: that is how the
   place goes, and how a broken picture can do no harm.
+- One that **moves** (GIF, WebP) keeps its pictures as they are, and only them
+  (`moving.rs`): notes, comments and unknown parts are left out.
 - A **video** is written anew by `avconvert`, only packed anew if it is H.264 already.
-  `qlmanage` draws its small picture, which the bridges can't do without ffmpeg.
-- **Everything else** goes byte for byte. A picture or a video that can't be read is
-  refused and not sent as a file, because then the place would go with it.
+  Then a track of notes can stay, such as where a drone was at each moment; so what comes
+  out is looked at (`video.rs`), and with anything beside pictures and sound it is not
+  taken. `qlmanage` draws its small picture, which the bridges can't do without ffmpeg.
+- **Everything else** goes byte for byte. What can't be read, but is a picture or a video
+  by its first bytes or its name, is refused and not sent as a file, because then the
+  place would go with it. So is a TIFF with several pages.
 
-Each file has its own Matrix transaction for good, so sending it again after a broken
-connection doesn't send it twice; what the server may have got is repeated exactly before
-anything else goes. As with reactions, a bridge says when something failed, never when it
+What belongs to a message is settled when Send is pressed: the cards there, and those
+that are still on their way. Each file has its own Matrix transaction for good, and so
+has a text that goes alone, so sending it again after a broken connection doesn't send it
+twice. What the server may have got is repeated first and exactly, wherever it stands by
+then. A file taken away meanwhile is passed over; the answer of `send_files` names those
+that went, so the window can say when it was too late. As with reactions, a bridge says when something failed, never when it
 arrived. Details and sources: [research](research/2026-12-29-files.md).
 
 Where a chat stands (`state`) is worked out when it is asked for, never stored:

@@ -204,12 +204,21 @@ fn what_is_see_through_becomes_white_and_not_black() {
 }
 
 #[test]
-fn one_that_moves_goes_as_it_is() {
+fn one_that_moves_keeps_moving_without_what_is_written_in_it() {
     let frame = &SEE_THROUGH[19..SEE_THROUGH.len() - 1];
     let moves = [&SEE_THROUGH[..SEE_THROUGH.len() - 1], frame, b";"].concat();
-    let signal = Chat::new(SIGNAL).of("a.gif", &moves);
-    let signal = signal.unwrap();
+    let noted = [&moves[..moves.len() - 1], b"!\xfe\x11", PLACE, b"\0;"].concat();
+    let chat = Chat::new(SIGNAL);
+    let signal = chat.of("a.gif", &noted).unwrap();
     assert_eq!((signal.looks(), signal.mime.as_str(), signal.size), ("picture", "image/gif", moves.len() as u64));
+    assert_eq!(std::fs::read(&signal.path).unwrap(), moves);
+    let film = include_bytes!("moving.webp");
+    let webp = chat.of("a.webp", film).unwrap();
+    let sent = std::fs::read(&webp.path).unwrap();
+    assert_eq!((webp.looks(), webp.mime.as_str(), webp.size), ("picture", "image/webp", sent.len() as u64));
+    assert!(has(film, b"PLACEMARK") && !has(&sent, b"PLACEMARK") && !has(&sent, b"EXIF"));
+    let frames = |file: &[u8]| file.windows(4).filter(|w| w == b"ANMF").count();
+    assert_eq!((frames(&sent), sides(&webp.path)), (frames(film), sides(Path::new("tests/moving.webp"))), "macOS can still read it");
     // The WhatsApp bridge refuses a GIF, even as a file, if it is called one.
     let whatsapp = Chat::new(WHATSAPP).of("a.gif", &moves).unwrap();
     assert_eq!((whatsapp.looks(), whatsapp.name.as_str(), whatsapp.mime.as_str()), ("file", "a.gif", "application/octet-stream"));
@@ -221,6 +230,8 @@ fn a_video_becomes_an_mp4_without_the_place() {
         let chat = Chat::new(WHATSAPP);
         assert!(has(film, PLACE));
         let ready = chat.of(name, film).unwrap();
+        let percent = chat.percent.borrow().clone();
+        assert!(percent.first() == Some(&0) && percent.is_sorted(), "it says how far it is: {percent:?}");
         assert_eq!((ready.looks(), ready.mime.as_str()), ("video", "video/mp4"));
         assert!(ready.name == "IMG_3.mp4" || ready.name == "clip.mp4", "{}", ready.name);
         let sent = std::fs::read(&ready.path).unwrap();
@@ -230,6 +241,19 @@ fn a_video_becomes_an_mp4_without_the_place() {
         let (still, mime, sides) = ready.small.unwrap();
         assert!(still.starts_with(b"\xff\xd8\xff") && mime == "image/jpeg" && sides == (192, 144));
     }
+}
+
+/// A drone writes where it is into a track of its own, moment by moment. With
+/// its pictures untouched the track stays, so then they are made anew.
+#[test]
+fn a_video_with_notes_beside_the_pictures_loses_them() {
+    let film = include_bytes!("film-notes.mov");
+    assert!(has(film, b"latitude") && has(film, b"avc1"));
+    let chat = Chat::new(WHATSAPP);
+    let ready = chat.of("DJI_1.MOV", film).unwrap();
+    let sent = std::fs::read(&ready.path).unwrap();
+    assert_eq!((ready.looks(), ready.mime.as_str()), ("video", "video/mp4"));
+    assert!(!has(&sent, b"latitude") && !has(&sent, b"PLACEMARK") && !has(&sent, b"text"));
 }
 
 #[test]
@@ -257,6 +281,41 @@ fn a_broken_picture_or_video_is_never_sent_as_it_is() {
 }
 
 #[test]
+fn what_nobody_here_can_read_is_not_sent_as_if_all_were_well() {
+    let chat = Chat::new(WHATSAPP);
+    for (name, what) in [("a.avi", "video"), ("b.MTS", "video"), ("c.jpg", "picture"), ("d.wmv", "video"), ("e.jxl", "picture")] {
+        let no = chat.of(name, b"\x01\x02 not known here").unwrap_err();
+        assert_eq!(no, format!("“{name}” can’t be read as a {what}. To send it as it is, compress it first."));
+    }
+    // Two pages, each with its own notes.
+    let (page, pages) = (chat.dir.path().join("page.tiff"), chat.dir.path().join("Scan.tiff"));
+    sips(&chat.put("s.png", SCREENSHOT), &["-s", "format", "tiff"], &page);
+    let made = Command::new("/usr/bin/tiffutil").arg("-cat").args([&page, &page]).arg("-out").arg(&pages).output().unwrap();
+    assert!(made.status.success(), "{made:?}");
+    assert_eq!(chat.ready(&pages).unwrap_err(), "“Scan.tiff” has several pages. Save it as a PDF, or compress it to send it as it is.");
+    assert_eq!(chat.ready(&page).unwrap().mime, "image/jpeg");
+    // One of the newer formats is drawn anew like the others.
+    let jp2 = chat.dir.path().join("a.jp2");
+    sips(&page, &["-s", "format", "jp2"], &jp2);
+    let ready = chat.ready(&jp2).unwrap();
+    assert_eq!((ready.name.as_str(), ready.mime.as_str()), ("a.jpg", "image/jpeg"));
+}
+
+/// Locked in the Finder, a file can't be deleted, and neither can its copy.
+#[test]
+fn the_copy_of_a_locked_file_can_go_again() {
+    let chat = Chat::new(WHATSAPP);
+    let file = chat.put("a.pdf", b"%PDF-1.7 made up");
+    let lock = |how: &str| assert!(Command::new("/usr/bin/chflags").arg(how).arg(&file).status().unwrap().success());
+    lock("uchg");
+    let ready = chat.ready(&file).unwrap();
+    let gone = std::fs::remove_dir_all(ready.path.parent().unwrap());
+    assert!(std::fs::remove_file(&file).is_err(), "the user's own stays locked");
+    lock("nouchg");
+    gone.unwrap();
+}
+
+#[test]
 fn other_files_go_as_they_are_if_the_chat_takes_them() {
     let chat = Chat::new(WHATSAPP);
     // "ü" as the Mac writes it into file names, and as everyone else does.
@@ -275,6 +334,11 @@ fn other_files_go_as_they_are_if_the_chat_takes_them() {
     let sound = chat.ready(&m4a).unwrap();
     assert_eq!((sound.looks(), sound.mime.as_str()), ("sound", "audio/mp4"));
     assert!((1500..1800).contains(&sound.ms.unwrap()), "{:?}", sound.ms);
+    // The same from a recorder that calls all it writes a film.
+    let mut film = std::fs::read(&m4a).unwrap();
+    film[8..12].copy_from_slice(b"mp42");
+    let sound = chat.of("Memo.m4a", &film).unwrap();
+    assert_eq!((sound.looks(), sound.name.as_str(), sound.mime.as_str()), ("sound", "Memo.m4a", "audio/mp4"));
 
     let few = Chat::new(ONLY_PDF);
     assert_eq!(few.of("a.pdf", b"%PDF-1.7").unwrap().looks(), "file");

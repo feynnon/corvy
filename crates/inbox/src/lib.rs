@@ -9,6 +9,7 @@ pub mod files;
 pub mod kinds;
 pub mod login;
 pub mod matrix;
+mod moving;
 pub mod mcp;
 pub mod note;
 pub mod ocr;
