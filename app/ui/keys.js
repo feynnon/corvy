@@ -29,7 +29,7 @@ const COMMANDS = {
   reply: { key: '⌘R', menu: 'Reply', can: () => !!$('reply'), run: () => $('reply').focus() },
   react: { key: '⇧⌘E', menu: 'React…', can: () => !!reactTarget(), run: () => reactTo(reactTarget(), null, true) },
   earlier: { key: '⌘↑', menu: 'Quote Earlier Message', can: () => !!$('reply'), run: () => quoteStep(-1) },
-  later: { key: '⌘↓', menu: 'Quote Later Message', can: () => quoted.has(state.shown), run: () => quoteStep(1) },
+  later: { key: '⌘↓', menu: 'Quote Later Message', can: () => quoted.has(here()), run: () => quoteStep(1) },
   attach: { key: '⌘O', menu: 'Attach Files…', can: () => takesFiles() && !sending.has(here()), run: () => attach(here(), 'pick') },
   dictate: { key: '⌘D', menu: 'Dictate', can: () => dictates && !!$('reply'), run: () => dictate() },
   settle: { key: '⌘E', menu: 'Settle', ...onChat('⌘E') },

@@ -704,7 +704,7 @@ async function loadOlder() {
   const [first] = state.messages, chat = state.shown;
   if (!first) return;
   const data = await invoke('read_chat', { chatId: chat, before: new Date(first.at).getTime() });
-  if (state.shown !== chat) return;
+  if (here() !== chat) return;
   Object.assign(state, { messages: data.messages.concat(state.messages), more: data.more_before });
   const msgs = $('msgs');
   const h = msgs.scrollHeight;

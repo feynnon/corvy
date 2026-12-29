@@ -333,6 +333,32 @@ export async function filing({ page, check, out, sent, open }) {
   await page.getByLabel('Remove Two.pdf').click();
   check(!(await page.locator('#unsent').count()) && (await names()) === '', 'without it there is nothing to say either');
 
+  // The settings in the place of the chat: a file must not go where you don't see it.
+  await dropped([['Plan.pdf', 1000, 'file']]);
+  await settled('Plan.pdf');
+  await page.fill('#reply', 'The plan');
+  desk.outcome = { sent: 0, text_sent: false, error: 'Signal is logged out. Connect it again first' };
+  go = hold('sending');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.getElementById('reply').disabled);
+  await page.keyboard.press('Meta+,');
+  const [picked, onPage] = [asked('attach').length, await middle('#chat')];
+  await tell({ over: true, ...onPage });
+  check((await page.locator('#drop').innerText()) === 'Pick a chat first', 'over the settings a file has no chat to go to');
+  check((await until('forget_drop', () => tell({ dropped: true, ...onPage }))) && !(await page.locator('#drop').count()), 'and let go there it goes nowhere');
+  await page.keyboard.press('Meta+o');
+  await page.evaluate(() => { const clipboardData = new DataTransfer(); clipboardData.items.add(new File(['x'], 'image.png', { type: 'image/png' })); document.body.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true })); });
+  check(asked('attach').length === picked, 'nor do ⌘O and ⌘V take one');
+  go();
+  await page.locator('#notice .notice').waitFor({ timeout: 3000 }).catch(() => {});
+  check((await page.locator('#notice').innerText()).includes('Lea Krause: Signal is logged out.'), 'what isn’t sent meanwhile says so below the list');
+  await page.locator('#notice .act').click();
+  await page.keyboard.press('Escape');
+  await page.locator('#reply').waitFor();
+  check(await settled('Plan.pdf') && (await page.inputValue('#reply')) === 'The plan' && (await wrong()).startsWith('Signal is logged out.') && !(await page.locator('#reply').isDisabled()), 'and back in the chat everything is still there, with the reason');
+  await page.fill('#reply', '');
+  await page.getByLabel('Remove Plan.pdf').click();
+
   // Pasted.
   const paste = (into, words) => page.evaluate(([into, words]) => {
     const clipboardData = new DataTransfer();

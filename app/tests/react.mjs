@@ -101,6 +101,15 @@ export async function reacting({ page, check, out, group, family, open, sent }) 
   await page.locator('#notice .bad').waitFor();
   check((await text(page.locator('#notice'))).startsWith(`${family.title}: ${refuse}`) && !(await page.locator('#unsent').count()), 'also in another chat by then, with the name of the one it was for');
   await page.locator('#notice button').click();
+  // And when the settings are in its place.
+  await open('Family');
+  await msg('$g4').hover();
+  await msg('$g4').locator('.react').click();
+  await page.keyboard.press('1');
+  await page.keyboard.press('Meta+,');
+  await page.locator('#notice .notice').waitFor({ timeout: 3000 }).catch(() => {});
+  check((await text(page.locator('#notice'))).startsWith(`${family.title}: ${refuse}`), 'and while the settings are open');
+  await page.locator('#notice button').click({ timeout: 1000 }).catch(() => {});
   slow = 0;
   refuse = null;
   await open('Family');

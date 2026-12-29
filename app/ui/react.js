@@ -68,8 +68,8 @@ async function give(m, emoji) {
   const sent = lastGiven.then(() => invoke('react', { chatId, messageId: id, emoji, on }));
   lastGiven = sent.catch(() => {});
   let known = null;
-  try { known = await sent; } catch (e) { if (state.shown === chatId) trouble(chatId, String(e)); else notice(`${title}: ${e}`, true); }
-  if (known && state.shown === chatId) latest(m).reactions = known;
+  try { known = await sent; } catch (e) { if (here() === chatId) trouble(chatId, String(e)); else notice(`${title}: ${e}`, true); }
+  if (known && here() === chatId) latest(m).reactions = known;
   if (waiting.get(id) === now) waiting.delete(id); // else another click is on its way
   drawReactions(id);
 }
@@ -83,7 +83,7 @@ async function refreshReactions() {
   if (!first) return;
   const ms = (m) => new Date(m.at).getTime();
   const now = await invoke('reactions', { chatId, after: ms(first), said: ms(state.messages.at(-1)) }).catch(() => null);
-  if (!now || state.shown !== chatId) return;
+  if (!now || here() !== chatId) return;
   state.fresh = false;
   for (const m of state.messages) {
     const before = JSON.stringify(m.reactions || []);

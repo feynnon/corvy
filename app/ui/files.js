@@ -10,8 +10,8 @@ const coming = new Map(); // chat → files that were let go or pasted and aren'
 const troubles = new Map(); // chat → what went wrong there, as sentences
 const sending = new Map(); // chat → what its Send button says while it sends
 
-// The chat whose field is drawn. While another one loads, this is still the one
-// you see.
+// The chat whose field is drawn: while another one loads still the one you see,
+// and none while the settings are there in its place.
 const here = () => ($('reply') ? state.shown : null);
 const cardsOf = (chat) => attached.get(chat) || [];
 const takesFiles = () => !!here() && !!chat()?.files;

@@ -711,6 +711,20 @@ if (!REAL) {
     check(await seen() === hers && !!(await page.locator('#quoted .quote').count()), 'news for a chat you have left don’t get into the next one');
     await page.keyboard.press('Escape');
   }
+  // Neither one that loads nor its quote is there while the settings are.
+  let late;
+  await page.keyboard.press('Meta+ArrowUp');
+  slowly.set('!lea:x', () => new Promise((done) => { late = () => done({ messages: [], more_before: false }); }));
+  await page.evaluate(() => { window.older = loadOlder().then(() => 'fine', String); });
+  while (!late) await page.waitForTimeout(10);
+  await page.keyboard.press('Meta+,');
+  late();
+  slowly.clear();
+  const [older, quotes] = await page.evaluate(async () => [await window.older, COMMANDS.later.can()]);
+  check(older === 'fine' && !quotes, 'older messages that come while the settings are open don’t get in their way: ' + older);
+  await page.keyboard.press('Escape');
+  await title('Lea');
+  await page.keyboard.press('Escape');
 
   await filing({ page, check, out, sent, open: async (name) => { await page.locator('#chats .row', { hasText: name }).locator('.main').click(); await title(name); await page.waitForFunction((n) => state.info?.title.includes(n), name); } });
 
