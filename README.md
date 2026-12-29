@@ -7,6 +7,9 @@ readable by you and by your AI agents. Nothing passes through anyone else's clou
 
 ## Install
 
+*The first release is on its way: until it is out, the downloads below lead nowhere, and you
+[build Corvy yourself](#building-it-yourself).*
+
 1. `brew install --cask feynnon/tap/corvy`, or download it for [Apple silicon](https://github.com/feynnon/corvy/releases/latest/download/Corvy-Apple-silicon.dmg) or [Intel](https://github.com/feynnon/corvy/releases/latest/download/Corvy-Intel.dmg) and drag it to Applications.
 2. Open Corvy and press **Connect** next to WhatsApp or Signal.
 3. Scan the code with your phone (Settings → Linked devices). The first chats arrive within minutes.
