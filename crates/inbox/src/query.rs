@@ -540,7 +540,16 @@ impl<'a> Reader<'a> {
         } else if let Some(a) = after {
             ids = self.ids(room, "e.ts > ?2", a, limit, "ASC")?;
         } else {
-            ids = self.ids(room, "e.ts < ?2", before.unwrap_or(i64::MAX), limit, "DESC")?;
+            let before = before.unwrap_or(i64::MAX);
+            ids = self.ids(room, "e.ts < ?2", before, limit, "DESC")?;
+            // The window asks for older ones with the time of the first message,
+            // which says seconds. Several pictures sent together have the same
+            // second, or the same millisecond: that second comes as a whole.
+            if let (true, Some(id)) = (self.pictures && ids.len() as i64 == limit, ids.last()) {
+                let ts: i64 = self.store.db.query_row("SELECT ts FROM events WHERE event_id = ?1", [id], |r| r.get(0))?;
+                let whole = ts - ts.rem_euclid(1000);
+                ids = self.ids(room, &format!("e.ts < ?2 AND e.ts >= {whole}"), before, i64::MAX, "DESC")?;
+            }
             ids.reverse();
         }
         let members = self.members(room)?;
@@ -568,10 +577,12 @@ impl<'a> Reader<'a> {
         }))
     }
 
+    /// Of the same millisecond, the one that came first is first: a bridge makes
+    /// one message with several pictures into several.
     fn ids(&self, room: &str, cond: &str, ts: i64, limit: i64, order: &str) -> Result<Vec<String>> {
         let mut st = self.store.db.prepare_cached(&format!(
             "SELECT e.event_id FROM events e WHERE e.room_id = ?1 AND e.replaces IS NULL AND {cond}
-             ORDER BY e.ts {order} LIMIT ?3"
+             ORDER BY e.ts {order}, e.rowid {order} LIMIT ?3"
         ))?;
         let rows = st.query_map(params![room, ts, limit], |r| r.get(0))?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -616,8 +627,15 @@ impl<'a> Reader<'a> {
         if let (true, Some(p)) = (self.pictures, members.get(&sender).and_then(|s| s.picture.as_ref())) {
             m["picture"] = json!(p);
         }
+        if self.pictures {
+            m["ts"] = json!(ts);
+        }
         if redacted {
             m["deleted"] = json!(true);
+            // The window says that one is missing from an album.
+            if self.pictures && matches!(kind.as_str(), "image" | "video") {
+                m["kind"] = json!(kind);
+            }
             return Ok(m);
         }
         if kind != "text" {
@@ -1340,7 +1358,7 @@ mod tests {
         st.set_room_field("!wa:x", "avatar", Some("mxc://x/chat")).unwrap();
         st.set_member("!wa:x", "@a:x", Some("Ada"), Some("join"), Some("mxc://x/ada")).unwrap();
         st.insert_event(&crate::store::Event {
-            event_id: "$a".into(), room_id: "!wa:x".into(), sender: "@a:x".into(), ts: 9, kind: "text".into(),
+            event_id: "$a".into(), room_id: "!wa:x".into(), sender: "@a:x".into(), ts: 9000, kind: "text".into(),
             body: Some("Donnerstag?".into()), ..Default::default()
         }).unwrap();
         for pictures in [true, false] {
@@ -1352,6 +1370,43 @@ mod tests {
                 assert_eq!(at["picture"], if pictures { json!(want) } else { Value::Null });
             }
         }
+    }
+
+    /// Several pictures in one message come as several with the same time.
+    #[test]
+    fn pictures_sent_together_come_together_and_in_order() {
+        let (_d, st) = filled();
+        let picture = |id: &str, ts: i64| {
+            st.insert_event(&crate::store::Event {
+                event_id: id.into(), room_id: "!wa:x".into(), sender: "@a:x".into(), ts, kind: "image".into(),
+                media_url: Some("mxc://x/1".into()), file_name: Some("a.jpg".into()), mimetype: Some("image/jpeg".into()),
+                ..Default::default()
+            }).unwrap();
+        };
+        // Not in the order of their names.
+        for (id, ts) in [("$older", 49_000), ("$z", 50_123), ("$b", 50_123), ("$y", 50_123), ("$a", 50_900), ("$last", 61_000)] {
+            picture(id, ts);
+        }
+        st.redact("$b").unwrap();
+        let read = |pictures: bool, limit: i64, before: Option<i64>| {
+            let r = Reader { store: &st, owner: "@owner:x".into(), blocked: Default::default(), pictures };
+            r.read_chat("!wa:x", limit, before, None, None).unwrap()
+        };
+        let ids = |c: &Value| c["messages"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        // The window asks for older ones by the second it was told.
+        let first = read(true, 3, None);
+        assert_eq!(ids(&first), ["$z", "$b", "$y", "$a", "$last"], "none of that second is left behind");
+        let at = parse_time(first["messages"][0]["at"].as_str().unwrap()).unwrap();
+        assert_eq!(at, 50_000);
+        assert_eq!(ids(&read(true, 1, Some(at))), ["$older"]);
+        assert_eq!((&first["messages"][1]["deleted"], &first["messages"][1]["kind"]), (&json!(true), &json!("image")));
+        assert_eq!(first["messages"][0]["ts"], 50_123);
+        // Agents get as many as they ask for, and nothing about the window's needs.
+        let theirs = read(false, 3, None);
+        assert_eq!(ids(&theirs), ["$y", "$a", "$last"]);
+        assert_eq!(theirs["messages"][0]["ts"], Value::Null);
+        let gone = read(false, 4, None)["messages"][0].clone();
+        assert_eq!((&gone["deleted"], &gone["kind"]), (&json!(true), &Value::Null));
     }
 
     #[test]

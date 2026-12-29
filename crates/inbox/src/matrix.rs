@@ -278,8 +278,11 @@ impl Client {
             })?;
         let mime = r.content_type().to_string();
         let mut out = Vec::new();
-        r.into_reader().take(MAX_MEDIA + 1).read_to_end(&mut out)?;
-        if out.len() as u64 > MAX_MEDIA {
+        let told: u64 = r.header("Content-Length").and_then(|n| n.parse().ok()).unwrap_or(0);
+        if told <= MAX_MEDIA {
+            r.into_reader().take(MAX_MEDIA + 1).read_to_end(&mut out)?;
+        }
+        if told.max(out.len() as u64) > MAX_MEDIA {
             return Err(anyhow!("the file is larger than {} MB", MAX_MEDIA >> 20));
         }
         Ok((out, mime))

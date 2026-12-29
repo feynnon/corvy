@@ -336,7 +336,9 @@ impl<'a> Indexer<'a> {
             let mut hit_known = false;
             // Old state, such as a name someone had back then, must not replace
             // what the sync said is current.
-            for ev in chunk.iter().filter(|ev| ev.get("state_key").is_none()) {
+            // The server gives the newest first. Messages of the same millisecond
+            // stand in the order they came in, so the oldest goes in first.
+            for ev in chunk.iter().rev().filter(|ev| ev.get("state_key").is_none()) {
                 if !self.apply_timeline(room, ev)? {
                     hit_known = true;
                 }
@@ -705,6 +707,35 @@ mod tests {
         let faces: i64 = st.db.query_row("SELECT count(*) FROM members WHERE room_id = '!b:x' AND avatar IS NOT NULL", [], |r| r.get(0)).unwrap();
         assert_eq!(faces, 1);
         assert!(st.get_state("files_taken").unwrap().is_some() && st.get_state("member_pictures").unwrap().is_some());
+    }
+
+    /// The server tells a chat's history backwards; pictures sent together,
+    /// with one time, still stand in the order they were sent.
+    #[test]
+    fn pictures_sent_together_keep_their_order_from_history() {
+        use std::io::{BufRead, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = Client::new(&format!("http://{}", l.local_addr().unwrap()), "token");
+        std::thread::spawn(move || {
+            let mut conn = std::io::BufReader::new(l.accept().unwrap().0);
+            let mut line = String::new();
+            while line != "\r\n" {
+                line.clear();
+                conn.read_line(&mut line).unwrap();
+            }
+            let picture = |id: &str| json!({"type":"m.room.message","event_id":id,"sender":"@a:x","origin_server_ts":5123,
+                "content":{"msgtype":"m.image","body":"a.jpg","filename":"a.jpg","url":"mxc://x/1","info":{"mimetype":"image/jpeg"}}});
+            let body = json!({"chunk": [picture("$b"), picture("$c"), picture("$a")]}).to_string();
+            write!(conn.get_mut(), "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        });
+        let (_d, st) = store();
+        st.ensure_room("!r:x", "join").unwrap();
+        let ix = Indexer { store: &st, owner: "@owner:x".into() };
+        assert_eq!(ix.page_back(&client, "!r:x", "end", 1).unwrap(), None);
+        let r = crate::query::Reader { store: &st, owner: "@owner:x".into(), blocked: Default::default(), pictures: true };
+        let all = r.read_chat("!r:x", 50, None, None, None).unwrap();
+        let ids: Vec<&str> = all["messages"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["$a", "$c", "$b"]);
     }
 
     #[test]
