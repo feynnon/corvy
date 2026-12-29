@@ -184,7 +184,7 @@ kbd.hold { display: none; }
 .picker .about:not([data-emoji]) kbd { visibility: hidden; }
 
 /* --- the open chat ---------------------------------------------------------------- */
-.chat { container: chat / inline-size; flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
+.chat { position: relative; container: chat / inline-size; flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
 .chat header { flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 52px; padding: 0 12px 0 20px; }
 .app.narrow .chat header { padding-left: 128px; }
 .crumb { display: flex; align-items: center; gap: 8px; min-width: 0; white-space: nowrap; }
@@ -320,7 +320,37 @@ form.compose:focus-within { border-color: var(--accent); }
 #quoted .quote span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #quoted .kind { width: 13px; height: 13px; vertical-align: -2px; margin-right: 4px; }
 #quoted .act .kind { margin: 0; }
+/* Files that wait for Send, above the words: pictures and videos as tiles, others in
+   lines. Shapes and measures are T3 Code's. */
+#files:not(:empty) { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; max-height: 34vh; margin: -2px 0 10px; padding: 2px 4px; overflow-y: auto; cursor: default; }
+#files .tiles { display: flex; flex-wrap: wrap; gap: 8px; }
+#files .tile { position: relative; width: 64px; height: 64px; border-radius: var(--r); background: var(--chip); color: var(--soft); overflow: hidden; }
+#files .tile::after { content: ''; position: absolute; inset: 0; border: 1px solid var(--line); border-radius: inherit; pointer-events: none; }
+#files .look { all: unset; display: grid; place-items: center; width: 100%; height: 100%; }
+#files .look:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--r); }
+#files .look img { display: block; width: 100%; height: 100%; object-fit: cover; }
+#files .plays { position: absolute; inset: 0; margin: auto; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: rgb(0 0 0 / .6); color: #fff; pointer-events: none; }
+#files .plays .kind { width: 12px; height: 12px; fill: currentColor; }
+#files .tile .how { position: absolute; inset: auto 0 0; padding: 1px 2px; background: rgb(0 0 0 / .65); color: #fff; font-size: var(--size-tiny); line-height: 16px; text-align: center; white-space: nowrap; font-variant-numeric: tabular-nums; }
+#files .line { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 4px 0 10px; border: 1px solid var(--line); border-radius: var(--r); font-size: var(--size-small); }
+#files .line .kind { color: var(--soft); }
+#files .line .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#files .line .how { flex-shrink: 0; margin-right: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
+#files .away { all: unset; display: grid; place-items: center; flex-shrink: 0; width: 24px; height: 24px; border-radius: var(--r-in); color: var(--soft); cursor: default; }
+#files .away:hover { background: var(--chip); color: var(--text); }
+#files .away:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+#files .away .kind { width: 12px; height: 12px; stroke-width: 1.8; }
+#files .tile .away { position: absolute; top: 3px; right: 3px; width: 20px; height: 20px; border-radius: 50%; background: rgb(0 0 0 / .6); color: #fff; }
+#files .tile .away:hover { background: rgb(0 0 0 / .85); }
+.compose #attach { margin-right: auto; }
+.compose #attach[hidden] { display: none; }
+/* Files are over the chat: all of it takes them. */
+#drop { position: absolute; z-index: 5; inset: 8px; display: grid; place-items: center; border: 2px dashed var(--accent); border-radius: var(--r-float); background: color-mix(in srgb, var(--accent) 10%, transparent); pointer-events: none; }
+#drop span { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 14px; border: 1px solid var(--float-line); border-radius: 18px; background: var(--float); color: var(--text); font-weight: 500; box-shadow: var(--shadow); }
+#drop.no { border-color: var(--edge); background: color-mix(in srgb, var(--text) 5%, transparent); }
 .error { color: var(--alert); padding: 8px 24px; }
+#unsent { display: flex; align-items: flex-start; gap: 8px; flex-shrink: 0; width: calc(100% - 40px); max-width: 696px; margin: 0 auto 8px; padding: 0 0 0 8px; }
+#unsent > div { flex: 1; min-width: 0; padding: 5px 0; overflow-wrap: anywhere; }
 
 /* --- a picture as large as the window, in the dark at any time of day ------------------- */
 .viewer { color-scheme: dark; width: 100vw; height: 100vh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: var(--pane); color: var(--text); }

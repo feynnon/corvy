@@ -61,7 +61,7 @@ function forgetDictation(it, after) {
 // chat they are for.
 function onPaste(e) {
   const it = dictation;
-  if (!it?.ended || it.here) return;
+  if (!it?.ended || it.here || pastesFiles(e)) return; // a picture isn't what you said
   it.here = true;
   forgetDictation(it, HOLD);
   drawDictation();

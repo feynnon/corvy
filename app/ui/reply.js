@@ -3,7 +3,8 @@
 // Loaded after keys.js and places.js, before app.js.
 'use strict';
 
-// What was started, by chat: going to another chat keeps it.
+// What was started, by chat: going to another chat keeps it. The files are in
+// files.js, which also sends.
 const drafts = new Map(); // chat → text
 const quoted = new Map(); // chat → the message being answered
 const messages = new WeakMap(); // a message in the window → what it shows
@@ -28,31 +29,17 @@ function composer(c) {
   const box = el('textarea', { id: 'reply', rows: 1, placeholder: 'Reply on ' + netName(c.network), 'aria-label': 'Reply on ' + netName(c.network), 'aria-keyshortcuts': spoken(COMMANDS.reply.key),
     oninput: () => { drafts.set(id, box.value); fit(); } });
   box.value = drafts.get(id) || '';
-  const word = el('span', { text: 'Send' });
-  const form = el('form', { class: 'compose', onsubmit: async (e) => {
+  const form = el('form', { class: 'compose', onsubmit: (e) => {
     e.preventDefault();
-    const text = box.value, to = quoted.get(id);
-    if (wordsFirst(id) || !text.trim() || box.disabled) return;
-    box.disabled = true;
-    word.textContent = 'Sending…';
-    $('unsent')?.remove();
-    try {
-      await invoke('send', { chatId: id, text, replyTo: to ? to.id : null });
-      box.value = '';
-      drafts.delete(id);
-      if (quoted.get(id) === to) quoted.delete(id);
-    } catch (err) { form.before(el('div', { class: 'error', id: 'unsent', role: 'alert', text: String(err) })); }
-    box.disabled = false;
-    word.textContent = 'Send';
-    if (state.chat !== id) return;
-    drawQuoted();
-    fit();
-    box.focus();
+    const text = box.value;
+    if (wordsFirst(id) || sending.has(id) || !(text.trim() || cardsOf(id).length)) return;
+    sendAll(id, text, quoted.get(id));
   } },
   el('div', { id: 'quoted' }),
+  el('div', { id: 'files', role: 'list', 'aria-label': 'Attached files' }),
   box,
-  el('div', { class: 'row2' }, dictateButton(),
-    el('button', { type: 'submit', title: 'Send (↩), new line (⇧↩)', 'aria-keyshortcuts': 'Enter' }, word, kbd('↩', 'fill'))));
+  el('div', { class: 'row2' }, attachButton(c), dictateButton(),
+    el('button', { type: 'submit', title: 'Send (↩), new line (⇧↩)', 'aria-keyshortcuts': 'Enter' }, el('span', { text: 'Send' }), kbd('↩', 'fill'))));
   form.addEventListener('keydown', (e) => {
     if (e.isComposing) return;
     // Held a little too long somewhere else, ↩ repeats here: that sends nothing.

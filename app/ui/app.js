@@ -105,6 +105,7 @@ const DRAWINGS = {
   official: 'M2.8 3.6h10.4a1 1 0 0 1 1 1v6.8a1 1 0 0 1-1 1H2.8a1 1 0 0 1-1-1V4.6a1 1 0 0 1 1-1zM2.2 4.4L8 8.8l5.8-4.4',
   unpin: 'M5.7 1.8h4.6l-.6 4.3 2.5 2.7H3.8l2.5-2.7zM8 8.8v5.4M2.4 2l11.2 12',
   close: 'M4 4l8 8M12 4l-8 8',
+  attach: 'M13.4 7.3l-5.6 5.6a3.4 3.4 0 0 1-4.8-4.8l5.8-5.8a2.3 2.3 0 0 1 3.2 3.2l-5.8 5.8a1.1 1.1 0 0 1-1.6-1.6l5.2-5.2',
   reply: 'M6.6 3.2L2.4 7l4.2 3.8V8.6c3.6 0 5.8 1.1 7 3.8 0-4.4-2.6-7-7-7z',
   react: 'M8 1.8a6.2 6.2 0 1 0 0 12.4A6.2 6.2 0 0 0 8 1.8zM5.2 9.3a3.1 3.1 0 0 0 5.6 0M6 6v.7M10 6v.7',
   more: 'M8 3.2v9.6M3.2 8h9.6',
@@ -455,18 +456,18 @@ const viewer = (() => {
     img.style.width = '';
     img.alt = m.attachment.name || 'picture';
     img.setAttribute('src', mediaUrl(m));
-    const ids = all();
-    about.replaceChildren(el('b', { text: m.from === 'me' ? 'You' : m.from }), ' ' + new Date(m.at).toLocaleString([], { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) + (ids.length > 1 ? ` · ${ids.indexOf(id) + 1} of ${ids.length}` : ''));
+    const ids = m.waits ? [] : all();
+    about.replaceChildren(...(m.waits ? [el('b', { text: m.attachment.name })] : [el('b', { text: m.from === 'me' ? 'You' : m.from }), ' ' + new Date(m.at).toLocaleString([], { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) + (ids.length > 1 ? ` · ${ids.indexOf(id) + 1} of ${ids.length}` : '')]));
     const step = (by, label, key, sign) => el('button', { type: 'button', class: 'act', 'aria-label': label, 'aria-keyshortcuts': by < 0 ? 'ArrowLeft' : 'ArrowRight', disabled: !ids[ids.indexOf(id) + by], onclick: () => go(by) }, drawing(sign), kbd(key));
     tools.replaceChildren(...[
       ids.length > 1 && step(-1, 'Previous picture', '←', 'previous'), ids.length > 1 && step(1, 'Next picture', '→', 'next'),
       m.picture_text && copyButton(m, '⌘C'),
-      saveButton(m, 'btn', 'Save', '⌘S'),
+      !m.waits && saveButton(m, 'btn', 'Save', '⌘S'),
       el('button', { class: 'act', type: 'button', 'aria-label': 'Close', 'aria-keyshortcuts': 'Escape', onclick: () => box.close() }, drawing('close'), kbd('esc')),
     ].filter(Boolean));
   }
   function go(by) {
-    const ids = all();
+    const ids = m.waits ? [] : all();
     const next = ids[ids.indexOf(m.id) + by];
     if (next) show(next);
   }
@@ -487,7 +488,10 @@ const viewer = (() => {
   box.addEventListener('gesturestart', (e) => { e.preventDefault(); pinched = scale; });
   box.addEventListener('gesturechange', (e) => { e.preventDefault(); draw(Math.min(Math.max(pinched * e.scale, fit), own() * 3), ...middle()); });
   addEventListener('resize', () => { if (box.open) whole(); });
-  return { open(id) { box.showModal(); show(id); whole(); }, box };
+  const open = (id) => { box.showModal(); show(id); whole(); };
+  // One that waits in the field you write in (files.js) has no message yet.
+  const waiting = (id, name) => { pictures.set(id, { id, waits: true, attachment: { name } }); open(id); pictures.delete(id); };
+  return { open, waiting, box };
 })();
 
 // Transcripts: the text with the words that were put right marked in it, and
@@ -651,6 +655,9 @@ async function openChat(id, focus) {
   state.stick = false;
   drawMessages();
   drawQuoted();
+  drawFiles();
+  drawTrouble();
+  drawSending();
   drawDictation();
   if (!focus) toEnd(msgs);
   state.stick = !focus && msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 40;

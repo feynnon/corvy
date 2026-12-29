@@ -62,21 +62,16 @@ async function give(m, emoji) {
   const now = on ? [...rest, { emoji, from: 'me' }] : rest;
   waiting.set(id, now);
   state.fresh = false;
-  $('unsent')?.remove();
+  trouble(chatId);
   drawReactions(id);
   announce(on ? `You reacted with ${emoji}` : `${emoji} taken back`);
   const sent = lastGiven.then(() => invoke('react', { chatId, messageId: id, emoji, on }));
   lastGiven = sent.catch(() => {});
   let known = null;
-  try { known = await sent; } catch (e) { if (state.chat === chatId) unsent(String(e)); else notice(`${title}: ${e}`, true); }
+  try { known = await sent; } catch (e) { if (state.chat === chatId) trouble(chatId, String(e)); else notice(`${title}: ${e}`, true); }
   if (known && state.chat === chatId) latest(m).reactions = known;
   if (waiting.get(id) === now) waiting.delete(id); // else another click is on its way
   drawReactions(id);
-}
-
-function unsent(text) {
-  $('unsent')?.remove();
-  document.querySelector('.compose')?.before(el('div', { class: 'error', id: 'unsent', role: 'alert', text }));
 }
 
 // A chat that is scrolled up stays where it is. Its reactions still change, and
@@ -96,7 +91,7 @@ async function refreshReactions() {
     if (JSON.stringify(m.reactions || []) !== before) drawReactions(m.id);
   }
   for (const f of now.failed) {
-    if (!toldAbout.has(f.id) && !state.messages.some((m) => m.id === f.id)) unsent(f.text);
+    if (!toldAbout.has(f.id) && !state.messages.some((m) => m.id === f.id)) trouble(chatId, f.text);
     toldAbout.add(f.id);
   }
 }
