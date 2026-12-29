@@ -188,7 +188,8 @@ pub struct ContactFilter {
     /// Has a chat with the user alone, or has none.
     pub direct_chat: Option<bool>,
     /// Last message with them then or later, or before. Epoch milliseconds.
-    /// People without any message match neither.
+    /// People without any message match neither. Of those with a direct chat
+    /// (`direct_chat`), what they wrote in groups doesn't count, nor for `sort`.
     pub active_since: Option<i64>,
     pub quiet_since: Option<i64>,
     pub sort: Sort,
@@ -331,7 +332,7 @@ impl<'a> Contacts<'a> {
     /// The people that match, one page of them.
     pub fn list(&self, f: &ContactFilter) -> Result<Value> {
         let mut found: Vec<(&Contact, Tally)> =
-            self.all.iter().map(|c| (c, self.with(c))).filter(|(c, t)| self.matches(c, t, f)).collect();
+            self.all.iter().map(|c| (c, self.with(c, f.direct_chat == Some(true)))).filter(|(c, t)| self.matches(c, t, f)).collect();
         match f.sort {
             // `all` is in the order of the ids: the names decide first.
             Sort::Unread => bail!("contacts sort by recent, quiet, name or messages"),
@@ -526,10 +527,10 @@ impl<'a> Contacts<'a> {
     }
 
     /// All messages with someone: both sides of chats with them alone, and
-    /// what they wrote in groups.
-    fn with(&self, c: &Contact) -> Tally {
+    /// what they wrote in groups, unless only the first are asked for.
+    fn with(&self, c: &Contact, alone: bool) -> Tally {
         let mut all = Tally::default();
-        c.places().for_each(|p| all.add(self.tally(p)));
+        c.places().filter(|p| !alone || self.chats[p.chat].direct).for_each(|p| all.add(self.tally(p)));
         all
     }
 
@@ -548,7 +549,7 @@ impl<'a> Contacts<'a> {
     }
 
     fn summary(&self, c: &Contact) -> Value {
-        let all = self.with(c);
+        let (all, alone) = (self.with(c, false), self.with(c, true));
         let places: Vec<&Place> = c.places().collect();
         let name = c.name();
         let mut from_them = [0, 0];
@@ -573,6 +574,7 @@ impl<'a> Contacts<'a> {
             },
             "first_message": self.end(&places, all.first, |t| t.first),
             "last_message": self.end(&places, all.last, |t| t.last),
+            "last_direct_message": self.end(&places.iter().copied().filter(|p| self.chats[p.chat].direct).collect::<Vec<_>>(), alone.last, |t| t.last),
         });
         let others: Vec<String> = c.names().into_iter().filter(|n| *n != name).collect();
         if !others.is_empty() {
@@ -807,6 +809,7 @@ mod tests {
         assert_eq!(ada["messages"], json!({ "direct_from_them": 2, "direct_from_me": 1, "in_groups_from_them": 1 }), "notices don't count");
         assert_eq!(ada["first_message"], json!({ "at": time(DAY), "from": "them", "chat_id": "!wa:x" }));
         assert_eq!(ada["last_message"], json!({ "at": time(5 * DAY), "from": "them", "chat_id": "!si:x" }));
+        assert_eq!(all["contacts"][1]["last_direct_message"], Value::Null, "Linus only wrote in the group");
         let other = &all["contacts"][2];
         assert_eq!((&other["name"], &other["saved"], &other["last_message"]["from"]), (&json!("Ada Lovelace"), &json!(false), &json!("me")));
         assert_eq!((&all["contacts"][3]["name"], &all["contacts"][3]["phone"]), (&json!("+1202∙∙∙∙09"), &Value::Null));
@@ -826,6 +829,11 @@ mod tests {
         assert_eq!(of(ContactFilter { direct_chat: Some(false), ..Default::default() }), "793");
         assert_eq!(of(ContactFilter { quiet_since: Some(5 * DAY), ..Default::default() }), "72", "nobody who never wrote");
         assert_eq!(of(ContactFilter { active_since: Some(5 * DAY), ..Default::default() }), "1");
+        // In touch means more than a message to a group you are both in.
+        message(&m.store, "!group:x", "@whatsapp_lid-1:x", "text", 8 * DAY);
+        let direct = |quiet_since, active_since| of(ContactFilter { direct_chat: Some(true), quiet_since, active_since, ..Default::default() });
+        assert_eq!((direct(Some(6 * DAY), None), direct(None, Some(6 * DAY))), ("12".into(), "".into()));
+        assert_eq!(of(ContactFilter { active_since: Some(6 * DAY), ..Default::default() }), "1");
         assert_eq!(of(ContactFilter { network: Some("signal".into()), ..Default::default() }), "13");
         assert_eq!(of(ContactFilter { sort: Sort::Quiet, ..Default::default() }), "27193");
         assert_eq!(of(ContactFilter { sort: Sort::Name, ..Default::default() }), "91237");

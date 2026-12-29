@@ -91,7 +91,7 @@ altogether means that the network hasn't said.",
             ("work", "", "Only people from chats in Work"),
             ("private", "", "Only people from chats in Private"),
             ("saved", "", "Only people in the user's address book"),
-            ("direct", "", "Only people the user has a chat with, just the two of them"),
+            ("direct", "", "Only people the user has a chat with, just the two of them. The dates and the order then go by that chat"),
             ("no-direct", "", "Only people without such a chat"),
             ("active-since", "DATE", "Only people with a message since then"),
             ("quiet-since", "DATE", "Only people whose last message is from before"),
@@ -106,8 +106,8 @@ saved: false means that the name is what people call themselves, so it proves
 nothing. Accounts with the same number are one contact, never those with the
 same name.
 last_message, first_message: in a chat of the two from either side, in groups
-only theirs. from: me or them. null: never a message; neither --active-since nor
---quiet-since finds those people.
+only theirs. last_direct_message: without the groups. from: me or them. null:
+never a message; neither --active-since nor --quiet-since finds those people.
 address_books_missing: some people and numbers may be missing, and why.",
     },
     Command {

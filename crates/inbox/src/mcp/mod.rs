@@ -232,7 +232,7 @@ impl protocol::Tools for Tools {
                     "network": network,
                     "workspace": workspace,
                     "saved": { "type": "boolean", "description": "Only people in the user's address book" },
-                    "direct_chat": { "type": "boolean", "description": "true: only people the user has a chat with, just the two of them; false: only the others" },
+                    "direct_chat": { "type": "boolean", "description": "true: only people the user has a chat with, just the two of them; dates and order then go by that chat, not by groups. false: only the others" },
                     "active_since": time("Only people with a message since then"),
                     "quiet_since": time("Only people whose last message is from before then"),
                     "sort": { "type": "string", "enum": ["recent", "quiet", "name", "messages"], "default": "recent", "description": "quiet: longest without a message first" },
