@@ -242,6 +242,8 @@ kbd.hold { display: none; }
 .msg .quote .kind, .file .kind { width: 13px; height: 13px; vertical-align: -2px; margin-right: 4px; }
 .msg .att { color: var(--quiet); }
 .msg .under { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 2px; user-select: none; }
+.msg .under .act { margin: -6px; color: var(--quiet); } /* the sign, not its 28, stands in the line */
+.msg.me .under .act:hover { background: rgb(0 0 0 / .16); }
 .msg .small { all: unset; font-size: var(--size-small); color: var(--quiet); text-decoration: underline; text-underline-offset: 3px; cursor: default; }
 .msg .small[aria-pressed="true"] { color: inherit; font-weight: 600; }
 .msg .small:focus-visible, .msg .quote:focus-visible, .file:focus-visible, .enlarge:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
@@ -254,6 +256,8 @@ kbd.hold { display: none; }
 .msg .fixes .web { margin-left: 8px; font-size: var(--size-tiny); color: var(--quiet); }
 .msg .fixes .small { margin-left: 8px; }
 .msg mark { background: none; color: inherit; text-decoration: underline dotted; text-underline-offset: 3px; cursor: default; }
+.msg mark:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; border-radius: 2px; }
+.msg mark.undone { text-decoration: none; }
 .msg mark.maybe { text-decoration: underline wavy var(--alert); }
 .msg.me mark.maybe { text-decoration-color: currentColor; }
 /* What others reacted with can be any text: short, on one line, not turned around. */

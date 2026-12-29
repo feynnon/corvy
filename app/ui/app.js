@@ -110,6 +110,7 @@ const DRAWINGS = {
   react: 'M8 1.8a6.2 6.2 0 1 0 0 12.4A6.2 6.2 0 0 0 8 1.8zM5.2 9.3a3.1 3.1 0 0 0 5.6 0M6 6v.7M10 6v.7',
   more: 'M8 3.2v9.6M3.2 8h9.6',
   copy: 'M6 5.6h6.4a1 1 0 0 1 1 1V13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6.6a1 1 0 0 1 1-1zM3.6 10.6H3.4a1 1 0 0 1-1-1V3.2a1 1 0 0 1 1-1h6.4a1 1 0 0 1 1 1v.2',
+  copied: 'M3.2 8.6l3.1 3.1 6.5-7',
   save: 'M8 2.4v7.4M4.9 6.9L8 10l3.1-3.1M2.8 13.2h10.4',
   play: 'M5.4 3.4v9.2L12.8 8z',
   pause: 'M5.4 3.6v8.8M10.6 3.6v8.8',
@@ -386,12 +387,18 @@ function attachment(m) {
   return open;
 }
 
-async function copy(text, button) {
-  await navigator.clipboard.writeText(text);
-  const words = button.firstChild; // the key after it stays
-  const label = words.textContent;
-  words.textContent = 'Copied';
-  setTimeout(() => { words.textContent = label; }, 1500);
+// Copies what is written in a picture; the sign is a tick for a moment.
+function copyButton(m, key) {
+  const show = (sign, label) => { b.firstChild.replaceWith(drawing(sign)); b.ariaLabel = b.title = label; };
+  let back;
+  const b = el('button', { class: 'act', type: 'button', 'data-key': key, 'aria-keyshortcuts': key && spoken(key), onclick: async () => {
+    await navigator.clipboard.writeText(m.picture_text);
+    show('copied', 'Copied');
+    clearTimeout(back);
+    back = setTimeout(show, 1500, 'copy', 'Copy text');
+  } }, drawing('copy'), key && kbd(key));
+  show('copy', 'Copy text');
+  return b;
 }
 
 // What is written in a picture, below it. Long texts start with six lines; a
@@ -410,8 +417,7 @@ function pictureText(m) {
   } });
   fold();
   if (m.picture_text.length < 20) return [text];
-  return [text, el('div', { class: 'under' }, more,
-    el('button', { class: 'small', type: 'button', text: 'Copy text', onclick: (e) => copy(m.picture_text, e.currentTarget) }))];
+  return [text, el('div', { class: 'under' }, more, copyButton(m))];
 }
 
 // A picture as large as the window. A click shows it in its own size, right
@@ -453,7 +459,7 @@ const viewer = (() => {
     const step = (by, label, key, sign) => el('button', { type: 'button', class: 'act', 'aria-label': label, 'aria-keyshortcuts': by < 0 ? 'ArrowLeft' : 'ArrowRight', disabled: !ids[ids.indexOf(id) + by], onclick: () => go(by) }, drawing(sign), kbd(key));
     tools.replaceChildren(...[
       ids.length > 1 && step(-1, 'Previous picture', '←', 'previous'), ids.length > 1 && step(1, 'Next picture', '→', 'next'),
-      m.picture_text && el('button', { class: 'btn', type: 'button', 'data-key': '⌘C', 'aria-keyshortcuts': 'Meta+C', onclick: (e) => copy(m.picture_text, e.currentTarget) }, 'Copy text', kbd('⌘C')),
+      m.picture_text && copyButton(m, '⌘C'),
       saveButton(m, 'btn', 'Save', '⌘S'),
       el('button', { class: 'act', type: 'button', 'aria-label': 'Close', 'aria-keyshortcuts': 'Escape', onclick: () => box.close() }, drawing('close'), kbd('esc')),
     ].filter(Boolean));
@@ -483,17 +489,24 @@ const viewer = (() => {
   return { open(id) { box.showModal(); show(id); whole(); }, box };
 })();
 
-// Transcripts: the text with the words that were put right marked in it, a
-// list of them to take back, and the words as they were heard.
+// Transcripts: the text with the words that were put right marked in it, and
+// the words as they were heard. A marked word opens and closes the list of
+// them, to take them back.
 function transcript(m) {
   const fixes = m.fixes || [];
   const text = el('div');
   const list = el('ul', { class: 'fixes', hidden: true });
-  const under = el('div', { class: 'under' });
+  const original = el('button', { class: 'small', type: 'button', text: 'Original', title: 'The words as they were heard', onclick: async () => {
+    try { heard ??= await invoke('heard', { messageId: m.id }) || m.text; } catch (e) { list.after(el('div', { class: 'att', text: String(e) })); return; }
+    asHeard = !asHeard;
+    draw();
+  } });
   let heard, asHeard = false;
 
-  const toggle = (label, on, props) => el('button', { class: 'small', type: 'button', 'aria-pressed': String(on), text: label, ...props });
-  const open = (on) => { list.hidden = !on; draw(); };
+  const flip = () => {
+    list.hidden = !list.hidden;
+    for (const word of text.querySelectorAll('mark')) word.ariaExpanded = String(!list.hidden);
+  };
 
   async function change(i, on) {
     try {
@@ -505,34 +518,23 @@ function transcript(m) {
   }
 
   function draw() {
-    text.replaceChildren(...(asHeard ? [heard] : marked(m.text, fixes, () => open(true))));
-    const done = fixes.filter((f) => f.state === 'done').length;
-    const maybe = fixes.filter((f) => f.state === 'maybe').length;
-    const count = [done && `${done} put right`, maybe && `${maybe} unsure`].filter(Boolean).join(', ') || 'Corrections';
-    under.replaceChildren(...[
-      fixes.length && toggle(count, !list.hidden, { onclick: () => open(list.hidden), 'aria-expanded': String(!list.hidden) }),
-      m.tidied && toggle('Original', asHeard, { title: 'The words as they were heard', onclick: async () => {
-        try { heard ??= await invoke('heard', { messageId: m.id }) || m.text; } catch (e) { under.after(el('div', { class: 'att', text: String(e) })); return; }
-        asHeard = !asHeard;
-        draw();
-      } }),
-      playable(m) && saveButton(m, 'small', 'Save'),
-    ].filter(Boolean));
+    text.replaceChildren(...(asHeard ? [heard] : marked(m.text, fixes, !list.hidden, flip)));
+    original.ariaPressed = String(asHeard);
     list.replaceChildren(...fixes.map((f, i) => el('li', { class: f.state },
       el('span', { class: 'was', text: f.heard }), ' → ', el('span', { text: f.meant + (f.state === 'maybe' ? '?' : '') }),
       f.searched ? el('span', { class: 'web', text: 'looked up' }) : null,
       el('button', { class: 'small', type: 'button', text: { done: 'Undo', maybe: 'Use', undone: 'Redo' }[f.state], onclick: () => change(i, f.state !== 'done') }))));
   }
   draw();
-  return [text, list, under];
+  return [text, list, ...(m.tidied ? [el('div', { class: 'under' }, original)] : [])];
 }
 
-// `text` as nodes, with each word that was put right (or might be wrong)
-// marked. Whole words only, as in the index.
-function marked(text, fixes, onclick) {
+// `text` as nodes, with each word that was put right (or might be wrong, or
+// was taken back) marked. Whole words only, as in the index.
+function marked(text, fixes, open, onclick) {
   const spots = [];
   for (const f of fixes) {
-    const word = f.state === 'done' ? f.meant : f.state === 'maybe' ? f.heard : null;
+    const word = f.state === 'done' ? f.meant : f.heard;
     for (let i = word ? text.indexOf(word) : -1; i >= 0; i = text.indexOf(word, i + word.length)) {
       const letter = (c) => !!c && /[\p{L}\p{N}]/u.test(c);
       if (letter(text[i - 1]) || letter(text[i + word.length])) continue;
@@ -543,7 +545,12 @@ function marked(text, fixes, onclick) {
   const out = [];
   let at = 0;
   for (const s of spots) {
-    out.push(text.slice(at, s.from), el('mark', { class: s.f.state, title: s.f.state === 'done' ? `Heard: ${s.f.heard}` : `Maybe: ${s.f.meant}`, text: text.slice(s.from, s.to), onclick }));
+    out.push(text.slice(at, s.from), el('mark', { class: s.f.state, role: 'button', tabindex: '0', 'aria-expanded': String(open), title: { done: `Heard: ${s.f.heard}`, maybe: `Maybe: ${s.f.meant}`, undone: `Taken back: ${s.f.meant}` }[s.f.state], text: text.slice(s.from, s.to), onclick, onkeydown: (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      e.preventDefault();
+      e.stopPropagation();
+      onclick();
+    } }));
     at = s.to;
   }
   out.push(text.slice(at));
@@ -567,10 +574,7 @@ function bubble(m, goesOn, named) {
   if (m.deleted) b.append(el('span', { class: 'att', text: 'Message deleted' }));
   if (m.attachment) b.append(attachment(m));
   if (m.text && m.transcript) b.append(...transcript(m));
-  else {
-    if (m.text) b.append(m.attachment ? el('div', { text: m.text }) : document.createTextNode(m.text));
-    if (playable(m)) b.append(el('div', { class: 'under' }, saveButton(m, 'small', 'Save')));
-  }
+  else if (m.text) b.append(m.attachment ? el('div', { text: m.text }) : document.createTextNode(m.text));
   if (m.picture_text) b.append(...pictureText(m));
   const unheard = { pending: 'Transcribing…', failed: 'No transcript' }[m.transcript];
   if (unheard) b.append(el('div', { class: 'att', text: unheard }));

@@ -128,8 +128,8 @@ the chat, in search and for agents. It uses the speech recognition of
 `PROGRAM transcribe FILE`. Without either, voice messages stay sound files.
 
 A Sokki that has `sokki cleanup` also makes the text readable: fillers out,
-paragraphs and lists in. Words that were put right are underlined; under the
-message you see what was heard and can take each one back. **Original** shows all
+paragraphs and lists in. Words that were put right are underlined; a click on one
+shows what was heard and lets you take it back. **Original** shows all
 the words as heard, and the player above plays the voice. Messages written down
 before are tidied once your Sokki can do it.
 
