@@ -285,8 +285,10 @@ impl Preparing<'_> {
         let (path, film) = video::made_ready(&file.path, self.folder, most, self.percent, self.stop)
             .map_err(|_| anyhow!(unreadable(&file.name, "video")))?
             .with_context(|| format!("“{}” is too long: even made small, it is larger than {}.", file.name, megabytes(most)))?;
-        let still = video::still(&path, self.folder, 640).and_then(|png| picture::made_ready(self.program, &png, false, 640));
-        let small = still.ok().map(|made| (made.small, made.about.mime, small_sides(made.about.width, made.about.height)));
+        // While the Mac is very busy there is sometimes none. Without it the
+        // video goes all the same, but shows nothing until it is played.
+        let still = || video::still(&path, self.folder, 640).and_then(|png| picture::made_ready(self.program, &png, false, 640)).ok();
+        let small = still().or_else(still).map(|made| (made.small, made.about.mime, small_sides(made.about.width, made.about.height)));
         let name = with_ending(&file.name, "video/mp4");
         let size = std::fs::metadata(&path)?.len();
         let sides = Some((film.width, film.height));
