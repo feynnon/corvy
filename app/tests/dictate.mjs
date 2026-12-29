@@ -126,6 +126,8 @@ export async function dictate({ page, check, out, sent, open }) {
   check(!(await button.isVisible()) && !(await page.locator('.notice').count()) && !sokki.asked.length, 'without Sokki there is no button, no key and no complaint');
   await card('d2-no-sokki.png');
   sokki.here = sokki.runs = true;
-  await page.reload();
-  await open('Lea');
+  await page.evaluate(() => dispatchEvent(new Event('focus')));
+  await button.waitFor();
+  await page.keyboard.press('Meta+d');
+  check(await asked([true]), 'once it is installed, both are there without a restart');
 }

@@ -5,7 +5,7 @@
 // Loaded after reply.js, before app.js.
 'use strict';
 
-// Whether there is a Sokki to ask. Without one, there is no button and no key.
+// Whether there is a Sokki to ask. Until there is, there is no button and no key.
 let dictates = false;
 
 // What is being dictated into a chat, from Sokki's first moment of listening to
@@ -94,10 +94,19 @@ function drawDictation() {
   b.form.classList.toggle('waits', on || writes);
 }
 
-async function startDictating() {
+// Asks for Sokki at the start, and until it is there whenever you come back to
+// the window: it may have been updating itself, or you have just installed it.
+async function lookForSokki() {
+  if (dictates || !(await invoke('can_dictate').catch(() => false)) || dictates) return;
+  dictates = true;
+  if ($('dictate')) $('dictate').hidden = false;
+  await menuBar.drawn;
+  menuBar();
+}
+
+function startDictating() {
   addEventListener('paste', onPaste, true);
   listen('dictation', (e) => listens(e.payload));
-  dictates = await invoke('can_dictate').catch(() => false);
-  if ($('dictate')) $('dictate').hidden = !dictates;
-  return dictates;
+  addEventListener('focus', lookForSokki);
+  lookForSokki();
 }

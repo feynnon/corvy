@@ -124,6 +124,11 @@ that as the event `dictation`.
 `app/ui/dictate.js` remembers the chat it began in. Words that are pasted while another
 chat is open go into the draft of the first one, and ↩ sends nothing while words are on
 their way or in the half second after them: Sokki can be set to press ↩ itself.
+
+On the Mac, Sokki doesn't say when it is done writing, only when it stops listening. If
+no words come (esc, or nothing was said), Corvy still expects them for 30 seconds: what
+you paste into another chat or the search in that time goes to the first chat's draft.
+
 `SOKKI_SOCKET` names another socket, for tests.
 
 ## Updates

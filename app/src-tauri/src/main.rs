@@ -206,7 +206,8 @@ fn mark_read(chat_id: String, event_id: String) -> Res {
     client.mark_read(&chat_id, &event_id).map_err(err)
 }
 
-/// Whether dictating works here at all. Without, the window shows nothing of it.
+/// Whether dictating works here at all. Until it does, the window shows nothing
+/// of it and asks again now and then.
 #[tauri::command(async)]
 fn can_dictate() -> bool {
     sokki::can_dictate()
@@ -219,13 +220,12 @@ fn dictate(on: bool) -> Res {
     Ok(Value::Null)
 }
 
-/// Tells the window when Sokki listens, also if its own key started it.
+/// Tells the window when Sokki listens, also if its own key started it. For as
+/// long as Corvy runs: Sokki quits and comes back, for an update for example.
 fn follow_dictation(app: tauri::AppHandle) {
-    std::thread::spawn(move || {
-        while sokki::can_dictate() {
-            sokki::follow_dictation(&sokki::socket(), |on| { let _ = app.emit("dictation", on); });
-            std::thread::sleep(Duration::from_secs(3)); // Sokki isn't running now
-        }
+    std::thread::spawn(move || loop {
+        sokki::follow_dictation(&sokki::socket(), |on| { let _ = app.emit("dictation", on); });
+        std::thread::sleep(Duration::from_secs(3));
     });
 }
 

@@ -169,6 +169,6 @@ function startKeys() {
   addEventListener('pointerdown', letGo, true);
   new MutationObserver(numbered).observe($('chats'), { childList: true });
   if (remembered('sidebar')) document.querySelector('.app').classList.add('narrow');
-  const bar = menuBar().then(() => { menuBar.ready = true; }, (e) => console.error(e));
-  startDictating().then(async (on) => { await bar; if (on) menuBar(); });
+  menuBar.drawn = menuBar().then(() => { menuBar.ready = true; }, (e) => console.error(e));
+  startDictating();
 }

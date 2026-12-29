@@ -94,8 +94,9 @@ fn can_tidy(program: &Path) -> bool {
     help(program).contains(" cleanup ")
 }
 
-/// What `program help` prints. Asked once per version of the program: the
-/// worker looks every 5 seconds.
+/// What `program help` prints. Asked once per version of the program, as the
+/// worker looks every 5 seconds, and again if it didn't answer: during an update
+/// the program is there before it works.
 fn help(program: &Path) -> String {
     static KNOWN: Mutex<BTreeMap<PathBuf, (SystemTime, String)>> = Mutex::new(BTreeMap::new());
     let Ok(at) = std::fs::metadata(program).and_then(|m| m.modified()) else { return String::new() };
@@ -103,7 +104,7 @@ fn help(program: &Path) -> String {
     match known.get(program) {
         Some((t, help)) if *t == at => help.clone(),
         _ => {
-            let help = run(Command::new(program).arg("help"), "").unwrap_or_default();
+            let Ok(help) = run(Command::new(program).arg("help"), "") else { return String::new() };
             known.insert(program.to_path_buf(), (at, help.clone()));
             help
         }
@@ -343,6 +344,17 @@ mod tests {
         assert_eq!(transcribe(&quiet, Path::new("a")).unwrap_err().to_string(), "no speech found");
         let broken = script(dir.path(), "echo one >&2; echo 'no model' >&2; exit 3");
         assert_eq!(transcribe(&broken, Path::new("a")).unwrap_err().to_string(), "no model");
+    }
+
+    #[test]
+    fn a_program_that_is_being_updated_is_asked_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = script(dir.path(), r#"[ -e "${0%/*}/ready" ] || exit 1; echo ' sokki cleanup [--local]'"#);
+        assert!(!can_tidy(&program));
+        std::fs::write(dir.path().join("ready"), "").unwrap();
+        assert!(can_tidy(&program), "the same file works now");
+        std::fs::remove_file(dir.path().join("ready")).unwrap();
+        assert!(can_tidy(&program), "an answer is kept");
     }
 
     #[test]
