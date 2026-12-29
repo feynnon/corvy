@@ -51,10 +51,21 @@ fn schema() -> Value {
 /// if it stays private, and is sorted again once there are more.
 const FEW: i64 = 5;
 
-/// What the model gets to see of a chat, and how many messages that is; None
-/// if nobody has written yet.
-fn describe(r: &Reader, chat: &str) -> Result<Option<(String, i64)>> {
-    let c = r.read_chat(chat, 25, None, None, None)?;
+/// A chat for the model.
+struct Todo {
+    chat: String,
+    /// What it gets to see: who is in it and the last messages with words.
+    text: String,
+    /// How many messages that is,
+    said: i64,
+    /// and how many with words there are in all.
+    seen: i64,
+}
+
+/// None if nobody has written yet.
+fn describe(r: &Reader, chat: &str) -> Result<Option<Todo>> {
+    // Between many pictures the words are further up.
+    let c = r.read_chat(chat, 100, None, None, None)?;
     let mut out = format!(
         "{} chat on {}: {}\n",
         c["chat"]["kind"].as_str().unwrap_or(""),
@@ -63,20 +74,23 @@ fn describe(r: &Reader, chat: &str) -> Result<Option<(String, i64)>> {
     );
     let people: Vec<&str> = c["chat"]["members"].as_array().into_iter().flatten().filter_map(Value::as_str).take(15).collect();
     out.push_str(&format!("people: {}\n\n", people.join(", ")));
-    let mut said = 0;
-    for m in c["messages"].as_array().into_iter().flatten() {
-        // Notices come from the bridge, not from a person.
-        let Some(text) = m["text"].as_str().filter(|_| m["kind"] != "notice") else { continue };
-        out.push_str(&format!("{}: {}\n", m["from"].as_str().unwrap_or("?"), preview(text, 300)));
-        said += 1;
-    }
-    Ok((said > 0).then_some((out, said)))
+    // Notices come from the bridge, not from a person.
+    let words = |m: &Value| {
+        let text = m["text"].as_str().filter(|_| m["kind"] != "notice")?;
+        Some(format!("{}: {}\n", m["from"].as_str().unwrap_or("?"), preview(text, 300)))
+    };
+    let all: Vec<String> = c["messages"].as_array().into_iter().flatten().filter_map(words).collect();
+    let last = &all[all.len().saturating_sub(25)..];
+    out.push_str(&last.concat());
+    let said = last.len() as i64;
+    let seen = r.with_words(chat)?.max(said);
+    Ok((said > 0).then(|| Todo { chat: chat.into(), text: out, said, seen }))
 }
 
-fn label_from(answer: &Value, seen: i64) -> Result<Label> {
+fn label_from(answer: &Value, said: i64, seen: i64) -> Result<Label> {
     let workspace = answer["workspace"].as_str().context("no workspace in the answer")?;
     ensure!([WORK, PRIVATE].contains(&workspace), "the answer is neither work nor private");
-    let nothing_to_go_by = workspace == PRIVATE && seen < FEW;
+    let nothing_to_go_by = workspace == PRIVATE && said < FEW;
     Ok(Label {
         workspace: workspace.into(),
         by_you: false,
@@ -110,9 +124,7 @@ pub fn sort(owner: &str, limit: usize, mut each: impl FnMut(usize, usize) -> boo
     let r = Reader { store: &store, owner: owner.to_string(), blocked: Default::default(), pictures: false };
     let mut todo = Vec::new();
     for chat in unsorted(&r)?.into_iter().take(limit) {
-        if let Some((text, seen)) = describe(&r, &chat)? {
-            todo.push((chat, text, seen));
-        }
+        todo.extend(describe(&r, &chat)?);
     }
     if todo.is_empty() {
         return Ok((0, 0));
@@ -120,17 +132,17 @@ pub fn sort(owner: &str, limit: usize, mut each: impl FnMut(usize, usize) -> boo
     let system = system_prompt(&notes());
     let model = Model::start()?;
     let (mut work, mut private) = (0, 0);
-    for (i, (chat, text, seen)) in todo.iter().enumerate() {
+    for (i, t) in todo.iter().enumerate() {
         if !each(i + 1, todo.len()) {
             break;
         }
-        let label = model.ask(&system, text, &schema()).and_then(|a| label_from(&a, *seen)).unwrap_or_else(|e| {
+        let label = model.ask(&system, &t.text, &schema()).and_then(|a| label_from(&a, t.said, t.seen)).unwrap_or_else(|e| {
             eprintln!("sorting a chat failed: {e:#}");
             // Kept, so it isn't tried forever; the review shows it.
-            Label { workspace: PRIVATE.into(), by_you: false, reason: Some("could not be sorted".into()), sure: false, seen: Some(*seen) }
+            Label { workspace: PRIVATE.into(), by_you: false, reason: Some("could not be sorted".into()), sure: false, seen: Some(t.seen) }
         });
         *(if label.workspace == WORK { &mut work } else { &mut private }) += 1;
-        store.set_workspace(chat, &label)?;
+        store.set_workspace(&t.chat, &label)?;
     }
     Ok((work, private))
 }
@@ -141,13 +153,41 @@ mod tests {
 
     #[test]
     fn answers_become_labels_or_errors() {
-        let l = label_from(&json!({ "reason": "colleagues plan a release", "workspace": "work", "sure": true }), 9).unwrap();
+        let l = label_from(&json!({ "reason": "colleagues plan a release", "workspace": "work", "sure": true }), 9, 9).unwrap();
         assert_eq!((l.workspace.as_str(), l.by_you, l.sure), (WORK, false, true));
-        assert!(label_from(&json!({ "workspace": "family", "sure": true }), 9).is_err());
-        assert!(label_from(&json!({}), 9).is_err());
+        assert!(label_from(&json!({ "workspace": "family", "sure": true }), 9, 9).is_err());
+        assert!(label_from(&json!({}), 9, 9).is_err());
         let unsure = json!({ "workspace": "private", "sure": false });
-        assert!(!label_from(&unsure, 9).unwrap().sure);
-        assert!(label_from(&unsure, 1).unwrap().sure, "one message is no reason to ask the user");
+        assert!(!label_from(&unsure, 9, 9).unwrap().sure);
+        assert!(label_from(&unsure, 1, 40).unwrap().sure, "one message is no reason to ask the user");
+    }
+
+    #[test]
+    fn a_chat_full_of_pictures_is_sorted_once_and_by_its_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("i.sqlite")).unwrap();
+        // Words, then pictures without any, then a few words more.
+        for (room, words, pictures) in [("!some:x", 30, 40), ("!many:x", 30, 400)] {
+            store.ensure_room(room, "join").unwrap();
+            store.set_room_field(room, "network", Some("signal")).unwrap();
+            for n in 0..(words + pictures + 2) {
+                let text = n < words || n >= words + pictures;
+                let event = crate::store::Event {
+                    event_id: format!("${room}{n}"), room_id: room.into(), sender: "@a:x".into(), ts: n, kind: if text { "text" } else { "image" }.into(),
+                    body: text.then(|| format!("word {n}")), media_url: (!text).then(|| "mxc://x/1".into()), ..Default::default()
+                };
+                store.insert_event(&event).unwrap();
+            }
+        }
+        let r = Reader { store: &store, owner: "@owner:x".into(), blocked: Default::default(), pictures: false };
+        for (room, said) in [("!some:x", 25), ("!many:x", 2)] {
+            let t = describe(&r, room).unwrap().unwrap();
+            assert_eq!((t.said, t.seen), (said, 32));
+            assert_eq!(t.text.matches("word ").count() as i64, said);
+            assert!(t.text.ends_with(if room == "!some:x" { "word 71\n" } else { "word 431\n" }), "the last ones");
+            store.set_workspace(room, &label_from(&json!({ "workspace": "private", "sure": true }), t.said, t.seen).unwrap()).unwrap();
+        }
+        assert!(unsorted(&r).unwrap().is_empty(), "not again an hour later");
     }
 
     #[test]

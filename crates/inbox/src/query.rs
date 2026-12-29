@@ -98,6 +98,11 @@ const BODY_SQL: &str = "COALESCE((SELECT NULLIF(x.body, '') FROM events x WHERE 
 pub(crate) const WORKSPACE_SQL: &str = "COALESCE((SELECT s.id FROM spaces s WHERE NOT s.gone
     AND s.id = COALESCE(CASE WHEN w.space_at = w.at THEN w.space END, w.workspace, CASE r.network WHEN 'slack' THEN 'work' END)), 'private')";
 
+/// How many messages with words the chat `r` has. Whoever sorts it keeps this
+/// number (`workspaces.seen`), so that it comes up again only when there are more.
+const WITH_WORDS_SQL: &str = "(SELECT count(*) FROM events e WHERE e.room_id = r.room_id AND e.replaces IS NULL
+    AND e.kind != 'notice' AND e.missing IS NULL AND e.body != '')";
+
 /// Chats an agent sorted and the user hasn't looked at: everything it didn't
 /// leave private, and whatever it wasn't sure about.
 fn to_review_sql() -> String {
@@ -235,6 +240,12 @@ impl<'a> Reader<'a> {
         members.get(user).map_or_else(|| user.to_string(), |m| m.name.clone())
     }
 
+    /// How many messages with words a chat has.
+    pub(crate) fn with_words(&self, room: &str) -> Result<i64> {
+        let sql = format!("SELECT {WITH_WORDS_SQL} FROM rooms r WHERE r.room_id = ?1");
+        Ok(self.store.db.query_row(&sql, [room], |r| r.get(0))?)
+    }
+
     /// The chats that match, as SQL after `FROM`, and its arguments: ?1 is the
     /// owner, the rest are positional after it.
     fn matching(&self, f: &ChatFilter, now: i64) -> Result<(String, Vec<Sql>)> {
@@ -265,14 +276,11 @@ impl<'a> Reader<'a> {
             sql.push_str(&format!(" AND {}", to_review_sql()));
         }
         if f.unsorted {
-            // Counted as the sorter does, messages with words: or a chat with a
-            // few of them and many pictures would come up again every hour.
-            sql.push_str(
+            sql.push_str(&format!(
                 " AND r.network != 'slack' AND (w.room_id IS NULL
                     OR (w.by = 'agent' AND w.reviewed = 0 AND w.workspace = 'private' AND w.space_at IS NOT w.at AND w.seen < 5
-                        AND (SELECT count(*) FROM events e WHERE e.room_id = r.room_id AND e.replaces IS NULL
-                             AND e.kind != 'notice' AND e.missing IS NULL AND e.body != '') >= 10))",
-            );
+                        AND {WITH_WORDS_SQL} >= 10))",
+            ));
         }
         if f.needs_reply {
             sql.push_str(
