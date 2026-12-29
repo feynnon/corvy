@@ -55,6 +55,7 @@ const viewer = (() => {
     const what = s.what = video ? el('video', { controls: true, playsinline: true, preload: 'metadata', src: mediaUrl(s.m) })
       : el('img', { src: mediaUrl(s.m), alt: s.m.attachment.name || 'picture' });
     what.addEventListener(video ? 'loadedmetadata' : 'load', () => {
+      if (s.what !== what) return; // it was taken away meanwhile
       s.sides = [what.naturalWidth || what.videoWidth, what.naturalHeight || what.videoHeight];
       whole(s);
     });
@@ -145,7 +146,8 @@ const viewer = (() => {
   }
 
   function onkey(e) {
-    if (box.querySelector('.menu')) return; // it has its own
+    // A menu has its own. Right after closing, the keyboard may still be here.
+    if (!now() || box.querySelector('.menu')) return;
     const by = { ArrowLeft: -1, ArrowRight: 1 }[e.key], { m, what } = now();
     if (by) { e.preventDefault(); go(by); return; }
     if (e.key === ' ' && what.pause && !e.target.closest('button, video')) { e.preventDefault(); if (what.paused) what.play().catch(() => {}); else what.pause(); }

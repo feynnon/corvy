@@ -231,6 +231,34 @@ export async function sharing({ page, check, out, sent, answers, family, open })
   check((await count()) === '9 of 10', 'from a picture on its own it goes through all of the chat');
   await page.keyboard.press('Escape');
 
+  // One that arrives when it is no longer wanted: the viewer went on, or is closed.
+  const wrong = [], hears = (e) => wrong.push(String(e));
+  page.on('pageerror', hears);
+  for (const [first, how, leave] of [
+    [31, 'went on', async () => { await page.keyboard.press('ArrowLeft'); await page.keyboard.press('ArrowLeft'); await page.waitForFunction(() => !window.late.isConnected); }],
+    [41, 'was closed', () => page.keyboard.press('Escape')],
+  ]) {
+    await show(some(first, 7, 0));
+    await loaded();
+    let arrives;
+    held = new Promise((r) => { arrives = r; });
+    await tiles.last().click();
+    const waits = await page.evaluate(() => {
+      window.late = document.querySelectorAll('.viewer .slide')[4].querySelector('img'); // 5 of 7, beside the one that shows
+      window.came = new Promise((r) => late.addEventListener('load', () => setTimeout(r, 0, true)));
+      return !late.complete;
+    });
+    await leave();
+    held = null;
+    arrives();
+    check(waits && (await page.evaluate(() => Promise.race([came, new Promise((r) => setTimeout(r, 3000, false))]))) && !wrong.length, `a picture that arrives after the viewer ${how} is left alone ${wrong}`);
+    await page.keyboard.press('Escape');
+  }
+  await page.evaluate(() => document.querySelector('.viewer').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
+  await page.waitForTimeout(50);
+  check(!wrong.length, `so is a key that still reaches the closed one ${wrong}`);
+  page.off('pageerror', hears);
+
   // --- videos, and what is missing
 
   await show(photo(1, 0), video(2, 1), { ...photo(3, 2), id: '$s3gone' }, text('$t1', 60, 'Hm'));
