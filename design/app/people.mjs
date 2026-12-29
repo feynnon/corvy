@@ -15,7 +15,7 @@ export const PICTURES = {
 const at = (text) => new Date(text).toISOString();
 export const NOW = '2026-12-28T16:42:00';
 const chat = (id, title, network, when, last, more = {}) => ({
-  chat_id: id, title, network, kind: 'direct', workspace: 'private', unread: 0, state: 'active', last_activity: at(when), picture: PICTURES[id] ? id : undefined, ...more,
+  chat_id: id, title, network, kind: 'direct', workspace: 'private', unread: 0, state: 'active', last_activity: at(when), picture: PICTURES[id] ? id : undefined, reactions: { each: 1, only: null }, ...more,
   last_message: { from: title, ...last },
 });
 export const CHATS = [

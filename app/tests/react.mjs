@@ -238,6 +238,7 @@ export async function reacting({ page, check, out, group, family, open, sent }) 
   await page.keyboard.press('Backspace');
   await page.waitForFunction(() => document.getElementById('m-$g1').querySelector('.reacts')?.textContent.endsWith('60'));
   check(await last('$g1 😢 false'), '⌫ takes yours back');
+  check(await page.evaluate(() => [...document.querySelectorAll('.msg:has(.reacts)')].every((b) => b.querySelector('.meta').getBoundingClientRect().bottom + 1.5 < b.querySelector('.reacts').getBoundingClientRect().top)), 'and they, with the edge around them, stay clear of the time');
   check(await page.evaluate(() => { const p = document.getElementById('m-$g4').querySelector('.reacts'), r = p.getBoundingClientRect(), n = p.querySelector('.n').getBoundingClientRect(); return n.right <= r.right && n.width > 0; }), 'the number is there below a short message too');
   await pill('$g3').click();
   check((await list.evaluate((l) => l.offsetWidth)) <= 340 && (await list.locator('img').count()) === 0, 'neither do long names');

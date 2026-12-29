@@ -556,14 +556,13 @@ function quote(q) {
   return el('button', { type: 'button', class: 'quote', title: 'Show the message', onclick: () => goTo(q.id) }, from + (text ? ': ' : ''), text ? drawing(q.kind) : null, text || (from ? '' : 'A message that isn’t here'));
 }
 
-// `goesOn`: right after another one from the same person, whose name, picture
-// and time stand there.
-function bubble(m, goesOn) {
+// `goesOn`: right after another one from the same person, whose name and face
+// stand there. `named`: more people than one write here, so it says who.
+function bubble(m, goesOn, named) {
   const me = m.from === 'me';
   const time = el('span', { class: 'meta', text: new Date(m.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + (m.edited ? ', edited' : '') });
-  const b = el('div', { class: 'msg ' + (me ? 'me' : 'them') + (goesOn ? ' again' : ''), id: 'm-' + m.id });
-  if (!me && goesOn) b.append(time);
-  else if (!me) b.append(face('msg ' + m.id, m.from, m.picture || (state.isGroup ? null : state.info.picture)), el('div', { class: 'who' }, el('span', { class: 'name', text: m.from }), time));
+  const b = el('div', { class: 'msg ' + (me ? 'me' : 'them') + (goesOn ? ' again' : ''), id: 'm-' + m.id, role: 'group', 'aria-label': me ? 'You' : m.from });
+  if (!me && !goesOn && named) b.append(face('msg ' + m.id, m.from, m.picture || (state.isGroup ? null : state.info.picture)), el('div', { class: 'who', text: m.from }));
   if (m.reply_to) b.append(quote(m.reply_to));
   if (m.deleted) b.append(el('span', { class: 'att', text: 'Message deleted' }));
   if (m.attachment) b.append(attachment(m));
@@ -575,8 +574,7 @@ function bubble(m, goesOn) {
   if (m.picture_text) b.append(...pictureText(m));
   const unheard = { pending: 'Transcribing…', failed: 'No transcript' }[m.transcript];
   if (unheard) b.append(el('div', { class: 'att', text: unheard }));
-  b.append(reacts(m));
-  if (me) b.append(time);
+  b.append(reacts(m), time);
   return answerable(b, m);
 }
 
@@ -587,15 +585,22 @@ function firstNew(msgs, unread) {
   return unread ? (theirs[theirs.length - unread] || theirs[0] || {}).id : null;
 }
 
+// Who a chat is with, if only one person writes in it: they need no name and no
+// face there. What the network itself says (a notice) always has its name.
+function onlyWriter(msgs) {
+  const all = new Set(msgs.filter((m) => m.from !== 'me' && m.kind !== 'notice').map((m) => m.from));
+  return !state.isGroup && all.size === 1 ? [...all][0] : null;
+}
+
 function withDays(msgs) {
-  const out = [];
+  const out = [], only = onlyWriter(msgs);
   let day = '', before = null, at = 0;
   for (const m of msgs) {
     const d = new Date(m.at).toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
     if (d !== day) { out.push(el('div', { class: 'day', text: d })); day = d; before = null; }
     if (m.id === state.newFrom) { out.push(el('div', { class: 'new', role: 'separator' }, el('span', { text: 'New' }))); before = null; }
     const who = m.from + ' ' + (m.picture || ''), now = new Date(m.at).getTime();
-    out.push(bubble(m, before === who && now - at < 10 * 60e3));
+    out.push(bubble(m, before === who && now - at < 10 * 60e3, m.from !== only));
     [before, at] = [who, now];
   }
   return out;
@@ -604,6 +609,7 @@ function withDays(msgs) {
 // The open chat's messages that are loaded (state.messages), and a button for
 // more of them.
 function drawMessages() {
+  $('msgs').classList.toggle('faces', !onlyWriter(state.messages));
   $('msgs').replaceChildren(...(state.more ? [el('div', { class: 'more' }, el('button', { class: 'btn', type: 'button', text: 'Older messages', onclick: loadOlder }))] : []), ...withDays(state.messages));
 }
 

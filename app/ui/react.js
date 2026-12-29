@@ -178,7 +178,7 @@ function emojiBar(m, at) {
 function reactTo(b, thing, framed) {
   const m = messages.get(b);
   if (framed) b.scrollIntoView({ block: 'nearest' });
-  const at = edgeOf(thing || b, m);
+  const at = edgeOf(thing || b.querySelector('.reacts') || b, m);
   menu(at, 'React', [emojiBar(m, at)]);
   about(b, framed);
 }

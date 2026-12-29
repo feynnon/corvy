@@ -30,6 +30,13 @@ one line there, and only if its app offers others first.
 - Only the person who wrote the message is notified. (1)
 - Not confirmed by a source: a row of emojis in the right-click menu on a Mac, and how the number is written.
 
+**How its messages look** (pictures in 2 and 9, phone; read for the bubbles, which Corvy has on every network)
+
+- Each message is in a bubble, theirs at the left, yours at the right, the time in the lower right corner.
+- With one person there is no name and no face. In a group the name stands at the top of the bubble.
+- A pill with the reactions lies across the lower edge, at the left of theirs and at the right of yours; from two on
+  with the number. A picture leaves a narrow edge of the bubble all around.
+
 Signal's row is the same on the desktop, Android and iOS (5, 6, 7). A user can change it there; the bridge doesn't pass
 that on, so Corvy shows the usual one. Signal has no age limit in `canReact`, and refuses to react to a message that was
 deleted or reached nobody (8); Corvy refuses the same.
@@ -64,6 +71,7 @@ didn't load for a script. (2) https://smartphones.gadgethacks.com/how-to/use-any
 https://blog.whatsapp.com/reactions-2gb-file-sharing-512-groups. (5) Signal-Desktop v8.39.3,
 `ts/reactions/preferredReactionEmoji.std.ts`. (6) Signal-Android, main on 2026-12-29, `EmojiValues.kt`. (7) Signal-iOS,
 main on 2026-12-29, `ReactionManager.swift`. (8) Signal-Desktop v8.39.3, `ts/state/selectors/message.preload.ts`.
+(9) https://wabetainfo.com/whatsapp-is-rolling-out-message-reactions-to-everyone/ (2022).
 Bridges: `pkg/connector/capabilities.go` and `handlematrix.go` of each; mautrix-go `bridgev2/portal.go`,
 `bridgev2/messagestatus.go`, `event/capabilities.go`. Messenger, Instagram and LinkedIn: their help pages describe the
 steps, not the row (https://www.messenger.com/help/1602676269761759, https://www.linkedin.com/help/linkedin/answer/a552661).

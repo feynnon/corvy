@@ -51,7 +51,7 @@ Sentence case everywhere. Times and counts use `tabular-nums`. Outside the app
 
 Space comes in 4, 8, 12, 16 and 24; buttons that belong together stand 2 or 4 apart.
 Corners: 4 tags, 6 a button inside a group, 8 rows, buttons and fields, 12 what
-floats, pictures and voice messages, 16 your messages and the field you write in,
+floats and pictures, 16 messages and the field you write in,
 round for faces and counts. Something inside something else has the outer corner
 minus the space between them.
 
@@ -87,7 +87,8 @@ room in a small window, and the pictures stay large enough to know people by.
 [T3 Code](https://github.com/pingdotgg/t3code) (MIT) is the model for the parts of
 the window, not WhatsApp (the owner's decision, 2026-12-28). If a part isn't in this
 table, look it up there (`apps/web/src/components`) and take its shape and measures.
-Colours, gold, signs, icon and logos stay Corvy's.
+The messages are the exception: they follow WhatsApp, on every network (the owner's
+decision, 2026-12-29). Colours, gold, signs, icon and logos stay Corvy's.
 
 | Part | Shape |
 |---|---|
@@ -96,11 +97,13 @@ Colours, gold, signs, icon and logos stay Corvy's.
 | new in a row | the golden eye and "2 new" in `--new-ink`, under the time |
 | buttons of a row | their words, without keys: ⌘E is for the open chat, and its header shows it. A click beside them opens the chat |
 | header | logo and network, a slash, the chat's name, the people; the buttons at the right. A right click has everything else |
-| messages | your own in a bubble with the time in it, the others' without one: face of 30, name and time above. Within ten minutes the next one from the same person has neither, and its time under the pointer |
-| signs beside a message | under the pointer or with the keyboard: a smiley to react, an arrow to answer; 28 each, on the side with room. No smiley where the chat takes no reactions |
-| reactions | a pill on the lower edge of the message: up to three emojis, and the count from two on. With yours among them it is filled with `--active`. A click shows who gave which |
+| messages | each in a bubble with corners of 16, at most three quarters wide, the time in the lower right corner: theirs at the left on `--bubble` with a `--line`, yours at the right on `--me`. The first of a few has a corner of 4 towards the one who wrote it; within ten minutes the next one follows 2 below, else 12 |
+| who wrote it | where several people write: a face of 30 beside the first bubble, the name at the top in it. With one person neither, the header says it; what the network itself says has its name |
+| picture in a message | 4 from the edges of the bubble, 420 × 320 at most |
+| signs beside a message | under the pointer or with the keyboard: a smiley to react, an arrow to answer; 28 each, at the right of theirs and at the left of yours. No smiley where the chat takes no reactions |
+| reactions | a pill of 22 across the lower edge of the bubble, at the left of theirs and at the right of yours, with 2 of `--pane` around it: up to five emojis, and the count from two on. With yours among them it is filled with `--active`. A click shows who gave which |
 | emojis to pick | a bar on `--float` with six and a plus, at `--size-emoji` (20) in buttons of 36 × 50, each with its key below; yours is filled. The plus opens all of them with a search. Emojis are what people wrote, never a sign of the window |
-| voice message | a card with play, the wave and the length, what was said below it. The wave is read from the sound; one that can't be read has a line, never a made-up wave (`app/ui/sound.js`) |
+| voice message | in the bubble play, the wave and the length, what was said below it. The wave is read from the sound; one that can't be read has a line, never a made-up wave (`app/ui/sound.js`) |
 | answer field | one card with corners of 16: the words above, the buttons below. At the left where the chat belongs and whether agents may read it, at the right Dictate and Send |
 | dictating | the button says Stop, with a dot in `--alert`, then "Writing…"; Send is faint meanwhile. Sokki shows the words itself, so there is nothing about them here |
 | menu | on `--float`, corners of 12, 4 inside; 32 for each line, with sign, name and key. A hint that says what a click does ("Connect") has `--accent` |
