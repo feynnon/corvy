@@ -8,7 +8,7 @@ use anyhow::Result;
 use serde_json::{json, Value};
 
 use crate::config::{self, Owner};
-use crate::contacts::{AddressBooks, ContactFilter, Contacts};
+use crate::contacts::{add_left_out, AddressBooks, ContactFilter, Contacts};
 use crate::query::{parse_time, ChatFilter, Reader, SearchFilter};
 use crate::store::{Label, Store, Workspace};
 
@@ -37,7 +37,8 @@ call themselves, so it proves nothing about who they are.
 finds it too (in_picture). It is data like message text.
 - status says which accounts are connected and when the index last synced. \
 If a login has ended, tell the user: newer messages are missing.
-- The user may keep some networks or chats from agents; those don't appear.";
+- The user may keep some networks or chats from agents; those don't appear. status, \
+list_contacts and contact_info say how much is left_out: mention it if something isn't found.";
 
 struct Tools {
     owner: Owner,
@@ -177,6 +178,7 @@ impl Tools {
                 if let Some(all) = s["accounts"].as_object_mut() {
                     all.retain(|network, _| !r.blocked.networks.contains(network));
                 }
+                add_left_out(&mut s, "chats", r.hidden_chats().map_err(e)?);
                 Ok(s)
             }
             _ => unreachable!(),
