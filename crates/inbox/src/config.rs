@@ -161,15 +161,23 @@ impl AgentAccess {
         Ok(())
     }
 
+    /// Without a network it isn't known yet: that could be one that is hidden.
     pub fn hides(&self, chat: &str, network: Option<&str>) -> bool {
         self.chats.iter().any(|c| c == chat)
-            || network.is_some_and(|n| self.networks.iter().any(|x| x == n))
+            || network.map_or(!self.networks.is_empty(), |n| self.networks.iter().any(|x| x == n))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chat_of_an_unknown_network_is_hidden_as_soon_as_one_is() {
+        let access = |networks: &[&str]| AgentAccess { networks: networks.iter().map(|n| n.to_string()).collect(), chats: vec!["!a:x".into()] };
+        assert!(!access(&[]).hides("!b:x", None) && access(&[]).hides("!a:x", None));
+        assert!(access(&["signal"]).hides("!b:x", None) && !access(&["signal"]).hides("!b:x", Some("whatsapp")));
+    }
 
     #[test]
     fn a_broken_list_of_hidden_chats_is_an_error_and_not_an_empty_one() {

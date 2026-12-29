@@ -490,7 +490,9 @@ impl Store {
 
     /// The next transcript that isn't as good as it can be. `claude`: who may
     /// be checked by Claude too, None for nobody. A chat that is kept from
-    /// agents is kept from this one as well. Newest first, three tries.
+    /// agents is kept from this one as well, and so is one whose network isn't
+    /// known yet if any network is (NULL NOT IN is only true for an empty
+    /// list). Newest first, three tries.
     pub fn next_untidied(&self, claude: Option<&AgentAccess>, now: i64) -> Result<Option<Heard>> {
         let kept = claude.cloned().unwrap_or_default();
         let list = |l: &[String]| serde_json::to_string(l);
@@ -499,7 +501,7 @@ impl Store {
             .query_row(
                 "SELECT t.event_id, e.room_id, t.raw, t.tidied, t.want FROM (
                    SELECT t.*, CASE WHEN ?2 AND e.room_id NOT IN (SELECT value FROM json_each(?3))
-                       AND COALESCE(r.network, '') NOT IN (SELECT value FROM json_each(?4)) THEN 2 ELSE 1 END AS want
+                       AND r.network NOT IN (SELECT value FROM json_each(?4)) THEN 2 ELSE 1 END AS want
                    FROM transcripts t JOIN events e ON e.event_id = t.event_id LEFT JOIN rooms r ON r.room_id = e.room_id) t
                  JOIN events e ON e.event_id = t.event_id
                  WHERE t.done = 1 AND t.raw IS NOT NULL AND t.tidied < t.want AND e.redacted = 0
@@ -1151,13 +1153,16 @@ mod tests {
         st.insert_event(&event("$v", "audio", "", Some("mxc://x/1"), None)).unwrap();
         let room = event("$v", "audio", "", None, None).room_id;
         st.ensure_room(&room, "join").unwrap();
-        st.set_room_field(&room, "network", Some("signal")).unwrap();
         st.set_transcript("$v", Ok("ähm also bis Donnerstag"), 1000).unwrap();
         let access = |networks: &[&str], chats: &[&str]| AgentAccess {
             networks: networks.iter().map(|n| n.to_string()).collect(),
             chats: chats.iter().map(|c| c.to_string()).collect(),
         };
         let by_claude = |a: &AgentAccess| st.next_untidied(Some(a), 1000).unwrap().map(|t| t.by_claude);
+        // Its network isn't known yet: it could be one that is hidden.
+        assert_eq!(by_claude(&access(&["whatsapp"], &[])), Some(false));
+        assert_eq!(by_claude(&access(&[], &["!other:x"])), Some(true), "no network is hidden");
+        st.set_room_field(&room, "network", Some("signal")).unwrap();
         assert_eq!(by_claude(&access(&["whatsapp"], &["!other:x"])), Some(true));
         assert_eq!(st.next_untidied(None, 1000).unwrap().map(|t| t.by_claude), Some(false), "off");
         // It is still made readable here, and then it is as good as it can be.
