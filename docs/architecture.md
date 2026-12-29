@@ -60,14 +60,34 @@
 `inbox index` long-polls `/sync` as the owner and writes rooms, members and
 messages into SQLite, then pages back through each room's history with
 `/messages` until it reaches the start. Agents and the app read the index. Agents
-write only a chat's workspace; the app also writes where you put a chat and the
-corrections you take back in a voice message. If the indexer is not running,
-`inbox mcp` runs one sync pass itself before answering.
+write only a chat's workspace; the app also writes where you put a chat, the
+corrections you take back in a voice message and your own reactions. If the
+indexer is not running, `inbox mcp` runs one sync pass itself before answering.
 
 Pictures stay on the Matrix server. The index holds their addresses (`mxc://…`):
 a chat's in `rooms.avatar`, a person's in `members.avatar`. The app asks the
 server for a 96-pixel version (`media://localhost/picture/<address>`) and keeps
 those in memory. Agents don't get the addresses.
+
+A reaction is an `m.reaction` event, and taking it back is a redaction of it
+(`react.rs`). Only the app can do either: a reaction is a message in your name, so
+there is no MCP tool and no command for it. Which ones a chat takes is said by its
+bridge in the room's state (`com.beeper.room_features`) and kept in
+`rooms.reactions_each`, how many one person can give (0 none, 99 no limit), and
+`rooms.reactions_only`, the list if there is one. Without that state there is no
+button. The window has the first six emojis per network (`OFTEN` in
+`app/ui/react.js`), because no bridge says those.
+
+The app writes your reaction into the index as soon as the server has it, so it
+shows at once; the same event coming back through `/sync` changes nothing. Where
+one person has one reaction, the newest one of each person counts, whatever is still
+stored: the bridges redact the old one only when the new one has arrived. Without a
+login the bridges drop a reaction without a word, so the app asks for it first
+(`can_send`). If a network refuses one, the bridge's bot answers the event with a
+notice. The indexer then takes the reaction out again, or puts back the one that
+couldn't be taken back; `reactions_over` keeps those for a day for that. Notices
+from anyone else do nothing.
+Details and sources: [research](research/2026-12-29-reactions.md).
 
 Where a chat stands (`state`) is worked out when it is asked for, never stored:
 `places` has what you did and the time of the newest message then. A later

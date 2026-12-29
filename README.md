@@ -59,6 +59,7 @@ the rest, such as the numbers of the first nine chats.
 | Send, new line | ↩, ⇧↩ |
 | Dictate, and stop | ⌘D |
 | Answer an earlier message, a later one, none | ⌘↑, ⌘↓, esc |
+| React to the last message, or to the one you went up to; take it back in the list of who reacted | ⇧⌘E, ⌫ |
 | All chats, Needs reply, Unread, Official mail | ⇧⌘A, ⇧⌘R, ⇧⌘U, ⇧⌘O |
 | Filter: these four, and one network at a time | ⇧⌘F |
 | Work and Private, only Work, only Private | ⌥⌘1, ⌥⌘2, ⌥⌘3 |
@@ -73,6 +74,16 @@ Closing the window (⌘W) leaves Corvy running; a click in the Dock brings it ba
 Point at a message and press the arrow beside it, right-click it, or go up to it
 with ⌘↑. What you send then shows as a quote on the other side, on WhatsApp and
 Signal as anywhere else. A click on a quote shows the message it is about.
+
+## Reacting with an emoji
+
+Point at a message and press the smiley beside it, right-click it, or press ⇧⌘E.
+The six emojis are the ones the chat's own app offers first, in its order; the plus
+has all of them, found by an English or a German word. On WhatsApp and Signal each
+person has one reaction per message: another emoji replaces yours, the same one
+again takes it back. A click on the reactions below a message shows who gave which.
+Where a network or a chat takes no reactions, there is no button. One that doesn't
+arrive goes away again, and the message says so.
 
 ## Settle, snooze, mute, pin
 

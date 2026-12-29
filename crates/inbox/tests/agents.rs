@@ -90,11 +90,12 @@ fn agents_read_and_sort_and_nothing_reaches_a_network() {
     );
     // Every tool, also with arguments it doesn't have.
     let everything = json!({ "chat_id": "!whatsapp:x", "query": "friday", "workspace": "work", "user_asked": true,
-        "text": "hello", "message": "hello", "to": "@telegram_ada:x", "send": true, "reply_to": "$telegram" });
+        "text": "hello", "message": "hello", "to": "@telegram_ada:x", "send": true, "reply_to": "$telegram",
+        "message_id": "$whatsapp", "emoji": "👍", "on": true });
     let mut calls: Vec<_> = tools.iter().map(|(name, _)| call(name, everything.clone())).collect();
-    calls.extend(["send", "send_message", "reply", "mark_read", "note"].map(|name| call(name, everything.clone())));
+    calls.extend(["send", "send_message", "reply", "mark_read", "note", "react"].map(|name| call(name, everything.clone())));
     let answers = talk(dir.path(), &calls);
-    assert_eq!(answers.len(), 10);
+    assert_eq!(answers.len(), 11);
     for (i, a) in answers.iter().enumerate() {
         let worked = a["result"].is_object() && a["result"]["isError"] != true;
         assert_eq!(worked, i < 5, "{a}");

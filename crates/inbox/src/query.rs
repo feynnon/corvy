@@ -49,7 +49,8 @@ pub struct Reader<'a> {
     pub owner: String,
     /// What agents may not see (empty for the app and the CLI).
     pub blocked: crate::config::AgentAccess,
-    /// Adds the address of each chat's and sender's picture, for the app.
+    /// For the app: adds the address of each chat's and sender's picture, and
+    /// which reactions a chat takes.
     pub pictures: bool,
 }
 
@@ -356,6 +357,11 @@ impl<'a> Reader<'a> {
         members.sort();
         members.truncate(50);
         info["members"] = json!(members);
+        // For the app: agents can't react.
+        let allowed = self.store.reactions_allowed(room)?;
+        if self.pictures && allowed.each > 0 {
+            info["reactions"] = json!({ "each": allowed.each, "only": allowed.only });
+        }
         Ok(info)
     }
 
@@ -539,19 +545,66 @@ impl<'a> Reader<'a> {
                 None => json!({ "id": r }),
             };
         }
-        let mut st = self
-            .store
-            .db
-            .prepare_cached("SELECT key, sender FROM reactions WHERE target = ?1 ORDER BY ts")?;
-        let reactions: Vec<Value> = st
-            .query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
-            .filter_map(|r| r.ok())
-            .map(|(k, s)| json!({ "emoji": k, "from": self.who(members, &s) }))
-            .collect();
+        let reactions = self.reactions(members, id)?;
         if !reactions.is_empty() {
             m["reactions"] = json!(reactions);
         }
         Ok(m)
+    }
+
+    /// Who reacted to a message with what. While someone's reaction is being
+    /// changed there are two: where a network has one per person, the newer
+    /// counts. By arrival, because the phone's clock may be ahead.
+    fn reactions(&self, members: &Members, message: &str) -> Result<Vec<Value>> {
+        let mut st = self.store.db.prepare_cached(
+            "SELECT x.key, x.sender FROM reactions x JOIN rooms r ON r.room_id = x.room_id
+             WHERE x.target = ?1 AND NOT (COALESCE(r.reactions_each, 0) = 1 AND EXISTS
+               (SELECT 1 FROM reactions y WHERE y.target = x.target AND y.sender = x.sender AND y.rowid > x.rowid))
+             ORDER BY x.ts",
+        )?;
+        let rows = st.query_map([message], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let mut all = Vec::new();
+        for row in rows {
+            let (key, sender) = row?;
+            all.push(json!({ "emoji": key, "from": self.who(members, &sender) }));
+        }
+        Ok(all)
+    }
+
+    pub fn reactions_to(&self, room: &str, message: &str) -> Result<Value> {
+        Ok(json!(self.reactions(&self.members(room)?, message)?))
+    }
+
+    /// The reactions to a chat's messages since `after` (epoch ms), by message,
+    /// and what the bridge said since `said` about things that weren't sent.
+    /// For a window that is scrolled up: it stays where it is.
+    pub fn reactions_since(&self, room: &str, after: i64, said: i64) -> Result<Value> {
+        let members = self.members(room)?;
+        let list = |sql: &str, ts: i64| -> Result<Vec<(String, String)>> {
+            let mut st = self.store.db.prepare_cached(sql)?;
+            let rows = st.query_map(params![room, ts], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        };
+        let mut by_message = serde_json::Map::new();
+        for (id, _) in list(
+            "SELECT e.event_id, '' FROM events e WHERE e.room_id = ?1 AND e.ts >= ?2 AND e.redacted = 0
+               AND EXISTS (SELECT 1 FROM reactions x WHERE x.target = e.event_id)",
+            after,
+        )? {
+            let reactions = self.reactions(&members, &id)?;
+            by_message.insert(id, json!(reactions));
+        }
+        let failed = list(
+            "SELECT e.event_id, e.body FROM events e JOIN rooms r ON r.room_id = e.room_id
+             WHERE e.room_id = ?1 AND e.ts > ?2 AND e.kind = 'notice' AND e.reply_to IS NOT NULL AND e.sender = r.bridge_bot ORDER BY e.ts",
+            said,
+        )?;
+        let failed: Vec<Value> = failed
+            .into_iter()
+            .filter(|(_, body)| body.starts_with(crate::store::FAILED))
+            .map(|(id, body)| json!({ "id": id, "text": body }))
+            .collect();
+        Ok(json!({ "reactions": by_message, "failed": failed }))
     }
 
     pub fn search(&self, query: &str, f: &SearchFilter) -> Result<Value> {
@@ -1030,6 +1083,36 @@ mod tests {
                 assert_eq!(at["picture"], if pictures { json!(want) } else { Value::Null });
             }
         }
+    }
+
+    #[test]
+    fn a_reaction_that_is_being_changed_shows_once() {
+        let (_d, st) = filled();
+        let give = |id: &str, sender: &str, key: &str, ts: i64| {
+            let r = crate::store::Reaction { event_id: id.into(), room_id: "!li:x".into(), target: "$linkedin".into(), sender: sender.into(), key: key.into(), ts };
+            st.insert_reaction(&r).unwrap();
+        };
+        let r = |pictures| Reader { store: &st, owner: "@owner:x".into(), blocked: Default::default(), pictures };
+        let shown = || {
+            let c = r(false).read_chat("!li:x", 1, None, None, None).unwrap();
+            let all = c["messages"][0]["reactions"].as_array().cloned().unwrap_or_default();
+            all.iter().map(|x| format!("{} {}", x["from"].as_str().unwrap(), x["emoji"].as_str().unwrap())).collect::<Vec<_>>()
+        };
+        st.set_reactions_allowed("!li:x", 1, None).unwrap();
+        // The phone's clock is ahead of this Mac's.
+        give("$1", "@owner:x", "👍", 9000);
+        give("$2", "@a:x", "🎉", 10);
+        give("$3", "@owner:x", "❤️", 5000);
+        assert_eq!(shown(), ["@a:x 🎉", "me ❤️"]);
+        st.set_reactions_allowed("!li:x", 20, None).unwrap();
+        assert_eq!(shown(), ["@a:x 🎉", "me ❤️", "me 👍"], "where one person can give several");
+
+        assert_eq!(r(false).chat_info("!li:x").unwrap()["reactions"], Value::Null, "agents aren't told how");
+        assert_eq!(r(true).chat_info("!li:x").unwrap()["reactions"], json!({ "each": 20, "only": null }));
+        assert_eq!(r(true).chat_info("!wa:x").unwrap()["reactions"], Value::Null, "nothing known: no button");
+        let since = |ts| r(true).reactions_since("!li:x", ts, 0).unwrap()["reactions"].clone();
+        assert_eq!(since(0)["$linkedin"].as_array().unwrap().len(), 3);
+        assert_eq!(since(3), json!({}));
     }
 
     #[test]

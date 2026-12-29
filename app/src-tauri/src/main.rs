@@ -19,6 +19,7 @@ use inbox::config::{self, AgentAccess, Owner};
 use inbox::kinds;
 use inbox::matrix::Client;
 use inbox::query::{ChatFilter, Reader, SearchFilter};
+use inbox::react::Reacting;
 use inbox::sokki;
 use inbox::store::{Before, Label, Put, Store, Workspace};
 
@@ -193,6 +194,24 @@ fn send(chat_id: String, text: String, reply_to: Option<String>) -> Res {
     let client = Client::new(&owner.homeserver, &owner.access_token);
     let txn = format!("app{}", jiff::Timestamp::now().as_nanosecond());
     client.send_text(&chat_id, text, reply_to.as_deref(), &txn).map_err(err)
+}
+
+/// Gives a message an emoji as the user, or takes it back. Returns who has
+/// reacted to it now.
+#[tauri::command(async)]
+fn react(chat_id: String, message_id: String, emoji: String, on: bool) -> Res {
+    let owner = Owner::load().map_err(err)?;
+    let client = Client::new(&owner.homeserver, &owner.access_token);
+    let store = Store::open(&config::index_path()).map_err(err)?;
+    let r = Reacting { store: &store, client: &client, owner: &owner.user_id, ready: &|network| inbox::can_send(network, &owner) };
+    if on { r.react(&chat_id, &message_id, &emoji) } else { r.take_back(&chat_id, &message_id, &emoji) }.map_err(err)?;
+    with_reader(|r| r.reactions_to(&chat_id, &message_id))
+}
+
+/// The reactions in a chat that is scrolled up, and what wasn't sent.
+#[tauri::command(async)]
+fn reactions(chat_id: String, after: i64, said: i64) -> Res {
+    with_reader(|r| r.reactions_since(&chat_id, after, said))
 }
 
 #[tauri::command(async)]
@@ -576,6 +595,8 @@ fn main() {
             can_dictate,
             dictate,
             mark_read,
+            react,
+            reactions,
             set_agent_access,
             connect,
             save_attachment

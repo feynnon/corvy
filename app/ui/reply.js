@@ -55,7 +55,8 @@ function composer(c) {
     el('button', { type: 'submit', title: 'Send (↩), new line (⇧↩)', 'aria-keyshortcuts': 'Enter' }, word, kbd('↩', 'fill'))));
   form.addEventListener('keydown', (e) => {
     if (e.isComposing) return;
-    if (e.target === box && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); }
+    // Held a little too long somewhere else, ↩ repeats here: that sends nothing.
+    if (e.target === box && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (!e.repeat) form.requestSubmit(); }
     if (e.key === 'Escape' && quoted.has(id)) { e.preventDefault(); answerTo(null); }
   });
   // A click anywhere in the frame is a click into the field.
@@ -106,12 +107,15 @@ function answerable(b, m) {
   messages.set(b, m);
   if (!quotable(m)) return b;
   if (quoted.get(state.chat)?.id === m.id) b.classList.add('quoted');
+  if (reactable(m)) b.append(reactButton(b, m));
+  if (menuAbout?.id === b.id) b.classList.add(...menuAbout.look);
   b.append(el('button', { type: 'button', class: 'answer', tabindex: '-1', 'aria-label': 'Reply to this message', title: 'Reply to this message', onclick: () => answerTo(m) }, el('span', { class: 'act' }, drawing('reply'))));
   b.addEventListener('contextmenu', (e) => {
     if (selected || e.target.closest('audio, a')) return; // the system's own menu: Copy, Look Up
     e.preventDefault();
     getSelection().removeAllRanges();
     menu(spot(e), 'Message', [
+      reactable(m) && emojiBar(m, spot(e)),
       { text: 'Reply', key: COMMANDS.reply.key, sign: 'reply', run: () => answerTo(m) },
       m.text && { text: 'Copy text', key: '⌘C', sign: 'copy', run: () => navigator.clipboard.writeText(m.text).catch((x) => notice(String(x), true)) },
       m.attachment && { text: 'Save', key: '⌘S', sign: 'save', run: async () => { try { await invoke('save_attachment', { messageId: m.id }); } catch (x) { notice(String(x), true); } } },

@@ -27,6 +27,7 @@ const COMMANDS = {
   official: { key: '⇧⌘O', menu: 'Official Mail', run: view('official') },
   sidebar: { key: '⌘B', menu: 'Show or Hide Sidebar', run: () => showSide(document.querySelector('.app').classList.contains('narrow')) },
   reply: { key: '⌘R', menu: 'Reply', can: () => !!$('reply'), run: () => $('reply').focus() },
+  react: { key: '⇧⌘E', menu: 'React…', can: () => !!reactTarget(), run: () => reactTo(reactTarget(), null, true) },
   earlier: { key: '⌘↑', menu: 'Quote Earlier Message', can: () => !!$('reply'), run: () => quoteStep(-1) },
   later: { key: '⌘↓', menu: 'Quote Later Message', can: () => quoted.has(state.chat), run: () => quoteStep(1) },
   dictate: { key: '⌘D', menu: 'Dictate', can: () => dictates && !!$('reply'), run: () => dictate() },
@@ -46,7 +47,7 @@ function showSide(on) {
   remember('sidebar', !on && 'off');
 }
 
-const NAMES = { Enter: '↩', Escape: 'esc', Tab: '⇥', ArrowLeft: '←', ArrowRight: '→', ArrowUp: '↑', ArrowDown: '↓' };
+const NAMES = { Enter: '↩', Escape: 'esc', Tab: '⇥', ArrowLeft: '←', ArrowRight: '→', ArrowUp: '↑', ArrowDown: '↓', Backspace: '⌫' };
 // What was pressed, written like the keys in the table. With ⌥ a letter key
 // types something else (⌥M is µ), so the key itself counts there.
 function chord(e) {
@@ -59,7 +60,7 @@ function chord(e) {
 // is only room for it while ⌘ is held down.
 const kbd = (key, cls) => el('kbd', { class: cls || '', 'aria-hidden': 'true', text: key });
 // The same for screen readers: aria-keyshortcuts="Shift+Meta+M".
-const spoken = (key) => key.replace('⌃', 'Control+').replace('⌥', 'Alt+').replace('⇧', 'Shift+').replace('⌘', 'Meta+').replace('↩', 'Enter').replace('⇥', 'Tab').replace('esc', 'Escape');
+const spoken = (key) => key.replace('⌃', 'Control+').replace('⌥', 'Alt+').replace('⇧', 'Shift+').replace('⌘', 'Meta+').replace('↩', 'Enter').replace('⇥', 'Tab').replace('esc', 'Escape').replace('⌫', 'Backspace');
 
 function run(id) {
   const c = COMMANDS[id];
@@ -142,7 +143,7 @@ async function menuBar() {
     sub('File', 'CloseWindow'),
     sub('Edit', 'Undo', 'Redo', 'Separator', 'Cut', 'Copy', 'Paste', 'SelectAll', 'Separator', 'search'),
     sub('View', 'all', 'toreply', 'unread', 'official', 'filter', 'Separator', 'space-all', 'space-work', 'space-private', 'Separator', 'sidebar', 'Fullscreen'),
-    sub('Chat', 'reply', 'earlier', 'later', 'Separator', ...(dictates ? ['dictate', 'Separator'] : []), 'settle', 'snooze', 'mute', 'pin', 'move', 'Separator', 'next', 'previous'),
+    sub('Chat', 'reply', 'react', 'earlier', 'later', 'Separator', ...(dictates ? ['dictate', 'Separator'] : []), 'settle', 'snooze', 'mute', 'pin', 'move', 'Separator', 'next', 'previous'),
     windows,
   ]) });
   await bar.setAsAppMenu();
@@ -160,6 +161,7 @@ function menuFor(c) {
   say('pin', has('unpin') ? 'Unpin' : 'Pin');
   say('move', c && c.workspace === 'work' ? 'Move to Private' : 'Move to Work');
   for (const id of ['reply', 'earlier', 'later', 'dictate']) inMenu[id]?.setEnabled(!!c);
+  inMenu.react?.setEnabled(!!c?.reactions);
 }
 
 function startKeys() {

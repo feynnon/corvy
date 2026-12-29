@@ -9,6 +9,7 @@ pub mod mcp;
 pub mod note;
 pub mod ocr;
 pub mod query;
+pub mod react;
 pub mod sokki;
 pub mod sorter;
 pub mod store;
@@ -131,8 +132,34 @@ pub fn watch_logins() {
     }
 }
 
-fn notify_ended(network: &str) {
-    let name = match network {
+/// Whether the user can send on this network now; the error says why not.
+/// A message that can't be sent gets a notice from the bridge. A reaction
+/// doesn't when nobody is logged in: the bridge drops it without a word.
+pub fn can_send(network: &str, owner: &Owner) -> anyhow::Result<()> {
+    let Some(port) = config::BRIDGES.iter().find(|(b, _)| *b == network).map(|(_, port)| *port) else { return Ok(()) };
+    let Some(secret) = config::provisioning_secret(network) else { return Ok(()) };
+    let why = match matrix::bridge_whoami(port, &secret, &owner.user_id) {
+        Ok(whoami) => cannot_send(&whoami),
+        Err(_) => Some("isn’t running right now. Try again in a moment"),
+    };
+    why.map_or(Ok(()), |why| Err(anyhow::anyhow!("{} {why}", name_of(network))))
+}
+
+/// A short break in the connection is no reason: what is sent then goes out later.
+fn cannot_send(whoami: &Value) -> Option<&'static str> {
+    let logins = whoami["logins"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let is = |l: &Value, states: &[&str]| l["state"]["state_event"].as_str().is_some_and(|s| states.contains(&s));
+    if logins.iter().any(|l| !is(l, &["BAD_CREDENTIALS", "LOGGED_OUT", "CONNECTING"])) {
+        None
+    } else if logins.iter().any(|l| is(l, &["CONNECTING"])) {
+        Some("is still connecting. Try again in a moment")
+    } else {
+        Some("is logged out. Connect it again first")
+    }
+}
+
+fn name_of(network: &str) -> &str {
+    match network {
         "whatsapp" => "WhatsApp",
         "linkedin" => "LinkedIn",
         "facebook" => "Messenger",
@@ -141,7 +168,11 @@ fn notify_ended(network: &str) {
         "telegram" => "Telegram",
         "slack" => "Slack",
         other => other,
-    };
+    }
+}
+
+fn notify_ended(network: &str) {
+    let name = name_of(network);
     eprintln!("the {network} login has ended");
     // The text goes in as arguments, never as part of the script.
     let _ = std::process::Command::new("/usr/bin/osascript")
@@ -327,6 +358,19 @@ pub fn sort_new_chats() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn without_a_login_nothing_can_be_sent() {
+        let whoami = |states: &[&str]| json!({ "logins": states.iter().map(|s| json!({ "state": { "state_event": s } })).collect::<Vec<_>>() });
+        for fine in [&["CONNECTED"][..], &["TRANSIENT_DISCONNECT"], &["LOGGED_OUT", "CONNECTED"], &["SOMETHING_NEW"]] {
+            assert_eq!(cannot_send(&whoami(fine)), None, "{fine:?}");
+        }
+        for out in [&[][..], &["LOGGED_OUT"], &["BAD_CREDENTIALS"]] {
+            assert!(cannot_send(&whoami(out)).unwrap().contains("logged out"), "{out:?}");
+        }
+        assert!(cannot_send(&whoami(&["CONNECTING"])).unwrap().contains("still connecting"));
+        assert!(cannot_send(&Value::Null).is_some());
+    }
 
     #[test]
     fn an_ended_login_is_not_connected_and_reported_once() {

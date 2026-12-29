@@ -142,6 +142,13 @@ const rowActs = (c) => el('div', { class: 'acts' }, ON_ROW[standing(c)].map((wha
 // --- menus ----------------------------------------------------------------
 
 let closeMenu = () => {};
+// The key that closed a menu may still be held down. Its repeats would go to
+// the field that has the keyboard again, where ⌫ would eat what you wrote.
+let held = null;
+addEventListener('keydown', (e) => {
+  if (!e.repeat) held = null;
+  else if (e.code === held && !document.querySelector('.menu')) { e.preventDefault(); e.stopImmediatePropagation(); }
+}, true);
 // Where a menu opens: below a button, or at the pointer.
 function spot(at) {
   if (!(at instanceof Element)) return { left: at.clientX ?? at.left, top: at.clientY ?? at.top, right: at.right };
@@ -164,11 +171,14 @@ function menu(at, name, rows) {
   box.style.top = Math.max(8, Math.min(top, innerHeight - box.offsetHeight - 8)) + 'px';
   const outside = (e) => { if (!box.contains(e.target)) closeMenu(); };
   const keys = (e) => {
+    held = e.code;
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeMenu(); }
     const by = { ArrowDown: 1, ArrowUp: -1 }[e.key];
-    const items = [...box.querySelectorAll('[role=menuitem]')];
+    // Of a bar of emojis (react.js) only the one the keyboard is on.
+    const items = [...box.querySelectorAll('[role^=menuitem]:not([tabindex="-1"])')];
     if (!items.length || e.target.matches('input')) return;
-    const keyed = items.find((i) => i.dataset.key === chord(e));
+    const pressed = e.key === '+' && !e.metaKey ? '+' : chord(e);
+    const keyed = [...box.querySelectorAll('[data-key]')].find((i) => i.dataset.key === pressed);
     if (keyed || e.metaKey) e.preventDefault();
     if (keyed) keyed.click();
     if (!by) return;
@@ -184,7 +194,8 @@ function menu(at, name, rows) {
   };
   addEventListener('pointerdown', outside, true);
   addEventListener('keydown', keys, true);
-  (box.querySelector('[aria-current=true]') || box.querySelector('button, input'))?.focus();
+  const all = [...box.querySelectorAll('button, input')];
+  (box.querySelector('[aria-current=true]') || all.find((b) => !b.closest('.emojis')) || all[0])?.focus();
 }
 
 // Everything that can be done with a chat: right-click its row or its header.
@@ -285,7 +296,7 @@ function reveal(id) {
 function drawHead(c) {
   const where = { muted: 'muted', settled: 'settled', snoozed: c.snoozed_until && 'snoozed ' + until(c.snoozed_until) }[standing(c)];
   const about = [c.kind === 'group' && c.members.length ? `${c.members.length + 1} people` : '', where].filter(Boolean).join(', ');
-  const drawn = [about, standing(c), c.workspace, kept(c), access().networks.includes(c.network)].join();
+  const drawn = [about, standing(c), c.workspace, kept(c), access().networks.includes(c.network), !!c.reactions].join();
   const same = state.info?.chat_id === c.chat_id && $('acts').dataset.drawn === drawn;
   state.info = c;
   if (same) return;

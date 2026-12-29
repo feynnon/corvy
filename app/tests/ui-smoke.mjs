@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { deflateSync, crc32 } from 'node:zlib';
 import { webkit } from 'playwright-core';
 import { dictating, dictate } from './dictate.mjs';
+import { reactor, reacting } from './react.mjs';
 
 const ui = join(dirname(fileURLToPath(import.meta.url)), '..', 'ui');
 const inbox = process.env.INBOX_BIN || join(homedir(), 'Library/Application Support/local-inbox/bin/inbox');
@@ -30,6 +31,7 @@ const CHATS = [
 Object.assign(CHATS[1], { title: '🏡 Family & friends', picture: 'mxc://x/1' });
 Object.assign(CHATS[1].last_message, { from: 'Paula Weber', kind: 'image', text: 'Photo' });
 CHATS[2].picture = 'mxc://x/lost';
+CHATS[1].reactions = CHATS[2].reactions = { each: 1, only: null }; // WhatsApp and Signal; LinkedIn here takes none
 const GROUP = [
   { id: '$g1', from: 'Paula Weber', picture: 'mxc://x/2', at: ago(200), text: 'Who is coming on Sunday?' },
   { id: '$g2', from: 'Paula Weber', picture: 'mxc://x/2', at: ago(199), text: '1 pm at ours' },
@@ -92,6 +94,7 @@ function made(cmd, args) {
     case 'set_ask_claude': asks = args.on; return null;
     case 'heard': return 'um hi just calling about Thursday';
     case 'connect': return { network: args.bridge, ok: false, message: 'login window closed before the login finished' };
+    case 'react': case 'reactions': return reactor(cmd, args, GROUP);
     default: return dictating(cmd, args) ?? {};
   }
 }
@@ -548,6 +551,8 @@ if (!REAL) {
   await page.keyboard.press('Escape');
   await page.locator('#m-\\$g3 .quote').click();
   check((await page.locator('.msg.found').getAttribute('id')) === 'm-$g2', 'a click on a quote shows the message');
+
+  await reacting({ page, check, out, group: GROUP, family: CHATS[1], sent, open: async (name) => { await page.locator('#chats .row', { hasText: name }).locator('.main').click(); await title(name); } });
 
   // Long texts.
   await page.locator('.row', { hasText: 'Jonas' }).click();

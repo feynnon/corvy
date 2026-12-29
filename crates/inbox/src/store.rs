@@ -1,6 +1,6 @@
 //! The local index: one SQLite file (WAL). The indexer writes the messages.
 //! The app and the MCP server read; they write only into `workspaces`, and the
-//! app into `places` and a transcript's fixes.
+//! app into `places`, a transcript's fixes and the user's reactions (react.rs).
 
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -27,7 +27,12 @@ CREATE TABLE IF NOT EXISTS rooms (
   muted INTEGER NOT NULL DEFAULT 0,
   -- Where paging back through history continues; NULL once at the start.
   history_token TEXT,
-  history_complete INTEGER NOT NULL DEFAULT 0
+  history_complete INTEGER NOT NULL DEFAULT 0,
+  -- How many reactions one person can give a message here: 0 none, 1 (a new
+  -- one replaces it), or more; NULL while the bridge hasn't said.
+  reactions_each INTEGER,
+  -- The only emojis the chat takes (JSON); NULL: any.
+  reactions_only TEXT
 );
 
 CREATE TABLE IF NOT EXISTS members (
@@ -70,6 +75,22 @@ CREATE TABLE IF NOT EXISTS reactions (
   ts INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS reactions_target ON reactions (target);
+
+-- Your reactions that no longer count, for a day: a bridge may still say that
+-- one wasn't taken back, and the indexer may be ahead of the app.
+CREATE TABLE IF NOT EXISTS reactions_over (
+  event_id TEXT PRIMARY KEY,
+  room_id TEXT NOT NULL,
+  target TEXT NOT NULL,
+  sender TEXT NOT NULL,
+  key TEXT NOT NULL,
+  ts INTEGER NOT NULL,
+  -- The event that took it back; NULL if it never arrived.
+  redaction TEXT,
+  at INTEGER NOT NULL
+);
+-- What a bridge says about a message or a reaction.
+CREATE INDEX IF NOT EXISTS events_notice_about ON events (reply_to) WHERE kind = 'notice' AND reply_to IS NOT NULL;
 
 CREATE INDEX IF NOT EXISTS events_audio ON events (ts) WHERE kind = 'audio';
 
@@ -193,6 +214,29 @@ pub struct Event {
     pub redacted: bool,
 }
 
+/// Someone's reaction to a message, `target`.
+#[derive(Debug, Default, Clone)]
+pub struct Reaction {
+    pub event_id: String,
+    pub room_id: String,
+    pub target: String,
+    pub sender: String,
+    pub key: String,
+    pub ts: i64,
+}
+
+/// Which reactions a chat takes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Allowed {
+    /// How many one person can give a message; 0: none, or not known.
+    pub each: i64,
+    /// Only these emojis.
+    pub only: Option<Vec<String>>,
+}
+
+/// How a bridge starts a notice about something that wasn't sent.
+pub const FAILED: &str = "⚠️";
+
 /// A transcript to tidy.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Heard {
@@ -245,7 +289,7 @@ fn add_missing_columns(db: &Connection) -> Result<()> {
         )
     };
     let has = |db: &Connection, column: &str| has_in(db, "transcripts", column);
-    if has(db, "raw")? && has(db, "shown")? && has_in(db, "members", "avatar")? && has_in(db, "rooms", "muted")? {
+    if has(db, "raw")? && has(db, "shown")? && has_in(db, "members", "avatar")? && has_in(db, "rooms", "muted")? && has_in(db, "rooms", "reactions_only")? {
         return Ok(());
     }
     let tx = rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
@@ -270,6 +314,9 @@ fn add_missing_columns(db: &Connection) -> Result<()> {
     }
     if !has_in(&tx, "rooms", "muted")? {
         tx.execute_batch("ALTER TABLE rooms ADD COLUMN muted INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    if !has_in(&tx, "rooms", "reactions_only")? {
+        tx.execute_batch("ALTER TABLE rooms ADD COLUMN reactions_each INTEGER; ALTER TABLE rooms ADD COLUMN reactions_only TEXT;")?;
     }
     tx.commit()?;
     Ok(())
@@ -627,20 +674,134 @@ impl Store {
                 .is_some())
     }
 
-    pub fn insert_reaction(
-        &self,
-        event_id: &str,
-        room: &str,
-        target: &str,
-        sender: &str,
-        key: &str,
-        ts: i64,
-    ) -> Result<bool> {
-        Ok(self.db.execute(
+    /// Which reactions a chat takes: how many from one person, and which.
+    pub fn set_reactions_allowed(&self, room: &str, each: i64, only: Option<&[String]>) -> Result<()> {
+        let only = only.map(serde_json::to_string).transpose()?;
+        self.db
+            .execute("UPDATE rooms SET reactions_each = ?2, reactions_only = ?3 WHERE room_id = ?1", params![room, each, only])?;
+        Ok(())
+    }
+
+    pub fn reactions_allowed(&self, room: &str) -> Result<Allowed> {
+        let row: Option<(Option<i64>, Option<String>)> = self
+            .db
+            .query_row("SELECT reactions_each, reactions_only FROM rooms WHERE room_id = ?1", [room], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        let (each, only) = row.unwrap_or_default();
+        Ok(Allowed { each: each.unwrap_or(0), only: only.map(|o| serde_json::from_str(&o)).transpose()? })
+    }
+
+    /// Stores a reaction. One that is already over stays that way: the app and
+    /// the indexer both write yours, in any order.
+    pub fn insert_reaction(&self, r: &Reaction) -> Result<bool> {
+        let new = self.db.execute(
             "INSERT OR IGNORE INTO reactions (event_id, room_id, target, sender, key, ts)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![event_id, room, target, sender, key, ts],
-        )? > 0)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE NOT EXISTS (SELECT 1 FROM reactions_over WHERE event_id = ?1)",
+            params![r.event_id, r.room_id, r.target, r.sender, r.key, r.ts],
+        )? > 0;
+        // History arrives newest first: the bridge may have said before that
+        // this one didn't arrive.
+        if new && let Some(notice) = self.notice_about(&r.event_id)? {
+            self.reaction_failed(&notice)?;
+        }
+        Ok(new)
+    }
+
+    fn notice_about(&self, event_id: &str) -> Result<Option<Event>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT event_id, room_id, sender, reply_to, body FROM events WHERE kind = 'notice' AND reply_to = ?1 LIMIT 1",
+                [event_id],
+                |r| {
+                    Ok(Event {
+                        event_id: r.get(0)?,
+                        room_id: r.get(1)?,
+                        sender: r.get(2)?,
+                        reply_to: r.get(3)?,
+                        body: r.get(4)?,
+                        ..Default::default()
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Someone else took a reaction back, or the bridge put a new one in its place.
+    pub fn remove_reaction(&self, event_id: &str) -> Result<()> {
+        self.db.execute("DELETE FROM reactions WHERE event_id = ?1", [event_id])?;
+        Ok(())
+    }
+
+    /// The user took a reaction back with the event `redaction`.
+    pub fn take_back(&self, event_id: &str, redaction: &str) -> Result<()> {
+        self.end_reaction(event_id, Some(redaction))
+    }
+
+    fn end_reaction(&self, event_id: &str, redaction: Option<&str>) -> Result<()> {
+        let now = jiff::Timestamp::now().as_second();
+        self.db.execute("DELETE FROM reactions_over WHERE at < ?1", [now - 86_400])?;
+        // Known already, and put back since: it wasn't taken back after all.
+        let seen: bool = self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM reactions_over WHERE event_id = ?1 AND redaction IS ?2)",
+            params![event_id, redaction],
+            |r| r.get(0),
+        )?;
+        if seen {
+            return Ok(());
+        }
+        self.db.execute(
+            "INSERT OR REPLACE INTO reactions_over (event_id, room_id, target, sender, key, ts, redaction, at)
+             SELECT event_id, room_id, target, sender, key, ts, ?2, ?3 FROM reactions WHERE event_id = ?1",
+            params![event_id, redaction, now],
+        )?;
+        self.db.execute("DELETE FROM reactions WHERE event_id = ?1", [event_id])?;
+        Ok(())
+    }
+
+    /// A bridge's notice about one of the user's reactions: it didn't arrive,
+    /// or it wasn't taken back. What the network has counts, so that is what is
+    /// shown again, and the notice says so in plain words and names the message.
+    /// False if the notice is about something else.
+    pub fn reaction_failed(&self, notice: &Event) -> Result<bool> {
+        let Some(about) = &notice.reply_to else { return Ok(false) };
+        let from_bridge: bool = self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM rooms WHERE room_id = ?1 AND bridge_bot = ?2)",
+            [&notice.room_id, &notice.sender],
+            |r| r.get(0),
+        )?;
+        if !from_bridge {
+            return Ok(false);
+        }
+        let find = |sql: &str| -> Result<Option<(String, String)>> {
+            Ok(self.db.query_row(sql, [about], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
+        };
+        let given = find("SELECT target, key FROM reactions WHERE event_id = ?1")?;
+        // "⚠️ Your reaction was not bridged: …", or "may not have been" when nothing came back in time.
+        let maybe = notice.body.as_deref().is_some_and(|b| b.contains(" may not have been "));
+        let what = match (given.is_some(), maybe) {
+            (true, false) => "didn’t arrive",
+            (true, true) => "may not have arrived",
+            (false, false) => "wasn’t taken back",
+            (false, true) => "may not have been taken back",
+        };
+        let taken = "SELECT target, key FROM reactions_over WHERE redaction = ?1";
+        let Some((target, key)) = given.clone().map_or_else(|| find(taken), |g| Ok(Some(g)))? else { return Ok(false) };
+        if given.is_some() {
+            self.end_reaction(about, None)?;
+        } else {
+            self.db.execute(
+                "INSERT OR IGNORE INTO reactions (event_id, room_id, target, sender, key, ts)
+                 SELECT event_id, room_id, target, sender, key, ts FROM reactions_over WHERE redaction = ?1",
+                [about],
+            )?;
+        }
+        let why = notice.body.as_deref().and_then(|b| b.split_once(": ")).map(|(_, why)| format!(": {why}"));
+        self.db.execute(
+            "UPDATE events SET reply_to = ?2, body = ?3 WHERE event_id = ?1",
+            params![notice.event_id, target, format!("{FAILED} Your {key} {what}{}", why.unwrap_or_default())],
+        )?;
+        Ok(true)
     }
 
     /// A redaction removes the text, not the fact that a message was there.
@@ -650,7 +811,6 @@ impl Store {
              WHERE event_id = ?1 OR replaces = ?1",
             [event_id],
         )?;
-        self.db.execute("DELETE FROM reactions WHERE event_id = ?1", [event_id])?;
         self.db.execute("DELETE FROM transcripts WHERE event_id = ?1", [event_id])?;
         self.db.execute("DELETE FROM picture_texts WHERE event_id = ?1", [event_id])?;
         Ok(())
@@ -1002,6 +1162,23 @@ mod tests {
         for _ in 0..2 {
             let st = Store::open(&path).unwrap();
             st.set_member("!r:x", "@a:x", Some("Ada"), Some("join"), Some("mxc://x/1")).unwrap();
+        }
+    }
+
+    /// Older versions of the app and the indexer go on with this index: they
+    /// name the columns they write, and what is new may be missing.
+    #[test]
+    fn an_index_from_before_reactions_gets_the_columns() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("i.sqlite");
+        let old = "ALTER TABLE rooms DROP COLUMN reactions_each; ALTER TABLE rooms DROP COLUMN reactions_only;
+                   DROP TABLE reactions_over; DROP INDEX events_notice_about;";
+        Store::open(&path).unwrap().db.execute_batch(old).unwrap();
+        for _ in 0..2 {
+            let st = Store::open(&path).unwrap();
+            st.ensure_room("!r:x", "join").unwrap();
+            st.set_reactions_allowed("!r:x", 1, Some(&["👍".into()])).unwrap();
+            assert_eq!(st.reactions_allowed("!r:x").unwrap(), Allowed { each: 1, only: Some(vec!["👍".into()]) });
         }
     }
 

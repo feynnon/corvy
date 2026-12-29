@@ -45,6 +45,7 @@
   --size-text: 13px;    /* names and messages */
   --size-small: 12px;   /* times, hints, group headings */
   --size-tiny: 11px;    /* inside a message, tags; nothing is smaller */
+  --size-emoji: 20px;   /* an emoji to pick: a picture, not text */
 
   /* Corners: a thing inside another has the outer corner minus the space. */
   --r-tag: 4px;

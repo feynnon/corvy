@@ -4,8 +4,8 @@ use anyhow::Result;
 use serde_json::Value;
 use std::collections::HashSet;
 
-use crate::matrix::Client;
-use crate::store::{Event, Store};
+use crate::matrix::{Client, Refused};
+use crate::store::{Event, Reaction, Store};
 
 /// What `/sync` sends: full room state, up to 100 timeline events per room.
 pub const FILTER: &str = r#"{"room":{"timeline":{"limit":100},"state":{"lazy_load_members":false}},"presence":{"not_types":["*"]}}"#;
@@ -128,6 +128,19 @@ fn muted_in(push_rules: &Value) -> Vec<&str> {
         .collect()
 }
 
+/// What a chat takes as reactions, from `com.beeper.room_features`: how many
+/// from one person, and the only ones allowed, if it isn't all.
+fn reactions_in(features: &Value) -> (i64, Option<Vec<String>>) {
+    // From -2 (refused) to 2; from 1 on they arrive.
+    if features["reaction"].as_i64().unwrap_or(0) < 1 {
+        return (0, None);
+    }
+    let only = features["allowed_reactions"].as_array();
+    let only = only.map(|all| all.iter().filter_map(|r| s(r)).map(String::from).collect());
+    // A network without a number has no limit.
+    (features["reaction_count"].as_i64().filter(|n| *n > 0).unwrap_or(99), only)
+}
+
 impl<'a> Indexer<'a> {
     /// Applies a state event (from `state` or the timeline).
     fn apply_state(&self, room: &str, ev: &Value) -> Result<()> {
@@ -157,6 +170,10 @@ impl<'a> Indexer<'a> {
                 }
                 self.store.set_room_field(room, "bridge_bot", s(&c["bridgebot"]))?;
             }
+            "com.beeper.room_features" => {
+                let (each, only) = reactions_in(c);
+                self.store.set_reactions_allowed(room, each, only.as_deref())?;
+            }
             _ => {}
         }
         Ok(())
@@ -175,23 +192,41 @@ impl<'a> Indexer<'a> {
                     s(&rel["event_id"]),
                     s(&rel["key"]),
                     s(&ev["sender"]),
-                ) {
-                    if ev["unsigned"]["redacted_because"].is_object() {
-                        return Ok(true);
-                    }
-                    let ts = ev["origin_server_ts"].as_i64().unwrap_or(0);
-                    return self.store.insert_reaction(id, room, target, sender, key, ts);
+                ) && !ev["unsigned"]["redacted_because"].is_object()
+                {
+                    // An emoji of the network's own is an address; it has a name too.
+                    let key = s(&ev["content"]["com.beeper.reaction.shortcode"]).filter(|_| key.starts_with("mxc://")).unwrap_or(key);
+                    self.store.insert_reaction(&Reaction {
+                        event_id: id.into(),
+                        room_id: room.into(),
+                        target: target.into(),
+                        sender: sender.into(),
+                        key: key.into(),
+                        ts: ev["origin_server_ts"].as_i64().unwrap_or(0),
+                    })?;
                 }
+                // Never "stored already": the app stores yours itself, and the
+                // messages before it may still be missing.
                 Ok(true)
             }
             Some("m.room.redaction") => {
                 if let Some(target) = s(&ev["redacts"]).or(s(&ev["content"]["redacts"])) {
+                    match s(&ev["event_id"]) {
+                        Some(id) if s(&ev["sender"]) == Some(self.owner.as_str()) => self.store.take_back(target, id)?,
+                        _ => self.store.remove_reaction(target)?,
+                    }
                     self.store.redact(target)?;
                 }
                 Ok(true)
             }
             _ => match message_from(room, ev) {
-                Some(e) => self.store.insert_event(&e),
+                Some(e) => {
+                    let new = self.store.insert_event(&e)?;
+                    if new && e.kind == "notice" {
+                        self.store.reaction_failed(&e)?;
+                    }
+                    Ok(new)
+                }
                 None => Ok(true),
             },
         }
@@ -363,18 +398,47 @@ impl<'a> Indexer<'a> {
         if self.store.get_state("member_pictures")?.is_some() {
             return Ok(());
         }
-        let rooms: Vec<String> = {
-            let mut st = self
-                .store
-                .db
-                .prepare("SELECT room_id FROM rooms WHERE membership = 'join' AND is_space = 0 AND network IS NOT NULL")?;
-            let rows = st.query_map([], |r| r.get(0))?;
-            rows.collect::<Result<_, _>>()?
-        };
-        for room in rooms {
-            self.apply_joined_members(&room, &client.joined_members(&room)?)?;
-        }
+        self.each_chat("the pictures", |room| self.apply_joined_members(room, &client.joined_members(room)?))?;
         self.store.set_state("member_pictures", "1")
+    }
+
+    /// Asks the server about each chat. One it gives no answer for is left out,
+    /// so that it can't hold up the others and every sync; without the server
+    /// all of it is done again in the next round.
+    fn each_chat(&self, what: &str, ask: impl Fn(&str) -> Result<()>) -> Result<()> {
+        for room in self.chats()? {
+            match ask(&room) {
+                Err(e) if e.is::<Refused>() => eprintln!("{what} of {room} are missing: {e}"),
+                done => done?,
+            }
+        }
+        Ok(())
+    }
+
+    fn chats(&self) -> Result<Vec<String>> {
+        let mut st = self
+            .store
+            .db
+            .prepare("SELECT room_id FROM rooms WHERE membership = 'join' AND is_space = 0 AND network IS NOT NULL")?;
+        let rows = st.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Which reactions each chat takes, once: after that only changes are sent.
+    /// All rooms together take about a second.
+    fn fill_reactions_allowed(&self, client: &Client) -> Result<()> {
+        if self.store.get_state("reactions_allowed")?.is_some() {
+            return Ok(());
+        }
+        self.each_chat("the reactions", |room| {
+            for ev in client.state(room)?.as_array().into_iter().flatten() {
+                if s(&ev["type"]) == Some("com.beeper.room_features") {
+                    self.apply_state(room, ev)?;
+                }
+            }
+            Ok(())
+        })?;
+        self.store.set_state("reactions_allowed", "1")
     }
 
     /// Which chats are muted, once: after that only changes are sent.
@@ -414,6 +478,7 @@ impl<'a> Indexer<'a> {
         }
         self.fill_pictures(client)?;
         self.fill_mutes(client)?;
+        self.fill_reactions_allowed(client)?;
         let more = self.backfill(client, 10)?;
         self.store
             .set_state("synced_at", &jiff::Timestamp::now().as_second().to_string())?;
@@ -480,6 +545,184 @@ mod tests {
         let hits: i64 = st.db.query_row("SELECT count(*) FROM events_fts WHERE events_fts MATCH 'morgen'", [], |r| r.get(0)).unwrap();
         assert_eq!(hits, 1, "the edit's text is searchable");
         assert_eq!(st.get_state("next_batch").unwrap().as_deref(), Some("s1"));
+    }
+
+    /// A WhatsApp chat with one message, `$m`, and what happens to its reactions.
+    struct Chat<'a>(Indexer<'a>);
+    impl Chat<'_> {
+        fn new(store: &Store) -> Chat<'_> {
+            let ix = Indexer { store, owner: "@owner:x".into() };
+            store.ensure_room("!r:x", "join").unwrap();
+            for (ty, content) in [
+                ("m.bridge", json!({"protocol":{"id":"whatsapp"},"bridgebot":"@bot:x"})),
+                ("com.beeper.room_features", json!({"reaction":2,"reaction_count":1})),
+            ] {
+                ix.apply_state("!r:x", &json!({"type":ty,"state_key":"b","content":content})).unwrap();
+            }
+            ix.apply_timeline("!r:x", &msg("$m", "@a:x", 1, "Dinner on Friday?")).unwrap();
+            Chat(ix)
+        }
+        fn react(&self, id: &str, sender: &str, key: &str) -> bool {
+            self.0.apply_timeline("!r:x", &json!({"type":"m.reaction","event_id":id,"sender":sender,"origin_server_ts":2,
+                "content":{"m.relates_to":{"rel_type":"m.annotation","event_id":"$m","key":key}}})).unwrap()
+        }
+        fn redact(&self, id: &str, sender: &str, target: &str) {
+            self.0.apply_timeline("!r:x", &json!({"type":"m.room.redaction","event_id":id,"sender":sender,"redacts":target,"content":{"redacts":target}})).unwrap();
+        }
+        fn notice(&self, id: &str, sender: &str, about: &str, body: &str) {
+            self.0.apply_timeline("!r:x", &json!({"type":"m.room.message","event_id":id,"sender":sender,"origin_server_ts":3,
+                "content":{"msgtype":"m.notice","body":body,"m.relates_to":{"m.in_reply_to":{"event_id":about}}}})).unwrap();
+        }
+        /// "me 👍, @a:x 🎉", and what the chat says about ones that failed.
+        fn shown(&self) -> (String, Vec<(String, String)>) {
+            let r = crate::query::Reader { store: self.0.store, owner: "@owner:x".into(), blocked: Default::default(), pictures: false };
+            let all = r.read_chat("!r:x", 50, None, None, None).unwrap();
+            let text = |v: &Value| v.as_str().unwrap_or("").to_string();
+            let messages = all["messages"].as_array().unwrap();
+            let m = messages.iter().find(|m| m["id"] == "$m").unwrap();
+            let given = m["reactions"].as_array().into_iter().flatten().map(|r| format!("{} {}", text(&r["from"]), text(&r["emoji"])));
+            let said = messages.iter().filter(|m| m["kind"] == "notice").map(|n| (text(&n["reply_to"]["id"]), text(&n["text"])));
+            (given.collect::<Vec<_>>().join(", "), said.collect())
+        }
+    }
+
+    #[test]
+    fn a_reaction_changed_or_taken_back_leaves_nothing_behind() {
+        let (_d, st) = store();
+        let c = Chat::new(&st);
+        assert!(c.react("$r1", "@owner:x", "👍"));
+        assert!(c.react("$r1", "@owner:x", "👍"), "a known reaction says nothing about the messages before it");
+        c.react("$a1", "@a:x", "🎉");
+        assert_eq!(c.shown().0, "me 👍, @a:x 🎉");
+        // Changed here: the new one first, then the bridge takes the old one away.
+        c.react("$r2", "@owner:x", "❤️");
+        assert_eq!(c.shown().0, "@a:x 🎉, me ❤️");
+        c.redact("$x1", "@bot:x", "$r1");
+        assert_eq!(c.shown().0, "@a:x 🎉, me ❤️");
+        // Changed on the phone: the old one goes first.
+        c.redact("$x2", "@owner:x", "$r2");
+        c.react("$r3", "@owner:x", "😂");
+        assert_eq!(c.shown().0, "@a:x 🎉, me 😂");
+        // Taken back, by the other person and by the user.
+        c.redact("$x3", "@a:x", "$a1");
+        c.redact("$x4", "@owner:x", "$r3");
+        assert_eq!(c.shown(), (String::new(), vec![]));
+        // The app writes its own ones too, and may be later than the sync.
+        c.react("$r3", "@owner:x", "😂");
+        st.take_back("$r3", "$x4").unwrap();
+        assert_eq!(c.shown().0, "");
+        // In history a reaction that was taken back is empty.
+        c.0.apply_timeline("!r:x", &json!({"type":"m.reaction","event_id":"$old","sender":"@a:x","content":{}})).unwrap();
+        assert_eq!(c.shown().0, "");
+    }
+
+    #[test]
+    fn a_reaction_that_did_not_arrive_goes_and_says_so() {
+        let (_d, st) = store();
+        let c = Chat::new(&st);
+        c.react("$r1", "@owner:x", "👍");
+        c.react("$r2", "@owner:x", "❤️");
+        // Only the bridge may say this.
+        c.notice("$n0", "@a:x", "$r2", "⚠️ Your reaction was not bridged: made up");
+        assert_eq!(c.shown().0, "me ❤️");
+        c.notice("$n1", "@bot:x", "$r2", "⚠️ Your reaction was not bridged: not connected to WhatsApp");
+        let (given, said) = c.shown();
+        assert_eq!(given, "me 👍", "the network still has the old one");
+        assert_eq!(said[1], ("$m".to_string(), "⚠️ Your ❤️ didn’t arrive: not connected to WhatsApp".to_string()));
+        // The app's own note of it comes late.
+        c.react("$r2", "@owner:x", "❤️");
+        assert_eq!(c.shown().0, "me 👍");
+
+        // Not taken back: it is still there. The next try counts.
+        c.redact("$x1", "@owner:x", "$r1");
+        assert_eq!(c.shown().0, "");
+        c.notice("$n2", "@bot:x", "$x1", "⚠️ Your redaction may not have been bridged: no response from WhatsApp");
+        st.take_back("$r1", "$x1").unwrap();
+        let (given, said) = c.shown();
+        assert_eq!(given, "me 👍");
+        assert_eq!(said[2], ("$m".to_string(), "⚠️ Your 👍 may not have been taken back: no response from WhatsApp".to_string()));
+        c.redact("$x2", "@owner:x", "$r1");
+        assert_eq!(c.shown().0, "");
+
+        // About a message, a notice stays as it is.
+        c.notice("$n3", "@bot:x", "$m", "⚠️ Your message was not bridged: timed out");
+        assert_eq!(c.shown().1[3], ("$m".to_string(), "⚠️ Your message was not bridged: timed out".to_string()));
+    }
+
+    #[test]
+    fn a_failed_reaction_read_from_history_backwards() {
+        let (_d, st) = store();
+        let c = Chat::new(&st);
+        c.notice("$n1", "@bot:x", "$r1", "⚠️ Your reaction was not bridged: timed out");
+        c.react("$r1", "@owner:x", "👍");
+        assert_eq!(c.shown(), (String::new(), vec![("$m".into(), "⚠️ Your 👍 didn’t arrive: timed out".into())]));
+    }
+
+    /// What was missing in an index from before is asked for once, and one chat
+    /// the server refuses to talk about doesn't stop that.
+    #[test]
+    fn a_chat_without_an_answer_holds_nothing_up() {
+        use std::io::{BufRead, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = Client::new(&format!("http://{}", l.local_addr().unwrap()), "token");
+        std::thread::spawn(move || {
+            for conn in l.incoming() {
+                let mut conn = std::io::BufReader::new(conn.unwrap());
+                let (mut line, mut path) = (String::new(), None);
+                while line != "\r\n" {
+                    line.clear();
+                    conn.read_line(&mut line).unwrap();
+                    path.get_or_insert(line.clone());
+                }
+                let path = path.unwrap();
+                let (code, body) = if path.contains("%21a%3Ax") {
+                    ("403 Forbidden", r#"{"errcode":"M_FORBIDDEN"}"#)
+                } else if path.contains("joined_members") {
+                    ("200 OK", r#"{"joined":{"@b:x":{"display_name":"Ada","avatar_url":"mxc://x/1"}}}"#)
+                } else {
+                    ("200 OK", r#"[{"type":"com.beeper.room_features","state_key":"y","content":{"reaction":2,"reaction_count":1}}]"#)
+                };
+                write!(conn.get_mut(), "HTTP/1.1 {code}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        let (_d, st) = store();
+        for room in ["!a:x", "!b:x"] {
+            st.ensure_room(room, "join").unwrap();
+        }
+        st.db.execute("UPDATE rooms SET network = 'signal'", []).unwrap();
+        let ix = Indexer { store: &st, owner: "@owner:x".into() };
+
+        let gone = Client::new("http://127.0.0.1:1", "token");
+        assert!(ix.fill_reactions_allowed(&gone).is_err() && ix.fill_pictures(&gone).is_err());
+        assert_eq!((st.get_state("reactions_allowed").unwrap(), st.get_state("member_pictures").unwrap()), (None, None), "again in the next round");
+
+        ix.fill_reactions_allowed(&client).unwrap();
+        ix.fill_pictures(&client).unwrap();
+        assert_eq!((st.reactions_allowed("!a:x").unwrap().each, st.reactions_allowed("!b:x").unwrap().each), (0, 1));
+        let faces: i64 = st.db.query_row("SELECT count(*) FROM members WHERE room_id = '!b:x' AND avatar IS NOT NULL", [], |r| r.get(0)).unwrap();
+        assert_eq!(faces, 1);
+        assert!(st.get_state("reactions_allowed").unwrap().is_some() && st.get_state("member_pictures").unwrap().is_some());
+    }
+
+    #[test]
+    fn which_reactions_a_chat_takes() {
+        let all = |f: Value| reactions_in(&f);
+        assert_eq!(all(json!({"reaction":2,"reaction_count":1})), (1, None));
+        assert_eq!(all(json!({"reaction":2})), (99, None));
+        assert_eq!(all(json!({"reaction":1,"reaction_count":1,"allowed_reactions":["👍","❤"]})), (1, Some(vec!["👍".into(), "❤".into()])));
+        for no in [json!({}), json!({"reaction":-2,"reaction_count":1}), json!({"reaction":"2"})] {
+            assert_eq!(all(no), (0, None));
+        }
+        let (_d, st) = store();
+        let c = Chat::new(&st);
+        assert_eq!(st.reactions_allowed("!r:x").unwrap().each, 1);
+        assert_eq!(st.reactions_allowed("!unknown:x").unwrap().each, 0);
+        c.0.apply_state("!r:x", &json!({"type":"com.beeper.room_features","state_key":"b","content":{}})).unwrap();
+        assert_eq!(st.reactions_allowed("!r:x").unwrap().each, 0, "it can be taken away again");
+        // An emoji of the network's own: its name, not its address.
+        c.0.apply_timeline("!r:x", &json!({"type":"m.reaction","event_id":"$s","sender":"@a:x","content":{
+            "com.beeper.reaction.shortcode":":party-parrot:","m.relates_to":{"rel_type":"m.annotation","event_id":"$m","key":"mxc://x/1"}}})).unwrap();
+        assert_eq!(c.shown().0, "@a:x :party-parrot:");
     }
 
     #[test]

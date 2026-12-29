@@ -38,11 +38,12 @@ fn anything() -> impl Strategy<Value = Value> {
 /// An event like those the bridges make, where any field may be anything.
 fn event() -> impl Strategy<Value = Value> {
     let ty = proptest::sample::select(vec!["m.room.message", "m.sticker", "m.reaction", "m.room.redaction", "m.room.member",
-        "m.room.name", "m.room.avatar", "m.bridge", "m.room.encrypted", "m.room.create"]);
+        "m.room.name", "m.room.avatar", "m.bridge", "m.room.encrypted", "m.room.create", "com.beeper.room_features"]);
     let kind = proptest::sample::select(vec!["m.text", "m.image", "m.audio", "m.file", "m.location", "m.notice"]);
     let field = proptest::sample::select(vec!["type", "sender", "event_id", "origin_server_ts", "state_key", "redacts", "unsigned",
         "content/body", "content/msgtype", "content/url", "content/info", "content/filename", "content/m.relates_to",
-        "content/m.new_content", "content/displayname", "content/membership", "content/protocol", "content/channel", "content/name"]);
+        "content/m.new_content", "content/displayname", "content/membership", "content/protocol", "content/channel", "content/name",
+        "content/reaction", "content/reaction_count", "content/allowed_reactions", "content/bridgebot"]);
     (ty, kind, 0..4u8, 0..4u8, text(), vec((field, anything()), 0..4)).prop_map(|(ty, kind, id, about, body, odd)| {
         let mut e = json!({"type": ty, "event_id": format!("${id}"), "sender": "@ada:x", "origin_server_ts": 1,
             "redacts": format!("${about}"), "content": {"msgtype": kind, "body": body, "url": "mxc://x/y", "membership": "join",

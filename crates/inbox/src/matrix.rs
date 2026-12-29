@@ -47,7 +47,7 @@ impl Client {
             Ok(r) => Ok(r.into_json()?),
             Err(ureq::Error::Status(code, r)) => {
                 let text = r.into_string().unwrap_or_default();
-                Err(anyhow!("Matrix server answered {code}: {}", text.chars().take(300).collect::<String>()))
+                Err(Refused(code, text.chars().take(300).collect()).into())
             }
             Err(e) => Err(anyhow!("Matrix server not reachable: {e}")),
         }
@@ -84,6 +84,12 @@ impl Client {
         self.call(req, None)
     }
 
+    /// The room's whole current state, a list of events.
+    pub fn state(&self, room: &str) -> Result<Value> {
+        let req = self.agent.get(&format!("{}/_matrix/client/v3/rooms/{}/state", self.hs, encode(room)));
+        self.call(req, None)
+    }
+
     /// The owner's rules for notifications; muted chats are in there.
     pub fn push_rules(&self) -> Result<Value> {
         self.call(self.agent.get(&format!("{}/_matrix/client/v3/pushrules/", self.hs)), None)
@@ -97,6 +103,18 @@ impl Client {
         self.call(req, Some(serde_json::json!({})))
     }
 }
+
+/// The server is there, but doesn't do what was asked.
+#[derive(Debug)]
+pub struct Refused(u16, String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "Matrix server answered {}: {}", self.0, self.1)
+    }
+}
+
+impl std::error::Error for Refused {}
 
 impl Client {
     /// Sends a plain-text message as the owner (the app only; the MCP server
@@ -112,12 +130,24 @@ impl Client {
     }
 
     fn send(&self, room: &str, content: Value, txn: &str) -> Result<Value> {
-        let req = self.agent.put(&format!(
-            "{}/_matrix/client/v3/rooms/{}/send/m.room.message/{}",
-            self.hs,
-            encode(room),
-            encode(txn)
-        ));
+        self.put(room, "send/m.room.message", content, txn)
+    }
+
+    /// Reacts to a message as the owner (react.rs). Returns the reaction's id.
+    pub fn react(&self, room: &str, message: &str, emoji: &str, txn: &str) -> Result<String> {
+        let relates = serde_json::json!({ "rel_type": "m.annotation", "event_id": message, "key": emoji });
+        event_id(self.put(room, "send/m.reaction", serde_json::json!({ "m.relates_to": relates }), txn)?)
+    }
+
+    /// Takes one of the owner's events back. Returns the id of the event that did.
+    pub fn redact(&self, room: &str, event: &str, txn: &str) -> Result<String> {
+        event_id(self.put(room, &format!("redact/{}", encode(event)), serde_json::json!({}), txn)?)
+    }
+
+    fn put(&self, room: &str, what: &str, content: Value, txn: &str) -> Result<Value> {
+        let req = self
+            .agent
+            .put(&format!("{}/_matrix/client/v3/rooms/{}/{what}/{}", self.hs, encode(room), encode(txn)));
         self.call(req, Some(content))
     }
 
@@ -130,6 +160,10 @@ impl Client {
         ));
         self.call(req, Some(serde_json::json!({ "m.fully_read": event, "m.read": event })))
     }
+}
+
+fn event_id(answer: Value) -> Result<String> {
+    answer["event_id"].as_str().map(String::from).ok_or_else(|| anyhow!("the server gave no event id"))
 }
 
 fn text_message(text: &str, html: Option<&str>, reply_to: Option<&str>) -> Value {

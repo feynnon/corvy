@@ -107,6 +107,8 @@ const DRAWINGS = {
   unpin: 'M5.7 1.8h4.6l-.6 4.3 2.5 2.7H3.8l2.5-2.7zM8 8.8v5.4M2.4 2l11.2 12',
   close: 'M4 4l8 8M12 4l-8 8',
   reply: 'M6.6 3.2L2.4 7l4.2 3.8V8.6c3.6 0 5.8 1.1 7 3.8 0-4.4-2.6-7-7-7z',
+  react: 'M8 1.8a6.2 6.2 0 1 0 0 12.4A6.2 6.2 0 0 0 8 1.8zM5.2 9.3a3.1 3.1 0 0 0 5.6 0M6 6v.7M10 6v.7',
+  more: 'M8 3.2v9.6M3.2 8h9.6',
   copy: 'M6 5.6h6.4a1 1 0 0 1 1 1V13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6.6a1 1 0 0 1 1-1zM3.6 10.6H3.4a1 1 0 0 1-1-1V3.2a1 1 0 0 1 1-1h6.4a1 1 0 0 1 1 1v.2',
   save: 'M8 2.4v7.4M4.9 6.9L8 10l3.1-3.1M2.8 13.2h10.4',
   play: 'M5.4 3.4v9.2L12.8 8z',
@@ -573,7 +575,7 @@ function bubble(m, goesOn) {
   if (m.picture_text) b.append(...pictureText(m));
   const unheard = { pending: 'Transcribing…', failed: 'No transcript' }[m.transcript];
   if (unheard) b.append(el('div', { class: 'att', text: unheard }));
-  if (m.reactions) b.append(el('div', { class: 'reacts', text: m.reactions.map((r) => r.emoji).join(' ') }));
+  b.append(reacts(m));
   if (me) b.append(time);
   return answerable(b, m);
 }
@@ -608,6 +610,7 @@ function drawMessages() {
 const grip = () => el('div', { class: 'grip', 'data-tauri-drag-region': true });
 
 async function openChat(id, focus) {
+  closeMenu(); // it was about the chat before
   state.chat = id;
   let data;
   try {
@@ -660,7 +663,7 @@ async function refreshMessages() {
   const msgs = $('msgs');
   if (!msgs || !state.chat) return;
   const atBottom = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 40;
-  if (!atBottom) return;
+  if (!atBottom) { refreshReactions(); return; }
   state.fresh = false;
   const data = await invoke('read_chat', { chatId: state.chat, before: null }).catch(() => null);
   if (!data) return;

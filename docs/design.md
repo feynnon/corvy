@@ -97,6 +97,9 @@ Colours, gold, signs, icon and logos stay Corvy's.
 | buttons of a row | their words, without keys: ⌘E is for the open chat, and its header shows it. A click beside them opens the chat |
 | header | logo and network, a slash, the chat's name, the people; the buttons at the right. A right click has everything else |
 | messages | your own in a bubble with the time in it, the others' without one: face of 30, name and time above. Within ten minutes the next one from the same person has neither, and its time under the pointer |
+| signs beside a message | under the pointer or with the keyboard: a smiley to react, an arrow to answer; 28 each, on the side with room. No smiley where the chat takes no reactions |
+| reactions | a pill on the lower edge of the message: up to three emojis, and the count from two on. With yours among them it is filled with `--active`. A click shows who gave which |
+| emojis to pick | a bar on `--float` with six and a plus, at `--size-emoji` (20) in buttons of 36 × 50, each with its key below; yours is filled. The plus opens all of them with a search. Emojis are what people wrote, never a sign of the window |
 | voice message | a card with play, the wave and the length, what was said below it. The wave is read from the sound; one that can't be read has a line, never a made-up wave (`app/ui/sound.js`) |
 | answer field | one card with corners of 16: the words above, the buttons below. At the left where the chat belongs and whether agents may read it, at the right Dictate and Send |
 | dictating | the button says Stop, with a dot in `--alert`, then "Writing…"; Send is faint meanwhile. Sokki shows the words itself, so there is nothing about them here |
