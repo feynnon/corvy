@@ -94,15 +94,15 @@ const DRAWINGS = {
   pin: 'M5.7 1.8h4.6l-.6 4.3 2.5 2.7H3.8l2.5-2.7zM8 8.8v5.4',
   move: 'M2.6 5h9.6M9.6 2.4L12.2 5 9.6 7.6M13.4 11H3.8M6.4 8.4L3.8 11l2.6 2.6',
   agents: 'M4 5.4h8a1.4 1.4 0 0 1 1.4 1.4v4.6a1.4 1.4 0 0 1-1.4 1.4H4a1.4 1.4 0 0 1-1.4-1.4V6.8A1.4 1.4 0 0 1 4 5.4zM8 5.4V2.8M6 8.6v.8M10 8.6v.8',
+  kept: 'M4 5.4h8a1.4 1.4 0 0 1 1.4 1.4v4.6a1.4 1.4 0 0 1-1.4 1.4H4a1.4 1.4 0 0 1-1.4-1.4V6.8A1.4 1.4 0 0 1 4 5.4zM8 5.4V2.8M5.4 8.6v.8M10.8 8.6v.8M2.4 2l11.2 12',
+  dots: 'M3.4 7.4a.6.6 0 1 0 0 1.2.6.6 0 0 0 0-1.2zM8 7.4a.6.6 0 1 0 0 1.2.6.6 0 0 0 0-1.2zM12.6 7.4a.6.6 0 1 0 0 1.2.6.6 0 0 0 0-1.2z',
   filter: 'M2.4 4.4h11.2M4.6 8h6.8M6.6 11.6h2.8',
   search: 'M7 2.4a4.6 4.6 0 1 0 0 9.2 4.6 4.6 0 0 0 0-9.2zM10.4 10.4l3.4 3.4',
   sidebar: 'M3 2.8h10a1.2 1.2 0 0 1 1.2 1.2v8a1.2 1.2 0 0 1-1.2 1.2H3A1.2 1.2 0 0 1 1.8 12V4A1.2 1.2 0 0 1 3 2.8zM6.2 2.8v10.4',
   settings: 'M8 5.8a2.2 2.2 0 1 0 0 4.4 2.2 2.2 0 0 0 0-4.4zM8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.6L5 5M11 11l1.4 1.4M3.6 12.4L5 11M11 5l1.4-1.4',
   plug: 'M5.8 1.8v3.4M10.2 1.8v3.4M4 5.2h8v2.4a4 4 0 0 1-8 0zM8 11.6v2.6',
-  hidden: 'M1.6 8S4 3.8 8 3.8 14.4 8 14.4 8 12 12.2 8 12.2 1.6 8 1.6 8zM8 6.2a1.8 1.8 0 1 0 0 3.6 1.8 1.8 0 0 0 0-3.6zM2.4 2l11.2 12',
   // The views in the filter; `reply` is above.
   all: 'M2 8.8l2-5.6h8l2 5.6v3.8H2zM2 8.8h3.4l1 1.8h3.2l1-1.8H14',
-  read: 'M1.6 8S4 3.8 8 3.8 14.4 8 14.4 8 12 12.2 8 12.2 1.6 8 1.6 8zM8 6.2a1.8 1.8 0 1 0 0 3.6 1.8 1.8 0 0 0 0-3.6z',
   official: 'M2.8 3.6h10.4a1 1 0 0 1 1 1v6.8a1 1 0 0 1-1 1H2.8a1 1 0 0 1-1-1V4.6a1 1 0 0 1 1-1zM2.2 4.4L8 8.8l5.8-4.4',
   unpin: 'M5.7 1.8h4.6l-.6 4.3 2.5 2.7H3.8l2.5-2.7zM8 8.8v5.4M2.4 2l11.2 12',
   close: 'M4 4l8 8M12 4l-8 8',
@@ -657,8 +657,9 @@ async function openChat(id, focus) {
   $('chat').replaceChildren(
     el('header', { 'data-tauri-drag-region': 'deep', oncontextmenu: (e) => chatMenu(state.info, e) },
       el('div', { class: 'crumb' }, logo(c.network), el('span', { class: 'on', text: netName(c.network) }), el('span', { class: 'slash', text: '/', 'aria-hidden': 'true' }),
-        el('span', { class: 'title', title: c.title, text: c.title }), el('span', { id: 'sub' })),
-      el('div', { class: 'acts', id: 'acts' })),
+        el('span', { class: 'title', title: c.title, text: c.title }), el('span', { id: 'marks' }), el('span', { id: 'sub' })),
+      // The field you write in keeps the keyboard when this is clicked.
+      el('button', { type: 'button', id: 'more', class: 'act', 'aria-label': 'More for this chat', title: 'More', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onmousedown: (e) => e.preventDefault(), onclick: (e) => chatMenu(state.info, e.currentTarget) }, drawing('dots'))),
     msgs, composer(c));
   Object.assign(state, { messages: data.messages, more: data.more_before });
   drawHead(c);

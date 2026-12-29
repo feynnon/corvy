@@ -105,8 +105,8 @@ kbd { flex-shrink: 0; display: inline-flex; align-items: center; justify-content
 .stage.parts { background: var(--side); gap: 2px; padding: 8px; justify-content: flex-start; }
 .fresh { display: inline-flex; align-items: center; margin-left: auto; padding-left: 8px; color: var(--new-ink); font-size: 12px; font-weight: 600; flex-shrink: 0; }
 .sect { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 10px; color: var(--muted); font-size: 12px; font-weight: 500; } .sect span { margin-left: auto; font-weight: 400; } .sect svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
-.tmenu { align-self: flex-end; width: min(228px, 100%); margin: 10px 4px 14px; padding: 4px; border: 1px solid var(--float-line); border-radius: 12px; background: var(--float); box-shadow: 0 16px 40px -14px rgb(0 0 0 / .5); }
-.tmenu div { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 7px 0 10px; border-radius: 8px; } .tmenu div.h { background: color-mix(in srgb, var(--text) 9%, transparent); } .tmenu .k { color: var(--soft); } .tmenu kbd { margin-left: auto; }
+.tmenu { align-self: flex-end; width: min(280px, 100%); margin: 10px 4px 14px; padding: 4px; border: 1px solid var(--float-line); border-radius: 12px; background: var(--float); box-shadow: 0 16px 40px -14px rgb(0 0 0 / .5); }
+.tmenu div { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 7px 0 10px; border-radius: 8px; } .tmenu div.h { background: color-mix(in srgb, var(--text) 9%, transparent); } .tmenu .k { color: var(--soft); } .tmenu .now { margin-left: auto; padding: 0 5px; color: var(--muted); font-size: 12px; }
 .tcard { padding: 12px 8px 8px; border: 1px solid var(--line); border-radius: 16px; background: var(--bubble); } .tcard p { padding: 0 8px 12px; color: var(--muted); } .tcard div { display: flex; justify-content: flex-end; }
 .looks { display: grid; grid-template-columns: 1fr 1fr; gap: 28px 20px; margin-top: 28px; } @media (max-width: 700px) { .looks { grid-template-columns: 1fr; } }
 .looks img { width: 100%; display: block; border-radius: 10px; border: 1px solid var(--line); } .looks figcaption { display: block; min-height: 0; }
@@ -266,6 +266,7 @@ tr.g td { padding-top: 26px; border-top: 0; font-weight: 600; }
     <tr><td>In der Liste</td><td>Angeheftetes, dann Aktives. „Snoozed“, „Muted“ und „Settled“ bleiben unten in Sicht, auch wenn die Liste länger ist.</td></tr>
     <tr><td>Darunter</td><td>was das Fenster zu sagen hat (abgelaufene Anmeldung, „Undo“), dann Einstellungen, Konten und wo die Nachrichten liegen</td></tr>
     <tr><td>Im Chat</td><td>Nachrichten und Antwortfeld haben dieselben Kanten, mittig und höchstens 736 breit</td></tr>
+    <tr><td>Kopfzeile</td><td>was den ganzen Chat angeht: Netzwerk, Name, Ausnahmen, Leute und ein einziger Knopf „…“ mit dem Menü. Im Antwortfeld steht nur, was zur Nachricht gehört.</td></tr>
     <tr><td>Oberer Rand</td><td>keine Titelleiste: Ampelknöpfe über der Liste, am Streifen und an der Kopfzeile lässt sich das Fenster ziehen</td></tr>
   </table></div>
   <div class="looks">{{LOOKS}}</div>
@@ -284,16 +285,17 @@ tr.g td { padding-top: 26px; border-top: 0; font-weight: 600; }
     <tr><td>Überschrift einer Gruppe</td><td>12 Punkt in Grau, Zahl und Pfeil rechts</td></tr>
     <tr><td>Nachrichten</td><td>jede in einer Blase mit Ecken von 16, die Uhrzeit unten rechts darin; deine rechts, die der anderen links; höchstens drei Viertel breit. Gesicht und Name nur, wo mehrere schreiben</td></tr>
     <tr><td>Reaktionen</td><td>über der unteren Kante der Blase: bis zu fünf Emojis, ab zwei Leuten mit Zahl. Der Smiley zum Reagieren steht neben der Blase</td></tr>
-    <tr><td>Antwortfeld</td><td>eine Karte mit Ecken von 16: oben der Text, unten die Knöpfe</td></tr>
+    <tr><td>Antwortfeld</td><td>eine Karte mit Ecken von 16: oben der Text, unten rechts Dictate und Send</td></tr>
     <tr><td>Menü</td><td>Ecken von 12, Zeilen 32 hoch mit Zeichen, Name und Kürzel</td></tr>
+    <tr><td>Menü eines Chats</td><td>dasselbe hinter „…“ und unter einem Rechtsklick. Jede Zeile sagt, was sie tut, und rechts in Grau, was gerade gilt.</td></tr>
     <tr><td>Knopf</td><td>28 hoch, Ecken von 8, das Kürzel rechts</td></tr>
-    <tr><td>Knöpfe einer Zeile</td><td>nur das Wort: ⌘E gilt dem offenen Chat, und dort steht es</td></tr>
+    <tr><td>Knöpfe einer Zeile</td><td>nur das Wort: ⌘E gilt dem offenen Chat, und in dessen Menü steht es</td></tr>
   </table></div>
   <h3>Kürzel stehen im Knopf</h3>
-  <p>Jeder Knopf und jede Zeile im Menü zeigt sein Kürzel, geschrieben wie auf dem Mac: ⌃ ⌥ ⇧ ⌘ in dieser Reihenfolge, dann die Taste. In Knopf, Menü und Menüleiste steht immer dasselbe. Wo kein Platz ist, erscheint es, solange du ⌘ hältst.</p>
+  <p>Jeder Knopf und jede Zeile im Menü zeigt sein Kürzel, geschrieben wie auf dem Mac: ⌃ ⌥ ⇧ ⌘ in dieser Reihenfolge, dann die Taste. In Knopf, Menü und Menüleiste steht immer dasselbe. Wo kein Platz ist, erscheint es, solange du ⌘ hältst. Was nur im Menü eines Chats steht, zeigt sein Kürzel dort, nicht in der Kopfzeile.</p>
   <div class="pair">
-    <figure class="yes"><div class="stage night mid" style="flex-direction:row"><button type="button" class="tb">Snooze <kbd>⌘S</kbd></button><button type="button" class="tb">Settle <kbd>⌘E</kbd></button><button type="button" class="tb go">Send <kbd>↩</kbd></button></div><figcaption>{{YES}}<span><b>Richtig.</b> Das Kürzel lernt sich beim Klicken.</span></figcaption></figure>
-    <figure class="no"><div class="stage night mid" style="flex-direction:row"><button type="button" class="tb">Settle (Cmd+E)</button><button type="button" class="tb" title="Shortcut: S">Snooze</button></div><figcaption>{{NO}}<span><b>Falsch.</b> Ausgeschrieben mit Plus, oder nur im Hinweis unter der Maus.</span></figcaption></figure>
+    <figure class="yes"><div class="stage night mid" style="flex-direction:row"><button type="button" class="tb">Dictate <kbd>⌘D</kbd></button><button type="button" class="tb go">Send <kbd>↩</kbd></button></div><figcaption>{{YES}}<span><b>Richtig.</b> Das Kürzel lernt sich beim Klicken.</span></figcaption></figure>
+    <figure class="no"><div class="stage night mid" style="flex-direction:row"><button type="button" class="tb">Dictate (Cmd+D)</button><button type="button" class="tb go" title="Shortcut: Return">Send</button></div><figcaption>{{NO}}<span><b>Falsch.</b> Ausgeschrieben mit Plus, oder nur im Hinweis unter der Maus.</span></figcaption></figure>
   </div>
 </section>
 
@@ -343,6 +345,7 @@ tr.g td { padding-top: 26px; border-top: 0; font-weight: 600; }
     <tr><td>Zurückgestellt</td><td>steht unter „Snoozed“, statt der Uhrzeit der Zeitpunkt der Rückkehr</td></tr>
     <tr><td>Stumm</td><td>steht unter „Muted“, nie fett, nie Gold. Die Überschrift sagt „1 unread“ in Grau.</td></tr>
     <tr><td>Erledigt</td><td>steht unter „Settled“, sonst eine ganz normale Zeile</td></tr>
+    <tr><td>Im offenen Chat</td><td>neben dem Namen dieselben Zeichen, dazu ein durchgestrichener Roboter, wenn Agents ihn nicht lesen dürfen. Ist alles wie üblich, steht dort nichts.</td></tr>
   </table></div>
   <div class="pair">
     <figure class="yes"><div class="stage night flush">{{MUTED yes}}</div><figcaption>{{YES}}<span><b>Richtig.</b> Stumm heißt stumm: Es steht da, aber es ruft nicht.</span></figcaption></figure>
@@ -361,7 +364,7 @@ tr.g td { padding-top: 26px; border-top: 0; font-weight: 600; }
   </div>
   <p style="margin-top:12px;font-size:14px;color:var(--soft)">Blau gefüllt ist höchstens ein Knopf im Fenster. Der Ring zeigt, wo die Tastatur steht, und wird nie ausgeblendet.</p>
   <div class="pair">
-    <figure class="yes"><div class="stage night" style="flex-direction:row;align-items:center;justify-content:space-between"><b style="font-weight:600;font-size:15px">Lea Krause</b><span style="display:flex;gap:2px"><button type="button" class="ib" aria-label="Pin">{{K pin}}</button><button type="button" class="ib" aria-label="Mute">{{K mute}}</button><button type="button" class="ib" aria-label="Snooze">{{K snooze}}</button><button type="button" class="ib" aria-label="Settle">{{K settle}}</button></span></div><figcaption>{{YES}}<span><b>Richtig.</b> Eine Strichstärke, eine Größe, gleiche Abstände.</span></figcaption></figure>
+    <figure class="yes"><div class="stage night" style="flex-direction:row;align-items:center;justify-content:space-between"><span style="display:flex;gap:8px;align-items:center;color:var(--muted);font-size:12px"><b style="font-weight:600;font-size:15px;color:var(--text)">Lea Krause</b><span class="tag">Work</span><span style="display:flex;gap:4px;align-items:center">{{K snooze}}Tue 09:00</span>{{K kept}}</span><button type="button" class="ib" aria-label="More">{{K dots}}</button></div><figcaption>{{YES}}<span><b>Richtig.</b> Eine Strichstärke, eine Größe, und nur, was nicht wie üblich ist.</span></figcaption></figure>
     <figure class="no"><div class="stage night" style="flex-direction:row;align-items:center;justify-content:space-between"><b style="font-weight:600;font-size:15px">Lea Krause</b><span style="display:flex;gap:12px;align-items:center;font-size:17px">📌<svg class="k" viewBox="0 0 16 16" style="width:22px;height:22px;stroke-width:.7">{{P mute}}</svg>⏰<span class="btn main" style="padding:4px 9px">✓</span></span></div><figcaption>{{NO}}<span><b>Falsch.</b> Emoji neben Linien, verschiedene Größen, ein zweiter blauer Knopf.</span></figcaption></figure>
   </div>
 </section>

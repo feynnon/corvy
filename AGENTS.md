@@ -39,8 +39,9 @@ scripts/holes.sh                                   # known holes in our librarie
 ```
 
 A change to the window comes with a check in `ui-smoke.mjs`; one to the index
-with a test beside the code. Every button that has a key shows it, from the
-table in `keys.js`.
+with a test beside the code. A button or a line of a menu that has a key shows it,
+from the table in `keys.js`. What is about the open chat goes into its menu
+(`chatMenu` in `places.js`), not into the header or the field you write in.
 
 `holes.sh` needs `cargo install --locked cargo-deny`. If it finds something: update
 the library. An exception goes into `deny.toml`, with its reason.

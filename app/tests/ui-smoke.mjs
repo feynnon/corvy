@@ -42,7 +42,7 @@ const GROUP = [
 // Two chats an agent sorted, for the review.
 Object.assign(CHATS[0], { workspace: 'work', sorted_by_agent: { reason: 'Setting up a call about a contract', reviewed: false } });
 Object.assign(CHATS[2], { sorted_by_agent: { reason: 'Says too little to tell', reviewed: false } });
-const kept = new Set();
+const kept = new Set(), keptNetworks = [];
 const reviewing = () => CHATS.filter((c) => c.sorted_by_agent);
 const FIXES = [
   { heard: 'Thirsty', meant: 'Thursday', searched: false, state: 'done' },
@@ -67,7 +67,7 @@ function made(cmd, args) {
     case 'status': return {
       networks: CHATS.filter((c) => !args.workspace || c.workspace === args.workspace).map((c) => ({ network: c.network, chats: 1, unread: c.unread, chats_still_loading_history: loading })),
       workspaces: { work: 1, private: 2, to_review: reviewing().length },
-      ask_claude: asks, last_sync: lastLook ?? ago(0), agent_access: { networks: [], chats: [...kept] },
+      ask_claude: asks, last_sync: lastLook ?? ago(0), agent_access: { networks: keptNetworks, chats: [...kept] },
     };
     // Slower than anything else, as when the bridges have just started.
     case 'accounts': return new Promise((r) => setTimeout(r, 1500, accounts));
@@ -471,7 +471,7 @@ if (!REAL) {
   check((await names()).join() === 'Jonas Weber', 'the work workspace shows only work chats');
   await space('All');
   await page.waitForFunction(() => document.querySelectorAll('.row').length === 3);
-  check((await page.locator('.tag').count()) === 1, 'work chats are marked when both workspaces show');
+  check((await page.locator('#chats .tag').count()) === 1, 'work chats are marked when both workspaces show');
 
   await page.locator('#review button', { hasText: 'Check sorting' }).click();
   await page.waitForSelector('.row.check');
@@ -489,23 +489,76 @@ if (!REAL) {
   check(!(await page.locator('#review').innerText()), 'with nothing to check, the review goes away');
 
   await page.locator('.row', { hasText: 'Lea Krause' }).click();
-  const place = (what, t) => page.locator(`#place [data-do=${what}]`, { hasText: t });
-  await page.locator('#chat .title').click({ button: 'right' });
+  await page.waitForFunction(() => document.querySelector('#chat .title')?.textContent === 'Lea Krause');
+  // What the header says beside the name, as VoiceOver reads it.
+  const marks = () => page.evaluate(() => [...document.querySelectorAll('#marks > *')].map((m) => m.getAttribute('aria-label') || m.textContent).join());
+  const says = (t) => page.waitForFunction((x) => [...document.querySelectorAll('#marks > *')].map((m) => m.getAttribute('aria-label') || m.textContent).join() === x, t, { timeout: 3000 }).then(() => true, () => false);
+  const lines = async () => (await page.locator('.menu [role=menuitem]').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim());
+  const more = page.getByRole('button', { name: 'More for this chat' });
+  const item = (n) => page.getByRole('menuitem', { name: n }).click();
+  const focus = () => page.evaluate(() => document.activeElement.id);
+  check((await page.locator('#chat header button').count()) === 1 && !(await page.locator('#chat header kbd').count()), 'the header has one button and no keys');
+  check((await page.locator('.compose button').evaluateAll((all) => all.map((b) => b.id || b.type).join())) === 'dictate,submit', 'where you write there is only what is about the message');
+  await more.click();
+  const all = await lines();
+  check(all.join() === 'Pin ⇧⌘P,Mute ⇧⌘M,Snooze… ⌘S,Settle ⌘E,Move to Private In Work ⌥⌘M,Keep from agents They may read' && (await more.getAttribute('aria-expanded')) === 'true', 'it opens the chat’s menu, which says how things are: ' + all);
   await page.screenshot({ path: join(out, '6-more.png') });
-  await page.getByRole('menuitem', { name: 'Move to Private' }).click();
-  await place('move', 'Private').waitFor();
-  check(CHATS[2].workspace === 'private', 'a chat can be moved with a right click on its header');
-  await place('move', 'Private').click();
-  await place('move', 'Work').waitFor();
-  check(CHATS[2].workspace === 'work', 'and below the field you write in');
-  await place('agents', 'Agents may read').click();
-  await place('agents', 'Kept from agents').waitFor();
-  check(kept.has('!lea:x'), 'where it can be kept from agents too');
-  await place('agents', 'Kept from agents').click();
-  await place('agents', 'Agents may read').waitFor();
+  await more.click();
+  check(!(await page.locator('.menu').count()) && (await more.getAttribute('aria-expanded')) === 'false' && (await focus()) === 'reply', 'a second click closes it, and you can go on writing');
+  for (const [how, open] of [['the header', page.locator('#chat .title')], ['the row', page.locator('.row', { hasText: 'Lea Krause' })]]) {
+    await open.click({ button: 'right' });
+    check((await lines()).join() === all.join(), `a right click on ${how} opens the same`);
+    await page.keyboard.press('Escape');
+  }
+  await more.focus();
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('.menu');
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('Enter');
+  check(await says('Work,Kept from agents') && kept.has('!lea:x'), 'the keyboard opens it too; a chat kept from agents says so beside its name');
+  await page.screenshot({ path: join(out, '6-kept.png') });
+  await page.locator('.toast', { hasText: 'Kept from agents' }).getByRole('button', { name: 'Undo' }).click();
+  check(await says('Work') && !kept.size, 'and that can be taken back');
+  await more.click();
+  await item('Move to Private');
+  check(await says('') && CHATS[2].workspace === 'private', 'nothing stands there when all is as usual');
+  await page.keyboard.press('Meta+z');
+  check(await says('Work') && CHATS[2].workspace === 'work', '⌘Z moves it back');
   await page.keyboard.press('Alt+Meta+m');
-  await place('move', 'Private').waitFor();
-  check(CHATS[2].workspace === 'private', 'and with ⌥⌘M');
+  check(await says('') && CHATS[2].workspace === 'private', '⌥⌘M moves it as well');
+  keptNetworks.push('signal');
+  await page.evaluate(() => refreshStatus().then(refreshHead));
+  check(await says('Signal is kept from agents'), 'a network kept as a whole shows on its chats');
+  await more.click();
+  check((await lines()).at(-1) === 'Kept from agents All of Signal' && (await page.getByRole('menuitem', { name: 'Kept from agents' }).getAttribute('aria-disabled')) === 'true', 'and is not changed for one of them');
+  await page.keyboard.press('Escape');
+  keptNetworks.pop();
+  await page.evaluate(() => refreshStatus().then(refreshHead));
+  await says('');
+  // Every exception a chat can have, with a name that doesn't fit.
+  const { title } = CHATS[2];
+  Object.assign(CHATS[2], { title: 'Lea Krause and everyone from the climbing club', workspace: 'work' });
+  kept.add('!lea:x');
+  await page.evaluate(() => refreshStatus());
+  await page.keyboard.press('Meta+s');
+  await item('Tomorrow');
+  check(await says('Work,Snoozed until tomorrow 09:00,Kept from agents'), 'work, snoozed and kept from agents: ' + await marks());
+  await page.locator('#chat').evaluate(() => openChat('!lea:x'));
+  for (const width of [1280, 860, 760]) {
+    await page.setViewportSize({ width, height: 480 });
+    const cut = await page.evaluate(() => { const box = (s) => document.querySelector(s).getBoundingClientRect(); return [box('.crumb').right <= box('#more').left, box('#marks').right <= box('.crumb').right + 1, box('.crumb .title').width > 120].join(); });
+    check(cut === 'true,true,true', `they all fit beside a long name at ${width} ` + cut);
+  }
+  await page.screenshot({ path: join(out, '6-small.png') });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  for (const [press, name] of [['Meta+e', ''], ['Shift+Meta+p', 'Pinned,'], ['Shift+Meta+m', 'Muted,'], ['Shift+Meta+m', ''], ['Meta+e', 'Settled,']]) {
+    await page.keyboard.press(press);
+    check(await says('Work,' + name + 'Kept from agents'), `${press}: ${name.slice(0, -1) || 'active again'}`);
+  }
+  kept.clear();
+  Object.assign(CHATS[2], { title, workspace: 'private', state: undefined, snoozed_until: undefined });
+  await page.evaluate(() => refresh().then(() => openChat('!lea:x')));
+  await says('');
 }
 
 await page.fill('#q', process.env.QUERY || 'thursday');
@@ -541,12 +594,12 @@ if (!REAL) {
   // Keys.
   const title = (t) => page.waitForFunction((x) => document.querySelector('#chat .title')?.textContent.includes(x), t, { timeout: 5000 }).then(() => true, () => false);
   const focused = () => page.evaluate(() => document.activeElement.id);
-  const twice = await page.evaluate(() => { const all = Object.values(COMMANDS).map((c) => c.key); return all.filter((k, i) => all.indexOf(k) !== i); });
+  const twice = await page.evaluate(() => { const all = Object.values(COMMANDS).map((c) => c.key).filter(Boolean); return all.filter((k, i) => all.indexOf(k) !== i); });
   check(!twice.length, 'no key does two things' + twice);
   const keysOf = (s) => page.evaluate((x) => [...document.querySelectorAll(x)].map((k) => k.textContent).join(' '), s);
   await page.locator('#filter').click();
-  const shown = await keysOf('.menu kbd') + ' ' + await keysOf('#acts kbd');
-  check(shown === '⇧⌘A ⇧⌘R ⇧⌘U ⇧⌘O ⇧⌘P ⇧⌘M ⌘S ⌘E', 'the buttons show their keys: ' + shown);
+  const shown = await keysOf('.menu kbd, .compose kbd');
+  check(shown === '⌘D ↩ ⇧⌘A ⇧⌘R ⇧⌘U ⇧⌘O', 'the buttons and menus show their keys: ' + shown);
   await page.keyboard.press('Escape');
   await page.keyboard.press('Meta+2');
   check(await title('Family'), '⌘2 opens the second chat');
@@ -689,13 +742,17 @@ if (!REAL) {
   await group('muted').click();
   await row('Nadia Vogt').waitFor();
   await row('Nadia Vogt').locator('.main').click();
-  await page.waitForFunction(() => document.getElementById('sub')?.textContent.includes('noozed until'));
-  check((await page.locator('#sub').innerText()).includes('2031'), 'with the year, when it is not this one');
-  check((await page.locator('#acts [data-do=front]').innerText()).startsWith('Wake now'), 'the open chat says it is snoozed and can be woken');
+  const snoozed = page.locator('#marks .mark');
+  await snoozed.waitFor();
+  check((await snoozed.innerText()).includes('2031') && (await snoozed.getAttribute('aria-label')).startsWith('Snoozed until'), 'the open chat says until when, with the year when it is not this one');
+  await page.locator('#more').click();
+  const wake = (await page.getByRole('menuitem', { name: 'Wake now' }).innerText()).replace(/\s+/g, ' ');
+  check(wake.includes('Until') && wake.includes('2031') && wake.endsWith('⌘E'), 'and its menu wakes it: ' + wake);
+  await page.keyboard.press('Escape');
   await page.screenshot({ path: join(out, '8-groups.png') });
   await page.keyboard.press('Meta+e');
   await page.waitForFunction(() => !document.querySelector('.group[data-group=snoozed]'));
-  check(await page.locator('#acts [data-do=settle]').waitFor({ timeout: 5000 }).then(() => true, () => false), '⌘E brings it back');
+  check(await snoozed.waitFor({ state: 'detached', timeout: 5000 }).then(() => true, () => false), '⌘E brings it back');
   await page.fill('#q', 'mira');
   await page.waitForFunction(() => document.querySelector('.part')?.textContent === 'Chats');
   check((await row('Mira').first().locator('.top [data-kind=settle]').count()) === 1, 'a search shows where a chat is');
@@ -732,18 +789,18 @@ if (!REAL) {
   check(await page.locator('.find').isVisible(), 'and so does the button');
   await page.setViewportSize({ width: 760, height: 480 });
   await page.waitForTimeout(100);
-  const over = await page.evaluate(() => [...document.querySelectorAll('.side, .chat header, .compose, .row2, .find, #acts')].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.className || e.id));
-  const apart = await page.evaluate(() => document.querySelector('.crumb').getBoundingClientRect().right <= document.getElementById('acts').getBoundingClientRect().left);
+  const over = await page.evaluate(() => [...document.querySelectorAll('.side, .chat header, .compose, .row2, .find, .crumb')].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.className || e.id));
+  const apart = await page.evaluate(() => document.querySelector('.crumb').getBoundingClientRect().right <= document.getElementById('more').getBoundingClientRect().left);
   check(!over.length && apart, 'nothing is cut off in the smallest window ' + over);
   const top = () => page.evaluate(() => {
     const logo = document.querySelector('.crumb .network'), l = logo.getBoundingClientRect(), t = document.querySelector('.crumb .title').getBoundingClientRect();
     return `${logo.dataset.network} ${l.width}${l.left >= document.getElementById('chat').getBoundingClientRect().left + 20 && l.right < t.left && t.width > 60 ? '' : ' hidden'}${document.querySelector('.crumb .on').offsetWidth ? ' named' : ''}`;
   });
   const least = await top();
-  await page.setViewportSize({ width: 960, height: 600 });
+  await page.setViewportSize({ width: 820, height: 600 });
   const middle = await top();
   await page.setViewportSize({ width: 760, height: 480 });
-  check(least === 'signal 20' && middle === 'signal 20 named', `the network's logo stays at the top in the smallest window, its name down to 960 (${least}, ${middle})`);
+  check(least === 'signal 20' && middle === 'signal 20 named', `the network's logo stays at the top in the smallest window, its name down to 820 (${least}, ${middle})`);
   await page.screenshot({ path: join(out, '8-small.png') });
   await page.setViewportSize({ width: 1280, height: 800 });
 

@@ -80,9 +80,12 @@ room in a small window, and the pictures stay large enough to know people by.
 - Without the column (⌘B) what has to be said stands at the top of the chat.
 - Messages and the field you write in share their edges: 736 at most with 20 on
   each side, in the middle.
+- What belongs to the chat is at the top, what belongs to the message is where you
+  write (the owner's decision, 2026-12-29). So the field has nothing about the chat,
+  and the header has one button, "…", with the menu of a right click.
 - Nothing is cut off at 760 × 480, the smallest window: in the header first the number
-  of people goes, then the network's name, then the keys on signs. The network's logo
-  never goes.
+  of people and the time a chat is snoozed to go, then the network's name; a long name
+  of a chat ends in "…". The network's logo and the signs beside the name never go.
 
 ## Elements
 
@@ -97,8 +100,9 @@ decision, 2026-12-29). Colours, gold, signs, icon and logos stay Corvy's.
 | row of the list | a card with corners of 8, 8 above and below a face of 36, 8 from the edge and 2 from the next row, no line between rows |
 | heading of a group | 30 high, 12 in 500, `--muted`, no sign; its count, or how many are unread, and an arrow at the right |
 | new in a row | the golden eye and "2 new" in `--new-ink`, under the time |
-| buttons of a row | their words, without keys: ⌘E is for the open chat, and its header shows it. A click beside them opens the chat |
-| header | logo and network, a slash, the chat's name, the people; the buttons at the right. A right click has everything else |
+| buttons of a row | their words, without keys: ⌘E is for the open chat, and its menu shows it. A click beside them opens the chat |
+| header | logo and network, a slash, the chat's name, what is not as usual about it, the people; at the right "…". No other button and no keys |
+| what is not as usual | beside the name in the header, in `--muted`, without a frame: the tag Work, a pin, a crossed bell, a clock with the time, a tick, a crossed robot (kept from agents), the first five as in the list. Each has its name as a `title` and for VoiceOver. A private, active chat that agents may read has none |
 | messages | each in a bubble with corners of 16, at most three quarters wide, the time in the lower right corner: theirs at the left on `--bubble` with a `--line`, yours at the right on `--me`. The first of a few has a corner of 4 towards the one who wrote it; within ten minutes the next one follows 2 below, else 12 |
 | who wrote it | where several people write: a face of 30 beside the first bubble, the name at the top in it. With one person neither, the header says it; what the network itself says has its name |
 | picture in a message | 4 from the edges of the bubble, 420 × 320 at most. What is written in it stands below, with the sign to copy it; a tick for a moment says it did |
@@ -106,15 +110,19 @@ decision, 2026-12-29). Colours, gold, signs, icon and logos stay Corvy's.
 | reactions | a pill of 22 across the lower edge of the bubble, at the left of theirs and at the right of yours, with 2 of `--pane` around it: up to five emojis, and the count from two on. With yours among them it is filled with `--active`. A click shows who gave which |
 | emojis to pick | a bar on `--float` with six and a plus, at `--size-emoji` (20) in buttons of 36 × 50, each with its key below; yours is filled. The plus opens all of them with a search. Emojis are what people wrote, never a sign of the window |
 | voice message | in the bubble play, the wave and the length, what was said below it, and Original for the words as heard. A click on an underlined word shows what was put right. Saving is under the right click. The wave is read from the sound; one that can't be read has a line, never a made-up wave (`app/ui/sound.js`) |
-| answer field | one card with corners of 16: the words above, the buttons below. At the left where the chat belongs and whether agents may read it, at the right Dictate and Send |
+| answer field | one card with corners of 16: the words above, Dictate and Send below, at the right |
 | dictating | the button says Stop, with a dot in `--alert`, then "Writing…"; Send is faint meanwhile. Sokki shows the words itself, so there is nothing about them here |
 | menu | on `--float`, corners of 12, 4 inside; 32 for each line, with sign, name and key. A hint that says what a click does ("Connect") has `--accent` |
+| menu of a chat | the same behind "…" and under a right click on the header or a row. Each line says what it does and, in `--muted` at the right, how it is now: "Unpin · Pinned", "Move to Work · In Private", "Keep from agents · They may read". A second click on "…" closes it |
 | button | 28 high, corners of 8, 12 in 500, a `--line` around it, its key at the right |
 
 ### Keys
 
 - Every button and every line of a menu that has a key shows it, written the way
   macOS does: ⌃ ⌥ ⇧ ⌘ in this order, then the key, no plus. Return is ↩.
+- A key is shown where its button is, and nowhere else. What is only in a chat's menu
+  has its key there and in the menu bar; the header doesn't list them (the owner's
+  decision, 2026-12-29).
 - The cap is 18 high and at least 18 wide, corners of 4, 11 in 500, `--soft` on 8 %
   of `--text`; on the blue button white on 20 % black. In `--muted` it had 3.8 to 1
   on a pressed button.
@@ -164,7 +172,7 @@ No state is told by colour alone, and none is faded out.
 
 | State | How it shows |
 |---|---|
-| unread | name in 600, text in 500 and `--text`, and the golden eye with "2 new" at the end of the row. In the filter the same eye stands for Unread, in `--muted` while nothing is. The drawn eye means that agents may read |
+| unread | name in 600, text in 500 and `--text`, and the golden eye with "2 new" at the end of the row. In the filter the same eye stands for Unread, in `--muted` while nothing is. An eye means nothing else |
 | new in the open chat | a line in `--new-line` with "New" in gold above the first message you haven't seen; it stays while the chat is open |
 | open | `--active` across the row, no stripe at its side |
 | under the pointer | `--hover`, and the buttons at the right |
@@ -174,6 +182,7 @@ No state is told by colour alone, and none is faded out.
 | snoozed | in the group Snoozed, with the time it returns instead of its own |
 | muted | in the group Muted; never 600, never gold; the heading says "1 unread" in `--muted` |
 | settled | in the group Settled, otherwise a row like any other |
+| kept from agents | a crossed robot beside the name of the open chat, also when its whole network is; the list doesn't show it |
 
 ✓ "Muted, 1 unread" in grey
 ✗ a gold pill on a muted chat

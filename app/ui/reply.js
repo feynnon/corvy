@@ -51,7 +51,7 @@ function composer(c) {
   } },
   el('div', { id: 'quoted' }),
   box,
-  el('div', { class: 'row2' }, el('div', { id: 'place' }), dictateButton(),
+  el('div', { class: 'row2' }, dictateButton(),
     el('button', { type: 'submit', title: 'Send (↩), new line (⇧↩)', 'aria-keyshortcuts': 'Enter' }, word, kbd('↩', 'fill'))));
   form.addEventListener('keydown', (e) => {
     if (e.isComposing) return;

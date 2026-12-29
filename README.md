@@ -34,8 +34,8 @@ It is a thin layer on top of well-maintained open-source parts, run unchanged:
 ## The app
 
 `app/` is a small Tauri window over the same index: chats from every network
-in one list, a "needs reply" view, search, replies, and a switch per chat or
-network that decides whether agents may read it.
+in one list, a "needs reply" view, search, replies, and for each chat whether
+agents may read it.
 
 ```sh
 cd app/src-tauri && bunx @tauri-apps/cli@2 build --bundles app
@@ -47,8 +47,9 @@ who don't show theirs.
 
 ## Keys
 
-Every button shows its key, and so does the menu bar. Hold ⌘ for a moment to see
-the rest, such as the numbers of the first nine chats.
+Buttons and menus show their keys; those for the open chat are in its menu (**…** at
+the top right) and in the menu bar. Hold ⌘ for a moment to see the rest, such as the
+numbers of the first nine chats.
 
 | | Key |
 |---|---|
@@ -87,8 +88,9 @@ arrive goes away again, and the message says so.
 
 ## Settle, snooze, mute, pin
 
-Point at a chat for the buttons, right-click it for all of them, or use the keys
-on the open chat.
+Right-click a chat, or press **…** at the top right of the open one: the menu has
+everything you can do with it and says how it is now. Settle and Snooze are also on
+each row when you point at it, and the open chat has keys.
 
 | | What happens | Key |
 |---|---|---|
@@ -97,8 +99,10 @@ on the open chat.
 | **Mute** | New messages arrive, but the chat stays in its group and doesn't count as unread. | ⇧⌘M |
 | **Pin** | On top of the list. | ⇧⌘P |
 
-Snoozed, muted and settled chats have groups of their own below the list. ⌘Z or
-**Undo** takes the last step back for five seconds. To settle several at once,
+Snoozed, muted and settled chats have groups of their own below the list. Beside the
+open chat's name a sign says when it is one of them, pinned, work, or kept from
+agents; without a sign, all is as usual. ⌘Z or **Undo** takes the last step back for
+five seconds. To settle several at once,
 press the button on one chat and drag over the others.
 
 Chats that are muted on the network are muted here too, until you say otherwise.
@@ -159,7 +163,7 @@ reads everything that is waiting at once.
 
 Slack is work, everything else private, unless someone says otherwise:
 
-- **You**, with the Work/Private switch in a chat. Nobody overrides that.
+- **You**, in the chat's menu (right click, or **…**) or with ⌥⌘M. Nobody overrides that.
 - **A language model on this Mac.** New chats are sorted about once an hour
   (`inbox sort` does it at once). It uses the model Sokki brings, or your own
   (`LOCAL_INBOX_LLAMA_SERVER`, `LOCAL_INBOX_MODEL`). Say what counts as work for
@@ -186,6 +190,9 @@ or a QR code for WhatsApp. No copying cookies out of browser devtools. In the ap
 | `search` | full-text search; words match their beginnings (`steuer` → `Steuerbescheid`) |
 | `status` | connected accounts, counts, last sync |
 | `set_workspace` | put a chat into work or private; the only tool that changes anything |
+
+After **Keep from agents** in a chat's menu, agents can't list, read or find that
+chat. **Let agents read it** in the same place takes it back.
 
 `list_chats` and `search` take `workspace` to see only work or only private.
 Each chat has a `state` (pinned, active, snoozed, muted, settled); `in_front`

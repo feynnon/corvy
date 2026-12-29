@@ -15,7 +15,7 @@ const PUTS = {
   mute: { label: 'Mute', done: 'Muted', key: '⇧⌘M', about: 'New messages arrive, but the chat stays out of the way.' },
   unmute: { label: 'Unmute', done: 'Unmuted', key: '⇧⌘M' },
 };
-// The buttons on a row, and everything for the menu and the chat's header.
+// The buttons on a row, and everything for the menu.
 const ON_ROW = { pinned: ['snooze', 'settle'], active: ['snooze', 'settle'], snoozed: ['settle', 'front'], muted: ['unmute'], settled: ['front'] };
 const ALL = {
   pinned: ['unpin', 'mute', 'snooze', 'settle'], active: ['pin', 'mute', 'snooze', 'settle'],
@@ -23,6 +23,7 @@ const ALL = {
 };
 
 const standing = (c) => c.state || 'active';
+const upper = (s) => s[0].toUpperCase() + s.slice(1);
 const label = (what, c) => (what === 'front' && standing(c) === 'snoozed' ? 'Wake now' : PUTS[what].label);
 
 // "tomorrow 09:00"; `short` for the narrow column in a row.
@@ -43,7 +44,7 @@ async function put(ids, how) {
   let before;
   try { before = await invoke('put', { chatIds: ids, how }); } catch (e) { notice(String(e), true); return; }
   const what = PUTS[how.do].done + (how.until ? ' ' + until(how.until) : '');
-  toast(ids.length > 1 ? `${ids.length} chats: ${what.toLowerCase()}` : what, before);
+  toast(ids.length > 1 ? `${ids.length} chats: ${what.toLowerCase()}` : what, () => invoke('put_back', { before }));
   await leave(ids);
   refresh();
   refreshHead();
@@ -62,17 +63,17 @@ async function leave(ids) {
   await new Promise((done) => setTimeout(done, duration));
 }
 
-// Five seconds to take it back, with the button or ⌘Z.
+// Five seconds to take it back, with the button or ⌘Z. `back` does that.
 let undo = null;
-function toast(text, before) {
+function toast(text, back) {
   clearTimeout(undo?.timer);
   const box = el('div', { class: 'toast', role: 'status' }, el('span', { text }), el('button', { type: 'button', 'aria-keyshortcuts': 'Meta+Z', onclick: () => undo?.run() }, el('span', { text: 'Undo' }), kbd('⌘Z')));
   const gone = () => { $('toast').replaceChildren(); undo = null; };
   undo = { timer: setTimeout(gone, 5000), run: async () => {
     clearTimeout(undo.timer);
     gone();
-    try { await invoke('put_back', { before }); } catch (e) { notice(String(e), true); }
-    refresh();
+    try { await back(); } catch (e) { notice(String(e), true); }
+    await refresh();
     refreshHead();
   } };
   $('toast').replaceChildren(box);
@@ -83,17 +84,13 @@ function act(what, c, at) {
   else put([c.chat_id], { do: what });
 }
 
-// `onpointerdown`: on a row in the list. The keys are for the open chat, so
-// only its header shows them.
-function actButton(what, c, onpointerdown) {
-  const p = PUTS[what];
-  const keys = !c.in_list;
-  // Pin and mute are signs in the header; everything else has its word.
-  const word = !keys || ['settle', 'snooze', 'front'].includes(what);
-  return el('button', { type: 'button', class: !word ? 'act' : keys ? 'btn' : 'act word', 'data-do': what, 'aria-label': label(what, c), 'aria-keyshortcuts': keys && spoken(p.key), title: label(what, c).replace('…', '') + (keys ? ` (${p.key})` : '') + (p.about ? '\n' + p.about : ''),
+// On a row in the list. The keys are for the open chat, so they are not here.
+function rowButton(what, c) {
+  const { about } = PUTS[what], name = label(what, c).replace('…', ''), onpointerdown = range(what, c);
+  return el('button', { type: 'button', class: 'act word', 'data-do': what, 'aria-label': label(what, c), title: name + (about ? '\n' + about : ''),
     onpointerdown,
-    // The row's buttons act when the pointer is let go; this is for the keyboard.
-    onclick: (e) => { if (!onpointerdown || e.detail === 0) act(what, c, e.currentTarget); } }, word ? label(what, c).replace('…', '') : drawing(what), keys && kbd(p.key));
+    // They act when the pointer is let go; this is for the keyboard.
+    onclick: (e) => { if (!onpointerdown || e.detail === 0) act(what, c, e.currentTarget); } }, name);
 }
 
 // Pressing Settle on one row and dragging over others takes them all, as long
@@ -137,7 +134,7 @@ function range(what, c) {
   };
 }
 
-const rowActs = (c) => el('div', { class: 'acts' }, ON_ROW[standing(c)].map((what) => actButton(what, { ...c, in_list: true }, range(what, c))));
+const rowActs = (c) => el('div', { class: 'acts' }, ON_ROW[standing(c)].map((what) => rowButton(what, c)));
 
 // --- menus ----------------------------------------------------------------
 
@@ -156,20 +153,24 @@ function spot(at) {
   return { right: r.right, top: r.bottom + 4 };
 }
 
-// `rows`: { text, run, sign, network, hint, go, key, on, off }, an element, or
+// `rows`: { text, run, sign, network, hint, about, go, key, on, off }, an element, or
 // null for a line. `go`: the hint says what a click does. The keys work while the menu is open, also on a chat that isn't.
-function menu(at, name, rows) {
+// `opener`: the button it belongs to; a second click there closes it.
+function menu(at, name, rows, opener) {
+  const again = opener?.ariaExpanded === 'true';
   closeMenu();
+  if (again) return;
+  if (opener) opener.ariaExpanded = 'true';
   const back = document.activeElement;
   const box = el('div', { class: 'menu', role: 'menu', 'aria-label': name }, rows.map((r) => (r instanceof Element ? r
     : !r ? el('hr')
-    : el('button', { type: 'button', role: 'menuitem', 'data-key': r.key, 'aria-keyshortcuts': r.key && spoken(r.key), 'aria-current': r.on && 'true', 'aria-disabled': r.off && 'true', onclick: () => { if (r.off) return; closeMenu(); r.run(); } },
+    : el('button', { type: 'button', role: 'menuitem', 'data-key': r.key, title: r.about, 'aria-keyshortcuts': r.key && spoken(r.key), 'aria-current': r.on && 'true', 'aria-disabled': r.off && 'true', onclick: () => { if (r.off) return; closeMenu(); r.run(); } },
       r.sign instanceof Element ? r.sign : r.sign ? drawing(r.sign) : r.network ? logo(r.network, true) : null, el('span', { text: r.text }), r.hint ? el('span', { class: r.go ? 'hint go' : 'hint', text: r.hint }) : null, r.key ? kbd(r.key) : null))));
   document.body.append(box);
   const { left, right, top } = spot(at);
   box.style.left = Math.max(8, Math.min(left ?? right - box.offsetWidth, innerWidth - box.offsetWidth - 8)) + 'px';
   box.style.top = Math.max(8, Math.min(top, innerHeight - box.offsetHeight - 8)) + 'px';
-  const outside = (e) => { if (!box.contains(e.target)) closeMenu(); };
+  const outside = (e) => { if (!box.contains(e.target) && !opener?.contains(e.target)) closeMenu(); };
   const keys = (e) => {
     held = e.code;
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeMenu(); }
@@ -187,6 +188,7 @@ function menu(at, name, rows) {
   };
   closeMenu = () => {
     box.remove();
+    if (opener) opener.ariaExpanded = 'false';
     removeEventListener('pointerdown', outside, true);
     removeEventListener('keydown', keys, true);
     closeMenu = () => {};
@@ -198,33 +200,41 @@ function menu(at, name, rows) {
   (box.querySelector('[aria-current=true]') || all.find((b) => !b.closest('.emojis')) || all[0])?.focus();
 }
 
-// Everything that can be done with a chat: right-click its row or its header.
+// Everything that can be done with a chat, and at the right how it is now: a
+// right click on its row or its header, or the button in the header.
 function chatMenu(c, at) {
   at.preventDefault?.();
-  const from = spot(at);
-  const other = c.workspace === 'work' ? 'Private' : 'Work';
-  const rows = ALL[standing(c)].map((what) => ({ text: label(what, c), key: PUTS[what].key, sign: what, run: () => act(what, c, from) }));
-  rows.push(null, { text: `Move to ${other}`, key: COMMANDS.move.key, sign: 'move', run: () => moveSpace(c) });
-  // A network that is kept from agents as a whole is changed there.
-  if (!access().networks.includes(c.network)) {
-    rows.push({ text: kept(c) ? 'Let agents read it' : 'Keep from agents', sign: 'agents', run: () => setKept(c, !kept(c)) });
-  }
-  menu(from, c.title, rows);
+  const from = spot(at), work = c.workspace === 'work';
+  const now = { unpin: 'Pinned', unmute: 'Muted', front: upper(c.snoozed_until ? until(c.snoozed_until) : standing(c)) };
+  const rows = ALL[standing(c)].map((what) => ({ text: label(what, c), hint: now[what], about: PUTS[what].about, key: PUTS[what].key, sign: what, run: () => act(what, c, from) }));
+  rows.push(null, { text: `Move to ${work ? 'Private' : 'Work'}`, hint: work ? 'In Work' : 'In Private', key: COMMANDS.move.key, sign: 'move', run: () => moveSpace(c) });
+  // A network that is kept from agents as a whole is not changed for one chat.
+  rows.push(access().networks.includes(c.network) ? { text: 'Kept from agents', hint: `All of ${netName(c.network)}`, sign: 'kept', off: true }
+    : kept(c) ? { text: 'Let agents read it', hint: 'Kept from them', sign: 'agents', run: () => setKept(c, false) }
+      : { text: 'Keep from agents', hint: 'They may read', sign: 'kept', run: () => setKept(c, true) });
+  menu(from, c.title, rows, at instanceof Element ? at : null);
 }
 
 const access = () => state.status?.agent_access || { chats: [], networks: [] };
 const kept = (c) => access().chats.includes(c.chat_id) || access().networks.includes(c.network);
 async function setKept(c, on) {
-  try { await invoke('set_agent_access', { chatId: c.chat_id, network: null, allowed: !on }); } catch (e) { notice(String(e), true); }
+  const set = (keep) => invoke('set_agent_access', { chatId: c.chat_id, network: null, allowed: !keep });
+  try { await set(on); } catch (e) { notice(String(e), true); return; }
+  toast(on ? 'Kept from agents' : 'Agents may read it', () => set(!on));
   await refreshStatus();
   refreshHead();
 }
 
 async function moveSpace(c) {
   const to = c.workspace === 'work' ? 'private' : 'work';
-  if (!(await setSpace(c.chat_id, to))) return;
-  const checked = state.review.get(c.chat_id);
-  if (checked) state.review.set(c.chat_id, { ...checked, workspace: to, decided: true });
+  const move = async (workspace) => {
+    if (!(await setSpace(c.chat_id, workspace))) return false;
+    const checked = state.review.get(c.chat_id);
+    if (checked) state.review.set(c.chat_id, { ...checked, workspace, decided: true });
+    return true;
+  };
+  if (!(await move(to))) return;
+  toast(`Moved to ${to === 'work' ? 'Work' : 'Private'}`, () => move(c.workspace));
   refresh();
   refreshHead();
 }
@@ -293,33 +303,32 @@ function reveal(id) {
 
 // --- the open chat ----------------------------------------------------------
 
+// Beside the name stands only what is not as usual, with the signs of the list.
+// Everything else, and every change, is in the menu.
 function drawHead(c) {
-  const where = { muted: 'muted', settled: 'settled', snoozed: c.snoozed_until && 'snoozed ' + until(c.snoozed_until) }[standing(c)];
-  const about = [c.kind === 'group' && c.members.length ? `${c.members.length + 1} people` : '', where].filter(Boolean).join(', ');
-  const drawn = [about, standing(c), c.workspace, kept(c), access().networks.includes(c.network), !!c.reactions].join();
-  const same = state.info?.chat_id === c.chat_id && $('acts').dataset.drawn === drawn;
+  const where = standing(c), all = access().networks.includes(c.network);
+  const people = c.kind === 'group' && c.members.length ? `${c.members.length + 1} people` : '';
+  const drawn = [people, where, c.snoozed_until, c.workspace, kept(c), all, !!c.reactions].join();
+  const same = state.info?.chat_id === c.chat_id && $('marks').dataset.drawn === drawn;
   state.info = c;
   if (same) return;
-  $('acts').dataset.drawn = drawn;
-  $('sub').textContent = about && about[0].toUpperCase() + about.slice(1);
-  $('acts').replaceChildren(...ALL[standing(c)].map((what) => actButton(what, c)));
-  drawPlace(c);
+  $('marks').dataset.drawn = drawn;
+  $('sub').textContent = people;
+  const mark = (sign, name, about, text) => el('span', { class: 'mark', role: 'img', 'aria-label': name, title: about ? `${name}\n${about}` : name }, drawing(sign), text && el('span', { class: 'time', text }));
+  $('marks').replaceChildren(...[
+    c.workspace === 'work' && el('span', { class: 'tag', text: 'Work', title: 'In the workspace Work' }),
+    where === 'pinned' && mark('pin', 'Pinned'),
+    where === 'muted' && mark('mute', 'Muted', PUTS.mute.about),
+    where === 'snoozed' && mark('snooze', c.snoozed_until ? 'Snoozed ' + until(c.snoozed_until) : 'Snoozed', PUTS.snooze.about, c.snoozed_until && until(c.snoozed_until, true)),
+    where === 'settled' && mark('settle', 'Settled', PUTS.settle.about),
+    kept(c) && mark('kept', all ? `${netName(c.network)} is kept from agents` : 'Kept from agents'),
+  ].filter(Boolean));
   menuFor(c);
-}
-
-// In the row below the field you write in: where the chat belongs, and
-// whether agents may read it. Each button says how it is and changes it.
-function drawPlace(c) {
-  const work = c.workspace === 'work', hidden = kept(c), all = access().networks.includes(c.network);
-  $('place')?.replaceChildren(
-    el('button', { type: 'button', class: 'tool', 'data-do': 'move', title: `Move to ${work ? 'Private' : 'Work'}`, 'aria-keyshortcuts': spoken(COMMANDS.move.key), onclick: () => moveSpace(chat()) }, work ? 'Work' : 'Private', kbd(COMMANDS.move.key)),
-    el('button', { type: 'button', class: 'tool', 'data-do': 'agents', disabled: all, title: all ? `${netName(c.network)} is kept from agents` : hidden ? 'Let agents read this chat' : 'Keep this chat from agents', onclick: () => setKept(chat(), !hidden) },
-      drawing(hidden ? 'hidden' : 'read'), el('span', { class: 'word', text: hidden ? 'Kept from agents' : 'Agents may read' })));
 }
 
 async function refreshHead() {
   const id = state.chat;
-  if (!id || !$('acts')) return;
+  if (!id || !$('marks')) return;
   const c = await invoke('chat', { chatId: id }).catch(() => null);
-  if (c && id === state.chat && $('acts')) drawHead(c);
+  if (c && id === state.chat && $('marks')) drawHead(c);
 }

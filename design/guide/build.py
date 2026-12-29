@@ -115,9 +115,9 @@ measure = f'''<svg viewBox="0 0 424 168" style="width:100%;max-width:600px;margi
 <g fill="{PINK}" font-size="11" text-anchor="middle"><text x="65" y="28">10</text><text x="88" y="28">36</text><text x="111" y="28">10</text><text x="359" y="28">10</text><text x="34" y="60">8</text><text x="34" y="82">36</text><text x="34" y="104">8</text><text x="392" y="82">52</text></g>
 <text x="212" y="142" text-anchor="middle" fill="{night['muted']}" font-size="12">Eine Zeile der Liste, in Punkt</text></svg>'''
 
-line = lambda k, text, key, cls='': f'<div class="{cls}">{K(k)}{text}<kbd>{key}</kbd></div>'
+line = lambda k, text, key='', cls='', now='': f'<div class="{cls}">{K(k)}{text}<span class="now">{now}</span>{key and f"<kbd>{key}</kbd>"}</div>'
 parts = (row('ben', cls='new', end=fresh) + row('jonas', cls='on') + row('hills') + group('Snoozed', 1) + row('mara')
-         + '<div class="tmenu">' + line('pin', 'Pin', '⇧⌘P') + line('mute', 'Mute', '⇧⌘M') + line('snooze', 'Snooze…', '⌘S', 'h') + line('settle', 'Settle', '⌘E') + '</div>'
+         + '<div class="tmenu">' + line('pin', 'Pin', '⇧⌘P') + line('mute', 'Mute', '⇧⌘M') + line('snooze', 'Snooze…', '⌘S', 'h') + line('settle', 'Settle', '⌘E') + line('move', 'Move to Work', '⌥⌘M', now='In Private') + line('kept', 'Keep from agents', now='They may read') + '</div>'
          + '<div class="tcard"><p>Message Ben Weber</p><div><button type="button" class="tb go">Send <kbd>↩</kbd></button></div></div>')
 LOOKS = {'A': ('Zwei Spalten', 'Gewählt. Eine Leiste statt zwei gibt dem Gespräch auch im kleinen Fenster Platz, und die Bilder bleiben groß genug, um Leute sofort zu erkennen.'),
          'B': ('Drei Spalten', 'Aufgeteilt wie vorher: Ansichten und Netzwerke sind immer zu sehen.'),
@@ -125,7 +125,7 @@ LOOKS = {'A': ('Zwei Spalten', 'Gewählt. Eine Leiste statt zwei gibt dem Gespr�
          'D': ('Eine Zeile pro Chat', 'Die meisten Chats auf einen Blick, das Gespräch wird schmaler.')}
 looks = ''.join(f'<figure><img src="{data(HERE / "pictures" / f"look-{k.lower()}.webp")}" alt="{n}"><figcaption><b>{k} · {n}.</b> {t}</figcaption></figure>' for k, (n, t) in LOOKS.items())
 
-LABELS = {'settle': 'Settle', 'front': 'Bring back', 'snooze': 'Snooze', 'mute': 'Mute', 'unmute': 'Unmute', 'pin': 'Pin', 'unpin': 'Unpin', 'image': 'Photo', 'video': 'Video', 'audio': 'Voice message', 'sticker': 'Sticker', 'location': 'Location', 'file': 'File'}
+LABELS = {'settle': 'Settle', 'front': 'Bring back', 'snooze': 'Snooze', 'mute': 'Mute', 'unmute': 'Unmute', 'pin': 'Pin', 'unpin': 'Unpin', 'agents': 'Let agents read it', 'kept': 'Keep from agents', 'image': 'Photo', 'video': 'Video', 'audio': 'Voice message', 'sticker': 'Sticker', 'location': 'Location', 'file': 'File'}
 FILL = {
     'FONT': data(HERE / 'geologica-sharp.woff2'), 'TOKENS': tokens, 'HERO': hero, 'YES': YES, 'NO': NO, 'COLOURS': colours, 'MEASURE': measure, 'CLEAR': clear, 'NOTS': nots, 'STATES': states, 'PARTS': parts, 'LOOKS': looks,
     'MARKS': ''.join(f'<figure>{mark(n, "", 44)}<figcaption>{t}</figcaption></figure>' for n, t in [('whatsapp', 'WhatsApp'), ('signal', 'Signal'), ('slack', 'Slack'), ('facebook', 'Messenger'), ('instagram', 'Instagram')]),

@@ -4,6 +4,7 @@
 //
 // LOOK.css is put on top of the app's own style, to try something out.
 // SCHEME=light|dark  SIZE=1000x720  OPEN=house  GROUPS="snoozed muted"
+// CHAT='{"state":"muted","kept":true}' how the open chat stands, `kept`: from agents
 // DO='js to run in the page before the picture'
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -17,12 +18,14 @@ const { webkit } = createRequire(join(app, 'package.json'))('playwright-core');
 const [out, look] = process.argv.slice(2);
 const [width, height] = (process.env.SIZE || '1000x720').split('x').map(Number);
 const open = process.env.OPEN ?? 'house';
+const { kept, ...more } = JSON.parse(process.env.CHAT || '{}');
+Object.assign(CHATS.find((c) => c.chat_id === open) || {}, more);
 
 const count = (n) => CHATS.filter((c) => c.network === n);
 const answers = {
   status: () => ({
     networks: ['whatsapp', 'signal', 'slack'].map((n) => ({ network: n, chats: count(n).length, unread: count(n).filter((c) => c.unread && c.state !== 'muted').length, chats_still_loading_history: 0 })),
-    workspaces: { work: 2, private: 8, to_review: 0 }, last_sync: new Date(NOW).toISOString(), agent_access: { networks: [], chats: [] },
+    workspaces: { work: 2, private: 8, to_review: 0 }, last_sync: new Date(NOW).toISOString(), agent_access: { networks: [], chats: kept ? [open] : [] },
   }),
   accounts: () => ({ whatsapp: { connected: true }, signal: { connected: true }, slack: { connected: true }, facebook: { connected: false }, instagram: { connected: false } }),
   list_chats: () => CHATS,

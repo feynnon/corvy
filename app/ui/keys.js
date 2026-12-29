@@ -10,7 +10,7 @@ const space = (id) => () => setShownSpace(id);
 // Pin or Unpin, whichever fits the open chat.
 const onChat = (key) => ({ can: () => !!chat(), run: () => {
   const what = ALL[standing(chat())].find((w) => PUTS[w].key === key);
-  if (what) act(what, chat(), $('acts').querySelector(`[data-do=${what}]`));
+  if (what) act(what, chat(), $('more'));
 } });
 
 // `menu`: the text in the menu bar. `can`: whether it does anything right now.
@@ -36,6 +36,8 @@ const COMMANDS = {
   mute: { key: '⇧⌘M', menu: 'Mute', ...onChat('⇧⌘M') },
   pin: { key: '⇧⌘P', menu: 'Pin', ...onChat('⇧⌘P') },
   move: { key: '⌥⌘M', menu: 'Move to Work', can: () => !!chat(), run: () => moveSpace(chat()) },
+  // Without a key; whole networks are not changed for one chat.
+  agents: { menu: 'Keep from Agents', can: () => !!chat() && !access().networks.includes(chat().network), run: () => setKept(chat(), !kept(chat())) },
   next: { key: '⌃⇥', menu: 'Next Chat', run: () => step(1) },
   previous: { key: '⌃⇧⇥', menu: 'Previous Chat', run: () => step(-1) },
   // Only where its button is.
@@ -134,7 +136,7 @@ async function menuBar() {
   const native = (key) => key.replace('⌃', 'Ctrl+').replace('⌥', 'Alt+').replace('⇧', 'Shift+').replace('⌘', 'Cmd+').replace('⇥', 'Tab').replace('↑', 'Up').replace('↓', 'Down');
   const part = async (p) => {
     if (!COMMANDS[p]) return M.PredefinedMenuItem.new({ item: p });
-    return (inMenu[p] = await M.MenuItem.new({ id: p, text: COMMANDS[p].menu, accelerator: native(COMMANDS[p].key), action: () => run(p) }));
+    return (inMenu[p] = await M.MenuItem.new({ id: p, text: COMMANDS[p].menu, accelerator: COMMANDS[p].key && native(COMMANDS[p].key), action: () => run(p) }));
   };
   const sub = async (text, ...parts) => M.Submenu.new({ text, items: await Promise.all(parts.map(part)) });
   const windows = await sub('Window', 'Minimize', 'Maximize');
@@ -143,7 +145,7 @@ async function menuBar() {
     sub('File', 'CloseWindow'),
     sub('Edit', 'Undo', 'Redo', 'Separator', 'Cut', 'Copy', 'Paste', 'SelectAll', 'Separator', 'search'),
     sub('View', 'all', 'toreply', 'unread', 'official', 'filter', 'Separator', 'space-all', 'space-work', 'space-private', 'Separator', 'sidebar', 'Fullscreen'),
-    sub('Chat', 'reply', 'react', 'earlier', 'later', 'Separator', ...(dictates ? ['dictate', 'Separator'] : []), 'settle', 'snooze', 'mute', 'pin', 'move', 'Separator', 'next', 'previous'),
+    sub('Chat', 'reply', 'react', 'earlier', 'later', 'Separator', ...(dictates ? ['dictate', 'Separator'] : []), 'settle', 'snooze', 'mute', 'pin', 'move', 'agents', 'Separator', 'next', 'previous'),
     windows,
   ]) });
   await bar.setAsAppMenu();
@@ -160,6 +162,8 @@ function menuFor(c) {
   say('mute', has('unmute') ? 'Unmute' : 'Mute');
   say('pin', has('unpin') ? 'Unpin' : 'Pin');
   say('move', c && c.workspace === 'work' ? 'Move to Private' : 'Move to Work');
+  say('agents', c && kept(c) ? 'Let Agents Read It' : 'Keep from Agents');
+  inMenu.agents?.setEnabled(COMMANDS.agents.can());
   for (const id of ['reply', 'earlier', 'later', 'dictate']) inMenu[id]?.setEnabled(!!c);
   inMenu.react?.setEnabled(!!c?.reactions);
 }
