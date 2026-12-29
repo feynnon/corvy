@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
 use crate::config::{self, AgentAccess, Settings};
+use crate::map;
 use crate::network_name;
 use crate::query::{time, Reader};
 use crate::sokki;
@@ -47,7 +48,7 @@ const CHATS: &str = "Chats";
 const ACCOUNTS: &str = "Accounts";
 
 /// What applies to all of Corvy. `agents.NETWORK` comes on top, for each network.
-pub const SWITCHES: [Switch; 4] = [
+pub const SWITCHES: [Switch; 5] = [
     Switch {
         name: "voice-text",
         part: MESSAGES,
@@ -83,6 +84,18 @@ pub const SWITCHES: [Switch; 4] = [
         about: "On this Mac, once an hour. What you sorted yourself stays where it is.",
         field: |s| &mut s.sort_chats,
         guard: None,
+    },
+    Switch {
+        name: "maps",
+        part: CHATS,
+        title: "Show places on a map",
+        about: "Loads the map around a place from OpenFreeMap, a free service, when you look at it. The service learns the area, some ten kilometres across, but not the place, the chat or who sent it. Turned off, the maps on this Mac are deleted.",
+        field: |s| &mut s.maps,
+        guard: Some(Guard {
+            now: "Places are now shown on a map",
+            then: "Places were shown on a map",
+            means: "OpenFreeMap learns their area.",
+        }),
     },
 ];
 
@@ -188,7 +201,9 @@ impl What {
         if let What::Switch(s) = self {
             let mut settings = Settings::load_strictly()?;
             *(s.field)(&mut settings) = on;
-            return settings.save();
+            settings.save()?;
+            // They tell which areas were looked at.
+            return if settings.maps { Ok(()) } else { map::forget() };
         }
         if let What::Space(id) = self {
             return if on { store.restore_space(id) } else { store.delete_space(id) };

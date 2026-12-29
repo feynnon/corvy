@@ -92,11 +92,14 @@ pub struct Settings {
     pub picture_text: bool,
     /// Sorts new chats into Work and Private.
     pub sort_chats: bool,
+    /// Shows places on a map. OpenFreeMap then learns their area (map.rs), so
+    /// it is off unless the user turns it on.
+    pub maps: bool,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { voice_text: true, ask_claude: false, picture_text: true, sort_chats: true }
+        Settings { voice_text: true, ask_claude: false, picture_text: true, sort_chats: true, maps: false }
     }
 }
 
@@ -108,7 +111,7 @@ impl Settings {
     /// What is set. If the file can't be read, all of it is off: nobody knows
     /// then what the user turned off, so that waits until it can be.
     pub fn load() -> Settings {
-        let off = Settings { voice_text: false, ask_claude: false, picture_text: false, sort_chats: false };
+        let off = Settings { voice_text: false, ask_claude: false, picture_text: false, sort_chats: false, maps: false };
         Self::load_strictly().unwrap_or(off)
     }
 

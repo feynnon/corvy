@@ -178,6 +178,12 @@ const settingsPage = (() => {
       arrange(card, rows);
     }
     arrange(now.column, [now.say, now.trouble, ...[...parts.keys()].map((title) => now.cards.get(title).parentElement)]);
+    // Opened for one of them: it is in the middle, with the keyboard on its switch.
+    const wanted = now.rows.get(now.at);
+    if (!wanted) return;
+    now.at = null;
+    wanted.box.scrollIntoView({ block: 'center' });
+    wanted.right.querySelector('.switch')?.focus({ preventScroll: true });
   }
 
   async function load() {
@@ -192,12 +198,13 @@ const settingsPage = (() => {
     draw();
   }
 
-  function open() {
+  // `at`: the setting it is about.
+  function open(at) {
     closeMenu();
     if (dictation && !dictation.ended) endDictation();
     hush();
     // Without an open chat its keys do nothing, and nothing counts as read.
-    Object.assign(now, { open: true, loaded: false, back: state.chat, list: [], rows: new Map(), cards: new Map(), wrong: new Map() });
+    Object.assign(now, { open: true, at, loaded: false, back: state.chat, list: [], rows: new Map(), cards: new Map(), wrong: new Map() });
     state.chat = state.info = null;
     now.say = el('div', { class: 'say' });
     now.trouble = el('div', { class: 'error', role: 'alert' });

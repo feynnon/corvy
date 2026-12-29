@@ -14,7 +14,8 @@ import { deflateSync, crc32 } from 'node:zlib';
 import { webkit } from 'playwright-core';
 import { dictating, dictate } from './dictate.mjs';
 import { reactor, reacting } from './react.mjs';
-import { agentAccess, notices, setting, settingUp } from './settings.mjs';
+import { agentAccess, isOn, notices, setting, settingUp, switchTo } from './settings.mjs';
+import { locating, locations, mapsAreOn, mapSquare } from './location.mjs';
 import { attaching, filing, waitingPicture } from './files.mjs';
 import { sharing, shared } from './album.mjs';
 import { things } from './things.mjs';
@@ -76,7 +77,7 @@ function made(cmd, args) {
     case 'status': return {
       networks: CHATS.map((c) => ({ network: c.network, chats: 1, unread: c.unread, chats_still_loading_history: loading })),
       workspaces: spacesOf(CHATS), to_review: reviewing().length,
-      last_sync: lastLook ?? ago(0), agent_access: { networks: [...agentAccess(), ...keptNetworks], chats: [...kept] }, notices: notices(),
+      last_sync: lastLook ?? ago(0), agent_access: { networks: [...agentAccess(), ...keptNetworks], chats: [...kept] }, notices: notices(), maps: isOn('maps'),
     };
     // Slower than anything else, as when the bridges have just started.
     case 'accounts': return new Promise((r) => setTimeout(r, 1500, accounts));
@@ -104,7 +105,7 @@ function made(cmd, args) {
     case 'heard': return 'um hi just calling about Thursday';
     case 'connect': return { network: args.bridge, ok: false, message: 'login window closed before the login finished' };
     case 'react': case 'reactions': return reactor(cmd, args, GROUP);
-    default: return setting(cmd, args) ?? dictating(cmd, args) ?? attaching(cmd, args) ?? drafting(cmd, args) ?? space(cmd, args, CHATS) ?? {};
+    default: return setting(cmd, args) ?? locating(cmd, args) ?? dictating(cmd, args) ?? attaching(cmd, args) ?? drafting(cmd, args) ?? space(cmd, args, CHATS) ?? {};
   }
 }
 const REAL = process.env.REAL === '1';
@@ -203,6 +204,11 @@ const server = createServer(async (req, res) => {
   }
   const waits = req.url.startsWith('/media/attached') && waitingPicture(decodeURIComponent(req.url.slice('/media/'.length)));
   if (waits) { res.setHeader('content-type', 'image/svg+xml'); return res.end(waits); }
+  if (req.url.startsWith('/media/map')) {
+    const found = mapSquare(decodeURIComponent(req.url.slice('/media/'.length)));
+    if (!found) res.statusCode = 404;
+    return res.end(found);
+  }
   if (req.url.startsWith('/media/')) {
     if (await shared(decodeURIComponent(req.url.slice('/media/'.length)), req, res)) return;
     const png = { $pic: PIXEL, $note: SCREENSHOT }[decodeURIComponent(req.url.slice('/media/'.length))];
@@ -711,6 +717,9 @@ if (!REAL) {
   await filing({ page, check, out, sent, open });
   await sharing({ page, check, out, sent, answers: slowly, family: CHATS[1], open });
   await things({ page, check, out, sent, answers: slowly, family: CHATS[1], open });
+
+  mapsAreOn(() => isOn('maps'));
+  await locations({ page, check, out, chats: CHATS, slowly, switchMaps: (on) => switchTo('maps', on), open: async (name) => { await page.locator('#chats .row', { hasText: name }).locator('.main').click(); await title(name); } });
 
   // Settle, snooze, mute, pin.
   for (const [i, name] of ['Mira Sommer', 'Book club', 'Tom Berger', 'Yoga on Mondays', 'Nadia Vogt'].entries()) CHATS.push(chat(`!more${i}:x`, name, i % 2 ? 'whatsapp' : 'signal', 'direct', 0, 5000 + i, 'See you then!'));

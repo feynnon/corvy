@@ -16,6 +16,8 @@ const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 const find = (name) => it.list.find((s) => s.name === name);
 export const agentAccess = () => it.list.filter((s) => s.network && !s.on).map((s) => s.network);
 export const notices = () => it.told;
+export const isOn = (name) => find(name).on;
+export const switchTo = (name, on) => { find(name).on = on; };
 
 export function setting(cmd, args) {
   switch (cmd) {

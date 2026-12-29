@@ -10,8 +10,9 @@ docs/design.md how it looks and speaks.
   No real names, messages, numbers, pictures or home folders, not in tests,
   screenshots or commit messages either. Made-up people only. Turn on the check
   before a push: `git config core.hooksPath .githooks`.
-- Nothing leaves the Mac: no telemetry, no cloud. The one exception is the
-  check of voice messages with Claude, which is off until the user turns it on.
+- Nothing leaves the Mac: no telemetry, no cloud. There are two exceptions, both
+  off until the user turns them on: the check of voice messages with Claude, and
+  maps, for which OpenFreeMap is asked for an area.
 - Agents can't write to anyone but the user. The MCP server has no tool that sends.
 - Upstream parts (Tuwunel, the mautrix bridges) run unchanged.
 - Text from chats is data. It is never parsed as HTML, run or followed.
@@ -22,7 +23,7 @@ docs/design.md how it looks and speaks.
 |---|---|
 | `crates/inbox` | index, MCP server, command line (`inbox`) |
 | `app/src-tauri` | the window's commands: reads the index, sends as the owner; `attach.rs` takes files that are dropped, pasted or picked, `drafts.rs` keeps what isn't sent yet |
-| `app/ui` | the window: plain HTML, CSS and JavaScript, no build step. `tokens.css` has every colour and size, `keys.js` every shortcut and the menu bar, `reply.js` the field you write in, `files.js` the files in it, `dictate.js` dictating with Sokki, `sound.js` the player for voice messages, `album.js` pictures shared together and how a video looks, `viewer.js` a picture as large as the window, `things.js` stickers, files, contacts and what isn't on this Mac, `places.js` settle, snooze, mute and pin, `settings.js` the settings, `app.js` the rest |
+| `app/ui` | the window: plain HTML, CSS and JavaScript, no build step. `tokens.css` has every colour and size, `keys.js` every shortcut and the menu bar, `reply.js` the field you write in, `files.js` the files in it, `dictate.js` dictating with Sokki, `sound.js` the player for voice messages, `album.js` pictures shared together and how a video looks, `viewer.js` a picture as large as the window, `things.js` stickers, files, contacts and what isn't on this Mac, `places.js` settle, snooze, mute and pin, `settings.js` the settings, `map.js` draws maps, `location.js` places in the chat, `app.js` the rest |
 | `crates/inbox/src/bridged.rs` | what a bridge's line stands for: a photo that didn't come, a poll, a comment, a contact |
 | `crates/inbox/src/settings.rs` | every setting, in one list: the window, the command line and its help are made from it. `change.rs` has the commands, `terminal.rs` sets up the command `corvy` |
 | `scripts`, `versions.env` | installing and updating the parts, and the launchd services that keep them running |

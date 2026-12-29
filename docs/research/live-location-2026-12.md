@@ -76,7 +76,16 @@ WhatsApp group can be on one map today, without moving.
 ## Not confirmed
 
 - A real live location wasn't recorded on the wire; what linked devices don't get is from 1, 2, 4, 5 and 6.
-- Whether WhatsApp's messages always carry the small picture, and how large it is.
+
+## What was built (2026-12-29)
+
+- Places with a map in the message, and all starts of a chat on one large map, with OpenFreeMap as in the table; off
+  until it is turned on ([architecture](../architecture.md)).
+- Not with the picture in the message: counted, hardly any location has one (100 × 100 where it does).
+- Not with MapLibre: Corvy needs a tenth of it. Its own drawing (`app/ui/map.js`) is some 420 lines and takes 17 ms for
+  a move in a full window. The fullest square of a city centre had 800 kB, 10,000 shapes and 70,000 corners.
+- One area is 258 squares, 10 to 15 MB in a city, two seconds. `curl` has to ask for the squares packed, but for the
+  list of versions unpacked: it gets that packed too if it asks.
 
 ## Sources
 

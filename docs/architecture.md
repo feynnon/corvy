@@ -41,6 +41,7 @@
 | `~/Library/Application Support/local-inbox/index.sqlite` | the search index (WAL), and what only you can say: your spaces (`spaces`), which chat is in which (`workspaces`) and which are settled, snoozed, muted or pinned (`places`). A new sync can't bring those three tables back |
 | `~/Library/Application Support/local-inbox/settings.json`, `agent-access.json` | what the user has set, and what agents may not read |
 | `~/Library/Application Support/local-inbox/drafts.json` (600) | what was written and not sent yet, by chat. Only the window reads it |
+| `~/Library/Application Support/local-inbox/maps/` (700) | only with `maps` on: the squares of the map that were loaded, 300 MB at most; deleted when it is turned off |
 | `~/.config/local-inbox/` (700) | owner password and access token, registration token, double-puppet token; `work.md`: what counts as work for you |
 | `~/Library/Logs/local-inbox/` | logs |
 
@@ -130,6 +131,25 @@ notice. The indexer then takes the reaction out again, or puts back the one that
 couldn't be taken back; `reactions_over` keeps those for a day for that. Notices
 from anyone else do nothing.
 Details and sources: [research](research/2026-12-29-reactions.md).
+
+A **place** in a message is its coordinates in `events.geo`, checked once
+(`place.rs`), and the name and address the bridge wrote into its text. Agents get it
+as `place` wherever they may read the chat. WhatsApp's bridge says only where a live
+location began, never where it went, so the window says "was here at", never "is"
+([what the networks pass on](research/live-location-2026-12.md)).
+
+The **map** behind it is the one thing besides Claude that asks someone outside, and
+only with the setting `maps` on (`map.rs`). The window says which place it shows; Rust
+works out the block of 12 × 12 squares of a fixed grid it is in and loads all of it,
+in a fixed order, from `tiles.openfreemap.org`. So the service learns an area some ten
+kilometres across and the Mac's internet address. macOS's `curl` does it, without
+settings from outside, over https only, without following a redirect, with a limit for
+each square and for all. Addresses are put together from checked numbers and the name
+of the newest map; nothing from a message goes into one. A map loads when its card
+comes into sight. `map.js` reads the squares (vector tiles) and draws them on a canvas;
+they are data from others, so what is damaged or much too full is left out, and names
+are drawn, never put into the page. `app/tests/town.mjs` makes squares of a made-up
+town, so tests ask nobody. **Open in Maps** hands the coordinates to Apple's app.
 
 Files are sent by the app alone as well (`files.rs`; `attach.rs` in the app). The window
 never gets a path or the right to read a file. It says which way one came: `drop`,

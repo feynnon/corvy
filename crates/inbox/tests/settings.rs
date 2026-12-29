@@ -92,7 +92,7 @@ fn each_setting_is_listed_read_and_changed() {
     let run = |args: &[&str]| shell(dir.path(), args);
     let all: Value = serde_json::from_str(&run(&["settings", "--json"]).unwrap()).unwrap();
     let names: Vec<&str> = all["settings"].as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["voice-text", "voice-check", "picture-text", "sort-chats", "agents.signal", "agents.whatsapp"]);
+    assert_eq!(names, ["voice-text", "voice-check", "picture-text", "sort-chats", "maps", "agents.signal", "agents.whatsapp"]);
     let text = run(&["settings"]).unwrap();
     for s in all["settings"].as_array().unwrap() {
         assert!(["name", "title", "about"].iter().all(|k| text.contains(s[k].as_str().unwrap())), "{text}");
@@ -122,6 +122,38 @@ fn each_setting_is_listed_read_and_changed() {
     assert!(run(&["settings", "sort-chats", "off"]).unwrap_err().contains("settings.json"));
     assert_eq!(std::fs::read_to_string(dir.path().join("settings.json")).unwrap(), "{ broken");
     drop(store);
+}
+
+#[test]
+fn turning_maps_off_deletes_them_whoever_does_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = installed(dir.path());
+    let maps = dir.path().join("maps");
+    let area = || {
+        std::fs::create_dir_all(&maps).unwrap();
+        std::fs::write(maps.join("14-8186-5448.pbf"), "made-up").unwrap();
+    };
+    let tile = inbox::map::Tile::parse("14/8186/5448").unwrap();
+    // Off from the start: nothing is shown, and nobody is asked.
+    area();
+    in_window(dir.path(), || {
+        assert!(!Settings::load().maps && inbox::map::tile(tile).is_none());
+        assert!(!inbox::map::load(40.0, -30.0).unwrap());
+    });
+    shell(dir.path(), &["settings", "maps", "on"]).unwrap();
+    assert_eq!(in_window(dir.path(), || inbox::map::tile(tile)).unwrap(), b"made-up");
+    shell(dir.path(), &["settings", "maps", "off"]).unwrap();
+    assert!(!maps.exists());
+    shell(dir.path(), &["settings", "maps", "on"]).unwrap();
+    area();
+    // Another setting leaves them.
+    shell(dir.path(), &["settings", "sort-chats", "off"]).unwrap();
+    assert!(maps.exists());
+    in_window(dir.path(), || settings::set(&store, &What::from_key("maps").unwrap(), false, By::Window).unwrap());
+    assert!(!maps.exists());
+    // A file that can't be read turns it off too.
+    std::fs::write(dir.path().join("settings.json"), "{ broken").unwrap();
+    assert!(!in_window(dir.path(), || inbox::map::load(40.0, -30.0).unwrap()));
 }
 
 #[test]
@@ -214,11 +246,11 @@ fn a_broken_file_takes_only_its_own_settings_away() {
         (all["settings"].as_array().unwrap().iter().filter(|s| s["network"].is_null()).count(), all["settings"].as_array().unwrap().len(), trouble)
     };
     let (access, set) = (dir.path().join("agent-access.json"), dir.path().join("settings.json"));
-    assert_eq!(names(), (4, 6, String::new()));
+    assert_eq!(names(), (5, 7, String::new()));
 
     std::fs::write(&access, "{ broken").unwrap();
     let (switches, all, why) = names();
-    assert!((switches, all) == (4, 4) && why.contains("agent-access.json"), "{why}");
+    assert!((switches, all) == (5, 5) && why.contains("agent-access.json"), "{why}");
     assert!(run(&["settings"]).unwrap().contains(&format!("Some are missing here: {why}")));
     run(&["settings", "voice-check", "on"]).unwrap();
     run(&["settings", "voice-check", "off"]).unwrap();

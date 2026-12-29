@@ -198,6 +198,7 @@ fn status() -> Res {
     s["agent_access"] = serde_json::to_value(AgentAccess::load().ok()).map_err(err)?;
     // What a command let others see or deleted, until the user has answered.
     s["notices"] = json!(with_reader(inbox::settings::notices).unwrap_or_default());
+    s["maps"] = json!(config::Settings::load().maps);
     Ok(s)
 }
 
@@ -249,6 +250,24 @@ fn can_dictate() -> bool {
 fn dictate(on: bool) -> Res {
     sokki::dictate(&sokki::socket(), on).map_err(err)?;
     Ok(Value::Null)
+}
+
+/// Has the map around a place loaded, if the user turned maps on. The service
+/// is asked for the whole area, never for the place (inbox::map).
+#[tauri::command(async)]
+fn load_map(lat: f64, long: f64) -> Res {
+    Ok(json!({ "on": inbox::map::load(lat, long).map_err(err)? }))
+}
+
+/// Shows the place of a message in the Maps app. The window only says which
+/// message; where that is, the index knows.
+#[tauri::command(async)]
+fn open_place(message_id: String) -> Res {
+    let place = with_reader(|r| r.place(&message_id))?;
+    let (Some(lat), Some(long)) = (place["at"][0].as_f64(), place["at"][1].as_f64()) else { return Err("this place has no coordinates".into()) };
+    let name = inbox::matrix::encode(place["name"].as_str().unwrap_or("Location"));
+    let done = Command::new("/usr/bin/open").arg(format!("maps://?ll={lat},{long}&q={name}")).status().map_err(err)?;
+    if done.success() { Ok(Value::Null) } else { Err("Maps could not be opened".into()) }
 }
 
 /// Tells the window when Sokki listens, also if its own key started it. For as
@@ -416,6 +435,19 @@ fn media(path: &str, range: Option<&str>) -> tauri::http::Response<Vec<u8>> {
     let id = percent_decode(path.trim_start_matches('/'));
     if let Some(mxc) = id.strip_prefix("picture/") {
         return picture(mxc);
+    }
+    if let Some(tile) = id.strip_prefix("map/") {
+        let reply = tauri::http::Response::builder().header("Access-Control-Allow-Origin", "tauri://localhost");
+        return match inbox::map::Tile::parse(tile).and_then(inbox::map::tile) {
+            Some(bytes) => reply
+                .header("Content-Type", "application/octet-stream")
+                .header("X-Content-Type-Options", "nosniff")
+                // Gone when maps are turned off.
+                .header("Cache-Control", "no-store")
+                .body(bytes),
+            None => reply.status(404).body(Vec::new()),
+        }
+        .unwrap_or_default();
     }
     if let Some(id) = id.strip_prefix("attached/") {
         let reply = tauri::http::Response::builder();
@@ -589,7 +621,8 @@ fn self_check(app: tauri::AppHandle) {
               foot: document.getElementById('loading').innerText, styled: getComputedStyle(document.querySelector('.app')).display, \
               settings: Object.fromEntries([...document.querySelectorAll('.srow')].map((r) => [r.dataset.id, r.querySelector('.switch')?.ariaChecked ?? r.querySelector('.btn')?.innerText])), \
               command: document.querySelector('.say')?.innerText, changed: document.querySelectorAll('.changed').length, told: document.querySelectorAll('.told').length, \
-              size: [innerWidth, innerHeight], visible: document.visibilityState, dictate: document.getElementById('dictate')?.innerText }) }"
+              size: [innerWidth, innerHeight], visible: document.visibilityState, dictate: document.getElementById('dictate')?.innerText, \
+              maps: [...document.querySelectorAll('.map')].map((m) => m.classList.contains('there')) }) }"
         .replace("OPEN", &open.to_string());
     // On a copy of the index it may also change something: it snoozes a chat,
     // settles another and takes that back; then it corrects the first chat in
@@ -678,6 +711,8 @@ fn main() {
             accounts,
             can_dictate,
             dictate,
+            load_map,
+            open_place,
             mark_read,
             react,
             reactions,

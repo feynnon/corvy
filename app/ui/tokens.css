@@ -39,6 +39,21 @@
   --hit: light-dark(#d5dbff, #414c9c);       /* a word that was found */
   --shade: rgb(0 0 0 / .55);                 /* on a picture, below white */
 
+  /* A map (map.js): its grounds, its roads with their edge, the names on it. */
+  --map-land: light-dark(#eef0f4, #1b1e2f);
+  --map-green: light-dark(#cfe5cd, #22392f);
+  --map-plaza: light-dark(#f6ecd9, #3a3546);
+  --map-water: light-dark(#b4d3ea, #1d3a58);
+  --map-house: light-dark(#dfe2ea, #262a3f);
+  --map-road: light-dark(#ffffff, #33384f);
+  --map-main: light-dark(#ffffff, #434966);
+  --map-edge: light-dark(#d3d7e2, #171a28);
+  --map-rail: light-dark(#aab0c2, #5b6284);
+  --map-border: light-dark(#aab0c2, #5b6284);
+  --map-ink: light-dark(#4a4f66, #b9bed6);
+  --map-ink-green: light-dark(#2f5f36, #93c49b);
+  --map-ink-water: light-dark(#28567c, #8fbbe0);
+
   /* Type: the system's own, four sizes; 400 for text, 500 for names
      and buttons, 600 for what is unread or open. */
   --font: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;

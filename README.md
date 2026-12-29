@@ -167,7 +167,7 @@ here misses most misheard names, though. **Check voice messages with Claude** (i
 the [settings](#settings), off unless you turn it on) hands the text of voice
 messages, the names of the people in the chat and the words in Sokki's dictionary to
 your Claude Code, which finds misheard words and looks names of companies, products
-and places up on the web. Nothing else leaves this Mac, and voice messages from chats
+and places up on the web. Nothing else of them leaves this Mac, and voice messages from chats
 you keep from agents don't either. What Claude isn't sure of stays as heard, with a
 wavy line, until you decide.
 
@@ -197,6 +197,20 @@ saves it to Downloads.
 Some things never reach this Mac: photos your phone no longer had when you linked
 it, what can be seen only once, a location request. Corvy says what it was and
 whether your phone still has it. Agents get the same as `missing`.
+
+## Places
+
+A place someone sends shows with its name and address; a click opens it in the Maps
+app. Of a live location WhatsApp passes on only where it began, so Corvy shows that and
+says when it was; to follow someone, take your phone.
+
+**Show places on a map** (in the [settings](#settings), off unless you turn it on)
+draws a map into the message. A click opens it large, with everyone in the chat who
+began to share where they are within eight hours. The map comes from
+[OpenFreeMap](https://openfreemap.org), a free service with the data of
+OpenStreetMap, when the message comes into sight. The service learns the area, always a
+whole block some ten kilometres across, and your internet address; not the place, the
+chat or who sent it. The map stays on this Mac, and turning it off deletes it.
 
 ## Spaces
 
@@ -242,9 +256,10 @@ corvy settings --json               # for programs
 | `voice-check` | Check voice messages with Claude; their text then leaves this Mac | off |
 | `picture-text` | Read the text in pictures | on |
 | `sort-chats` | Sort new chats into Work and Private | on |
+| `maps` | Show places on a map; OpenFreeMap then learns their area | off |
 | `agents.NETWORK` | Agents may read this network, for example `agents.signal` | on |
 
-`voice-check` and `agents.NETWORK` protect you while they are off. An agent is told to turn
+`voice-check`, `maps` and `agents.NETWORK` protect you while they are off. An agent is told to turn
 them on only if you ask for exactly that, but a shell is no lock. So if a command turns
 one on, the window says so below the list until you press **Keep it** or **Undo**. It
 does that every time, also if you had it on before.

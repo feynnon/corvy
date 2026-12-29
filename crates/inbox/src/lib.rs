@@ -9,6 +9,7 @@ pub mod contacts;
 pub mod files;
 pub mod kinds;
 pub mod login;
+pub mod map;
 pub mod matrix;
 mod moving;
 pub mod mcp;

@@ -585,7 +585,8 @@ function bubble(m, goesOn, named, all = [m]) {
   if (playable(m) && !isVoice(m)) b.append(el('div', { class: 'title', text: m.attachment.name }));
   if (isContact(m)) b.append(...contact(m));
   else if (m.attachment) b.append(attachment(m));
-  if (text && m.transcript) b.append(...transcript(m));
+  if (m.place) b.append(...locations.parts(m));
+  else if (text && m.transcript) b.append(...transcript(m));
   else if (text) b.append(m.attachment || absent(m) ? el('div', { text }) : document.createTextNode(text));
   if (m.picture_text) b.append(...pictureText(m));
   const unheard = { pending: 'Transcribing…', failed: 'No transcript' }[m.transcript];
@@ -760,6 +761,7 @@ async function refreshStatus() {
     refreshHead();
     menuBar.again();
   }
+  locations.changed();
   renderSide();
 }
 

@@ -1,0 +1,41 @@
+/* A map (map.js), in a message and as large as the window (location.js). Its
+   grounds and roads are drawn; their colours are in tokens.css. */
+.map { position: relative; width: 100%; height: 100%; overflow: hidden; border-radius: var(--r-float); background: var(--map-land); color: var(--text); white-space: normal; user-select: none; contain: strict; }
+.map canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.map .by { position: absolute; right: 0; bottom: 0; padding: 0 6px; border-top-left-radius: var(--r-tag); background: color-mix(in srgb, var(--map-land) 82%, transparent); color: var(--muted); font-size: 9px; line-height: 16px; }
+.map .trouble { position: absolute; left: 0; right: 0; bottom: 24px; text-align: center; color: var(--muted); font-size: var(--size-small); }
+.map.there .trouble { display: none; }
+
+/* The point is where the place is; the face stands above it. */
+.pins { position: absolute; inset: 0; pointer-events: none; }
+.pin { --ring: var(--text); position: absolute; left: 0; top: 0; width: 0; height: 0; }
+.pin.was { --ring: var(--edge); } /* not where they are, but where they were */
+.pin::before { content: ''; position: absolute; left: -5px; top: -11px; border: 5px solid transparent; border-top: 9px solid var(--ring); border-bottom: 0; }
+.pin::after { content: ''; position: absolute; left: -3px; top: -3px; width: 6px; height: 6px; border-radius: 50%; background: var(--ring); box-shadow: 0 0 0 1.5px var(--bubble); }
+.map .pin .avatar { position: absolute; display: grid; left: -17px; top: -43px; width: 34px; height: 34px; border: 2px solid var(--bubble); border-radius: 50%; font-size: var(--size-tiny); box-shadow: 0 0 0 1.5px var(--ring), 0 3px 8px rgb(0 0 0 / .28); }
+.map .pin .sign { place-items: center; background: var(--me); color: var(--me-text); }
+.map .pin .sign .kind { width: 18px; height: 18px; }
+.pin .tagged { position: absolute; left: 24px; top: -36px; padding: 1px 6px; border: 1px solid var(--float-line); border-radius: var(--r-tag); background: var(--float); font-size: var(--size-tiny); line-height: 16px; white-space: nowrap; }
+
+/* In a message, 4 from its edges like a picture. */
+.msg:has(> .ground) { width: 372px; }
+.msg .ground { all: unset; display: block; width: calc(100% + 16px); height: 188px; margin: 4px -8px 6px; border-radius: var(--r-float); cursor: zoom-in; }
+.msg > .ground:first-child { margin-top: -4px; }
+.msg .ground:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.msg .called { display: block; font-weight: 500; }
+.msg .quiet { color: var(--quiet); }
+.msg .called .kind { width: 13px; height: 13px; vertical-align: -2px; margin-right: 4px; }
+.msg .file:has([data-kind="location"]) { display: block; width: fit-content; }
+
+/* As large as the window, by day and by night as the rest. */
+.viewer.atlas { color-scheme: light dark; }
+.atlas .stage { position: relative; overflow: hidden; outline: none; }
+.atlas .map { cursor: grab; touch-action: none; }
+.atlas .map:active { cursor: grabbing; }
+.folk { position: absolute; left: 12px; bottom: 12px; display: grid; gap: 2px; width: 240px; max-height: calc(100% - 24px); overflow-y: auto; padding: 4px; border: 1px solid var(--float-line); border-radius: var(--r-float); background: var(--float); box-shadow: var(--shadow); }
+.folk button { all: unset; box-sizing: border-box; display: grid; padding: 5px 8px; border-radius: var(--r); line-height: 17px; }
+.folk button:hover { background: var(--hover); }
+.folk button[aria-current="true"] { background: var(--active); }
+.folk button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.folk b { font-weight: 500; }
+.folk span { color: var(--muted); font-size: var(--size-small); }
