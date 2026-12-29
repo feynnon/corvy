@@ -76,7 +76,9 @@ CREATE TABLE IF NOT EXISTS events (
   missing TEXT,
   -- About a file (JSON): size in bytes, duration in ms, w and h; gif: a video
   -- that plays like one, voice: someone speaking. As the message says it.
-  info TEXT
+  info TEXT,
+  -- Of a location: "latitude,longitude" (place.rs).
+  geo TEXT
 );
 CREATE INDEX IF NOT EXISTS events_room_ts ON events (room_id, ts);
 -- Who wrote how much where, for contacts.rs: five times as fast with it.
@@ -237,6 +239,7 @@ pub struct Event {
     pub redacted: bool,
     pub missing: Option<String>,
     pub info: Option<String>,
+    pub geo: Option<String>,
 }
 
 /// Someone's reaction to a message, `target`.
@@ -332,6 +335,7 @@ fn add_missing(db: &Connection) -> Result<()> {
         && has_in(db, "spaces", "id")?
         && has_in(db, "events", "missing")?
         && has_in(db, "events", "info")?
+        && has_in(db, "events", "geo")?
     {
         return Ok(());
     }
@@ -372,6 +376,9 @@ fn add_missing(db: &Connection) -> Result<()> {
     }
     if !has_in(&tx, "events", "info")? {
         tx.execute_batch("ALTER TABLE events ADD COLUMN info TEXT;")?;
+    }
+    if !has_in(&tx, "events", "geo")? {
+        tx.execute_batch("ALTER TABLE events ADD COLUMN geo TEXT;")?;
     }
     // Not in SCHEMA, because the first two belong into it once.
     if !has_in(&tx, "spaces", "id")? {
@@ -508,8 +515,8 @@ impl Store {
     pub fn insert_event(&self, e: &Event) -> Result<bool> {
         let n = self.db.execute(
             "INSERT OR IGNORE INTO events (event_id, room_id, sender, ts, kind, body, media_url,
-               file_name, mimetype, reply_to, thread_root, replaces, redacted, missing, info)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+               file_name, mimetype, reply_to, thread_root, replaces, redacted, missing, info, geo)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 e.event_id,
                 e.room_id,
@@ -525,7 +532,8 @@ impl Store {
                 e.replaces,
                 e.redacted as i64,
                 e.missing,
-                e.info
+                e.info,
+                e.geo
             ],
         )?;
         if n == 0 {
@@ -534,7 +542,7 @@ impl Store {
         let first = e.replaces.as_deref().unwrap_or(&e.event_id);
         // What was deleted stays so, whichever of the two history brings first.
         self.db.execute(
-            "UPDATE events SET redacted = 1, body = NULL, media_url = NULL, file_name = NULL, info = NULL
+            "UPDATE events SET redacted = 1, body = NULL, media_url = NULL, file_name = NULL, info = NULL, geo = NULL
              WHERE replaces = ?1 AND redacted = 0 AND EXISTS (SELECT 1 FROM events f WHERE f.event_id = ?1 AND f.redacted = 1)",
             [first],
         )?;
@@ -669,9 +677,9 @@ impl Store {
     /// so does all the user did with it. False: it stayed as it was.
     pub(crate) fn renew(&self, e: &Event) -> Result<bool> {
         let n = self.db.execute(
-            "UPDATE events SET kind = ?2, body = ?3, file_name = ?4, mimetype = ?5, missing = ?6, info = ?7
+            "UPDATE events SET kind = ?2, body = ?3, file_name = ?4, mimetype = ?5, missing = ?6, info = ?7, geo = ?8
              WHERE event_id = ?1 AND media_url IS NULL AND redacted = 0",
-            params![e.event_id, e.kind, e.body, e.file_name, e.mimetype, e.missing, e.info],
+            params![e.event_id, e.kind, e.body, e.file_name, e.mimetype, e.missing, e.info, e.geo],
         )?;
         if n > 0 {
             let first = e.replaces.as_deref().unwrap_or(&e.event_id);
@@ -1083,7 +1091,7 @@ impl Store {
     /// A redaction removes the text, not the fact that a message was there.
     pub fn redact(&self, event_id: &str) -> Result<()> {
         self.db.execute(
-            "UPDATE events SET redacted = 1, body = NULL, media_url = NULL, file_name = NULL, info = NULL
+            "UPDATE events SET redacted = 1, body = NULL, media_url = NULL, file_name = NULL, info = NULL, geo = NULL
              WHERE event_id = ?1 OR replaces = ?1",
             [event_id],
         )?;
@@ -1844,7 +1852,7 @@ mod tests {
     fn an_index_from_before_what_is_missing_gets_the_column() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("i.sqlite");
-        Store::open(&path).unwrap().db.execute_batch("ALTER TABLE events DROP COLUMN missing; ALTER TABLE events DROP COLUMN info;").unwrap();
+        Store::open(&path).unwrap().db.execute_batch("ALTER TABLE events DROP COLUMN missing; ALTER TABLE events DROP COLUMN info; ALTER TABLE events DROP COLUMN geo;").unwrap();
         for id in ["$a", "$b"] {
             let st = Store::open(&path).unwrap();
             st.db

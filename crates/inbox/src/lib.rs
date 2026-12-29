@@ -15,6 +15,7 @@ pub mod mcp;
 pub mod note;
 pub mod ocr;
 pub mod picture;
+pub mod place;
 pub mod query;
 pub mod react;
 mod renew;

@@ -11,6 +11,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use crate::bridged::{self, split_header};
 use crate::files::Taken;
 use crate::kinds::file_name;
+use crate::place;
 use crate::store::{Space, Store, NEWS_SQL, PRIVATE, WORK};
 
 /// A moment (epoch milliseconds) as local time with its offset. A chat snoozed
@@ -70,8 +71,7 @@ fn one_line(kind: &str, body: Option<String>, file: Option<String>, max: usize) 
     let file = file.filter(|f| !f.is_empty()).map(|f| file_name(&f));
     let what = match kind {
         // Its text is an address and a map link.
-        "location" if body.as_ref().is_some_and(|b| b.starts_with("Live")) => return "Live location".into(),
-        "location" => return "Location".into(),
+        "location" => return preview(&place::called(body.as_deref().unwrap_or("")), max),
         "image" => "Photo",
         "video" => "Video",
         "sticker" => "Sticker",
@@ -605,6 +605,27 @@ impl<'a> Reader<'a> {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// Where a location message points: where it was moved to last and when, if
+    /// the network says so.
+    pub fn place(&self, id: &str) -> Result<Value> {
+        let (body, geo): (Option<String>, Option<String>) = self.store.db.query_row(
+            &format!("SELECT {BODY_SQL}, e.geo FROM events e WHERE e.event_id = ?1 AND e.kind = 'location' AND e.redacted = 0"),
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let moved: Option<(String, i64)> = self
+            .store
+            .db
+            .query_row("SELECT geo, ts FROM events WHERE replaces = ?1 AND geo IS NOT NULL ORDER BY ts DESC LIMIT 1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        let at = moved.as_ref().map(|(geo, _)| geo).or(geo.as_ref());
+        let mut p = place::described(body.as_deref().unwrap_or(""), at.map(String::as_str));
+        if let Some((_, ts)) = moved {
+            p["moved"] = json!(time(ts));
+        }
+        Ok(p)
+    }
+
     fn message(&self, members: &Members, id: &str) -> Result<Value> {
         let (sender, ts, kind, body, file, mime, reply_to, redacted, edited, heard, tidied, (fixes, missing, info, here)): (
             String,
@@ -658,6 +679,9 @@ impl<'a> Reader<'a> {
         }
         if kind != "text" {
             m["kind"] = json!(kind);
+        }
+        if kind == "location" {
+            m["place"] = self.place(id)?;
         }
         let body = body.filter(|b| !b.is_empty());
         let has_file = matches!(kind.as_str(), "image" | "video" | "audio" | "sticker" | "file");
@@ -1463,7 +1487,8 @@ mod tests {
         assert_eq!(line("audio", None, Some("Song.mp3")), "Song.mp3");
         assert_eq!(line("file", None, Some("Offer.pdf")), "Offer.pdf");
         assert_eq!(line("file", None, Some("")), "File");
-        assert_eq!(line("location", Some("Location: 1 Example Road\nhttps://maps.example/?q=1,2"), None), "Location");
+        assert_eq!(line("location", Some("Location: 1 Example Road\nhttps://maps.example/?q=1,2"), None), "1 Example Road");
+        assert_eq!(line("location", Some("Location: 1.0, 2.0"), None), "Location");
         assert_eq!(line("location", Some("Live location: 1,2"), None), "Live location");
 
         let (_d, st) = filled();

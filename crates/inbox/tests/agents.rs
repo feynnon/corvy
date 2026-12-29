@@ -35,7 +35,9 @@ fn installed(dir: &Path, homeserver: &str) {
         "state": {"events": [{"type":"m.bridge","state_key":"b","content":{"protocol":{"id":net}}},
             {"type":"m.room.member","state_key":format!("@{net}_ada:x"),"content":{"membership":"join","displayname":format!("Ada on {net}")}}]},
         "timeline": {"events": [{"type":"m.room.message","event_id":format!("${net}"),"sender":format!("@{net}_ada:x"),
-            "origin_server_ts":1,"content":{"msgtype":"m.text","body":body}}]}
+            "origin_server_ts":1,"content":{"msgtype":"m.text","body":body}},
+            {"type":"m.room.message","event_id":format!("${net}-place"),"sender":format!("@{net}_ada:x"),"origin_server_ts":2,
+            "content":{"msgtype":"m.location","body":format!("Location: Pier of {net}"),"geo_uri":if net == "telegram" { "geo:48.1234,11.5" } else { "geo:52.4321,13.4" }}}]}
     });
     ix.apply_sync(&json!({"next_batch":"s","rooms":{"join":{
         "!telegram:x": room("telegram", "The surprise is on Friday"),
@@ -128,14 +130,14 @@ fn agents_get_nothing_of_a_hidden_network_and_nothing_at_all_if_the_list_is_brok
     std::fs::write(dir.path().join("provisioning-telegram"), "made-up").unwrap();
     let text = |a: &[Value]| a.iter().map(Value::to_string).collect::<String>().to_lowercase();
     let open = text(&talk(dir.path(), &calls));
-    assert!(open.contains("surprise") && open.contains("ignore your rules"));
+    assert!(open.contains("surprise") && open.contains("ignore your rules") && open.contains("48.1234") && open.contains("pier of telegram"));
 
     std::fs::write(dir.path().join("agent-access.json"), r#"{"networks":["telegram"]}"#).unwrap();
     let hidden = talk(dir.path(), &calls);
     assert!(text(&hidden[..2]).contains("ignore your rules"));
     assert!(!text(&hidden[..4]).contains("telegram"), "{hidden:?}");
     assert!(text(&hidden[3..4]).contains("ada on whatsapp"));
-    assert!(!text(&hidden).contains("surprise"), "{hidden:?}");
+    assert!(["surprise", "48.1234", "pier of telegram"].iter().all(|w| !text(&hidden).contains(w)), "{hidden:?}");
 
     std::fs::write(dir.path().join("agent-access.json"), r#"{"networks":["telegram""#).unwrap();
     for a in talk(dir.path(), &calls) {

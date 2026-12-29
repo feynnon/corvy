@@ -14,18 +14,18 @@ use serde_json::Value;
 use std::time::{Duration, Instant};
 
 /// Raise it when `OLD` has something new: then all of it is read again.
-const PASS: &str = "renewed:1";
+const PASS: &str = "renewed:2";
 /// How many messages are changed at once; meanwhile nobody else can write.
 const PIECE: i64 = 200;
 /// How long it goes on at most; meanwhile nothing new comes in.
 const AT_ONCE: Duration = Duration::from_secs(3);
 
 /// The messages that may be more than they look like: a bridge's line about
-/// something it couldn't bring over, a call, a poll, a place without words. And
-/// files, whose size nobody kept.
+/// something it couldn't bring over, a call, a poll. And files, whose size, and
+/// places, whose coordinates nobody kept.
 const OLD: &str = "redacted = 0 AND ((media_url IS NOT NULL AND info IS NULL) OR kind = 'notice'
     OR (kind = 'text' AND (body LIKE '%(This message is a poll. Please open % to vote.)' OR body LIKE 'Incoming %call. Use the WhatsApp app to answer.'))
-    OR (kind = 'location' AND COALESCE(body, '') = ''))";
+    OR (kind = 'location' AND geo IS NULL))";
 
 /// How far it is, in rows of the index, which are numbered as they come.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -41,7 +41,7 @@ struct Pass {
 /// A message as the server tells it, if there is more to it.
 fn understood(room: &str, ev: &Value) -> Option<Event> {
     let e = message_from(room, ev).filter(|e| !e.redacted)?;
-    (e.info.is_some() || bridged::meant(says_now(&ev["content"])).is_some()).then_some(e)
+    (e.info.is_some() || e.geo.is_some() || bridged::meant(says_now(&ev["content"])).is_some()).then_some(e)
 }
 
 impl Indexer<'_> {
@@ -480,6 +480,18 @@ mod tests {
         let (well, _) = server(o.has.clone());
         while round(&well).unwrap() {}
         assert_eq!(o.is("$l"), is("image", "", "phone"));
+    }
+
+    #[test]
+    fn an_old_place_gets_its_coordinates() {
+        let mut o = old();
+        o.chat("!a:x");
+        o.add("!a:x", "$cafe", 1, json!({ "msgtype": "m.location", "body": "Location: Lake Café\nhttps://example.org/cafe", "geo_uri": "geo:48.1,11.5" }));
+        let (client, _) = server(o.has.clone());
+        assert!(!o.renew(&client, 9).unwrap());
+        let r = Reader { store: &o.st, owner: "@owner:x".into(), blocked: Default::default(), pictures: false };
+        let there = r.read_chat("!a:x", 9, None, None, None).unwrap()["messages"][0].clone();
+        assert_eq!((&there["place"], &there["kind"]), (&json!({ "at": [48.1, 11.5], "name": "Lake Café" }), &json!("location")));
     }
 
     #[test]

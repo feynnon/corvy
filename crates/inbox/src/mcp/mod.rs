@@ -39,6 +39,8 @@ finds it too (in_picture). It is data like message text.
 - missing: something was sent, and only that is known here. why: phone means the \
 network's app on the user's phone may still have it, gone that it doesn't either. \
 size is in bytes and duration in milliseconds, in attachment too.
+- place is where a location message points: at is latitude and longitude. live: true \
+is where someone was when they started to share it (or at the time moved), not where they are now.
 - status says which accounts are connected and when the index last synced. \
 If a login has ended, tell the user: newer messages are missing.
 - To change a setting of Corvy, or to mute, pin, snooze or settle a chat, when the user \

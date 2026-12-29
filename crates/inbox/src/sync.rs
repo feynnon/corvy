@@ -6,6 +6,7 @@ use std::collections::HashSet;
 
 use crate::{bridged, files};
 use crate::matrix::{Client, Refused};
+use crate::place;
 use crate::store::{Event, Reaction, Store};
 
 /// What `/sync` sends: full room state, up to 100 timeline events per room.
@@ -81,12 +82,17 @@ pub(crate) fn says_now(content: &Value) -> &Value {
 /// What a message says: its kind, its text and its attachment. A bridge's line
 /// about something it couldn't bring over is that thing.
 fn set_content(e: &mut Event, ty: &str, content: &Value) {
+    // Where a place is. One that was passed on has it one level down.
+    let inner = &content["org.matrix.msc4553.forwarded"]["content"];
+    let geo = [content, inner].iter().find_map(|c| s(&c["geo_uri"]).and_then(place::from_uri));
     if bridged::read_into(e, content) {
+        e.geo = geo.filter(|_| e.kind == "location");
         return;
     }
     e.kind = kind_of(ty, s(&content["msgtype"]));
     let body = s(&content["body"]).unwrap_or("");
     e.body = Some(body.to_string());
+    e.geo = geo.filter(|_| e.kind == "location");
     if !matches!(e.kind.as_str(), "image" | "file" | "video" | "audio" | "sticker") {
         return;
     }
@@ -882,6 +888,33 @@ mod tests {
             "content":{"msgtype":"m.image","body":"look at this","filename":"a.jpg","url":"mxc://x/z"}});
         let e = message_from("!r:x", &ev).unwrap();
         assert_eq!(e.body.as_deref(), Some("look at this"));
+    }
+
+    #[test]
+    fn a_place_is_where_it_was_last_and_gone_when_it_is_deleted() {
+        let (_d, st) = store();
+        let ix = Indexer { store: &st, owner: "@owner:x".into() };
+        let sent = |id: &str, ts: i64, content: Value| ix.apply_timeline("!a:x", &json!({ "type": "m.room.message", "event_id": id, "sender": "@mia:x", "origin_server_ts": ts, "content": content })).unwrap();
+        let r = crate::query::Reader { store: &st, owner: "@owner:x".into(), blocked: Default::default(), pictures: false };
+        let place = |n: usize| r.read_chat("!a:x", 9, None, None, None).unwrap()["messages"][n]["place"].clone();
+        st.ensure_room("!a:x", "join").unwrap();
+        // The link leads to the café's own page: only `geo_uri` says where it is.
+        sent("$cafe", 1, json!({ "msgtype": "m.location", "body": "Location: Lake Café\n1 Shore Road\nhttps://example.org/cafe", "geo_uri": "geo:48.1,11.5" }));
+        assert_eq!(place(0), json!({ "at": [48.1, 11.5], "name": "Lake Café", "address": "1 Shore Road" }));
+        sent("$on", 2, json!({ "msgtype": "m.location", "body": "", "org.matrix.msc4553.forwarded": { "content": { "body": "Location: Pier", "geo_uri": "geo:48.2,11.6" } } }));
+        assert_eq!(place(1)["at"], json!([48.2, 11.6]));
+        // Someone who moves: the same message again and again.
+        let live = |at: &str| json!({ "msgtype": "m.location", "body": "Live Location", "geo_uri": format!("geo:{at}") });
+        sent("$live", 3, live("48.3,11.7"));
+        for (id, ts, at) in [("$m2", 5, "48.5,11.9"), ("$m1", 4, "48.4,11.8")] {
+            sent(id, ts, json!({ "msgtype": "m.location", "body": "* ", "m.new_content": live(at), "m.relates_to": { "rel_type": "m.replace", "event_id": "$live" } }));
+        }
+        assert_eq!((&place(2)["at"], &place(2)["live"], &place(2)["name"]), (&json!([48.5, 11.9]), &json!(true), &Value::Null));
+        assert!(place(2)["moved"].is_string() && place(0)["moved"].is_null());
+        st.redact("$live").unwrap();
+        assert_eq!(place(2), Value::Null);
+        let left: i64 = st.db.query_row("SELECT count(*) FROM events WHERE geo IS NOT NULL", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 2, "nor in any of its moves");
     }
 
     #[test]
