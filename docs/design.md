@@ -78,8 +78,9 @@ room in a small window, and the pictures stay large enough to know people by.
 - Without the column (⌘B) what has to be said stands at the top of the chat.
 - Messages and the field you write in share their edges: 736 at most with 20 on
   each side, in the middle.
-- Nothing is cut off at 760 × 480, the smallest window: first the network and the
-  number of people go, then the keys on signs.
+- Nothing is cut off at 760 × 480, the smallest window: in the header first the number
+  of people goes, then the network's name, then the keys on signs. The network's logo
+  never goes.
 
 ## Elements
 
@@ -137,12 +138,17 @@ Colours, gold, signs, icon and logos stay Corvy's.
 
 The network's own logo, unchanged and in its own colour, 16 across, at the lower
 right of the picture, 2 of ground around it (`app/ui/networks/`, made by
-`design/logos/marks.py`). A network without a logo there shows its first letter. The name
-is written out in the header of the open chat and in the mark's `title`. The
+`design/logos/marks.py`). A network without a logo there shows its first letter. The
 logos say which network a chat is on and nothing else.
 
+Two places say it, the list and the header of the open chat, where the logo is 20
+and the name is written out beside it. The field you write in has neither: with both
+there as well it was too much (the owner's decision, 2026-12-29). A screen reader
+hears "Reply on Signal" there. The networks' colours stay in their logos: Signal's
+blue as a frame or a ground can't be told from Corvy's own, and Slack has four.
+
 ✓ the WhatsApp logo on the picture
-✗ a green dot; a logo in Corvy's blue
+✗ a green dot; a logo in Corvy's blue; a logo in the field you write in
 
 ## States
 

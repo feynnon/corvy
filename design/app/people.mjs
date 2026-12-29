@@ -37,5 +37,12 @@ const FAMILY = [
   { from: 'me', at: at('2026-12-28T16:34'), text: 'Ich! Und einen Salat mache ich auch.', reactions: [{ emoji: '👍', from: 'Paula Weber' }] },
   { from: 'Paula Weber', picture: 'paula', at: at('2026-12-28T16:39'), kind: 'image', attachment: { name: 'zettel.png', type: 'image/png' }, picture_text: 'Paket ist im Laden! Abholen bis Samstag 18 Uhr. Gruß, Kiosk am Park' },
 ].map((m, i) => ({ id: '$' + i, ...m }));
-export const MESSAGES = { house: FAMILY, jonas: [{ id: '$j', from: 'Jonas Weber', at: at('2026-12-28T15:20'), text: 'Passt, ich schicke eine Einladung für Donnerstag' }] };
+const LEA = [
+  { from: 'Lea Krause', picture: 'lea', at: at('2026-12-28T13:40'), text: 'Mein Zug kommt um halb drei an' },
+  { from: 'Lea Krause', picture: 'lea', at: at('2026-12-28T13:41'), text: 'Holst du mich ab? Ich habe den großen Rucksack dabei.' },
+  { from: 'me', at: at('2026-12-28T13:52'), text: 'Klar, ich warte vorne am Ausgang.' },
+  { from: 'Lea Krause', picture: 'lea', at: at('2026-12-28T13:58'), text: 'Danke! Dann gehen wir gleich essen, ich habe seit heute früh nichts gehabt.' },
+  { from: 'me', at: at('2026-12-28T14:02'), text: 'Bis gleich am Bahnhof' },
+].map((m, i) => ({ id: '$l' + i, ...m }));
+export const MESSAGES = { house: FAMILY, lea: LEA, jonas: [{ id: '$j', from: 'Jonas Weber', at: at('2026-12-28T15:20'), text: 'Passt, ich schicke eine Einladung für Donnerstag' }] };
 export const MEMBERS = { house: ['Paula Weber', 'Ben Weber', 'Lea Krause', 'Mara Lindt'] };

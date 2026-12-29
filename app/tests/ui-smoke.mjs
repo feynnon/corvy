@@ -256,6 +256,7 @@ if (!REAL) {
   check((await page.locator('.msg .avatar').count()) === 3 && (await page.locator('.msg .who .name').allInnerTexts()).join() === 'Paula Weber,Ben Weber,Paula Weber', 'a group shows who writes, once for messages in a row');
   check((await page.locator('#m-\\$g3 .quote').innerText()) === 'Paula Weber: Photo' && (await page.locator('#m-\\$g3 .quote svg').count()) === 1, 'an answer to a picture says so');
   check((await page.locator('#chat .crumb').innerText()).replace(/\s+/g, ' ').trim() === 'WhatsApp / 🏡 Family & friends 2 people' && (await page.locator('#chat .crumb .network').count()) === 1, 'at the top it says where the chat is and who is in it');
+  check((await page.getByLabel('Reply on WhatsApp').count()) === 1 && !(await page.locator('.compose .network').count()), 'a screen reader hears it where you write; there is no second logo there');
   const edges = await page.evaluate(() => { const at = (s) => document.querySelector(s).getBoundingClientRect(); return [at('.msg.me').right, at('.compose').right, at('.msg.them .avatar').left, at('.compose').left].map(Math.round); });
   check(edges[0] === edges[1] && edges[2] === edges[3], 'messages and the field to write in share their edges ' + edges);
   check((await page.locator('#m-\\$g2 > .meta').evaluate((m) => getComputedStyle(m).opacity)) === '0' && (await page.locator('#m-\\$g2').hover(), await page.locator('#m-\\$g2 > .meta').evaluate((m) => getComputedStyle(m).opacity)) === '1', 'a message right after another shows its time under the pointer');
@@ -675,6 +676,15 @@ if (!REAL) {
   const over = await page.evaluate(() => [...document.querySelectorAll('.side, .chat header, .compose, .row2, .find, #acts')].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.className || e.id));
   const apart = await page.evaluate(() => document.querySelector('.crumb').getBoundingClientRect().right <= document.getElementById('acts').getBoundingClientRect().left);
   check(!over.length && apart, 'nothing is cut off in the smallest window ' + over);
+  const top = () => page.evaluate(() => {
+    const logo = document.querySelector('.crumb .network'), l = logo.getBoundingClientRect(), t = document.querySelector('.crumb .title').getBoundingClientRect();
+    return `${logo.dataset.network} ${l.width}${l.left >= document.getElementById('chat').getBoundingClientRect().left + 20 && l.right < t.left && t.width > 60 ? '' : ' hidden'}${document.querySelector('.crumb .on').offsetWidth ? ' named' : ''}`;
+  });
+  const least = await top();
+  await page.setViewportSize({ width: 960, height: 600 });
+  const middle = await top();
+  await page.setViewportSize({ width: 760, height: 480 });
+  check(least === 'signal 20' && middle === 'signal 20 named', `the network's logo stays at the top in the smallest window, its name down to 960 (${least}, ${middle})`);
   await page.screenshot({ path: join(out, '8-small.png') });
   await page.setViewportSize({ width: 1280, height: 800 });
 

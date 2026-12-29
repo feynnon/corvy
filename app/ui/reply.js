@@ -25,7 +25,7 @@ function composer(c) {
   const id = c.chat_id;
   if (dictation && dictation.chat !== id) endDictation();
   hush();
-  const box = el('textarea', { id: 'reply', rows: 1, placeholder: 'Reply on ' + netName(c.network), 'aria-label': 'Reply', 'aria-keyshortcuts': spoken(COMMANDS.reply.key),
+  const box = el('textarea', { id: 'reply', rows: 1, placeholder: 'Reply on ' + netName(c.network), 'aria-label': 'Reply on ' + netName(c.network), 'aria-keyshortcuts': spoken(COMMANDS.reply.key),
     oninput: () => { drafts.set(id, box.value); fit(); } });
   box.value = drafts.get(id) || '';
   const word = el('span', { text: 'Send' });
