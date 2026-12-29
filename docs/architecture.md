@@ -38,7 +38,7 @@
 | `~/Library/Application Support/local-inbox/tuwunel/` | server config and database |
 | `~/Library/Application Support/local-inbox/bridges/<name>/` | bridge config, registration, bridge database |
 | `~/Library/Application Support/local-inbox/appservices/` | registrations Tuwunel loads (`appservice_dir`) |
-| `~/Library/Application Support/local-inbox/index.sqlite` | the search index (WAL), and what only you can say: which chats are work (`workspaces`) and which are settled, snoozed, muted or pinned (`places`). A new sync can't bring those two tables back |
+| `~/Library/Application Support/local-inbox/index.sqlite` | the search index (WAL), and what only you can say: your spaces (`spaces`), which chat is in which (`workspaces`) and which are settled, snoozed, muted or pinned (`places`). A new sync can't bring those three tables back |
 | `~/Library/Application Support/local-inbox/settings.json`, `agent-access.json` | what the user has set, and what agents may not read |
 | `~/.config/local-inbox/` (700) | owner password and access token, registration token, double-puppet token; `work.md`: what counts as work for you |
 | `~/Library/Logs/local-inbox/` | logs |
@@ -61,7 +61,7 @@
 `inbox index` long-polls `/sync` as the owner and writes rooms, members and
 messages into SQLite, then pages back through each room's history with
 `/messages` until it reaches the start. Agents and the app read the index. Agents
-write only a chat's workspace; the app also writes where you put a chat, the
+write only which space a chat is in; the app also writes where you put a chat, the
 corrections you take back in a voice message and your own reactions, and the
 commands below what the app would. If the
 indexer is not running, `inbox mcp` runs one sync pass itself before answering.
@@ -192,6 +192,24 @@ A label is `you` or `agent`. An agent's label never replaces yours, nor one you
 confirmed in the review. `inbox workspace` writes `agent`, and only with
 `--user-asked` `you`.
 
+## Spaces
+
+A chat is in one space. `spaces` has their names and their order; `work` and `private`
+keep these ids under any name, one the user made has its name in lower case. A chat
+without a label is work on Slack, else private. The sorting knows only these two, and
+does nothing while Work is deleted.
+
+The index can still be used by a Corvy from before there were spaces, so going back to
+one needs nothing done. `workspaces.workspace` still takes only `work` or `private`.
+For a chat in another space it keeps the one of these two the chat was in before, and
+`workspaces.space` has the other space. That one counts while `space_at` is the same as
+`at`. An older Corvy writes `at` and doesn't know `space_at`: so what it sets later is
+the newer choice, and wins. Both columns and the table are added when the index is
+opened (`add_missing` in `store.rs`); nothing in it is rewritten.
+
+A deleted space stays in the table (`gone`), and its chats keep pointing at it but count
+as private. So Undo, or a new space with that name, brings them back.
+
 ## Settings
 
 `settings.rs` has the one list: name, words, where it is kept, and whether it
@@ -220,8 +238,9 @@ window sends the note back with the answer, and an answer to a note that has cha
 since does nothing: the user hasn't seen the new one.
 
 `change.rs` has the commands, also those for one chat (`mute`, `pin`, `snooze`,
-`settle`, `workspace`, `agents`). They call what the window calls, and no network
-hears of it. About a hidden chat they answer as about one that doesn't exist, too.
+`settle`, `workspace`, `agents`), and `spaces` to make, rename and delete them. They call
+what the window calls, and no network hears of it. Renaming and deleting a space need
+`--user-asked`. Spaces in which every chat is kept from agents aren't listed. About a hidden chat they answer as about one that doesn't exist, too.
 Only `agents CHAT on` finds one, by its id or whole name, and then the window tells
 the user; that several have the name isn't said without `--include-hidden`. There is no
 MCP tool for any of this but `set_workspace`: an agent without a shell can't change what

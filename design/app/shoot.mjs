@@ -21,14 +21,15 @@ const open = process.env.OPEN ?? 'house';
 const { kept, ...more } = JSON.parse(process.env.CHAT || '{}');
 Object.assign(CHATS.find((c) => c.chat_id === open) || {}, more);
 
+const SPACES = [{ id: 'work', name: 'Work' }, { id: 'private', name: 'Private' }, { id: 'climbing', name: 'Climbing' }];
 const count = (n) => CHATS.filter((c) => c.network === n);
 const answers = {
   status: () => ({
     networks: ['whatsapp', 'signal', 'slack'].map((n) => ({ network: n, chats: count(n).length, unread: count(n).filter((c) => c.unread && c.state !== 'muted').length, chats_still_loading_history: 0 })),
-    workspaces: { work: 2, private: 8, to_review: 0 }, last_sync: new Date(NOW).toISOString(), agent_access: { networks: [], chats: kept ? [open] : [] },
+    workspaces: SPACES.map((s) => ({ ...s, chats: 0, unread: CHATS.filter((c) => c.workspace === s.id && c.unread && c.state !== 'muted').length })), to_review: 0, last_sync: new Date(NOW).toISOString(), agent_access: { networks: [], chats: kept ? [open] : [] },
   }),
   accounts: () => ({ whatsapp: { connected: true }, signal: { connected: true }, slack: { connected: true }, facebook: { connected: false }, instagram: { connected: false } }),
-  list_chats: () => CHATS,
+  list_chats: ({ workspace, network, view }) => CHATS.filter((c) => (!workspace || c.workspace === workspace) && (!network || c.network === network) && (view !== 'unread' || c.unread)),
   search: () => [],
   can_dictate: () => true,
   chat: ({ chatId }) => ({ ...CHATS.find((c) => c.chat_id === chatId), members: MEMBERS[chatId] || [] }),

@@ -232,7 +232,8 @@ fn spaces(g: &Given, store: &Store, owner: &Owner) -> Result<String> {
             }
             let lines = all.as_array().into_iter().flatten().map(|s| {
                 let unread = s["unread"].as_i64().filter(|n| *n > 0).map(|n| format!(", {n} unread")).unwrap_or_default();
-                format!("{:<30} {} chats{unread}", s["name"].as_str().unwrap_or(""), s["chats"])
+                let chats = if s["chats"] == 1 { "1 chat".into() } else { format!("{} chats", s["chats"]) };
+                format!("{:<30} {chats}{unread}", s["name"].as_str().unwrap_or(""))
             });
             return Ok(lines.collect::<Vec<_>>().join("\n"));
         }

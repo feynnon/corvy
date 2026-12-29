@@ -486,7 +486,7 @@ fn spaces_are_made_and_used_from_the_command_line_and_back() {
     assert_eq!(is_in(), "private");
     undo(&run(&["workspace", "!chess:x", "work"]).unwrap());
     run(&["workspace", "!chess:x", name, "--user-asked"]).unwrap();
-    assert!(run(&["spaces"]).unwrap().contains("Bo's $HOME & club              1 chats"));
+    assert!(run(&["spaces"]).unwrap().contains("Bo's $HOME & club              1 chat"));
     let chats: Value = serde_json::from_str(&run(&["chats", "--space", name]).unwrap()).unwrap();
     assert_eq!((&chats["total"], &chats["chats"][0]["chat_id"]), (&json!(1), &json!("!chess:x")));
     for args in [&["search", "hello", "--space", name][..], &["contacts", "--space", name], &["status", "--space", name]] {

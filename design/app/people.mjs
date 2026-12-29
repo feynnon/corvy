@@ -23,7 +23,7 @@ export const CHATS = [
   chat('jonas', 'Jonas Weber', 'whatsapp', '2026-12-28T15:20', { text: 'Passt, ich schicke eine Einladung für Donnerstag' }, { workspace: 'work' }),
   chat('lea', 'Lea Krause', 'signal', '2026-12-28T14:02', { from: 'me', text: 'Bis gleich am Bahnhof' }),
   chat('ben', 'Ben Weber', 'whatsapp', '2026-12-28T13:47', { kind: 'audio', text: 'Ich bringe den Kuchen mit, holst du die Getränke?' }, { unread: 1 }),
-  chat('hills', 'Kletterrunde', 'signal', '2026-12-28T12:10', { from: 'Tobi Lang', text: 'wer ist am Donnerstag dabei?' }, { kind: 'group' }),
+  chat('hills', 'Kletterrunde', 'signal', '2026-12-28T12:10', { from: 'Tobi Lang', text: 'wer ist am Donnerstag dabei?' }, { kind: 'group', workspace: 'climbing' }),
   chat('team', 'Produktteam', 'slack', '2026-12-28T10:05', { from: 'Mara Lindt', text: 'die Agenda für Montag steht' }, { kind: 'group', workspace: 'work' }),
   chat('mara', 'Mara Lindt', 'whatsapp', '2026-12-27T18:12', { text: 'Danke fürs Vorstellen!' }, { state: 'snoozed', snoozed_until: at('2026-12-29T09:00') }),
   chat('neigh', 'Nachbarn', 'whatsapp', '2026-12-28T11:31', { from: 'Sam Ritter', kind: 'location', text: 'Location' }, { kind: 'group', state: 'muted', unread: 4 }),

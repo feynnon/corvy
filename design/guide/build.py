@@ -117,7 +117,7 @@ measure = f'''<svg viewBox="0 0 424 168" style="width:100%;max-width:600px;margi
 
 line = lambda k, text, key='', cls='', now='': f'<div class="{cls}">{K(k)}{text}<span class="now">{now}</span>{key and f"<kbd>{key}</kbd>"}</div>'
 parts = (row('ben', cls='new', end=fresh) + row('jonas', cls='on') + row('hills') + group('Snoozed', 1) + row('mara')
-         + '<div class="tmenu">' + line('pin', 'Pin', '⇧⌘P') + line('mute', 'Mute', '⇧⌘M') + line('snooze', 'Snooze…', '⌘S', 'h') + line('settle', 'Settle', '⌘E') + line('move', 'Move to Work', '⌥⌘M', now='In Private') + line('kept', 'Keep from agents', now='They may read') + '</div>'
+         + '<div class="tmenu">' + line('pin', 'Pin', '⇧⌘P') + line('mute', 'Mute', '⇧⌘M') + line('snooze', 'Snooze…', '⌘S', 'h') + line('settle', 'Settle', '⌘E') + line('move', 'Move to…', '⌥⌘M', now='In Private') + line('kept', 'Keep from agents', now='They may read') + '</div>'
          + '<div class="tcard"><p>Message Ben Weber</p><div><button type="button" class="tb go">Send <kbd>↩</kbd></button></div></div>')
 LOOKS = {'A': ('Zwei Spalten', 'Gewählt. Eine Leiste statt zwei gibt dem Gespräch auch im kleinen Fenster Platz, und die Bilder bleiben groß genug, um Leute sofort zu erkennen.'),
          'B': ('Drei Spalten', 'Aufgeteilt wie vorher: Ansichten und Netzwerke sind immer zu sehen.'),

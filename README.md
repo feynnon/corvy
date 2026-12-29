@@ -15,8 +15,9 @@ readable by you and by your AI agents. Nothing passes through anyone else's clou
 - **Dictate instead of typing**, with [Sokki](https://sokki.org).
 - **Text in pictures**, typed out by your Mac below the picture, so you and your
   agents find it.
-- **Two workspaces, Work and Private.** Chats are sorted for you, on this Mac;
-  you correct what is wrong with one click.
+- **Spaces for your chats.** Work and Private are there from the start, and you add
+  your own: a club, a client, the family. What is work is sorted for you, on this
+  Mac; you correct what is wrong with one click.
 - **A list that empties.** Settle what is done, snooze what can wait, mute what
   shouldn't bother you, pin what matters.
 - **For you:** a native Mac app (Rust/Tauri).
@@ -65,9 +66,9 @@ numbers of the first nine chats.
 | Answer an earlier message, a later one, none | ⌘↑, ⌘↓, esc |
 | React to the last message, or to the one you went up to; take it back in the list of who reacted | ⇧⌘E, ⌫ |
 | All chats, Needs reply, Unread, Official mail | ⇧⌘A, ⇧⌘R, ⇧⌘U, ⇧⌘O |
-| Filter: these four, and one network at a time | ⇧⌘F |
-| Work and Private, only Work, only Private | ⌥⌘1, ⌥⌘2, ⌥⌘3 |
-| Move the open chat to Work or Private | ⌥⌘M |
+| Filter: these four, a space and a network, also together | ⇧⌘F |
+| All spaces, or one: the first, the second, up to the eighth | ⌥⌘1, ⌥⌘2 to ⌥⌘9 |
+| Move the open chat to another space | ⌥⌘M, then its number, or N for a new one |
 | Show or hide the sidebar | ⌘B |
 | Settings | ⌘, |
 
@@ -183,12 +184,22 @@ nothing leaves this Mac and nothing has to be installed. Search finds it, and
 agents get it as `picture_text` wherever they may read the chat. `inbox pictures`
 reads everything that is waiting at once.
 
-## Work and Private
+## Spaces
 
-Slack is work, everything else private, unless someone says otherwise:
+You see all chats until you turn on the filter (⇧⌘F), for a space, a network, what
+is unread, or several of these at once. What is on stands below the search, each with
+a cross, and holds while you search.
+
+A chat is in one space. **Work** and **Private** are there from the start. Make your
+own with **New space…** in the filter, or while you move a chat (⌥⌘M). A right click on
+a space in the filter renames or deletes it; its chats go to Private then, and
+**Undo** brings them back. Private can be renamed, but not deleted.
+
+At first Slack is work and everything else private, unless someone says otherwise:
 
 - **You**, in the chat's menu (right click, or **…**) or with ⌥⌘M. Nobody overrides that.
-- **A language model on this Mac.** New chats are sorted about once an hour
+- **A language model on this Mac.** New chats are sorted into Work and Private, never
+  into a space you made, about once an hour
   (`inbox sort` does it at once). It uses the model Sokki brings, or your own
   (`LOCAL_INBOX_LLAMA_SERVER`, `LOCAL_INBOX_MODEL`). Say what counts as work for
   you in `~/.config/local-inbox/work.md`.
@@ -224,13 +235,16 @@ one on, the window says so below the list until you press **Keep it** or **Undo*
 does that every time, also if you had it on before.
 
 What belongs to one chat has commands too: `mute`, `pin`, `snooze`, `settle`,
-`workspace` and `agents` (whether agents may read it). They do what the buttons
-do, and each answers with the way back:
+`workspace` and `agents` (whether agents may read it). So have the spaces. They do
+what the buttons do, and each answers with the way back:
 
 ```sh
 corvy snooze "Ada Lovelace" "tomorrow 14:00"
 corvy settle "Ada Lovelace" off
 corvy agents "Ada Lovelace" off
+corvy spaces add Climbing                 # corvy spaces: which there are
+corvy workspace "Ada Lovelace" Climbing
+corvy chats --space Climbing              # also for contacts, search and status
 ```
 
 To get the command `corvy`, press **Set up** at the top of the settings. That puts a
@@ -242,7 +256,7 @@ link into `~/.local/bin` and needs no password.
 small native window: the network's real login page in a private web view
 (nothing stored on disk; the session cookies go straight to the local bridge),
 or a QR code for WhatsApp. No copying cookies out of browser devtools. In the app,
-**Connect** beside a network in the filter (⇧⌘F) does the same.
+**Connect** beside a network in the settings (⌘,) does the same.
 
 ## Agents (MCP)
 
@@ -255,12 +269,13 @@ or a QR code for WhatsApp. No copying cookies out of browser devtools. In the ap
 | `read_chat` | messages of a chat; `before`/`after` a time or `around` a message |
 | `search` | full-text search; words match their beginnings (`steuer` → `Steuerbescheid`) |
 | `status` | connected accounts, counts, last sync |
-| `set_workspace` | put a chat into work or private; the only tool that changes anything |
+| `set_workspace` | put a chat into another space; the only tool that changes anything |
 
 After **Keep from agents** in a chat's menu, agents can't list, read or find that
 chat. **Let agents read it** in the same place takes it back.
 
-`list_chats`, `list_contacts` and `search` take `workspace` to see only work or only private.
+`list_chats`, `list_contacts` and `search` take `workspace` to see only one space;
+`status` lists them.
 Each chat has a `state` (pinned, active, snoozed, muted, settled); `in_front`
 leaves out what you put away.
 
@@ -311,8 +326,8 @@ Signal doesn't ring for notes to yourself: they come from your own account
   repo carries no patches.
 - **Native, no Docker.** Everything runs as plain macOS processes under
   `launchd`.
-- **Agents can't write to other people.** They read, they may sort chats into
-  workspaces, and a program may leave you a note in your own Signal chat.
+- **Agents can't write to other people.** They read, they may put chats into
+  spaces, and a program may leave you a note in your own Signal chat.
 
 ## Status
 

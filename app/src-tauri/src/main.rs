@@ -545,7 +545,7 @@ fn self_check(app: tauri::AppHandle) {
                put([ids[0]], {{ do: 'snooze', until: FOREVER }}).then(() => put([ids[1]], {{ do: 'settle' }})).then(() => undo.run()).then(() => {{ window.tried = 2; }}); }} }} \
              else if (window.tried === 1) ; \
              else if (!document.querySelector('.checkhead')) b('#review button', 'Check sorting')?.click(); \
-             else if (!document.querySelector('.decided')) (document.querySelector('.menu [role=menuitem]:not([aria-current])') || document.querySelector('.row.check .where'))?.click(); \
+             else if (!document.querySelector('.decided')) (document.querySelector('.menu [aria-checked=false]') || document.querySelector('.row.check .where'))?.click(); \
              else document.querySelector('.checkhead .btn')?.click(); }} {js}"
         )
     } else {

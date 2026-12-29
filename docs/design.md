@@ -68,9 +68,11 @@ room in a small window, and the pictures stay large enough to know people by.
 - The window has no title bar. A strip of 44 above the chats and the open chat's
   header of 52 move it (`data-tauri-drag-region`); the system's three buttons stand
   in the strip. Whatever covers the window leaves them 80 at the upper left.
-- Above the list: search, the filter, All / Work / Private. The filter holds the
-  views and the networks. While it hides chats, a line above the list says what is
-  shown and leads back to all.
+- Above the list: search and the filter, nothing else; at the start it shows all
+  chats. The filter has the spaces, the networks and the views in one menu that stays
+  open, because they go together: unread in Work on Signal. What is on stands below the
+  search as chips, and the search says where it looks ("Search in Work"). If it finds
+  nothing there, one button searches all chats (the owner's pick from four, 2026-12-29).
 - In the list: pinned chats, then the active ones. Snoozed, Muted and Settled are
   groups at the end, folded; their headings stay in sight at the bottom.
 - Below it: what the window has to say (a login that has ended, a notice, Undo),
@@ -106,7 +108,7 @@ decision, 2026-12-29). Colours, gold, signs, icon and logos stay Corvy's.
 | new in a row | the golden eye and "2 new" in `--new-ink`, under the time |
 | buttons of a row | their words, without keys: ⌘E is for the open chat, and its menu shows it. A click beside them opens the chat |
 | header | logo and network, a slash, the chat's name, what is not as usual about it, the people; at the right "…". No other button and no keys |
-| what is not as usual | beside the name in the header, in `--muted`, without a frame: the tag Work, a pin, a crossed bell, a clock with the time, a tick, a crossed robot (kept from agents), the first five as in the list. Each has its name as a `title` and for VoiceOver. A private, active chat that agents may read has none |
+| what is not as usual | beside the name in the header, in `--muted`, without a frame: the tag of its space, a pin, a crossed bell, a clock with the time, a tick, a crossed robot (kept from agents), the first five as in the list. Each has its name as a `title` and for VoiceOver. An active chat in Private that agents may read has none |
 | messages | each in a bubble with corners of 16, at most three quarters wide, the time in the lower right corner: theirs at the left on `--bubble` with a `--line`, yours at the right on `--me`. The first of a few has a corner of 4 towards the one who wrote it; within ten minutes the next one follows 2 below, else 12 |
 | who wrote it | where several people write: a face of 30 beside the first bubble, the name at the top in it. With one person neither, the header says it; what the network itself says has its name |
 | picture in a message | 4 from the edges of the bubble, 420 × 320 at most. What is written in it stands below, with the sign to copy it; a tick for a moment says it did |
@@ -119,8 +121,11 @@ decision, 2026-12-29). Colours, gold, signs, icon and logos stay Corvy's.
 | files dragged over the chat | the whole chat has a dashed edge in `--accent`, and in the middle "Drop files to attach". Where it takes none, the same in `--edge` says so. The list takes none: a file must not go to a chat you don't see |
 | what wasn't sent | above the answer field in `--alert`, with the reason and a cross; the words and the files stay in the field. If another chat is open by then, a notice names the chat and the reason, also if it never came to sending |
 | dictating | the button says Stop, with a dot in `--alert`, then "Writing…"; Send is faint meanwhile. Sokki shows the words itself, so there is nothing about them here |
-| menu | on `--float`, corners of 12, 4 inside; 32 for each line, with sign, name and key. A hint that says what a click does ("Connect") has `--accent` |
-| menu of a chat | the same behind "…" and under a right click on the header or a row. Each line says what it does and, in `--muted` at the right, how it is now: "Unpin · Pinned", "Move to Work · In Private", "Keep from agents · They may read". A second click on "…" closes it |
+| menu | on `--float`, corners of 12, 4 inside; 32 for each line, with sign, name and key. Where lines are chosen, the one that is on has a tick in the place of the sign. A hint that says what a click does ("Connect") has `--accent` |
+| filter | a menu: All chats; the spaces, with "2 new" and their key, and New space…; the networks as one row of logos, 34 high, the chosen one on `--active`; Needs reply, Unread, Official mail. A click on what is on turns it off. A right click on a space renames or deletes it |
+| what is on in the filter | a chip for each, 24 high, corners of 6, on `--active`: the network's logo, the name, a cross that takes only this one away |
+| tag of a space | beside the name in the list and in the header, for every space but Private; not in the list while it shows only that space. At most 84 wide in the list and 160 in the header, then it ends in "…" |
+| menu of a chat | the same behind "…" and under a right click on the header or a row. Each line says what it does and, in `--muted` at the right, how it is now: "Unpin · Pinned", "Move to… · In Private", "Keep from agents · They may read". A second click on "…" closes it. "Move to…" opens a second menu in the same place, with every space and its number, and New space… |
 | settings | the bar below the list: 32 high, with sign, word and key, `--active` while they are open. On the page a heading of 13 in 600 over each card; in the card a row for each setting, its name in 500, below it in `--muted` what it does and what leaves this Mac |
 | switch | 28 × 16, white on `--edge` when off and on `--me` when on, with a thin edge in `--accent`. It works at once, there is no Save. A setting that is on but can't work has a button in its place that helps ("Get Sokki") |
 | changed by a command | in the settings, "Changed … on the command line" and Undo below that row. If it lets others see more, also a card with a line in `--accent` below the list, with Undo and Keep it, until the user has answered |
@@ -138,8 +143,7 @@ decision, 2026-12-29). Colours, gold, signs, icon and logos stay Corvy's.
   on a pressed button.
 - [`app/ui/keys.js`](../app/ui/keys.js) is the only table of keys: buttons, menus and
   the menu bar take them from there.
-- Where there is no room, as in All, Work, Private and on a sign alone, the key shows
-  while ⌘ is held.
+- Where there is no room, as on a sign alone, the key shows while ⌘ is held.
 - A key on a button does what that button does, here and now.
 
 ✓ Settle ⌘E
@@ -182,7 +186,7 @@ No state is told by colour alone, and none is faded out.
 
 | State | How it shows |
 |---|---|
-| unread | name in 600, text in 500 and `--text`, and the golden eye with "2 new" at the end of the row. In the filter the same eye stands for Unread, in `--muted` while nothing is. An eye means nothing else |
+| unread | name in 600, text in 500 and `--text`, and the golden eye with "2 new" at the end of the row. An eye means nothing else |
 | new in the open chat | a line in `--new-line` with "New" in gold above the first message you haven't seen; it stays while the chat is open |
 | open | `--active` across the row, no stripe at its side |
 | under the pointer | `--hover`, and the buttons at the right |

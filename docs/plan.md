@@ -76,6 +76,8 @@ be installed by hand.
 - [x] Workspaces Work and Private (2026-12-28): Slack is work, the rest private;
       a local model sorts exceptions, the app has a review for them. Numbers:
       `research/2026-12-28-sorting-chats.md`.
+- [x] Spaces of your own beside Work and Private, and one filter for spaces, networks
+      and what is unread (2026-12-29).
 
 ### 4. Official mail
 - [ ] BA (Bundesagentur für Arbeit): Postfach via login with a stored TOTP secret.
