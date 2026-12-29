@@ -105,6 +105,12 @@ pub struct Ready {
 }
 
 impl Ready {
+    /// A plain file, as it is.
+    pub fn file(name: &str, mime: &str, path: PathBuf) -> Ready {
+        let size = std::fs::metadata(&path).map_or(0, |m| m.len());
+        Ready { kind: FILE, name: name.into(), mime: mime.into(), path, size, sides: None, ms: None, small: None }
+    }
+
     /// How the window shows it: picture, video, sound or file.
     pub fn looks(&self) -> &'static str {
         match self.kind {
@@ -186,8 +192,7 @@ impl Preparing<'_> {
             _ => "original",
         });
         std::fs::copy(original, &path).map_err(|e| anyhow!("“{name}” can’t be read: {e}."))?;
-        let size = std::fs::metadata(&path)?.len();
-        let file = Ready { kind: FILE, name, mime: mime.into(), path, size, sides: None, ms: None, small: None };
+        let file = Ready::file(&name, mime, path);
         match mime {
             "image/gif" => self.gif(file),
             _ if most == MOST_PICTURE => self.picture(file),

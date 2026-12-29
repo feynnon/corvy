@@ -25,6 +25,8 @@ use inbox::react::Reacting;
 use inbox::sokki;
 use inbox::store::{Before, Label, Put, Store, Workspace};
 
+mod attach;
+
 // Commands are `async` so they run off the main thread: a slow bridge or a
 // busy disk must not freeze the window.
 type Res = Result<Value, String>;
@@ -357,6 +359,18 @@ fn media(path: &str, range: Option<&str>) -> tauri::http::Response<Vec<u8>> {
     if let Some(mxc) = id.strip_prefix("picture/") {
         return picture(mxc);
     }
+    if let Some(id) = id.strip_prefix("attached/") {
+        let reply = tauri::http::Response::builder();
+        return match attach::picture(id) {
+            Some((bytes, mime)) => reply
+                .header("Content-Type", mime)
+                .header("X-Content-Type-Options", "nosniff")
+                .header("Cache-Control", "no-store")
+                .body(bytes),
+            None => reply.status(404).body(Vec::new()),
+        }
+        .unwrap_or_default();
+    }
     let found = media_of(&id).ok().and_then(|m| {
         // "audio/ogg; codecs=opus"
         let base = m.mime.split(';').next().unwrap_or("").trim();
@@ -565,6 +579,15 @@ fn self_check(app: tauri::AppHandle) {
 }
 
 fn main() {
+    // The window starts itself again, in a sandbox, to draw a picture that is to
+    // be sent (inbox::picture).
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "picture-ready") {
+        std::process::exit(match inbox::picture::answer(&args[1..]) {
+            Ok(()) => 0,
+            Err(e) => { eprintln!("corvy: {e:#}"); 1 }
+        });
+    }
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             list_chats,
@@ -593,7 +616,11 @@ fn main() {
             reactions,
             set_agent_access,
             connect,
-            save_attachment
+            save_attachment,
+            attach::attach,
+            attach::make_ready,
+            attach::detach,
+            attach::send_files
         ])
         .register_asynchronous_uri_scheme_protocol("media", |_ctx, req, responder| {
             let path = req.uri().path().to_string();
@@ -605,6 +632,7 @@ fn main() {
             if config::index_path().exists() {
                 let _ = Store::open(&config::index_path());
             }
+            attach::sweep();
             watch(app.handle().clone());
             follow_dictation(app.handle().clone());
             if let Some(w) = app.get_webview_window("main") {
@@ -629,15 +657,20 @@ fn main() {
         })
         // As in other Mac apps, closing the window leaves the app running, and a
         // click in the Dock brings the window back.
-        .on_window_event(|w, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+        .on_window_event(|w, event| match event {
+            tauri::WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
                 put_away(w);
             }
+            tauri::WindowEvent::DragDrop(event) => attach::dragged(w, event),
+            _ => {}
         })
         .build(tauri::generate_context!())
         .expect("the inbox window failed to start")
         .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                attach::leave();
+            }
             if let tauri::RunEvent::Reopen { has_visible_windows: false, .. } = event
                 && let Some(w) = app.get_webview_window("main")
             {
