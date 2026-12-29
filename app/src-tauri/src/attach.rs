@@ -6,7 +6,7 @@
 
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -15,7 +15,7 @@ use tauri::Emitter;
 
 use crate::{err, Res};
 use inbox::config::{self, Owner};
-use inbox::files::{self, Outgoing, Preparing, Sending, Taken};
+use inbox::files::{self, Outgoing, Preparing, Ready, Sending, Taken, Unsure};
 use inbox::matrix::Client;
 use inbox::store::Store;
 
@@ -39,6 +39,16 @@ impl Drop for Item {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         let _ = std::fs::remove_dir_all(&self.folder);
+        self.from.iter().for_each(|from| tidy(from));
+    }
+}
+
+/// A pasted picture and a promised file were only written down for Corvy. The
+/// last one in a folder takes that along. The user's own files aren't touched.
+fn tidy(from: &Path) {
+    if from.starts_with(waiting()) {
+        let _ = std::fs::remove_file(from);
+        let _ = from.parent().map(std::fs::remove_dir);
     }
 }
 
@@ -136,13 +146,18 @@ pub async fn attach(window: tauri::WebviewWindow, chat_id: String, from: String)
 
 fn put_in(chat: &str, came: Came) -> Res {
     let (mut put, mut errors) = (Vec::new(), came.errors);
+    let mut left_out = false;
     for file in came.files {
         if items().values().filter(|i| i.chat == chat).count() >= MOST {
-            errors.push(format!("Only {MOST} files go at once, so some were left out."));
-            break;
+            left_out = true;
+            tidy(&file);
+            continue;
         }
         match files::glance(&file) {
-            Err(e) => errors.push(e.to_string()),
+            Err(e) => {
+                errors.push(e.to_string());
+                tidy(&file);
+            }
             Ok((name, size)) => {
                 let (id, folder) = new_folder().map_err(err)?;
                 put.push(json!({ "id": id, "name": name, "size": size, "looks": looks(&name) }));
@@ -151,7 +166,16 @@ fn put_in(chat: &str, came: Came) -> Res {
             }
         }
     }
+    if left_out {
+        errors.push(format!("Only {MOST} files go at once, so some were left out."));
+    }
     Ok(json!({ "files": put, "errors": errors }))
+}
+
+/// Files that were let go where nothing takes them.
+#[tauri::command]
+pub async fn forget_drop() {
+    let _ = tauri::async_runtime::spawn_blocking(|| dropped().all().files.iter().for_each(|file| tidy(file))).await;
 }
 
 /// How it probably looks, until its content is read.
@@ -169,50 +193,58 @@ fn looks(name: &str) -> &'static str {
 #[tauri::command]
 pub async fn make_ready(app: tauri::AppHandle, id: String) -> Res {
     tauri::async_runtime::spawn_blocking(move || {
-        // One after the other, so that thirty photos don't stop the Mac. They
-        // don't wait for a long video.
-        static VIDEOS: Mutex<()> = Mutex::new(());
-        static OTHERS: Mutex<()> = Mutex::new(());
-        let gone = "The file was taken away.";
-        let video = items().get(&id).and_then(|i| Some(looks(&i.from.as_ref()?.to_string_lossy()) == "video")).ok_or(gone)?;
-        let turn = if video { &VIDEOS } else { &OTHERS }.lock().unwrap_or_else(|broken| broken.into_inner());
-        let (chat, folder, from, stop) = {
-            let mut items = items();
-            let item = items.get_mut(&id).ok_or(gone)?;
-            (item.chat.clone(), item.folder.clone(), item.from.take().ok_or(gone)?, item.stop.clone())
-        };
-        let store = Store::open_read(&config::index_path()).map_err(err)?;
-        let taken = Taken::of(&store, &chat).map_err(err)?.ok_or("This chat takes no files.")?;
-        let owner = Owner::load().map_err(err)?;
-        let server = Client::new(&owner.homeserver, &owner.access_token).upload_limit().ok().flatten().unwrap_or(SERVER);
         let percent = |n: u8| { let _ = app.emit("getting-ready", json!({ "id": id, "percent": n })); };
-        let program = std::env::current_exe().map_err(err)?;
-        let how = Preparing { taken: &taken, server, program: &program, folder: &folder, percent: &percent, stop: &stop };
-        let ready = how.ready(&from);
-        drop(turn);
-        // A pasted picture was only written down for this. The last one there
-        // takes the folder along.
-        if from.starts_with(waiting()) {
-            let _ = std::fs::remove_file(&from);
-            let _ = from.parent().map(std::fs::remove_dir);
-        }
-        let mut items = items();
-        match ready {
-            Err(e) => {
-                items.remove(&id);
-                Err(e.to_string())
-            }
-            Ok(ready) => {
-                // Taken away meanwhile: its folder is already gone.
-                let item = items.get_mut(&id).ok_or(gone)?;
-                let about = json!({ "id": id, "name": ready.name, "size": ready.size, "looks": ready.looks(), "picture": ready.small.is_some() });
-                item.out = Some(Outgoing::new(ready, &id));
-                Ok(about)
-            }
-        }
+        prepare(&id, |chat, from, folder, stop| {
+            let store = Store::open_read(&config::index_path())?;
+            let taken = Taken::of(&store, chat)?.ok_or_else(|| anyhow::anyhow!("This chat takes no files."))?;
+            let owner = Owner::load()?;
+            let server = Client::new(&owner.homeserver, &owner.access_token).upload_limit().ok().flatten().unwrap_or(SERVER);
+            let program = std::env::current_exe()?;
+            Preparing { taken: &taken, server, program: &program, folder, percent: &percent, stop }.ready(from)
+        })
     })
     .await
     .map_err(err)?
+}
+
+/// One file's way to being ready, whatever `work` does to it. If that fails,
+/// nothing of it stays.
+fn prepare(id: &str, work: impl FnOnce(&str, &Path, &Path, &AtomicBool) -> anyhow::Result<Ready>) -> Res {
+    // One after the other, so that thirty photos don't stop the Mac. They don't
+    // wait for a long video.
+    static VIDEOS: Mutex<()> = Mutex::new(());
+    static OTHERS: Mutex<()> = Mutex::new(());
+    let gone = "The file was taken away.";
+    let video = items().get(id).and_then(|i| Some(looks(&i.from.as_ref()?.to_string_lossy()) == "video")).ok_or(gone)?;
+    let turn = if video { &VIDEOS } else { &OTHERS }.lock().unwrap_or_else(|broken| broken.into_inner());
+    let (chat, folder, from, stop) = {
+        let mut items = items();
+        let item = items.get_mut(id).ok_or(gone)?;
+        (item.chat.clone(), item.folder.clone(), item.from.take().ok_or(gone)?, item.stop.clone())
+    };
+    let ready = work(&chat, &from, &folder, &stop);
+    drop(turn);
+    tidy(&from);
+    let mut items = items();
+    match ready {
+        Err(e) => {
+            let item = items.remove(id);
+            drop(items);
+            drop(item);
+            Err(e.to_string())
+        }
+        Ok(ready) => {
+            let Some(item) = items.get_mut(id) else {
+                // Taken away meanwhile, and its folder with it; what was written
+                // after that goes too.
+                let _ = std::fs::remove_dir_all(&folder);
+                return Err(gone.into());
+            };
+            let about = json!({ "id": id, "name": ready.name, "size": ready.size, "looks": ready.looks(), "picture": ready.small.is_some() });
+            item.out = Some(Outgoing::new(ready, id, item.stop.clone()));
+            Ok(about)
+        }
+    }
 }
 
 /// The user took a file out of the reply field.
@@ -222,8 +254,34 @@ pub fn detach(id: String) {
     drop(gone); // deletes its copy, without holding up the others
 }
 
+/// A text that got no answer, by chat: the same again is the same message.
+static UNSURE: Mutex<BTreeMap<String, Unsure>> = Mutex::new(BTreeMap::new());
+
+fn with_unsure<T>(chat: &str, send: impl FnOnce(&mut Option<Unsure>) -> T) -> T {
+    let all = || UNSURE.lock().unwrap_or_else(|broken| broken.into_inner());
+    let mut unsure = all().remove(chat);
+    let done = send(&mut unsure);
+    if let Some(unsure) = unsure {
+        all().insert(chat.into(), unsure);
+    }
+    done
+}
+
+/// Sends what is in the reply field without files.
+#[tauri::command(async)]
+pub fn send(chat_id: String, text: String, reply_to: Option<String>) -> Res {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("empty message".into());
+    }
+    let owner = Owner::load().map_err(err)?;
+    let client = Client::new(&owner.homeserver, &owner.access_token);
+    with_unsure(&chat_id, |unsure| files::send_text(&client, &chat_id, text, reply_to.as_deref(), unsure)).map_err(|e| format!("{e:#}"))?;
+    Ok(Value::Null)
+}
+
 /// Sends files from the reply field with the text there, in this order. Which
-/// one it is at comes as the event `sending`.
+/// one it is at comes as the event `sending`; which ones went, in the answer.
 #[tauri::command]
 pub async fn send_files(app: tauri::AppHandle, chat_id: String, ids: Vec<String>, text: String, reply_to: Option<String>) -> Res {
     tauri::async_runtime::spawn_blocking(move || {
@@ -234,11 +292,11 @@ pub async fn send_files(app: tauri::AppHandle, chat_id: String, ids: Vec<String>
             let client = Client::new(&owner.homeserver, &owner.access_token);
             let sending = Sending { store: &store, client: &client, ready: &|network| inbox::can_send(network, &owner) };
             let step = |at: usize| { let _ = app.emit("sending", json!({ "chat_id": chat_id, "at": at + 1, "of": ids.len() })); };
-            Ok(sending.send(&chat_id, &mut out, text.trim(), reply_to.as_deref(), &step))
+            Ok(with_unsure(&chat_id, |unsure| sending.send(&chat_id, &mut out, text.trim(), reply_to.as_deref(), unsure, &step)))
         })();
         let sent = sent.unwrap_or_else(|e| files::Outcome { error: Some(e.to_string()), ..Default::default() });
-        put_back(&ids, out, sent.sent);
-        Ok(json!({ "sent": ids[..sent.sent], "text_sent": sent.text_sent, "error": sent.error }))
+        put_back(out, &sent.sent);
+        Ok(json!({ "sent": sent.sent, "text_sent": sent.text_sent, "error": sent.error }))
     })
     .await
     .map_err(err)?
@@ -246,6 +304,9 @@ pub async fn send_files(app: tauri::AppHandle, chat_id: String, ids: Vec<String>
 
 /// All of them or none. While they are out nobody else can send them.
 fn take_out(chat: &str, ids: &[String]) -> Result<Vec<Outgoing>, String> {
+    if ids.is_empty() {
+        return Err("There is no file to send.".into());
+    }
     let mut items = items();
     for (n, id) in ids.iter().enumerate() {
         match items.get(id) {
@@ -258,13 +319,13 @@ fn take_out(chat: &str, ids: &[String]) -> Result<Vec<Outgoing>, String> {
     Ok(ids.iter().filter_map(|id| items.get_mut(id)?.out.take()).collect())
 }
 
-/// What wasn't sent waits again, the rest is gone.
-fn put_back(ids: &[String], out: Vec<Outgoing>, sent: usize) {
+/// What wasn't sent waits again, unless it was taken away; the rest is gone.
+fn put_back(out: Vec<Outgoing>, sent: &[String]) {
     let mut items = items();
-    for (n, (id, file)) in ids.iter().zip(out).enumerate() {
-        if n < sent {
-            items.remove(id);
-        } else if let Some(item) = items.get_mut(id) {
+    for file in out {
+        if sent.contains(&file.id) {
+            items.remove(&file.id);
+        } else if let Some(item) = items.get_mut(&file.id) {
             item.out = Some(file);
         }
     }
@@ -349,7 +410,7 @@ mod mac {
     ];
 
     /// The files on a pasteboard, else the picture on it.
-    fn on(board: &NSPasteboard) -> Came {
+    pub fn on(board: &NSPasteboard) -> Came {
         let only_files = NSDictionary::from_slices(&[unsafe { NSPasteboardURLReadingFileURLsOnlyKey }], &[&*NSNumber::new_bool(true)]);
         let only_files = unsafe { only_files.cast_unchecked() };
         let urls = unsafe { board.readObjectsForClasses_options(&NSArray::from_slice(&[NSURL::class()]), Some(only_files)) };
@@ -501,32 +562,41 @@ mod tests {
         (dir, ids, said["errors"].as_array().unwrap().iter().map(text).collect())
     }
 
-    /// As if `make_ready` had been there.
+    /// Through `prepare`, with a small picture, as if it had one.
     fn ready(id: &str) {
-        let path = items()[id].folder.join("ready");
-        std::fs::write(&path, "made up").unwrap();
-        let ready = files::Ready::file("a.txt", "text/plain", path);
-        items().get_mut(id).unwrap().out = Some(Outgoing::new(ready, id));
+        let said = prepare(id, |_, from, folder, _| {
+            let path = folder.join("ready");
+            std::fs::copy(from, &path)?;
+            let mut ready = Ready::file("a.txt", "text/plain", path);
+            ready.small = Some((b"small".to_vec(), "image/png".into(), (1, 1)));
+            Ok(ready)
+        });
+        assert_eq!(said.unwrap(), json!({ "id": id, "name": "a.txt", "size": 7, "looks": "file", "picture": true }));
     }
 
     #[test]
     fn a_file_goes_only_where_it_was_put_and_only_once() {
-        let (_d, ids, errors) = put("!a:x", &["a.txt", "b.jpg"]);
-        assert_eq!((ids.len(), errors), (2, vec!["before".to_string()]));
+        let (_d, ids, errors) = put("!a:x", &["a.txt", "b.jpg", "c.txt"]);
+        assert_eq!((ids.len(), errors), (3, vec!["before".to_string()]));
         let no = |chat: &str, ids: &[String]| take_out(chat, ids).err().unwrap();
         assert_eq!(no("!a:x", &ids), "A file isn’t ready yet.");
         ids.iter().for_each(|id| ready(id));
         assert_eq!(no("!b:x", &ids), "That file belongs to another chat.");
         assert_eq!(no("!a:x", &[ids[0].clone(), ids[0].clone()]), "A file isn’t ready yet.");
         assert_eq!(no("!a:x", &["f0".into()]), "A file isn’t there any more.");
+        assert_eq!(no("!a:x", &[]), "There is no file to send.");
 
-        let folder = items()[&ids[0]].folder.clone();
+        let folder = |id: &String| items()[id].folder.clone();
+        let folders: Vec<_> = ids.iter().map(folder).collect();
         let out = take_out("!a:x", &ids).unwrap();
         assert_eq!(no("!a:x", &ids), "A file isn’t ready yet.", "it is being sent already");
-        // The second one wasn't sent: it waits again, the first is gone.
-        put_back(&ids, out, 1);
-        assert!(!folder.exists() && !items().contains_key(&ids[0]));
-        assert_eq!(take_out("!a:x", &ids[1..]).unwrap().len(), 1);
+        // Only the last one went. The first was taken away meanwhile, the second
+        // waits again.
+        detach(ids[0].clone());
+        put_back(out, &ids[2..]);
+        assert_eq!(folders.iter().map(|f| f.exists()).collect::<Vec<_>>(), [false, true, false]);
+        assert!(!items().contains_key(&ids[0]) && !items().contains_key(&ids[2]));
+        assert_eq!(take_out("!a:x", &ids[1..2]).unwrap().len(), 1);
         detach(ids[1].clone());
         assert!(!items().contains_key(&ids[1]));
     }
@@ -536,6 +606,7 @@ mod tests {
         let many: Vec<String> = (0..MOST + 3).map(|n| format!("{n}.txt")).collect();
         let (dir, ids, errors) = put("!many:x", &many.iter().map(String::as_str).collect::<Vec<_>>());
         assert_eq!((ids.len(), errors.last().unwrap().as_str()), (MOST, "Only 30 files go at once, so some were left out."));
+        assert!(many.iter().all(|n| dir.path().join(n).exists()), "the user's own files stay");
         std::fs::create_dir(dir.path().join("Trip")).unwrap();
         let said = put_in("!c:x", Came { files: vec![dir.path().join("Trip"), dir.path().join("gone")], ..Default::default() }).unwrap();
         assert_eq!((said["files"].as_array().unwrap().len(), said["errors"].as_array().unwrap().len()), (0, 2));
@@ -543,13 +614,97 @@ mod tests {
     }
 
     #[test]
+    fn what_doesnt_get_ready_leaves_nothing() {
+        let (_d, ids, _) = put("!e:x", &["a.txt", "b.txt"]);
+        let folder = items()[&ids[0]].folder.clone();
+        assert_eq!(prepare(&ids[0], |chat, _, _, _| anyhow::bail!("no {chat}")).unwrap_err(), "no !e:x");
+        assert!(!items().contains_key(&ids[0]) && !folder.exists());
+        // Taken away while it is made: it hears of it, and what it wrote goes.
+        let folder = items()[&ids[1]].folder.clone();
+        let said = prepare(&ids[1], |_, _, folder, stop| {
+            detach(ids[1].clone());
+            assert!(stop.load(Ordering::Relaxed));
+            std::fs::create_dir_all(folder)?;
+            std::fs::write(folder.join("ready"), "made up")?;
+            Ok(Ready::file("b.txt", "text/plain", folder.join("ready")))
+        });
+        assert_eq!(said.unwrap_err(), "The file was taken away.");
+        assert!(!folder.exists() && prepare(&ids[1], |_, _, _, _| unreachable!()).is_err());
+    }
+
+    /// What Corvy itself wrote down on the way in goes on every way out.
+    #[test]
+    fn pasted_pictures_and_promised_files_are_tidied_away() {
+        let written = || {
+            let file = new_folder().unwrap().1.join("Picture.png");
+            std::fs::write(&file, "made up").unwrap();
+            file
+        };
+        let put = |file: &PathBuf| {
+            let said = put_in("!p:x", Came { files: vec![file.clone()], ..Default::default() }).unwrap();
+            said["files"][0]["id"].as_str().unwrap().to_string()
+        };
+        let gone = |file: &PathBuf| !file.parent().unwrap().exists();
+        let made = written();
+        ready(&put(&made));
+        assert!(gone(&made), "made ready");
+        let taken = written();
+        detach(put(&taken));
+        assert!(gone(&taken), "taken away before");
+        let empty = written();
+        std::fs::write(&empty, "").unwrap();
+        put_in("!p:x", Came { files: vec![empty.clone()], ..Default::default() }).unwrap();
+        assert!(gone(&empty), "refused");
+        // Photos writes several into one folder.
+        let (one, two) = (written(), "Second.png");
+        let two = one.with_file_name(two);
+        std::fs::write(&two, "made up").unwrap();
+        tidy(&one);
+        assert!(!one.exists() && two.exists());
+        tidy(&two);
+        assert!(gone(&two));
+        items().retain(|_, i| i.chat != "!p:x");
+    }
+
+    #[test]
     fn the_window_gets_pictures_and_nothing_else() {
         let (_d, ids, _) = put("!d:x", &["a.txt"]);
+        let large = format!("{}/large", ids[0]);
         assert!(picture(&ids[0]).is_none(), "not ready");
         ready(&ids[0]);
-        for path in [ids[0].clone(), format!("{}/large", ids[0]), "../../etc/passwd".into()] {
-            assert!(picture(&path).is_none(), "{path}");
+        // The text itself stays here, however it is asked for.
+        for path in [&ids[0], &large] {
+            assert_eq!(picture(path), Some((b"small".to_vec(), "image/png")));
         }
+        assert!(picture("../../etc/passwd").is_none());
+        items().get_mut(&ids[0]).unwrap().out.as_mut().unwrap().ready.small.as_mut().unwrap().1 = "text/html".into();
+        assert!(picture(&ids[0]).is_none(), "a picture and nothing else");
         detach(ids[0].clone());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_pasteboard_gives_files_before_pictures() {
+        use objc2_app_kit::{NSPasteboard, NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSPasteboardTypeString, NSPasteboardTypeTIFF};
+        use objc2_foundation::{NSArray, NSData, NSString};
+        // One of its own, so that the user's isn't touched.
+        let board = NSPasteboard::pasteboardWithUniqueName();
+        let (text, png, tiff, url) = unsafe { (NSPasteboardTypeString, NSPasteboardTypePNG, NSPasteboardTypeTIFF, NSPasteboardTypeFileURL) };
+        let kinds = |kinds: &[&NSString]| unsafe { board.declareTypes_owner(&NSArray::from_slice(kinds), None) };
+        kinds(&[text]);
+        board.setString_forType(&NSString::from_str("words"), text);
+        assert!(mac::on(&board).files.is_empty());
+        kinds(&[tiff, png]);
+        board.setData_forType(Some(&NSData::with_bytes(b"a tiff")), tiff);
+        board.setData_forType(Some(&NSData::with_bytes(b"a png")), png);
+        let came = mac::on(&board).files;
+        assert!(came.len() == 1 && came[0].ends_with("Picture.png") && std::fs::read(&came[0]).unwrap() == b"a png");
+        came.iter().for_each(|file| tidy(file));
+        // The Finder puts a picture of the file beside it.
+        kinds(&[png, url]);
+        board.setData_forType(Some(&NSData::with_bytes(b"a png")), png);
+        board.setString_forType(&NSString::from_str("file:///Library/Made%20up.pdf"), url);
+        assert_eq!(mac::on(&board).files, [PathBuf::from("/Library/Made up.pdf")]);
+        board.clearContents();
     }
 }

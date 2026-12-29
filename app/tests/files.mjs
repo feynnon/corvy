@@ -6,15 +6,15 @@ import { join } from 'node:path';
 // wanted. A file waits to be ready for as long as `hold` has its name.
 const desk = { next: [], errors: [], asked: [], hold: new Map(), broken: {}, outcome: null, here: new Map(), last: 0 };
 export function attaching(cmd, args) {
-  if (!['attach', 'make_ready', 'detach', 'send_files'].includes(cmd)) return undefined;
+  if (!['attach', 'make_ready', 'detach', 'forget_drop', 'send_files'].includes(cmd)) return undefined;
   desk.asked.push({ cmd, ...args });
   switch (cmd) {
     case 'attach': return (async () => {
-      await desk.hold.get('coming')?.wait;
-      const files = desk.next.map(([name, size, looks, now]) => ({ id: `f${++desk.last}`, name, size, looks, now }));
-      for (const f of files) desk.here.set(f.id, { ...f, chat: args.chatId });
-      const errors = desk.errors;
+      const { next, errors } = desk;
       Object.assign(desk, { next: [], errors: [] });
+      await desk.hold.get('coming')?.wait;
+      const files = next.map(([name, size, looks, now]) => ({ id: `f${++desk.last}`, name, size, looks, now }));
+      for (const f of files) desk.here.set(f.id, { ...f, chat: args.chatId });
       return { files: files.map(({ now, ...f }) => f), errors };
     })();
     case 'make_ready': return (async () => {
@@ -24,11 +24,12 @@ export function attaching(cmd, args) {
       return { id: f.id, name: f.now || f.name, size: f.size, looks: f.looks, picture: f.looks !== 'file' };
     })();
     case 'detach': desk.here.delete(args.id); return null;
+    case 'forget_drop': return null;
     default: return (async () => {
       await desk.hold.get('sending')?.wait;
       const o = desk.outcome;
       desk.outcome = null;
-      return o ? { ...o, sent: args.ids.slice(0, o.sent) } : { sent: args.ids, text_sent: true, error: null };
+      return o ? { ...o, sent: args.ids.slice(0, o.sent) } : { sent: args.ids.filter((id) => desk.here.has(id)), text_sent: true, error: null };
     })();
   }
 }
@@ -52,7 +53,20 @@ export async function filing({ page, check, out, sent, open }) {
   const send = () => page.locator('.compose [type=submit] span').innerText();
   const card = (name) => page.locator('.compose').screenshot({ path: join(out, name) });
   const middle = async (s) => { const r = await page.locator(s).first().boundingBox(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; };
-  const dropped = async (files, errors = []) => { Object.assign(desk, { next: files, errors }); await tell({ dropped: true, ...(await middle('#msgs')) }); };
+  // Does something and waits until Corvy has been asked for it.
+  const until = async (cmd, does) => {
+    const before = asked(cmd).length;
+    await does();
+    for (let i = 0; i < 200 && asked(cmd).length === before; i++) await page.waitForTimeout(10);
+    return asked(cmd).length > before;
+  };
+  const dropped = async (files, errors = []) => {
+    Object.assign(desk, { next: files, errors });
+    const at = await middle('#msgs');
+    return until('attach', () => tell({ dropped: true, ...at }));
+  };
+  const free = () => page.waitForFunction(() => !document.getElementById('reply').disabled, null, { timeout: 3000 }).then(() => true, () => false);
+  const gone = () => asked('send_files').at(-1).ids.map((id) => desk.here.get(id)?.name);
 
   // A chat that takes none.
   await open('Jonas');
@@ -89,8 +103,8 @@ export async function filing({ page, check, out, sent, open }) {
   await tell({ over: true, ...(await middle('#chats')) });
   check(!(await page.locator('#drop').count()), 'the list doesn’t');
   const before = asked('attach').length;
-  await tell({ dropped: true, ...(await middle('#chats .row')) });
-  check(asked('attach').length === before && !(await page.locator('#drop').count()), 'and what is let go there goes nowhere');
+  const row = await middle('#chats .row');
+  check((await until('forget_drop', () => tell({ dropped: true, ...row }))) && asked('attach').length === before && !(await page.locator('#drop').count()), 'and what is let go there goes nowhere, and Corvy keeps nothing of it');
   const film = hold('Boat.MOV');
   await dropped([['Boat.MOV', 38_000_000, 'video', 'Boat.mp4'], ['Beach.jpg', 1_900_000, 'picture']], ['“Trip” is a folder. Compress it first, then send that file.']);
   check(await settled('IMG_1.jpg,Boat.MOV …,Beach.jpg,Offer.pdf') && asked('attach').at(-1).from === 'drop', 'several at once join those that are there');
@@ -152,9 +166,8 @@ export async function filing({ page, check, out, sent, open }) {
   await settled('Never.mov …');
   await page.keyboard.press('Enter');
   await page.getByLabel('Remove Never.mov').click();
+  check((await free()) && asked('send_files').length === 2, 'unless you take it away: then nothing goes, and you can write again at once');
   never();
-  await page.waitForFunction(() => !document.getElementById('reply').disabled);
-  check(asked('send_files').length === 2, 'unless you take it away: then nothing goes');
 
   // Before it is even there: Photos fetches one first, or you are quick after ⌘V.
   const fetched = hold('coming');
@@ -169,6 +182,89 @@ export async function filing({ page, check, out, sent, open }) {
   fetched();
   await page.waitForFunction(() => !document.getElementById('reply').disabled);
   check(asked('send_files').length === 3 && asked('send_files')[2].text === 'With a picture' && asked('send_files')[2].ids.length === 1 && (await page.locator('#files').innerText()) === '', 'but with it');
+
+  // Send takes what is there when you press it, also if it has to wait for that.
+  // What you add after it is for the next message.
+  const [long, cloud] = [hold('Long.mov'), hold('coming')];
+  await dropped([['Cloud.jpg', 1000, 'picture']]);
+  desk.hold.delete('coming');
+  await dropped([['Long.mov', 90_000_000, 'video', 'Long.mp4']]);
+  await settled('Long.mov …');
+  await page.fill('#reply', 'The film');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.getElementById('reply').disabled);
+  await dropped([['Private.pdf', 1000, 'file']]);
+  await settled('Long.mov …,Private.pdf');
+  const later = hold('coming');
+  await dropped([['Later.jpg', 1000, 'picture']]);
+  cloud();
+  await settled('Long.mov …,Cloud.jpg,Private.pdf');
+  long();
+  check((await free()) && gone().join() === 'Long.mov,Cloud.jpg' && (await names()) === 'Private.pdf', 'what is added after Send stays for the next message, also while it still waits ' + gone());
+  later();
+  check((await settled('Later.jpg,Private.pdf')) && asked('send_files').length === 4, 'also what was only on its way then');
+  await page.getByLabel('Remove Later.jpg').click();
+  await page.getByLabel('Remove Private.pdf').click();
+
+  // One that doesn't come can be called off.
+  const far = hold('coming');
+  await dropped([['Cloud.jpg', 1000, 'picture'], ['Cloud.pdf', 1000, 'file']]);
+  await page.locator('#files [role=status]').waitFor();
+  await page.fill('#reply', 'Never mind');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.getElementById('reply').disabled);
+  await page.getByLabel('Stop getting the files').click();
+  check((await free()) && (await page.inputValue('#reply')) === 'Never mind' && (await page.locator('#files').innerText()) === '' && asked('send_files').length === 4 && sent.length === words, 'waiting for files can be stopped: nothing goes, and the words stay');
+  const detached = asked('detach').length;
+  far();
+  await page.waitForTimeout(150);
+  check((await names()) === '' && asked('detach').length === detached + 2, 'and when they come after all, they are let go');
+
+  // Taken away while they go: Rust passes it over, or it is too late.
+  await dropped([['Left.jpg', 1000, 'picture'], ['Right.jpg', 1000, 'picture']]);
+  await settled('Left.jpg,Right.jpg');
+  go = hold('sending');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.getElementById('reply').disabled);
+  await until('detach', () => page.getByLabel('Remove Right.jpg').click());
+  go();
+  check((await free()) && (await names()) === '' && !(await page.locator('#unsent').count()), 'one that is taken away while they go doesn’t go, and that is all there is to say');
+  for (const elsewhere of [false, true]) {
+    await dropped([['Left.jpg', 1000, 'picture'], ['Right.jpg', 1000, 'picture']]);
+    await settled('Left.jpg,Right.jpg');
+    go = hold('sending');
+    desk.outcome = { sent: 2, text_sent: true, error: null };
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.getElementById('reply').disabled);
+    await until('detach', () => page.getByLabel('Remove Right.jpg').click());
+    if (elsewhere) await open('Family');
+    go();
+    if (elsewhere) {
+      await page.locator('#notice .notice').waitFor({ timeout: 3000 }).catch(() => {});
+      check((await page.locator('#notice').innerText()).includes('Lea Krause: “Right.jpg” was already sent when you removed it.'), 'also if you are elsewhere by then');
+      await page.locator('#notice .act').click();
+      await open('Lea');
+    } else check((await free()) && (await wrong()) === '“Right.jpg” was already sent when you removed it.', 'if it was too late, it says so');
+    await page.locator('#unsent .act').click();
+  }
+
+  // Dictated while they go: the words are for the next message.
+  await dropped([['Left.jpg', 1000, 'picture']]);
+  await settled('Left.jpg');
+  await page.fill('#reply', 'One thing');
+  go = hold('sending');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.getElementById('reply').disabled);
+  await page.evaluate(() => {
+    for (const on of [true, false]) window.__heard.dictation({ payload: on });
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/plain', 'And another');
+    document.body.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+  });
+  go();
+  check((await free()) && asked('send_files').at(-1).text === 'One thing' && (await page.inputValue('#reply')) === 'And another', 'what is dictated while they go stays for the next message');
+  await page.fill('#reply', '');
+  await page.waitForTimeout(600); // so long ↩ waits after dictated words
 
   // What goes wrong.
   desk.broken['Torn.jpg'] = '“Torn.jpg” can’t be read as a picture. To send it as it is, compress it first.';

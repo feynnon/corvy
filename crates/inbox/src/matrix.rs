@@ -140,14 +140,7 @@ fn unreachable(e: ureq::Error) -> anyhow::Error {
 }
 
 impl Client {
-    /// Sends a plain-text message as the owner (the app only; the MCP server
-    /// never sends). The bridge forwards it to the network.
-    /// `reply_to` is the message it answers; the network shows it as a quote.
-    pub fn send_text(&self, room: &str, text: &str, reply_to: Option<&str>, txn: &str) -> Result<Value> {
-        self.send(room, text_message(text, None, reply_to), txn)
-    }
-
-    /// The same, with the text as HTML too (bold, lists).
+    /// Sends a text as the owner, as HTML too (bold, lists).
     pub fn send_html(&self, room: &str, text: &str, html: Option<&str>, txn: &str) -> Result<Value> {
         self.send(room, text_message(text, html, None), txn)
     }
@@ -156,7 +149,8 @@ impl Client {
         self.put(room, "send/m.room.message", content, txn)
     }
 
-    /// Sends a message with this content as the owner (files.rs). With a
+    /// Sends a message with this content as the owner (files.rs; the app only,
+    /// the MCP server never sends). The bridge forwards it to the network. With a
     /// transaction the server already knows it sends nothing and answers with
     /// what it said then. Returns the message's id.
     pub fn send_message(&self, room: &str, content: &Value, txn: &str) -> Result<String> {
@@ -222,6 +216,7 @@ fn event_id(answer: Value) -> Result<String> {
     answer["event_id"].as_str().map(String::from).ok_or_else(|| anyhow!("the server gave no event id"))
 }
 
+/// `reply_to` is the message it answers; the network shows it as a quote.
 pub(crate) fn text_message(text: &str, html: Option<&str>, reply_to: Option<&str>) -> Value {
     let mut content = serde_json::json!({ "msgtype": "m.text", "body": text });
     if let Some(h) = html {

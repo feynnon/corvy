@@ -179,18 +179,6 @@ fn accounts() -> Res {
     Ok(inbox::accounts(&Owner::load().map_err(err)?))
 }
 
-#[tauri::command(async)]
-fn send(chat_id: String, text: String, reply_to: Option<String>) -> Res {
-    let text = text.trim();
-    if text.is_empty() {
-        return Err("empty message".into());
-    }
-    let owner = Owner::load().map_err(err)?;
-    let client = Client::new(&owner.homeserver, &owner.access_token);
-    let txn = format!("app{}", jiff::Timestamp::now().as_nanosecond());
-    client.send_text(&chat_id, text, reply_to.as_deref(), &txn).map_err(err)
-}
-
 /// Gives a message an emoji as the user, or takes it back. Returns who has
 /// reacted to it now.
 #[tauri::command(async)]
@@ -608,7 +596,6 @@ fn main() {
             confirm_workspaces,
             status,
             accounts,
-            send,
             can_dictate,
             dictate,
             mark_read,
@@ -620,6 +607,8 @@ fn main() {
             attach::attach,
             attach::make_ready,
             attach::detach,
+            attach::forget_drop,
+            attach::send,
             attach::send_files
         ])
         .register_asynchronous_uri_scheme_protocol("media", |_ctx, req, responder| {

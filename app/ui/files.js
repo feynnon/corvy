@@ -18,7 +18,7 @@ const takesFiles = () => !!here() && !!chat()?.files;
 
 // Pictures and videos first, then the others: as they stand, so they go.
 const flat = (f) => f.looks === 'picture' || f.looks === 'video';
-const inOrder = (chat) => [...cardsOf(chat).filter(flat), ...cardsOf(chat).filter((f) => !flat(f))];
+const inOrder = (cards) => [...cards.filter(flat), ...cards.filter((f) => !flat(f))];
 
 const size = (n) => (n < 1e6 ? `${Math.max(1, Math.round(n / 1e3))} KB` : n < 1e9 ? `${(n / 1e6).toFixed(1)} MB` : `${(n / 1e9).toFixed(1)} GB`);
 
@@ -27,31 +27,42 @@ function trouble(chat, ...what) {
   drawTrouble();
 }
 
-// `from`: 'drop', 'paste' or 'pick'. Rust knows which files that means.
+// `from`: 'drop', 'paste' or 'pick'. Rust knows which files that means. While
+// they come, `cards` is the promise of them: null if something went wrong, or if
+// you called it off.
 function attach(chat, from) {
-  const all = bring(chat, from).finally(() => {
-    const left = (coming.get(chat) || []).filter((x) => x !== all);
+  const one = {};
+  const off = new Promise((done) => { one.callOff = () => { one.off = true; done(null); }; });
+  one.cards = Promise.race([bring(chat, from, one), off]).finally(() => {
+    const left = (coming.get(chat) || []).filter((x) => x !== one);
     if (left.length) coming.set(chat, left); else coming.delete(chat);
     drawFiles();
   });
   if (from === 'pick') return;
-  coming.set(chat, [...(coming.get(chat) || []), all]);
+  coming.set(chat, [...(coming.get(chat) || []), one]);
   // Photos may have to fetch one from iCloud first.
   setTimeout(() => { if (coming.has(chat)) drawFiles(); }, 300);
 }
 
-// Whether all of them came.
-async function bring(chat, from) {
+async function bring(chat, from, one) {
   trouble(chat);
   let came;
-  try { came = await invoke('attach', { chatId: chat, from }); } catch (e) { trouble(chat, String(e)); return false; }
+  try { came = await invoke('attach', { chatId: chat, from }); } catch (e) {
+    if (from === 'drop') forgetDrop();
+    if (!one.off) trouble(chat, String(e));
+    return null;
+  }
+  if (one.off) { came.files.forEach(detach); return null; }
   if (came.errors.length) trouble(chat, ...came.errors);
   attached.set(chat, [...cardsOf(chat), ...came.files]);
-  for (const f of came.files) f.done = makeReady(chat, f);
+  for (const f of came.files) f.done = Promise.race([makeReady(chat, f), new Promise((done) => { f.off = () => done(false); })]);
   drawFiles();
   if (here() === chat) $('reply').focus({ preventScroll: true });
-  return !came.errors.length;
+  return came.errors.length ? null : came.files;
 }
+
+const detach = (f) => { invoke('detach', { id: f.id }).catch(() => {}); };
+const forgetDrop = () => { invoke('forget_drop').catch(() => {}); };
 
 // Whether it is ready; if not, its card is gone and it says why.
 async function makeReady(chat, f) {
@@ -76,22 +87,31 @@ function drop(chat, ids) {
 function takeAway(chat, f) {
   drop(chat, [f.id]);
   trouble(chat);
-  invoke('detach', { id: f.id }).catch(() => {});
+  f.off(); // a Send that waits for it doesn't any more
+  detach(f);
   $('reply')?.focus({ preventScroll: true });
 }
 
-// Everything in the field: the files with the words, or the words alone. What
-// went leaves the field; what didn't stays in it, with the reason above.
+function callOff(chat) {
+  (coming.get(chat) || []).forEach((one) => one.callOff());
+  $('reply')?.focus({ preventScroll: true });
+}
+
+// What is in the field now: the files with the words, or the words alone. What
+// is added later stays for the next message. What went leaves the field; what
+// didn't stays in it, with the reason above.
 async function sendAll(chat, text, to) {
   const says = (what) => { sending.set(chat, what); drawSending(); };
   const { title } = state.info;
-  let left = { sent: [], text_sent: false, error: null };
+  let left = { sent: [], text_sent: false, error: null }, all = cardsOf(chat);
+  const late = (coming.get(chat) || []).map((one) => one.cards);
   trouble(chat);
   try {
-    says(coming.has(chat) || !cardsOf(chat).every((f) => f.ready) ? 'Preparing…' : 'Sending…');
+    says(late.length || !all.every((f) => f.ready) ? 'Preparing…' : 'Sending…');
     // One that can't be sent, or was taken away: then you decide anew.
-    if (!(await Promise.all(coming.get(chat) || [])).every(Boolean)) return;
-    const all = inOrder(chat);
+    const brought = await Promise.all(late);
+    if (!brought.every(Boolean)) return;
+    all = inOrder([...all, ...brought.flat()]);
     if (all.length) {
       const ready = (await Promise.all(all.map((f) => f.done))).every(Boolean);
       if (!ready || all.some((f) => !cardsOf(chat).includes(f))) return;
@@ -105,12 +125,18 @@ async function sendAll(chat, text, to) {
     left.error = String(e);
   } finally {
     sending.delete(chat);
+    const what = all.filter((f) => left.sent.includes(f.id) && !cardsOf(chat).includes(f)).map((f) => `“${f.name}” was already sent when you removed it.`);
+    if (left.error) what.push(left.error);
     if (left.sent.length) drop(chat, left.sent);
-    if (left.text_sent) drafts.delete(chat);
+    if (left.text_sent) {
+      // Words that were dictated meanwhile stay for the next message.
+      const now = drafts.get(chat) || '', more = now.startsWith(text) ? now.slice(text.length).trim() : now;
+      if (more) drafts.set(chat, more); else drafts.delete(chat);
+    }
     if ((left.sent.length || (left.text_sent && text.trim())) && quoted.get(chat) === to) quoted.delete(chat);
-    if (left.error) {
-      trouble(chat, left.error);
-      if (here() !== chat) notice(`${title}: ${left.error}`, true);
+    if (what.length) {
+      trouble(chat, ...what);
+      if (here() !== chat) notice(`${title}: ${what.join(' ')}`, true);
     }
     if (here() === chat) {
       $('reply').value = drafts.get(chat) || '';
@@ -127,7 +153,7 @@ async function sendAll(chat, text, to) {
 function drawFiles() {
   const chat = here(), box = $('files');
   if (!box) return;
-  const all = inOrder(chat), away = (f) => el('button', { type: 'button', class: 'away', 'aria-label': `Remove ${f.name}`, title: 'Remove', onclick: () => takeAway(chat, f) }, drawing('close'));
+  const all = inOrder(cardsOf(chat)), away = (f) => el('button', { type: 'button', class: 'away', 'aria-label': `Remove ${f.name}`, title: 'Remove', onclick: () => takeAway(chat, f) }, drawing('close'));
   const how = (f) => (f.ready ? '' : f.percent > 0 ? `${f.percent} %` : 'Preparing…');
   const tile = (f) => {
     const src = 'media://localhost/' + encodeURIComponent('attached/' + f.id);
@@ -142,7 +168,8 @@ function drawFiles() {
     drawing('file'), el('span', { class: 'name', text: f.name }), el('span', { class: 'how', text: how(f) || size(f.size) }), away(f));
   const tiles = all.filter(flat), lines = all.filter((f) => !flat(f));
   box.replaceChildren(...[tiles.length && el('div', { class: 'tiles' }, tiles.map(tile)), ...lines.map(line),
-    coming.has(chat) && el('div', { class: 'line how', role: 'status', text: 'Getting the files…' })].filter(Boolean));
+    coming.has(chat) && el('div', { class: 'line', role: 'listitem' }, el('span', { class: 'how', role: 'status', text: 'Getting the files…' }),
+      el('button', { type: 'button', class: 'away', 'aria-label': 'Stop getting the files', title: 'Stop', onclick: () => callOff(chat) }, drawing('close')))].filter(Boolean));
   fit();
 }
 
@@ -178,8 +205,9 @@ function dragged({ over, dropped, x, y }) {
   $('drop')?.remove();
   const area = $('chat').getBoundingClientRect();
   const inside = x >= area.left && x < area.right && y >= area.top && y < area.bottom;
-  if (!(over || dropped) || !inside || document.querySelector('dialog[open]')) return;
-  const chat = here();
+  const chat = here(), lands = inside && !document.querySelector('dialog[open]');
+  if (dropped && !(lands && chat)) forgetDrop();
+  if (!(over || dropped) || !lands) return;
   if (over) {
     closeMenu();
     const says = !chat ? 'Pick a chat first' : takesFiles() ? 'Drop files to attach' : 'This chat takes no files';
