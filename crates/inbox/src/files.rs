@@ -1,0 +1,745 @@
+//! Sending files, as the owner. Only the app does this: a file is a message in
+//! the user's name, so there is no command and no MCP tool for it.
+//!
+//! First a file is made ready: copied to a folder of Corvy's own, turned into
+//! what the chat takes, and rid of the place it was taken. That happens as soon
+//! as the user has chosen it, so that what doesn't work shows before anything is
+//! sent. Then it goes to the local server and from there to the bridge.
+
+use anyhow::{anyhow, bail, ensure, Context, Result};
+use rusqlite::OptionalExtension;
+use serde_json::{json, Map, Value};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::AtomicBool;
+
+use crate::matrix::{answer_to, text_message, Client, NoAnswer};
+use crate::store::Store;
+use crate::{kinds, picture, video};
+
+const PICTURE: &str = "m.image";
+const VIDEO: &str = "m.video";
+const SOUND: &str = "m.audio";
+const FILE: &str = "m.file";
+
+/// Signal takes no larger pictures, and WhatsApp makes them smaller itself.
+const LONGEST: u32 = 4096;
+/// A picture this large isn't opened.
+const MOST_PICTURE: u64 = 500 << 20;
+/// A video is made smaller if it has to be; one above this isn't even copied.
+const MOST_VIDEO: u64 = 10 << 30;
+
+/// Which files a chat takes, as its bridge says it: per kind of message the
+/// formats with a level from -2 (refused) to 2, how large they may be, and
+/// whether a text can go with them.
+#[derive(Debug, Clone)]
+pub struct Taken(Map<String, Value>);
+
+/// What of `com.beeper.room_features` is kept for that; None: no files.
+pub(crate) fn taken_in(features: &Value) -> Option<String> {
+    let all = features["file"].as_object()?;
+    let kept: Map<String, Value> = [PICTURE, VIDEO, SOUND, FILE]
+        .into_iter()
+        .filter_map(|kind| {
+            let mut one = Map::new();
+            for key in ["mime_types", "caption", "max_caption_length", "max_size"] {
+                if let Some(v) = all.get(kind)?.get(key) {
+                    one.insert(key.into(), v.clone());
+                }
+            }
+            Some((kind.to_string(), one.into()))
+        })
+        .collect();
+    let taken = Taken(kept);
+    taken.any().then(|| Value::Object(taken.0).to_string())
+}
+
+impl Taken {
+    /// None if the chat takes no files, or nobody has said yet.
+    pub fn of(store: &Store, room: &str) -> Result<Option<Taken>> {
+        let Some(text) = store.files_taken(room)? else { return Ok(None) };
+        let taken = Taken(serde_json::from_str(&text)?);
+        Ok(taken.any().then_some(taken))
+    }
+
+    fn any(&self) -> bool {
+        self.0.values().any(|kind| kind["mime_types"].as_object().is_some_and(|m| m.values().any(|l| l.as_i64() > Some(0))))
+    }
+
+    /// The bridge looks a format up in the same order.
+    fn level(&self, kind: &str, mime: &str) -> i64 {
+        let types = &self.0.get(kind).unwrap_or(&Value::Null)["mime_types"];
+        let base = mime.split(';').next().unwrap_or(mime).trim();
+        let family = format!("{}/*", base.split('/').next().unwrap_or(base));
+        [mime, base, &family, "*/*"].iter().find_map(|m| types.get(*m)?.as_i64()).unwrap_or(-2)
+    }
+
+    /// How large such a file may be, for the network and the local server.
+    fn most(&self, kind: &str, server: u64) -> u64 {
+        let network = self.0.get(kind).and_then(|k| k["max_size"].as_u64()).filter(|n| *n > 0);
+        network.map_or(server, |n| n.min(server))
+    }
+
+    /// Whether this text can go with such a file, or has to go on its own.
+    fn caption(&self, kind: &str, text: &str) -> bool {
+        let Some(kind) = self.0.get(kind) else { return false };
+        let most = kind["max_caption_length"].as_u64().filter(|n| *n > 0).unwrap_or(u64::MAX);
+        kind["caption"].as_i64() > Some(0) && text.chars().count() as u64 <= most
+    }
+}
+
+/// A file as it will be sent.
+#[derive(Debug, Clone)]
+pub struct Ready {
+    kind: &'static str,
+    pub name: String,
+    pub mime: String,
+    pub path: PathBuf,
+    pub size: u64,
+    pub sides: Option<(u32, u32)>,
+    pub ms: Option<u64>,
+    /// A small picture of it, and what it is (image/jpeg or image/png).
+    pub small: Option<(Vec<u8>, String, (u32, u32))>,
+}
+
+impl Ready {
+    /// How the window shows it: picture, video, sound or file.
+    pub fn looks(&self) -> &'static str {
+        match self.kind {
+            PICTURE => "picture",
+            VIDEO => "video",
+            SOUND => "sound",
+            _ => "file",
+        }
+    }
+}
+
+/// What can be said about a file at once, without reading it: that opening it
+/// may take long, if it first has to come from iCloud.
+pub fn glance(file: &Path) -> Result<(String, u64)> {
+    let name = name_of(file);
+    let about = match std::fs::metadata(file) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => bail!("macOS doesn’t let Corvy read “{name}”."),
+        Err(_) => bail!("“{name}” isn’t there any more."),
+    };
+    ensure!(!about.is_dir(), "“{name}” is a folder. Compress it first, then send that file.");
+    ensure!(about.is_file(), "“{name}” is not a file.");
+    ensure!(about.len() > 0, "“{name}” is empty.");
+    Ok((name, about.len()))
+}
+
+/// The name it is sent with. The Mac writes "ü" as two characters, which look
+/// wrong elsewhere.
+fn name_of(file: &Path) -> String {
+    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    kinds::file_name(&composed(&name))
+}
+
+#[cfg(target_os = "macos")]
+fn composed(name: &str) -> String {
+    objc2_foundation::NSString::from_str(name).precomposedStringWithCanonicalMapping().to_string()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn composed(name: &str) -> String {
+    name.into()
+}
+
+/// Making files ready for one chat.
+pub struct Preparing<'a> {
+    pub taken: &'a Taken,
+    /// The largest file the local server takes.
+    pub server: u64,
+    /// `inbox` or the window's program: pictures are drawn in its sandbox.
+    pub program: &'a Path,
+    /// A folder for this file alone.
+    pub folder: &'a Path,
+    /// Hears how far a video is.
+    pub percent: &'a dyn Fn(u8),
+    /// Set when the user takes the file away again.
+    pub stop: &'a AtomicBool,
+}
+
+/// Errors are whole sentences: the window shows them as they are.
+impl Preparing<'_> {
+    pub fn ready(&self, original: &Path) -> Result<Ready> {
+        let (name, size) = glance(original)?;
+        let mut start = Vec::new();
+        let read = std::fs::File::open(original).and_then(|f| f.take(4096).read_to_end(&mut start));
+        read.map_err(|e| anyhow!("“{name}” can’t be read: {e}."))?;
+        let mime = kinds::mime(&start, &name);
+        let most = match mime {
+            "image/jpeg" | "image/png" | "image/webp" | "image/heic" | "image/tiff" | "image/bmp" | "image/avif" | "image/gif" => MOST_PICTURE,
+            "video/mp4" | "video/quicktime" | "video/3gpp" => MOST_VIDEO,
+            _ => self.taken.most(FILE, self.server).max(self.taken.most(SOUND, self.server)),
+        };
+        ensure!(size <= most, too_large(&name, size, most));
+        // A copy, so that what is sent is what was chosen, also if the original
+        // changes or goes. On the same disk it takes no room. avconvert goes by
+        // the ending.
+        let path = self.folder.join(match mime {
+            "video/quicktime" => "original.mov",
+            "video/mp4" | "video/3gpp" => "original.mp4",
+            _ => "original",
+        });
+        std::fs::copy(original, &path).map_err(|e| anyhow!("“{name}” can’t be read: {e}."))?;
+        let size = std::fs::metadata(&path)?.len();
+        let file = Ready { kind: FILE, name, mime: mime.into(), path, size, sides: None, ms: None, small: None };
+        match mime {
+            "image/gif" => self.gif(file),
+            _ if most == MOST_PICTURE => self.picture(file),
+            _ if most == MOST_VIDEO => self.video(file),
+            _ if mime.starts_with("video/") => self.as_file(file, VIDEO),
+            _ if mime.starts_with("audio/") => {
+                let ms = seconds_of(&file.path).map(|s| (s * 1000.0) as u64);
+                self.as_file(Ready { ms, ..file }, SOUND)
+            }
+            _ => self.as_file(file, FILE),
+        }
+    }
+
+    /// As this kind of message if the chat takes that, else as a plain file.
+    fn as_file(&self, mut file: Ready, kind: &'static str) -> Result<Ready> {
+        let fits = |kind: &str| file.size <= self.taken.most(kind, self.server);
+        if kind != FILE && self.taken.level(kind, &file.mime) > 0 && fits(kind) {
+            file.kind = kind;
+            return Ok(file);
+        }
+        // The WhatsApp bridge takes every GIF for a video, sent as a file too,
+        // and refuses it then.
+        if file.mime == "image/gif" {
+            file.mime = "application/octet-stream".into();
+        }
+        ensure!(self.taken.level(FILE, &file.mime) > 0, "This chat doesn’t take files like “{}”.", file.name);
+        ensure!(fits(FILE), too_large(&file.name, file.size, self.taken.most(FILE, self.server)));
+        file.kind = FILE;
+        Ok(file)
+    }
+
+    /// Always drawn anew, because a photo says where it was taken. If that
+    /// doesn't work it is not sent: nobody would notice the place in it.
+    fn picture(&self, file: Ready) -> Result<Ready> {
+        let original = std::fs::read(&file.path)?;
+        let png = self.taken.level(PICTURE, "image/png") > 1;
+        let draw = |png| {
+            picture::made_ready(self.program, &original, png, LONGEST)
+                .map_err(|_| anyhow!("“{}” can’t be read as a picture. To send it as it is, compress it first.", file.name))
+        };
+        let mut made = draw(png)?;
+        // Pages of a scan, or a picture that moves: drawn anew, one would be left.
+        if made.about.frames > 1 && matches!(file.mime.as_str(), "image/tiff" | "image/webp") {
+            let kind = if file.mime == "image/tiff" { FILE } else { PICTURE };
+            return self.as_file(with_picture(file, &made), kind);
+        }
+        if made.about.mime == "image/png" && made.bytes.len() as u64 > self.taken.most(PICTURE, self.server) {
+            made = draw(false)?;
+        }
+        let path = self.folder.join(if made.about.mime == "image/png" { "ready.png" } else { "ready.jpg" });
+        std::fs::write(&path, &made.bytes)?;
+        let name = with_ending(&file.name, &made.about.mime);
+        let ready = Ready { name, mime: made.about.mime.clone(), size: made.bytes.len() as u64, path, ..file };
+        self.as_file(with_picture(ready, &made), PICTURE)
+    }
+
+    /// One that moves goes as it is.
+    fn gif(&self, file: Ready) -> Result<Ready> {
+        let made = picture::made_ready(self.program, &std::fs::read(&file.path)?, true, LONGEST);
+        match made {
+            Ok(made) if made.about.frames < 2 => self.picture(file),
+            Ok(made) => self.as_file(with_picture(file, &made), PICTURE),
+            Err(_) => bail!("“{}” can’t be read as a picture. To send it as it is, compress it first.", file.name),
+        }
+    }
+
+    fn video(&self, file: Ready) -> Result<Ready> {
+        // A chat that takes no videos gets the same as a file.
+        let kind = if self.taken.level(VIDEO, "video/mp4") > 0 { VIDEO } else { FILE };
+        let most = self.taken.most(kind, self.server);
+        let (path, film) = video::made_ready(&file.path, self.folder, most, self.percent, self.stop)
+            .map_err(|_| anyhow!("“{}” can’t be read as a video. To send it as it is, compress it first.", file.name))?
+            .with_context(|| format!("“{}” is too long: even made small, it is larger than {}.", file.name, megabytes(most)))?;
+        let still = video::still(&path, self.folder, 640).and_then(|png| picture::made_ready(self.program, &png, false, 640));
+        let small = still.ok().map(|made| (made.small, made.about.mime, small_sides(made.about.width, made.about.height)));
+        let name = with_ending(&file.name, "video/mp4");
+        let size = std::fs::metadata(&path)?.len();
+        let sides = Some((film.width, film.height));
+        self.as_file(Ready { name, mime: "video/mp4".into(), path, size, sides, ms: Some(film.ms), small, ..file }, kind)
+    }
+}
+
+fn with_picture(file: Ready, made: &picture::Made) -> Ready {
+    let sides = (made.about.width, made.about.height);
+    let small = Some((made.small.clone(), made.about.mime.clone(), small_sides(sides.0, sides.1)));
+    Ready { sides: Some(sides), small, ..file }
+}
+
+fn small_sides(width: u32, height: u32) -> (u32, u32) {
+    let part = f64::from(picture::SMALL) / f64::from(width.max(height)).max(picture::SMALL.into());
+    let side = |n: u32| ((f64::from(n) * part).round() as u32).max(1);
+    (side(width), side(height))
+}
+
+/// "IMG_1.HEIC" was turned into a JPEG: "IMG_1.jpg". An ending that says the
+/// same stays, as in "photo.jpeg".
+fn with_ending(name: &str, mime: &str) -> String {
+    const OTHERS: [&str; 11] = ["heic", "heif", "tif", "tiff", "bmp", "webp", "avif", "gif", "mov", "qt", "3gp"];
+    let good: &[&str] = match mime {
+        "image/png" => &["png"],
+        "image/jpeg" => &["jpg", "jpeg"],
+        _ => &["mp4", "m4v"],
+    };
+    let ending = name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default();
+    if good.contains(&ending.as_str()) {
+        return name.into();
+    }
+    // "Plan 1.2" has no ending.
+    let known = OTHERS.contains(&ending.as_str()) || ["png", "jpg", "jpeg", "mp4", "m4v"].contains(&ending.as_str());
+    let stem = if known { &name[..name.len() - ending.len() - 1] } else { name };
+    format!("{stem}.{}", good[0])
+}
+
+fn too_large(name: &str, size: u64, most: u64) -> String {
+    format!("“{name}” is too large: {}, and this chat takes {}.", megabytes(size), megabytes(most))
+}
+
+fn megabytes(size: u64) -> String {
+    match size {
+        0..1_000_000 => format!("{} KB", size.div_ceil(1000)),
+        1_000_000..10_000_000 => format!("{:.1} MB", size as f64 / 1e6),
+        10_000_000..1_000_000_000 => format!("{} MB", size / 1_000_000),
+        _ => format!("{:.1} GB", size as f64 / 1e9),
+    }
+}
+
+/// "estimated duration: 1.650083 sec"
+fn seconds_of(sound: &Path) -> Option<f64> {
+    let said = Command::new("/usr/bin/afinfo").arg(sound).output().ok()?;
+    let said = String::from_utf8_lossy(&said.stdout);
+    said.split("estimated duration: ").nth(1)?.split(' ').next()?.parse().ok()
+}
+
+/// A file on its way out, over every try.
+pub struct Outgoing {
+    pub ready: Ready,
+    /// Its own for good: the server sends nothing twice under the same one.
+    txn: String,
+    /// Where it and its small picture are on the local server.
+    uploaded: Option<(String, Option<String>)>,
+    /// What was sent when the server gave no answer. Nobody knows whether it
+    /// got it, so exactly this is sent again before anything else. With it, the
+    /// text that went along.
+    unsure: Option<(Value, Option<String>)>,
+}
+
+impl Outgoing {
+    pub fn new(ready: Ready, id: &str) -> Outgoing {
+        let txn = format!("file{}-{id}", jiff::Timestamp::now().as_nanosecond());
+        Outgoing { ready, txn, uploaded: None, unsure: None }
+    }
+}
+
+pub struct Sending<'a> {
+    pub store: &'a Store,
+    pub client: &'a Client,
+    /// Whether the user can send on this network now (`can_send`).
+    pub ready: &'a dyn Fn(&str) -> Result<()>,
+}
+
+/// How far it got. What was sent is out; the rest stays with the user.
+#[derive(Debug, Default, PartialEq)]
+pub struct Outcome {
+    /// So many of the files, from the first.
+    pub sent: usize,
+    pub text_sent: bool,
+    pub error: Option<String>,
+}
+
+impl Sending<'_> {
+    /// Sends the files in their order, the text with the first of them; both
+    /// as an answer to `reply_to`, if there is one. `step` hears which file it
+    /// is at. Ends at the first thing that doesn't work.
+    pub fn send(&self, room: &str, files: &mut [Outgoing], text: &str, reply_to: Option<&str>, step: &dyn Fn(usize)) -> Outcome {
+        let mut done = Outcome { text_sent: text.is_empty(), ..Default::default() };
+        if let Err(e) = self.all(room, files, text, reply_to, step, &mut done) {
+            done.error = Some(format!("{e:#}"));
+        }
+        done
+    }
+
+    fn all(&self, room: &str, files: &mut [Outgoing], text: &str, reply_to: Option<&str>, step: &dyn Fn(usize), done: &mut Outcome) -> Result<()> {
+        let taken = Taken::of(self.store, room)?.context("this chat takes no files")?;
+        self.logged_in(room)?;
+        let own = files.first().map(|f| f.txn.clone()).unwrap_or_default();
+        let mut quote = reply_to;
+        for file in files.iter_mut() {
+            step(done.sent);
+            let name = file.ready.name.clone();
+            let failed = |e: anyhow::Error| e.context(format!("“{name}” wasn’t sent"));
+            if let Some((content, with)) = &file.unsure {
+                self.client.send_message(room, content, &file.txn).map_err(failed)?;
+                done.text_sent |= with.as_deref() == Some(text);
+            } else {
+                let together = !done.text_sent && taken.caption(file.ready.kind, text) && text != file.ready.name;
+                if !done.text_sent && !together {
+                    self.alone(room, &own, text, quote.take(), done)?;
+                }
+                self.upload(file).map_err(failed)?;
+                let content = content_of(file, together.then_some(text), quote);
+                if let Err(e) = self.client.send_message(room, &content, &file.txn) {
+                    file.unsure = e.is::<NoAnswer>().then(|| (content, together.then(|| text.to_string())));
+                    return Err(failed(e));
+                }
+                done.text_sent |= together;
+            }
+            quote = None;
+            done.sent += 1;
+        }
+        if !done.text_sent {
+            self.alone(room, &own, text, quote, done)?;
+        }
+        Ok(())
+    }
+
+    /// The text as a message of its own. The same text again is the same try.
+    fn alone(&self, room: &str, own: &str, text: &str, quote: Option<&str>, done: &mut Outcome) -> Result<()> {
+        let mut hash = DefaultHasher::new();
+        text.hash(&mut hash);
+        let txn = format!("{own}-{:x}", hash.finish());
+        self.client.send_message(room, &text_message(text, None, quote), &txn).context("The text wasn’t sent")?;
+        done.text_sent = true;
+        Ok(())
+    }
+
+    fn logged_in(&self, room: &str) -> Result<()> {
+        let network: Option<String> =
+            self.store.db.query_row("SELECT network FROM rooms WHERE room_id = ?1", [room], |r| r.get(0)).optional()?.flatten();
+        network.map_or(Ok(()), |n| (self.ready)(&n))
+    }
+
+    fn upload(&self, file: &mut Outgoing) -> Result<()> {
+        if file.uploaded.is_some() {
+            return Ok(());
+        }
+        let ready = &file.ready;
+        let bytes = std::fs::File::open(&ready.path).context("it isn’t on this Mac any more")?;
+        // Only a video needs the small one: the bridges can't make it here.
+        let small = match &ready.small {
+            Some((bytes, mime, _)) if ready.kind == VIDEO => Some(self.client.upload(&bytes[..], bytes.len() as u64, mime)?),
+            _ => None,
+        };
+        file.uploaded = Some((self.client.upload(bytes, ready.size, &ready.mime)?, small));
+        Ok(())
+    }
+}
+
+/// The message. A `body` that isn't the file's name is the text to it.
+fn content_of(file: &Outgoing, text: Option<&str>, reply_to: Option<&str>) -> Value {
+    let ready = &file.ready;
+    let (url, small) = file.uploaded.clone().unwrap_or_default();
+    let mut info = json!({ "mimetype": ready.mime, "size": ready.size });
+    if let (Some((w, h)), true) = (ready.sides, ready.kind != FILE) {
+        info["w"] = w.into();
+        info["h"] = h.into();
+    }
+    if let Some(ms) = ready.ms {
+        info["duration"] = ms.into();
+    }
+    if let (Some(url), Some((bytes, mime, (w, h)))) = (small, &ready.small) {
+        info["thumbnail_url"] = url.into();
+        info["thumbnail_info"] = json!({ "mimetype": mime, "size": bytes.len(), "w": w, "h": h });
+    }
+    let mut content = json!({ "msgtype": ready.kind, "body": text.unwrap_or(&ready.name), "filename": ready.name, "url": url, "info": info });
+    if let Some(id) = reply_to {
+        content["m.relates_to"] = answer_to(id);
+    }
+    content
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+
+    /// What the server does with the next message.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Mood {
+        Fine,
+        /// Says no.
+        Refuses,
+        /// Takes it, and the connection breaks off.
+        Silent,
+        /// The connection breaks off before it has taken it.
+        Deaf,
+    }
+
+    #[derive(Default)]
+    struct Heard {
+        uploads: Vec<(String, Vec<u8>)>,
+        /// Each message once, by its transaction, as Tuwunel does it.
+        messages: Vec<(String, Value)>,
+        moods: Vec<Mood>,
+    }
+
+    fn server() -> (String, Arc<Mutex<Heard>>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}", l.local_addr().unwrap());
+        let heard = Arc::new(Mutex::new(Heard::default()));
+        let log = heard.clone();
+        std::thread::spawn(move || {
+            for conn in l.incoming() {
+                let mut conn = BufReader::new(conn.unwrap());
+                let mut head = String::new();
+                while !head.ends_with("\r\n\r\n") {
+                    conn.read_line(&mut head).unwrap();
+                }
+                let field = |name: &str| head.lines().find_map(|l| l.to_lowercase().strip_prefix(name).map(|v| v.trim().to_string()));
+                assert!(field("transfer-encoding:").is_none(), "its length is said before");
+                let mut body = vec![0; field("content-length:").map_or(0, |l| l.parse().unwrap())];
+                conn.read_exact(&mut body).unwrap();
+                let path = head.split(' ').nth(1).unwrap().to_string();
+                let mut heard = log.lock().unwrap();
+                let mut code = "200 OK";
+                let answer;
+                if path.ends_with("/media/v3/upload") {
+                    heard.uploads.push((field("content-type:").unwrap(), body));
+                    answer = json!({ "content_uri": format!("mxc://x/{}", heard.uploads.len()) });
+                } else if path.ends_with("/media/config") {
+                    answer = json!({ "m.upload.size": 25_165_824 });
+                } else {
+                    assert!(path.contains("/rooms/%21r%3Ax/send/m.room.message/"), "{path}");
+                    let txn = path.rsplit('/').next().unwrap().to_string();
+                    let mood = if heard.moods.is_empty() { Mood::Fine } else { heard.moods.remove(0) };
+                    if mood == Mood::Refuses {
+                        code = "500 Internal Server Error";
+                        answer = json!({ "error": "disk full" });
+                    } else {
+                        let known = heard.messages.iter().position(|(t, _)| *t == txn);
+                        let n = match known {
+                            Some(n) => n,
+                            None if mood == Mood::Deaf => 0,
+                            None => {
+                                heard.messages.push((txn, serde_json::from_slice(&body).unwrap()));
+                                heard.messages.len() - 1
+                            }
+                        };
+                        if mood != Mood::Fine {
+                            continue;
+                        }
+                        answer = json!({ "event_id": format!("$e{n}") });
+                    }
+                }
+                let answer = answer.to_string();
+                write!(conn.get_mut(), "HTTP/1.1 {code}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len()).unwrap();
+            }
+        });
+        (at, heard)
+    }
+
+    struct Chat {
+        dir: tempfile::TempDir,
+        store: Store,
+        client: Client,
+        heard: Arc<Mutex<Heard>>,
+        logged_out: Cell<bool>,
+        steps: RefCell<Vec<usize>>,
+    }
+
+    impl Chat {
+        fn new() -> Chat {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Store::open(&dir.path().join("i.sqlite")).unwrap();
+            store.ensure_room("!r:x", "join").unwrap();
+            store.db.execute("UPDATE rooms SET network = 'whatsapp'", []).unwrap();
+            let features = json!({ "file": {
+                "m.image": { "mime_types": { "image/jpeg": 2, "image/gif": -2 }, "caption": 2, "max_caption_length": 20, "max_size": 9_000_000, "more": 1 },
+                "m.video": { "mime_types": { "video/mp4": 2 }, "caption": 1 },
+                "m.audio": { "mime_types": { "audio/mpeg": 2 }, "caption": -1 },
+                "m.file": { "mime_types": { "*/*": 2 }, "caption": 2 },
+                "m.sticker": { "mime_types": { "image/webp": 2 } } } });
+            store.set_files_taken("!r:x", taken_in(&features).as_deref()).unwrap();
+            let (at, heard) = server();
+            let client = Client::new(&at, "token");
+            Chat { dir, store, client, heard, logged_out: Cell::new(false), steps: Default::default() }
+        }
+
+        fn file(&self, kind: &'static str, name: &str, mime: &str) -> Outgoing {
+            let path = self.dir.path().join(name);
+            std::fs::write(&path, name).unwrap();
+            let small = (kind == VIDEO).then(|| (b"still".to_vec(), "image/jpeg".to_string(), (256, 144)));
+            let (sides, ms) = ((kind != FILE).then_some((1920, 1080)), (kind == VIDEO).then_some(12_500));
+            Outgoing::new(Ready { kind, name: name.into(), mime: mime.into(), path, size: name.len() as u64, sides, ms, small }, name)
+        }
+
+        fn picture(&self, name: &str) -> Outgoing {
+            self.file(PICTURE, name, "image/jpeg")
+        }
+
+        fn send(&self, files: &mut [Outgoing], text: &str, reply_to: Option<&str>) -> Outcome {
+            let ready = |network: &str| if self.logged_out.get() { bail!("{network} is logged out") } else { Ok(()) };
+            let sending = Sending { store: &self.store, client: &self.client, ready: &ready };
+            sending.send("!r:x", files, text, reply_to, &|n| self.steps.borrow_mut().push(n))
+        }
+
+        fn moods(&self, moods: &[Mood]) {
+            self.heard.lock().unwrap().moods = moods.to_vec();
+        }
+
+        /// Each message as "kind: text", with ↩ if it is an answer.
+        fn sent(&self) -> Vec<String> {
+            let heard = self.heard.lock().unwrap();
+            let one = |m: &Value| {
+                let answer = if m["m.relates_to"]["m.in_reply_to"]["event_id"] == "$q" { "↩ " } else { "" };
+                let file = m["filename"].as_str().filter(|f| *f != m["body"]).map(|f| format!(" [{f}]")).unwrap_or_default();
+                format!("{answer}{}: {}{file}", m["msgtype"].as_str().unwrap(), m["body"].as_str().unwrap())
+            };
+            heard.messages.iter().map(|(_, m)| one(m)).collect()
+        }
+    }
+
+    fn all(n: usize) -> Outcome {
+        Outcome { sent: n, text_sent: true, error: None }
+    }
+
+    #[test]
+    fn what_a_chat_takes() {
+        let c = Chat::new();
+        let kept = c.store.files_taken("!r:x").unwrap().unwrap();
+        assert!(!kept.contains("sticker") && !kept.contains("more"), "{kept}");
+        let taken = Taken::of(&c.store, "!r:x").unwrap().unwrap();
+        for (kind, mime, level) in [
+            (PICTURE, "image/jpeg", 2), (PICTURE, "image/jpeg; q=1", 2), (PICTURE, "image/gif", -2), (PICTURE, "image/tiff", -2),
+            (FILE, "anything/else", 2), (SOUND, "audio/ogg", -2), ("m.sticker", "image/webp", -2),
+        ] {
+            assert_eq!(taken.level(kind, mime), level, "{kind} {mime}");
+        }
+        let family = Taken(serde_json::from_str(r#"{"m.image":{"mime_types":{"image/*":1,"image/png":0}}}"#).unwrap());
+        assert_eq!((family.level(PICTURE, "image/jpeg"), family.level(PICTURE, "image/png")), (1, 0));
+        assert_eq!((taken.most(PICTURE, 20), taken.most(PICTURE, 1 << 40), taken.most(VIDEO, 20)), (20, 9_000_000, 20));
+        assert!(taken.caption(PICTURE, &"ü".repeat(20)) && !taken.caption(PICTURE, &"ü".repeat(21)) && !taken.caption(SOUND, "a"));
+        for no in [json!({}), json!({ "file": {} }), json!({ "file": { "m.file": { "mime_types": { "*/*": 0 } } } }), json!({ "file": 2 })] {
+            assert_eq!(taken_in(&no), None);
+        }
+        assert!(Taken::of(&c.store, "!unknown:x").unwrap().is_none());
+        assert_eq!(c.client.upload_limit().unwrap(), Some(25_165_824));
+    }
+
+    #[test]
+    fn the_text_goes_with_the_first_file() {
+        let c = Chat::new();
+        let mut files = [c.picture("a.jpg"), c.file(VIDEO, "b.mp4", "video/mp4"), c.file(FILE, "c.pdf", "application/pdf")];
+        assert_eq!(c.send(&mut files, "From today", Some("$q")), all(3));
+        assert_eq!(c.sent(), ["↩ m.image: From today [a.jpg]", "m.video: b.mp4", "m.file: c.pdf"]);
+        assert_eq!(*c.steps.borrow(), [0, 1, 2]);
+        let heard = c.heard.lock().unwrap();
+        let types: Vec<_> = heard.uploads.iter().map(|(mime, bytes)| (mime.as_str(), bytes.as_slice())).collect();
+        assert_eq!(types, [("image/jpeg", &b"a.jpg"[..]), ("image/jpeg", b"still"), ("video/mp4", b"b.mp4"), ("application/pdf", b"c.pdf")]);
+        assert_eq!(heard.messages[0].1["info"], json!({ "mimetype": "image/jpeg", "size": 5, "w": 1920, "h": 1080 }));
+        assert_eq!(heard.messages[1].1["url"], "mxc://x/3");
+        assert_eq!(heard.messages[1].1["info"], json!({ "mimetype": "video/mp4", "size": 5, "w": 1920, "h": 1080, "duration": 12_500,
+            "thumbnail_url": "mxc://x/2", "thumbnail_info": { "mimetype": "image/jpeg", "size": 5, "w": 256, "h": 144 } }));
+    }
+
+    #[test]
+    fn a_text_that_cannot_go_with_the_file_goes_before_it() {
+        // Dropped with a sound, too long for a picture, and one the network
+        // would take for the file's name.
+        let c = Chat::new();
+        for (file, text) in [(c.file(SOUND, "a.mp3", "audio/mpeg"), "Listen"), (c.picture("b.jpg"), "longer than twenty letters"), (c.picture("c.jpg"), "c.jpg")] {
+            c.heard.lock().unwrap().messages.clear();
+            let (kind, name) = (file.ready.kind, file.ready.name.clone());
+            assert_eq!(c.send(&mut [file], text, Some("$q")), all(1));
+            assert_eq!(c.sent(), [format!("↩ m.text: {text}"), format!("{kind}: {name}")]);
+        }
+        // Read back, a file without a text has none.
+        assert_eq!(c.send(&mut [c.picture("d.jpg")], "", Some("$q")), all(1));
+        assert_eq!(c.sent().last().unwrap(), "↩ m.image: d.jpg");
+    }
+
+    #[test]
+    fn nothing_goes_out_twice_and_nothing_gets_lost() {
+        let c = Chat::new();
+        let no = |sent, text_sent, name: &str, why: &str| Outcome { sent, text_sent, error: Some(format!("“{name}” wasn’t sent: {why}")) };
+        let mut files = vec![c.picture("a.jpg"), c.picture("b.jpg")];
+        // The server says no to the second one.
+        c.moods(&[Mood::Fine, Mood::Refuses]);
+        assert_eq!(c.send(&mut files, "Hi", None), no(1, true, "b.jpg", "Matrix server answered 500: {\"error\":\"disk full\"}"));
+        files.remove(0);
+        assert_eq!(c.send(&mut files, "", None), all(1));
+        assert_eq!(c.sent(), ["m.image: Hi [a.jpg]", "m.image: b.jpg"]);
+        assert_eq!(c.heard.lock().unwrap().uploads.len(), 2, "what is up there isn't put there again");
+
+        // It got the message, but nobody knows: the same again changes nothing.
+        for (text, after) in [("Look", vec!["m.image: Look [c.jpg]"]), ("Look here", vec!["m.image: Look [c.jpg]", "m.text: Look here"])] {
+            c.heard.lock().unwrap().messages.clear();
+            let mut files = [c.picture("c.jpg")];
+            c.moods(&[Mood::Silent]);
+            let first = c.send(&mut files, "Look", None);
+            assert!(first.sent == 0 && !first.text_sent && first.error.unwrap().contains("gave no answer"));
+            assert_eq!(c.send(&mut files, text, None), all(1));
+            assert_eq!(c.sent(), after);
+        }
+        // It didn't get it: then it does now.
+        c.heard.lock().unwrap().messages.clear();
+        let mut files = [c.picture("d.jpg")];
+        c.moods(&[Mood::Deaf]);
+        assert_eq!(c.send(&mut files, "One", None).sent, 0);
+        assert_eq!(c.send(&mut files, "One", None), all(1));
+        assert_eq!(c.sent(), ["m.image: One [d.jpg]"]);
+        // After a clear no, a corrected text is the one that goes.
+        let mut files = [c.picture("e.jpg")];
+        c.moods(&[Mood::Refuses]);
+        c.send(&mut files, "Teh", None);
+        assert_eq!(c.send(&mut files, "The", None), all(1));
+        assert_eq!(c.sent().last().unwrap(), "m.image: The [e.jpg]");
+        // A text of its own is not sent twice either.
+        c.heard.lock().unwrap().messages.clear();
+        let mut files = [c.file(SOUND, "f.mp3", "audio/mpeg")];
+        c.moods(&[Mood::Silent]);
+        let first = c.send(&mut files, "Listen", None);
+        assert!(!first.text_sent && first.error.unwrap().starts_with("The text wasn’t sent"));
+        assert_eq!(c.send(&mut files, "Listen", None), all(1));
+        assert_eq!(c.sent(), ["m.text: Listen", "m.audio: f.mp3"]);
+    }
+
+    #[test]
+    fn without_a_login_or_a_server_nothing_starts() {
+        let c = Chat::new();
+        let mut files = [c.picture("a.jpg")];
+        c.logged_out.set(true);
+        assert_eq!(c.send(&mut files, "Hi", None), Outcome { sent: 0, text_sent: false, error: Some("whatsapp is logged out".into()) });
+        c.logged_out.set(false);
+        assert!(c.heard.lock().unwrap().uploads.is_empty());
+        // The server isn't running: the text can still be corrected.
+        let gone = Client::new("http://127.0.0.1:1", "token");
+        let sending = Sending { store: &c.store, client: &gone, ready: &|_| Ok(()) };
+        let no = sending.send("!r:x", &mut files, "Teh", None, &|_| ());
+        assert!(no.sent == 0 && !no.text_sent && no.error.unwrap().contains("not reachable"));
+        assert_eq!(c.send(&mut files, "The", None), all(1));
+        assert_eq!(c.sent(), ["m.image: The [a.jpg]"]);
+        // Swept away behind Corvy's back.
+        let mut files = [c.picture("b.jpg")];
+        std::fs::remove_file(&files[0].ready.path).unwrap();
+        assert!(c.send(&mut files, "", None).error.unwrap().contains("isn’t on this Mac any more"));
+        // The chat has stopped taking files.
+        c.store.set_files_taken("!r:x", None).unwrap();
+        assert_eq!(c.send(&mut files, "", None).error.as_deref(), Some("this chat takes no files"));
+    }
+
+    #[test]
+    fn a_name_says_what_the_file_is_now() {
+        for (name, mime, now) in [
+            ("IMG_1.HEIC", "image/jpeg", "IMG_1.jpg"), ("a.JPEG", "image/jpeg", "a.JPEG"), ("a.jpg", "image/png", "a.png"),
+            ("Plan 1.2", "image/png", "Plan 1.2.png"), ("clip.MOV", "video/mp4", "clip.mp4"), ("a.m4v", "video/mp4", "a.m4v"),
+            ("photo", "image/jpeg", "photo.jpg"), ("İ.İ", "image/jpeg", "İ.İ.jpg"),
+        ] {
+            assert_eq!(with_ending(name, mime), now);
+        }
+        assert_eq!([megabytes(1), megabytes(2_500_000), megabytes(104_857_600), megabytes(2_097_152_000)], ["1 KB", "2.5 MB", "104 MB", "2.1 GB"]);
+    }
+}

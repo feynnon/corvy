@@ -5,12 +5,14 @@ pub mod change;
 pub mod cli;
 pub mod config;
 pub mod contacts;
+pub mod files;
 pub mod kinds;
 pub mod login;
 pub mod matrix;
 pub mod mcp;
 pub mod note;
 pub mod ocr;
+pub mod picture;
 pub mod query;
 pub mod react;
 pub mod settings;
@@ -19,6 +21,7 @@ pub mod sorter;
 pub mod store;
 pub mod sync;
 pub mod terminal;
+pub mod video;
 
 use serde_json::{json, Value};
 

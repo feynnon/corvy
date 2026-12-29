@@ -44,12 +44,12 @@ impl Client {
             None => req.call(),
         };
         match res {
-            Ok(r) => Ok(r.into_json()?),
+            Ok(r) => Ok(r.into_json().map_err(|e| NoAnswer(e.to_string()))?),
             Err(ureq::Error::Status(code, r)) => {
                 let text = r.into_string().unwrap_or_default();
                 Err(Refused(code, text.chars().take(300).collect()).into())
             }
-            Err(e) => Err(anyhow!("Matrix server not reachable: {e}")),
+            Err(e) => Err(unreachable(e)),
         }
     }
 
@@ -116,6 +116,27 @@ impl std::fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
+/// The server had been asked when the connection broke off: maybe it did what
+/// it was asked to, maybe not. The same transaction again settles it.
+#[derive(Debug)]
+pub struct NoAnswer(String);
+
+impl std::fmt::Display for NoAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "the Matrix server gave no answer: {}", self.0)
+    }
+}
+
+impl std::error::Error for NoAnswer {}
+
+fn unreachable(e: ureq::Error) -> anyhow::Error {
+    use ureq::ErrorKind::{ConnectionFailed, Dns, InvalidUrl, ProxyConnect, UnknownScheme};
+    match e.kind() {
+        ConnectionFailed | Dns | InvalidUrl | ProxyConnect | UnknownScheme => anyhow!("Matrix server not reachable: {e}"),
+        _ => NoAnswer(e.to_string()).into(),
+    }
+}
+
 impl Client {
     /// Sends a plain-text message as the owner (the app only; the MCP server
     /// never sends). The bridge forwards it to the network.
@@ -131,6 +152,39 @@ impl Client {
 
     fn send(&self, room: &str, content: Value, txn: &str) -> Result<Value> {
         self.put(room, "send/m.room.message", content, txn)
+    }
+
+    /// Sends a message with this content as the owner (files.rs). With a
+    /// transaction the server already knows it sends nothing and answers with
+    /// what it said then. Returns the message's id.
+    pub fn send_message(&self, room: &str, content: &Value, txn: &str) -> Result<String> {
+        event_id(self.send(room, content.clone(), txn)?)
+    }
+
+    /// Puts a file onto the local server and returns its address (`mxc://…`).
+    pub fn upload(&self, file: impl Read, size: u64, mime: &str) -> Result<String> {
+        let answer = self
+            .agent
+            .post(&format!("{}/_matrix/media/v3/upload", self.hs))
+            .set("Authorization", &format!("Bearer {}", self.token))
+            .set("Content-Type", mime)
+            .set("Content-Length", &size.to_string())
+            .send(file.take(size));
+        let answer: Value = match answer {
+            Ok(r) => r.into_json()?,
+            Err(ureq::Error::Status(413, _)) => return Err(anyhow!("it is too large for the Matrix server")),
+            Err(ureq::Error::Status(code, r)) => {
+                return Err(Refused(code, r.into_string().unwrap_or_default().chars().take(300).collect()).into());
+            }
+            Err(e) => return Err(unreachable(e)),
+        };
+        answer["content_uri"].as_str().map(String::from).ok_or_else(|| anyhow!("the server gave no address for the file"))
+    }
+
+    /// The largest file the local server takes; None if it names no limit.
+    pub fn upload_limit(&self) -> Result<Option<u64>> {
+        let config = self.call(self.agent.get(&format!("{}/_matrix/client/v1/media/config", self.hs)), None)?;
+        Ok(config["m.upload.size"].as_u64())
     }
 
     /// Reacts to a message as the owner (react.rs). Returns the reaction's id.
@@ -166,16 +220,20 @@ fn event_id(answer: Value) -> Result<String> {
     answer["event_id"].as_str().map(String::from).ok_or_else(|| anyhow!("the server gave no event id"))
 }
 
-fn text_message(text: &str, html: Option<&str>, reply_to: Option<&str>) -> Value {
+pub(crate) fn text_message(text: &str, html: Option<&str>, reply_to: Option<&str>) -> Value {
     let mut content = serde_json::json!({ "msgtype": "m.text", "body": text });
     if let Some(h) = html {
         content["format"] = "org.matrix.custom.html".into();
         content["formatted_body"] = h.into();
     }
     if let Some(id) = reply_to {
-        content["m.relates_to"] = serde_json::json!({ "m.in_reply_to": { "event_id": id } });
+        content["m.relates_to"] = answer_to(id);
     }
     content
+}
+
+pub(crate) fn answer_to(message: &str) -> Value {
+    serde_json::json!({ "m.in_reply_to": { "event_id": message } })
 }
 
 /// Attachments larger than this are not loaded.

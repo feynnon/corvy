@@ -34,7 +34,10 @@ CREATE TABLE IF NOT EXISTS rooms (
   -- one replaces it), or more; NULL while the bridge hasn't said.
   reactions_each INTEGER,
   -- The only emojis the chat takes (JSON); NULL: any.
-  reactions_only TEXT
+  reactions_only TEXT,
+  -- Which files the chat takes, in the bridge's words (JSON, files.rs); NULL
+  -- while it hasn't said.
+  files_taken TEXT
 );
 
 CREATE TABLE IF NOT EXISTS members (
@@ -295,7 +298,7 @@ fn add_missing_columns(db: &Connection) -> Result<()> {
         )
     };
     let has = |db: &Connection, column: &str| has_in(db, "transcripts", column);
-    if has(db, "raw")? && has(db, "shown")? && has_in(db, "members", "avatar")? && has_in(db, "rooms", "muted")? && has_in(db, "rooms", "reactions_only")? {
+    if has(db, "raw")? && has(db, "shown")? && has_in(db, "members", "avatar")? && has_in(db, "rooms", "muted")? && has_in(db, "rooms", "reactions_only")? && has_in(db, "rooms", "files_taken")? {
         return Ok(());
     }
     let tx = rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
@@ -323,6 +326,9 @@ fn add_missing_columns(db: &Connection) -> Result<()> {
     }
     if !has_in(&tx, "rooms", "reactions_only")? {
         tx.execute_batch("ALTER TABLE rooms ADD COLUMN reactions_each INTEGER; ALTER TABLE rooms ADD COLUMN reactions_only TEXT;")?;
+    }
+    if !has_in(&tx, "rooms", "files_taken")? {
+        tx.execute_batch("ALTER TABLE rooms ADD COLUMN files_taken TEXT;")?;
     }
     tx.commit()?;
     Ok(())
@@ -721,6 +727,17 @@ impl Store {
             .optional()?;
         let (each, only) = row.unwrap_or_default();
         Ok(Allowed { each: each.unwrap_or(0), only: only.map(|o| serde_json::from_str(&o)).transpose()? })
+    }
+
+    /// Which files a chat takes (files.rs reads it); None: the bridge hasn't said.
+    pub fn set_files_taken(&self, room: &str, taken: Option<&str>) -> Result<()> {
+        self.db.execute("UPDATE rooms SET files_taken = ?2 WHERE room_id = ?1", params![room, taken])?;
+        Ok(())
+    }
+
+    pub fn files_taken(&self, room: &str) -> Result<Option<String>> {
+        let row = self.db.query_row("SELECT files_taken FROM rooms WHERE room_id = ?1", [room], |r| r.get(0)).optional()?;
+        Ok(row.flatten())
     }
 
     /// Stores a reaction. One that is already over stays that way: the app and
@@ -1250,10 +1267,11 @@ mod tests {
     /// Older versions of the app and the indexer go on with this index: they
     /// name the columns they write, and what is new may be missing.
     #[test]
-    fn an_index_from_before_reactions_gets_the_columns() {
+    fn an_index_from_before_reactions_and_files_gets_the_columns() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("i.sqlite");
         let old = "ALTER TABLE rooms DROP COLUMN reactions_each; ALTER TABLE rooms DROP COLUMN reactions_only;
+                   ALTER TABLE rooms DROP COLUMN files_taken;
                    DROP TABLE reactions_over; DROP INDEX events_notice_about;";
         Store::open(&path).unwrap().db.execute_batch(old).unwrap();
         for _ in 0..2 {
@@ -1261,7 +1279,12 @@ mod tests {
             st.ensure_room("!r:x", "join").unwrap();
             st.set_reactions_allowed("!r:x", 1, Some(&["👍".into()])).unwrap();
             assert_eq!(st.reactions_allowed("!r:x").unwrap(), Allowed { each: 1, only: Some(vec!["👍".into()]) });
+            st.set_files_taken("!r:x", Some("{}")).unwrap();
+            assert_eq!(st.files_taken("!r:x").unwrap().as_deref(), Some("{}"));
         }
+        // Index from the version before, with reactions already.
+        Store::open(&path).unwrap().db.execute_batch("ALTER TABLE rooms DROP COLUMN files_taken").unwrap();
+        assert_eq!(Store::open(&path).unwrap().files_taken("!r:x").unwrap(), None);
     }
 
     #[test]

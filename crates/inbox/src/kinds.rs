@@ -35,6 +35,87 @@ pub fn in_a_line(text: &str) -> String {
     text.chars().filter(|c| !unseen(*c)).map(|c| if c.is_control() { ' ' } else { c }).collect()
 }
 
+/// The kind of a file someone picked, as the networks name it: told by its first
+/// bytes where that decides what is done with it, else by its ending.
+pub fn mime(start: &[u8], name: &str) -> &'static str {
+    let at = |from: usize, what: &[u8]| start.get(from..from + what.len()) == Some(what);
+    // MP4 and what is built like it say who they are for.
+    let brand = if at(4, b"ftyp") { start.get(8..12).unwrap_or(b"") } else { b"" };
+    match brand {
+        b"" => {}
+        b"heic" | b"heix" | b"heim" | b"heis" | b"mif1" | b"msf1" => return "image/heic",
+        b"avif" | b"avis" => return "image/avif",
+        b"qt  " => return "video/quicktime",
+        b"M4A " | b"M4B " => return "audio/mp4",
+        b"3gp4" | b"3gp5" | b"3gp6" => return "video/3gpp",
+        // Canon's raw pictures.
+        b"crx " => return "application/octet-stream",
+        _ => return "video/mp4",
+    }
+    let known: [(usize, &[u8], &str); 20] = [
+        (0, b"\xff\xd8\xff", "image/jpeg"),
+        (0, b"\x89PNG\r\n\x1a\n", "image/png"),
+        (0, b"GIF87a", "image/gif"),
+        (0, b"GIF89a", "image/gif"),
+        (8, b"WEBP", "image/webp"),
+        (0, b"II*\0", "image/tiff"),
+        (0, b"MM\0*", "image/tiff"),
+        // Films from before "ftyp".
+        (4, b"moov", "video/quicktime"),
+        (4, b"mdat", "video/quicktime"),
+        (4, b"wide", "video/quicktime"),
+        (0, b"OggS", "audio/ogg"),
+        (0, b"ID3", "audio/mpeg"),
+        (0, b"\xff\xfb", "audio/mpeg"),
+        (0, b"\xff\xf3", "audio/mpeg"),
+        (0, b"\xff\xf1", "audio/aac"),
+        (0, b"\xff\xf9", "audio/aac"),
+        (8, b"WAVE", "audio/wav"),
+        (0, b"fLaC", "audio/flac"),
+        (0, b"%PDF-", "application/pdf"),
+        (6, b"\0\0\0\0", "image/bmp"),
+    ];
+    let found = known.iter().find(|(from, what, mime)| {
+        at(*from, what) && (*from != 8 || at(0, b"RIFF")) && (*mime != "image/bmp" || at(0, b"BM"))
+    });
+    // Raw photos of many cameras are TIFFs inside. Who sends one wants just that.
+    const RAW: [&str; 14] = ["nef", "nrw", "cr2", "arw", "sr2", "dng", "pef", "srw", "3fr", "iiq", "erf", "kdc", "dcr", "mos"];
+    let ending = name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default();
+    match found {
+        Some((_, _, "image/tiff")) if RAW.contains(&ending.as_str()) => return "application/octet-stream",
+        Some((_, _, mime)) => return mime,
+        None => {}
+    }
+    if start.starts_with(b"\x1a\x45\xdf\xa3") {
+        let webm = start.iter().take(64).copied().collect::<Vec<_>>().windows(4).any(|w| w == b"webm");
+        return if webm { "video/webm" } else { "video/x-matroska" };
+    }
+    match ending.as_str() {
+        "txt" | "log" | "md" => "text/plain",
+        "csv" => "text/csv",
+        "html" | "htm" => "text/html",
+        "ics" => "text/calendar",
+        "vcf" => "text/vcard",
+        "rtf" => "application/rtf",
+        "json" => "application/json",
+        "svg" => "image/svg+xml",
+        "zip" => "application/zip",
+        "epub" => "application/epub+zip",
+        "doc" => "application/msword",
+        "xls" => "application/vnd.ms-excel",
+        "ppt" => "application/vnd.ms-powerpoint",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "odt" => "application/vnd.oasis.opendocument.text",
+        "ods" => "application/vnd.oasis.opendocument.spreadsheet",
+        "pages" => "application/vnd.apple.pages",
+        "numbers" => "application/vnd.apple.numbers",
+        "key" => "application/vnd.apple.keynote",
+        _ => "application/octet-stream",
+    }
+}
+
 /// A file's name from someone else's message, as it is shown and saved: no
 /// folders, no marks that make "fdp.exe" look like "exe.pdf", and still with
 /// its ending when it is shortened.
@@ -83,6 +164,33 @@ mod tests {
             assert!(!is_picture(no) && !is_sound(no), "{no:?}");
         }
         assert!(!is_picture(b"\0\0\0\x18ftypavif") && !is_picture(b"\0\0\0\x18ftypisom"));
+    }
+
+    #[test]
+    fn what_a_file_is_doesnt_depend_on_what_it_is_called() {
+        for (start, name, is) in [
+            (&include_bytes!("../tests/screenshot.png")[..64], "plan.pdf", "image/png"),
+            (b"\xff\xd8\xff\xe1", "", "image/jpeg"),
+            (b"\0\0\0\x18ftypheic\0\0", "IMG_1.HEIC", "image/heic"),
+            (b"\0\0\0\x14ftypqt  \0\0", "a.mp4", "video/quicktime"),
+            (b"\0\0\0\x18ftypisom\0\0", "a.mov", "video/mp4"),
+            (b"\0\0\0\x18ftypM4A \0\0", "a", "audio/mp4"),
+            (b"\0\0\x10\0moov", "old.mov", "video/quicktime"),
+            (b"RIFF\0\0\0\0WEBPVP8 ", "a", "image/webp"),
+            (b"RIFF\0\0\0\0AVI LIST", "a.avi", "application/octet-stream"),
+            (b"\x1a\x45\xdf\xa3\x9f\x42\x82\x84webm", "a", "video/webm"),
+            (b"BM\x36\0\x0c\0\0\0\0\0", "a", "image/bmp"),
+            (b"BMW drives", "cars.txt", "text/plain"),
+            // A raw photo and a Word file.
+            (b"II*\0\x08\0", "DSC1.NEF", "application/octet-stream"),
+            (b"II*\0\x08\0", "Scan 1.2", "image/tiff"),
+            (b"PK\x03\x04", "Letter.DOCX", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+            (b"%PDF-1.7", "a", "application/pdf"),
+            (b"", "", "application/octet-stream"),
+            (b"\0\0\0\x18ftyp", "", "application/octet-stream"),
+        ] {
+            assert_eq!(mime(start, name), is, "{name} {start:?}");
+        }
     }
 
     #[test]

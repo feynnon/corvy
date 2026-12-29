@@ -63,8 +63,15 @@ pub fn in_sandbox(program: &Path) -> Result<Command> {
 /// The text in a picture, empty if there is none. `program` is `inbox`.
 pub fn text_in(program: &Path, picture: &[u8]) -> Result<String> {
     ensure!(kinds::is_picture(picture), "not a JPEG, PNG, GIF, WebP or HEIC");
+    let text = ask(program, &["picture-text"], picture, MAX_TEXT)?;
+    Ok(String::from_utf8_lossy(&text).into_owned())
+}
+
+/// Has `program` do something with a picture in the sandbox: the picture goes
+/// to its stdin, the answer (no more than `most` bytes) comes from its stdout.
+pub(crate) fn ask(program: &Path, args: &[&str], picture: &[u8], most: u64) -> Result<Vec<u8>> {
     let mut child = in_sandbox(program)?
-        .arg("picture-text")
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -72,9 +79,9 @@ pub fn text_in(program: &Path, picture: &[u8]) -> Result<String> {
     let (mut stdin, stdout) = (child.stdin.take().context("no stdin")?, child.stdout.take().context("no stdout")?);
     std::thread::scope(|s| {
         s.spawn(move || stdin.write_all(picture));
-        let text = s.spawn(move || {
-            let mut text = Vec::new();
-            stdout.take(MAX_TEXT).read_to_end(&mut text).map(|_| text)
+        let answer = s.spawn(move || {
+            let mut answer = Vec::new();
+            stdout.take(most).read_to_end(&mut answer).map(|_| answer)
         });
         let start = Instant::now();
         let ended = loop {
@@ -89,8 +96,7 @@ pub fn text_in(program: &Path, picture: &[u8]) -> Result<String> {
             }
         };
         ensure!(ended.success(), "the picture can't be read ({ended})");
-        let text = text.join().map_err(|_| anyhow::anyhow!("reading stopped"))??;
-        Ok(String::from_utf8_lossy(&text).into_owned())
+        Ok(answer.join().map_err(|_| anyhow::anyhow!("reading stopped"))??)
     })
 }
 
@@ -103,13 +109,19 @@ pub fn check(program: &Path) -> Result<()> {
     Ok(())
 }
 
-/// `inbox picture-text`: the text of the picture on stdin, on stdout.
-pub fn read_stdin() -> Result<()> {
+/// The picture on stdin, if this is the sandbox.
+pub(crate) fn picture_in_sandbox() -> Result<Vec<u8>> {
     // The sandbox hides that there is a folder with the users in it.
     let hidden = std::fs::metadata("/Users").is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
     ensure!(hidden, "pictures are only read in the sandbox");
     let mut picture = Vec::new();
     std::io::stdin().read_to_end(&mut picture)?;
+    Ok(picture)
+}
+
+/// `inbox picture-text`: the text of the picture on stdin, on stdout.
+pub fn read_stdin() -> Result<()> {
+    let picture = picture_in_sandbox()?;
     print!("{}", put_together(&lines(&picture)?));
     Ok(())
 }

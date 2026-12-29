@@ -8,6 +8,7 @@ use rusqlite::{params, params_from_iter, types::Value as Sql, OptionalExtension}
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
 
+use crate::files::Taken;
 use crate::kinds::file_name;
 use crate::store::{Store, Workspace};
 
@@ -488,10 +489,13 @@ impl<'a> Reader<'a> {
         members.sort();
         members.truncate(50);
         info["members"] = json!(members);
-        // For the app: agents can't react.
+        // For the app: agents can't react and send no files.
         let allowed = self.store.reactions_allowed(room)?;
         if self.pictures && allowed.each > 0 {
             info["reactions"] = json!({ "each": allowed.each, "only": allowed.only });
+        }
+        if self.pictures {
+            info["files"] = json!(Taken::of(self.store, room)?.is_some());
         }
         Ok(info)
     }
@@ -1266,6 +1270,9 @@ mod tests {
         assert_eq!(r(false).chat_info("!li:x").unwrap()["reactions"], Value::Null, "agents aren't told how");
         assert_eq!(r(true).chat_info("!li:x").unwrap()["reactions"], json!({ "each": 20, "only": null }));
         assert_eq!(r(true).chat_info("!wa:x").unwrap()["reactions"], Value::Null, "nothing known: no button");
+        st.set_files_taken("!li:x", Some(r#"{"m.file":{"mime_types":{"*/*":2}}}"#)).unwrap();
+        assert_eq!(r(false).chat_info("!li:x").unwrap()["files"], Value::Null, "nor how to send files");
+        assert_eq!((&r(true).chat_info("!li:x").unwrap()["files"], &r(true).chat_info("!wa:x").unwrap()["files"]), (&json!(true), &json!(false)));
         let since = |ts| r(true).reactions_since("!li:x", ts, 0).unwrap()["reactions"].clone();
         assert_eq!(since(0)["$linkedin"].as_array().unwrap().len(), 3);
         assert_eq!(since(3), json!({}));

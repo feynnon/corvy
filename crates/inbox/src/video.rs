@@ -1,0 +1,270 @@
+//! Makes a video ready to be sent, with what is part of macOS: as an MP4 that
+//! every phone plays, and without the place it was taken. iPhones film in
+//! formats that WhatsApp and Signal refuse, and note where they were.
+
+use anyhow::{bail, ensure, Context, Result};
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+/// What an MP4 or a MOV says about itself.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Film {
+    pub width: u32,
+    pub height: u32,
+    pub ms: u64,
+    /// H.264 with AAC or without sound: what every phone plays.
+    pub everywhere: bool,
+}
+
+/// From the largest to the smallest, and how much a second of it can take.
+const SIZES: [(&str, u64); 3] = [("Preset1920x1080", 12_000_000 / 8), ("Preset1280x720", 8_000_000 / 8), ("Preset640x480", 3_000_000 / 8)];
+
+/// Writes the video as an MP4 of at most `most` bytes into `folder`. If its
+/// pictures can stay as they are, they do; else it is as large as fits.
+/// avconvert leaves out what the camera noted: the place, its name, the time.
+/// `percent` hears how far it is; `stop` ends it. None: too long for that.
+pub fn made_ready(video: &Path, folder: &Path, most: u64, percent: &dyn Fn(u8), stop: &AtomicBool) -> Result<Option<(PathBuf, Film)>> {
+    let film = look(video)?.context("not a video this Mac can read")?;
+    let out = folder.join("ready.mp4");
+    let seconds = film.ms / 1000 + 1;
+    let same = film.everywhere.then_some("PresetPassthrough");
+    // The smallest one is tried even if it looks too long for it.
+    let fitting = SIZES.iter().enumerate().filter(|(i, (_, rate))| i + 1 == SIZES.len() || rate.saturating_mul(seconds) <= most);
+    for preset in same.into_iter().chain(fitting.map(|(_, (preset, _))| *preset)) {
+        // Only without its pictures being touched is the size known before.
+        if preset == "PresetPassthrough" && std::fs::metadata(video)?.len() > most.saturating_add(most / 10) {
+            continue;
+        }
+        convert(video, preset, &out, percent, stop)?;
+        // What comes out is looked at, not believed.
+        let film = look(&out)?.filter(|f| f.everywhere && f.width > 0).context("the video can't be converted")?;
+        if std::fs::metadata(&out)?.len() <= most {
+            return Ok(Some((out, film)));
+        }
+    }
+    Ok(None)
+}
+
+fn convert(video: &Path, preset: &str, out: &Path, percent: &dyn Fn(u8), stop: &AtomicBool) -> Result<()> {
+    let mut child = Command::new("/usr/bin/avconvert")
+        .args(["--preset", preset, "--replace", "--progress", "--source"])
+        .arg(video)
+        .arg("--output")
+        .arg(out)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut said = child.stdout.take().context("no stdout")?;
+    std::thread::scope(|s| {
+        // "avconvert progress:  42.00% complete", each over the one before.
+        let (tx, rx) = std::sync::mpsc::channel();
+        s.spawn(move || {
+            let mut some = [0; 200];
+            while let Ok(n @ 1..) = said.read(&mut some) {
+                let text = String::from_utf8_lossy(&some[..n]).into_owned();
+                let number = text.rsplit_once('%').and_then(|(before, _)| before.rsplit(' ').next()?.parse::<f32>().ok());
+                if let Some(n) = number {
+                    let _ = tx.send(n.clamp(0.0, 100.0) as u8);
+                }
+            }
+        });
+        let ended = loop {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            if stop.load(Ordering::Relaxed) {
+                child.kill()?;
+                child.wait()?;
+                bail!("taken away");
+            }
+            if let Ok(n) = rx.recv_timeout(Duration::from_millis(50)) {
+                percent(n);
+            } else {
+                // Without its voice the channel doesn't wait.
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        ensure!(ended.success(), "the video can't be converted ({ended})");
+        Ok(())
+    })
+}
+
+/// One picture of the video, as a PNG no longer than `longest`.
+pub fn still(video: &Path, folder: &Path, longest: u32) -> Result<Vec<u8>> {
+    let done = Command::new("/usr/bin/qlmanage")
+        .args(["-t", "-s", &longest.to_string(), "-o"])
+        .arg(folder)
+        .arg(video)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?;
+    ensure!(done.success(), "no picture of the video");
+    let mut name = video.file_name().context("no name")?.to_os_string();
+    name.push(".png");
+    let picture = folder.join(name);
+    let bytes = std::fs::read(&picture)?;
+    let _ = std::fs::remove_file(picture);
+    Ok(bytes)
+}
+
+/// The table of contents of a long film is some megabytes.
+const MOST_CONTENTS: u64 = 64 << 20;
+
+/// None if it isn't an MP4 or a MOV, or has no picture in it.
+pub fn look(video: &Path) -> Result<Option<Film>> {
+    let mut file = std::fs::File::open(video)?;
+    let end = file.metadata()?.len();
+    let mut at = 0u64;
+    // The parts of the file follow one another: length, name, content.
+    while at.saturating_add(8) <= end {
+        file.seek(SeekFrom::Start(at))?;
+        let mut head = [0; 16];
+        file.read_exact(&mut head[..8])?;
+        let (mut long, mut skip) = (u64::from(number(&head, 0)), 8);
+        match long {
+            0 => long = end - at,
+            1 if at.saturating_add(16) <= end => {
+                file.read_exact(&mut head[8..])?;
+                long = u64::from(number(&head, 8)) << 32 | u64::from(number(&head, 12));
+                skip = 16;
+            }
+            _ => {}
+        }
+        if long < skip {
+            return Ok(None);
+        }
+        if &head[4..8] == b"moov" {
+            let mut contents = Vec::new();
+            file.take((long - skip).min(MOST_CONTENTS)).read_to_end(&mut contents)?;
+            return Ok(film_in(&contents));
+        }
+        at = at.saturating_add(long);
+    }
+    Ok(None)
+}
+
+/// Four bytes as a number; 0 where the file has already ended.
+fn number(bytes: &[u8], at: usize) -> u32 {
+    let four = at.checked_add(4).and_then(|to| bytes.get(at..to));
+    four.and_then(|b| b.try_into().ok()).map_or(0, u32::from_be_bytes)
+}
+
+/// The parts inside a part: name and content.
+fn parts(mut bytes: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+    std::iter::from_fn(move || {
+        let long = number(bytes, 0) as usize;
+        let one = bytes.get(8..long)?;
+        let name = &bytes[4..8];
+        bytes = &bytes[long..];
+        Some((name, one))
+    })
+}
+
+fn part<'a>(bytes: &'a [u8], path: &[&[u8; 4]]) -> Option<&'a [u8]> {
+    path.iter().try_fold(bytes, |inside, name| parts(inside).find(|(n, _)| n == &name.as_slice()).map(|(_, p)| p))
+}
+
+fn film_in(contents: &[u8]) -> Option<Film> {
+    let about = part(contents, &[b"mvhd"])?;
+    // Newer ones have times twice as long.
+    let long = |p: &[u8]| p.first() == Some(&1);
+    let (scale, length) = if long(about) {
+        (number(about, 20), u64::from(number(about, 24)) << 32 | u64::from(number(about, 28)))
+    } else {
+        (number(about, 12), u64::from(number(about, 16)))
+    };
+    let mut film = Film { ms: length.saturating_mul(1000) / u64::from(scale).max(1), ..Default::default() };
+    let (mut pictures, mut plays) = (false, true);
+    for (_, track) in parts(contents).filter(|(name, _)| *name == b"trak") {
+        let kind = part(track, &[b"mdia", b"hdlr"]).and_then(|h| h.get(8..12));
+        let format = part(track, &[b"mdia", b"minf", b"stbl", b"stsd"]).and_then(|s| s.get(12..16));
+        match kind {
+            Some(b"vide") => {
+                plays &= matches!(format, Some(b"avc1" | b"avc3"));
+                let head = part(track, &[b"tkhd"])?;
+                let from = if long(head) { 52 } else { 40 };
+                let side = |at| number(head, at) >> 16;
+                let (width, height) = (side(from + 36), side(from + 40));
+                // Filmed upright, it lies on its side and is turned when shown.
+                let turned = number(head, from) == 0 && number(head, from + 4) != 0;
+                if !pictures {
+                    (film.width, film.height) = if turned { (height, width) } else { (width, height) };
+                }
+                pictures = true;
+            }
+            Some(b"soun") => plays &= format == Some(b"mp4a"),
+            _ => {}
+        }
+    }
+    film.everywhere = plays;
+    pictures.then_some(film)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn a(name: &[u8; 4], content: &[u8]) -> Vec<u8> {
+        [&(content.len() as u32 + 8).to_be_bytes(), name.as_slice(), content].concat()
+    }
+
+    /// A film of 12.5 seconds, 1920 × 1080, turned or not.
+    fn film(picture: &[u8; 4], sound: Option<&[u8; 4]>, turned: bool) -> Vec<u8> {
+        let track = |kind: &[u8; 4], format: &[u8; 4]| {
+            let mut head = vec![0; 84];
+            let one = 0x10000u32.to_be_bytes();
+            head[if turned { 44 } else { 40 }..][..4].copy_from_slice(&one);
+            head[76..80].copy_from_slice(&(1920u32 << 16).to_be_bytes());
+            head[80..84].copy_from_slice(&(1080u32 << 16).to_be_bytes());
+            let table = a(b"stbl", &a(b"stsd", &[&[0, 0, 0, 0, 0, 0, 0, 1], a(format, &[0; 8]).as_slice()].concat()));
+            let media = [a(b"hdlr", &[&[0; 8], kind.as_slice(), &[0; 12]].concat()), a(b"minf", &table)].concat();
+            a(b"trak", &[a(b"tkhd", &head), a(b"mdia", &media)].concat())
+        };
+        let mut about = vec![0; 100];
+        about[12..16].copy_from_slice(&600u32.to_be_bytes());
+        about[16..20].copy_from_slice(&7500u32.to_be_bytes());
+        let sound = sound.map(|s| track(b"soun", s)).unwrap_or_default();
+        a(b"moov", &[a(b"mvhd", &about), track(b"vide", picture), sound].concat())
+    }
+
+    fn seen(bytes: &[u8]) -> Option<Film> {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), bytes).unwrap();
+        look(file.path()).unwrap()
+    }
+
+    #[test]
+    fn what_a_film_says() {
+        let start = a(b"ftyp", b"isom\0\0\0\0");
+        // Its pictures come first, with a length for very large files.
+        let data = [&[0, 0, 0, 1], b"mdat".as_slice(), &20u64.to_be_bytes(), &[7; 4]].concat();
+        let all = |f: Vec<u8>| [start.clone(), data.clone(), f].concat();
+        let normal = Film { width: 1920, height: 1080, ms: 12_500, everywhere: true };
+        assert_eq!(seen(&all(film(b"avc1", Some(b"mp4a"), false))), Some(normal));
+        assert_eq!(seen(&all(film(b"avc1", None, true))), Some(Film { width: 1080, height: 1920, ..normal }));
+        for (picture, sound) in [(b"hvc1", None), (b"avc1", Some(b"lpcm")), (b"ap4h", Some(b"mp4a"))] {
+            assert_eq!(seen(&all(film(picture, sound, false))), Some(Film { everywhere: false, ..normal }));
+        }
+        for no in [&b""[..], b"moov", &start, b"\0\0\0\x02moov1234", &a(b"moov", b""), b"hello, this is text"] {
+            assert_eq!(seen(no), None, "{no:?}");
+        }
+    }
+
+    proptest! {
+        /// A broken file is no film, or an odd one; it stops nothing.
+        #[test]
+        fn a_broken_film_does_no_harm(at in 0usize..700, with in any::<u8>(), cut in 0usize..700) {
+            let mut f = film(b"avc1", Some(b"mp4a"), false);
+            let n = f.len();
+            f[at % n] = with;
+            f.truncate(n - cut % n);
+            seen(&f);
+        }
+    }
+}

@@ -4,6 +4,7 @@ use anyhow::Result;
 use serde_json::Value;
 use std::collections::HashSet;
 
+use crate::files;
 use crate::matrix::{Client, Refused};
 use crate::store::{Event, Reaction, Store};
 
@@ -173,6 +174,7 @@ impl<'a> Indexer<'a> {
             "com.beeper.room_features" => {
                 let (each, only) = reactions_in(c);
                 self.store.set_reactions_allowed(room, each, only.as_deref())?;
+                self.store.set_files_taken(room, files::taken_in(c).as_deref())?;
             }
             _ => {}
         }
@@ -424,13 +426,13 @@ impl<'a> Indexer<'a> {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Which reactions each chat takes, once: after that only changes are sent.
-    /// All rooms together take about a second.
-    fn fill_reactions_allowed(&self, client: &Client) -> Result<()> {
-        if self.store.get_state("reactions_allowed")?.is_some() {
+    /// Which reactions and files each chat takes, once: after that only changes
+    /// are sent. All rooms together take about a second.
+    fn fill_features(&self, client: &Client) -> Result<()> {
+        if self.store.get_state("files_taken")?.is_some() {
             return Ok(());
         }
-        self.each_chat("the reactions", |room| {
+        self.each_chat("the reactions and files", |room| {
             for ev in client.state(room)?.as_array().into_iter().flatten() {
                 if s(&ev["type"]) == Some("com.beeper.room_features") {
                     self.apply_state(room, ev)?;
@@ -438,7 +440,7 @@ impl<'a> Indexer<'a> {
             }
             Ok(())
         })?;
-        self.store.set_state("reactions_allowed", "1")
+        self.store.set_state("files_taken", "1")
     }
 
     /// Which chats are muted, once: after that only changes are sent.
@@ -478,7 +480,7 @@ impl<'a> Indexer<'a> {
         }
         self.fill_pictures(client)?;
         self.fill_mutes(client)?;
-        self.fill_reactions_allowed(client)?;
+        self.fill_features(client)?;
         let more = self.backfill(client, 10)?;
         self.store
             .set_state("synced_at", &jiff::Timestamp::now().as_second().to_string())?;
@@ -680,7 +682,7 @@ mod tests {
                 } else if path.contains("joined_members") {
                     ("200 OK", r#"{"joined":{"@b:x":{"display_name":"Ada","avatar_url":"mxc://x/1"}}}"#)
                 } else {
-                    ("200 OK", r#"[{"type":"com.beeper.room_features","state_key":"y","content":{"reaction":2,"reaction_count":1}}]"#)
+                    ("200 OK", r#"[{"type":"com.beeper.room_features","state_key":"y","content":{"reaction":2,"reaction_count":1,"file":{"m.file":{"mime_types":{"*/*":2}}}}}]"#)
                 };
                 write!(conn.get_mut(), "HTTP/1.1 {code}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             }
@@ -693,15 +695,16 @@ mod tests {
         let ix = Indexer { store: &st, owner: "@owner:x".into() };
 
         let gone = Client::new("http://127.0.0.1:1", "token");
-        assert!(ix.fill_reactions_allowed(&gone).is_err() && ix.fill_pictures(&gone).is_err());
-        assert_eq!((st.get_state("reactions_allowed").unwrap(), st.get_state("member_pictures").unwrap()), (None, None), "again in the next round");
+        assert!(ix.fill_features(&gone).is_err() && ix.fill_pictures(&gone).is_err());
+        assert_eq!((st.get_state("files_taken").unwrap(), st.get_state("member_pictures").unwrap()), (None, None), "again in the next round");
 
-        ix.fill_reactions_allowed(&client).unwrap();
+        ix.fill_features(&client).unwrap();
         ix.fill_pictures(&client).unwrap();
         assert_eq!((st.reactions_allowed("!a:x").unwrap().each, st.reactions_allowed("!b:x").unwrap().each), (0, 1));
+        assert_eq!((st.files_taken("!a:x").unwrap(), st.files_taken("!b:x").unwrap().is_some()), (None, true));
         let faces: i64 = st.db.query_row("SELECT count(*) FROM members WHERE room_id = '!b:x' AND avatar IS NOT NULL", [], |r| r.get(0)).unwrap();
         assert_eq!(faces, 1);
-        assert!(st.get_state("reactions_allowed").unwrap().is_some() && st.get_state("member_pictures").unwrap().is_some());
+        assert!(st.get_state("files_taken").unwrap().is_some() && st.get_state("member_pictures").unwrap().is_some());
     }
 
     #[test]
@@ -719,6 +722,7 @@ mod tests {
         assert_eq!(st.reactions_allowed("!unknown:x").unwrap().each, 0);
         c.0.apply_state("!r:x", &json!({"type":"com.beeper.room_features","state_key":"b","content":{}})).unwrap();
         assert_eq!(st.reactions_allowed("!r:x").unwrap().each, 0, "it can be taken away again");
+        assert_eq!(st.files_taken("!r:x").unwrap(), None);
         // An emoji of the network's own: its name, not its address.
         c.0.apply_timeline("!r:x", &json!({"type":"m.reaction","event_id":"$s","sender":"@a:x","content":{
             "com.beeper.reaction.shortcode":":party-parrot:","m.relates_to":{"rel_type":"m.annotation","event_id":"$m","key":"mxc://x/1"}}})).unwrap();
