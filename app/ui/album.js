@@ -12,7 +12,8 @@ const TILES = 4;
 const APART = 10e3; // so long after one, the next still belongs to it
 
 const sentAt = (m) => m.ts ?? new Date(m.at).getTime();
-const shareable = (m) => (m.kind === 'video' && isFilm(m)) || (m.kind === 'image' && PICTURES.includes(m.attachment?.type));
+// Not a GIF: it moves in the chat by itself. And only what is here.
+const shareable = (m) => (m.kind === 'video' && isFilm(m) && !m.attachment.gif) || (m.kind === 'image' && PICTURES.includes(typeOf(m)));
 const taken = (m) => m.deleted && (m.kind === 'image' || m.kind === 'video'); // one that was deleted
 const onlyText = (m) => !m.kind && !m.attachment && !m.deleted && !!m.text;
 // The WhatsApp bridge writes this before an album that answers a message. It is
@@ -30,7 +31,7 @@ const oneMessage = (a, b) => !!a && !!b && a.from === b.from && a.picture === b.
 function reach(msgs, i) {
   const first = msgs[i];
   if (!(shareable(first) || taken(first) || announced(first) || (onlyText(first) && oneMessage(first, msgs[i + 1])))) return 1;
-  let texts = first.text && !announced(first) ? 1 : 0, whole = false, k = i + 1;
+  let texts = wordsIn(first) && !announced(first) ? 1 : 0, whole = false, k = i + 1;
   for (; k < msgs.length; k++) {
     const before = msgs[k - 1], m = msgs[k];
     if (!(shareable(m) || taken(m) || (onlyText(m) && oneMessage(before, m)))) break;
@@ -40,7 +41,7 @@ function reach(msgs, i) {
     if (whole || oneMessage(m, msgs[k + 1]) || onlyText(before)) break;
     if (m.from !== first.from || m.picture !== first.picture || sentAt(m) - sentAt(before) > APART) break;
     if (new Date(sentAt(m)).toDateString() !== new Date(sentAt(first)).toDateString() || m.id === state.newFrom) break;
-    if ((m.text && ++texts > 1) || (m.reply_to && m.reply_to.id !== first.reply_to?.id)) break;
+    if ((wordsIn(m) && ++texts > 1) || (m.reply_to && m.reply_to.id !== first.reply_to?.id)) break;
   }
   return k - i;
 }
@@ -71,12 +72,13 @@ function whichOf(m, all) {
 // others can be answered one by one, with a right click on them.
 function album(parts, goesOn, named) {
   const all = parts.filter(shareable), gone = parts.filter(taken), [first] = all;
-  const texts = parts.filter((m) => m.text && !m.deleted && !announced(m));
+  const texts = parts.filter((m) => wordsIn(m) && !m.deleted && !announced(m));
   const b = frame(first, goesOn, named, parts.find((m) => m.reply_to)?.reply_to);
   b.classList.add('album');
+  if (parts.some((m) => passedOn(m.text)[0])) b.append(passedOnLine());
   albums.set(b, [...all, ...texts.filter(onlyText)]);
   for (const m of all) pictures.set(m.id, m);
-  const open = (id) => viewer.open(id, all, texts.find(onlyText)?.text);
+  const open = (id) => viewer.open(id, all, wordsIn(texts.find(onlyText)));
   const tiles = all.slice(0, TILES).map((m, i) => {
     const more = i === TILES - 1 && all.length - TILES;
     const t = el('button', { type: 'button', class: 'tile', 'aria-label': `${KINDS[m.kind]} ${i + 1} of ${all.length}${more ? `, and ${more} more` : ''}`, onclick: () => open(m.id) },
@@ -90,7 +92,7 @@ function album(parts, goesOn, named) {
   tiles.at(-1).append(...all.slice(TILES).map((m) => el('span', { id: 'm-' + m.id })));
   b.append(el('div', { class: 'tiles', 'data-n': tiles.length }, tiles));
   if (gone.length) b.append(el('div', { class: 'att' }, gone.map((m) => el('span', { id: 'm-' + m.id })), gone.length > 1 ? `${gone.length} deleted` : `${KINDS[gone[0].kind]} deleted`));
-  for (const m of texts) b.append(asks(el('div', { class: 'words', id: onlyText(m) ? 'm-' + m.id : null, text: m.text }), m));
+  for (const m of texts) b.append(asks(el('div', { class: 'words', id: onlyText(m) ? 'm-' + m.id : null, text: wordsIn(m) }), m));
   b.append(reacts(...albums.get(b)), timeOf({ at: all.at(-1).at, edited: parts.some((m) => m.edited) }));
   return answerable(b, first);
 }
@@ -100,9 +102,19 @@ function album(parts, goesOn, named) {
 const looks = new Map();
 function look(m) {
   if (looks.has(m.id)) return looks.get(m.id);
-  const now = isFilm(m) ? film(m) : photo(m);
+  const now = moves(m) ? moving(m) : isFilm(m) ? film(m) : photo(m);
   looks.set(m.id, now);
   return now;
+}
+// A GIF comes as a video without sound and goes on by itself, unless the Mac is
+// set to keep still: then it is a video like any other.
+const still = matchMedia('(prefers-reduced-motion: reduce)');
+const moves = (m) => isFilm(m) && !!m.attachment.gif && !still.matches;
+function moving(m) {
+  const v = el('video', { class: 'pic', src: mediaUrl(m), 'aria-label': KINDS[m.kind], autoplay: !still.matches, loop: true, playsinline: true });
+  v.muted = true; // or it may not start
+  v.addEventListener('error', () => { failed.set(m.id, Date.now()); looks.delete(m.id); });
+  return v;
 }
 function photo(m) {
   const img = el('img', { src: mediaUrl(m), alt: '', decoding: 'async' });
@@ -129,7 +141,7 @@ const inView = new IntersectionObserver((all) => all.filter((e) => e.isIntersect
   const m = toRead.get(box);
   lastRead = lastRead.then(() => (box.isConnected ? firstPicture(mediaUrl(m)) : null)).then((read) => {
     if (!read) { looks.delete(m.id); return; } // another chat is open by now
-    inPlace(box, () => box.prepend(read.still));
+    inPlace(box, () => { box.prepend(read.still); box.removeAttribute('style'); });
     if (read.seconds < Infinity) box.append(el('span', { class: 'how', text: clock(read.seconds) }));
   }).catch(() => {
     failed.set(m.id, Date.now());

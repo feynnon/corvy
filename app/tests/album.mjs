@@ -261,7 +261,7 @@ export async function sharing({ page, check, out, sent, answers, family, open })
   const lone = page.locator('[id="m-$v7"]');
   const looks = await lone.evaluate((b) => { const [m, c] = [b, b.querySelector('canvas')].map((e) => e.getBoundingClientRect()); return { edge: [c.left - m.left, c.top - m.top, m.right - c.right].map(Math.round).join(), high: c.height, shape: (c.width / c.height).toFixed(2), whole: (b.querySelector('canvas').width / b.querySelector('canvas').height).toFixed(2) }; });
   check(looks.edge === '4,4,4' && looks.high <= 320 && looks.shape === looks.whole && /0:0\d/.test(await lone.innerText()) && (await lone.innerText()).includes('Our first dive'), 'a video on its own shows its first picture, whole, with a triangle and how long it is ' + JSON.stringify(looks));
-  check((await page.locator('.file').allInnerTexts()).join() === 'VID_5.mp4,old.avi', 'one that can’t be played stays a file to save');
+  check((await page.locator('.file .name').allInnerTexts()).join() === 'VID_5.mp4,old.avi', 'one that can’t be played stays a file to save');
   check(!wanted.includes('$v1') && wanted.includes('$v7'), 'one that is far above is not read');
   await shot('12-video.png');
   await page.locator('[id="m-$v1"]').evaluate(() => { document.getElementById('msgs').scrollTop = 0; });

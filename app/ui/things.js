@@ -1,11 +1,11 @@
-// What someone sent that is no picture, video or sound to be shown: a file, a
+// What someone sent that is no photo, video or sound: a sticker, a file, a
 // contact, and what isn't on this Mac at all. The index says which it is
 // (crates/inbox/src/bridged.rs), here it gets its place in the chat. All of it
 // is text from others: it is shown as text, and nothing opens by itself.
 // Loaded before app.js, whose functions it uses.
 'use strict';
 
-const THINGS = { image: ['Photo', 'photos'], video: ['Video', 'videos'], audio: ['Voice message', 'voice messages'], sticker: ['Sticker', 'stickers'], file: ['File', 'files'] };
+const MANY = { image: 'photos', video: 'videos', audio: 'voice messages', sticker: 'stickers', file: 'files' }; // one: KINDS
 const absent = (m) => !!m.missing && !m.deleted;
 
 // "↷ Forwarded message" is the bridges' first line of what was passed on, or
@@ -23,13 +23,14 @@ function saidOf(m) {
   return [on, absent(m) && m.kind === 'other' ? text.split('\n').slice(1).join('\n') : text];
 }
 
+const wordsIn = (m) => passedOn(m?.text)[1];
 const passedOnLine = () => el('div', { class: 'on' }, drawing('reply'), 'Forwarded'); // the arrow of an answer, turned round
 
 // --- what isn't here -----------------------------------------------------------------
 
 // Photos nobody wrote anything about, one after the other: they take one line
 // together. Forty of them came as forty when a phone was linked.
-const bare = (m) => absent(m) && m.kind in THINGS && !m.text && !m.missing.name && !m.reply_to && !m.reactions?.length;
+const bare = (m) => absent(m) && m.kind in MANY && !m.text && !m.missing.name && !m.reply_to && !m.reactions?.length;
 function gatheredAbsent(groups) {
   const out = [];
   for (const parts of groups) {
@@ -46,11 +47,11 @@ function whatIsAbsent(all) {
   const [m] = all;
   if (all.length === 1) {
     const s = Math.round((m.missing.duration || 0) / 1000);
-    const name = m.kind === 'other' ? passedOn(m.text)[1].split('\n')[0] : m.missing.name || THINGS[m.kind]?.[0] || 'Message';
+    const name = m.kind === 'other' ? passedOn(m.text)[1].split('\n')[0] : m.missing.name || KINDS[m.kind] || 'Message';
     return s ? `${name}, ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : name;
   }
-  return Object.keys(THINGS).map((k) => [all.filter((x) => x.kind === k).length, THINGS[k]])
-    .filter(([n]) => n).map(([n, [one, many]]) => (n === 1 ? `1 ${one.toLowerCase()}` : `${n} ${many}`)).join(', ');
+  return Object.keys(MANY).map((k) => [all.filter((x) => x.kind === k).length, k])
+    .filter(([n]) => n).map(([n, k]) => (n === 1 ? `1 ${KINDS[k].toLowerCase()}` : `${n} ${MANY[k]}`)).join(', ');
 }
 
 function whyAbsent(all) {
@@ -66,6 +67,27 @@ function whyAbsent(all) {
 const absentLine = (all) => el('div', { class: 'thing' }, drawing(all[0].kind) || drawing('phone'),
   el('div', {}, el('div', { class: 'name', text: whatIsAbsent(all) }), el('div', { class: 'how', text: whyAbsent(all) }), all.slice(1).map((m) => el('span', { id: 'm-' + m.id }))));
 
+// --- pictures ------------------------------------------------------------------------------
+
+// It has its size before it is there, so nothing jumps; then it has its own.
+function roomFor(m, what) {
+  const { w, h } = m.attachment;
+  if (!w || !h || what.videoWidth || what.querySelector('canvas')) return what;
+  const part = Math.min(1, 420 / w, 320 / h); // as in style.css
+  Object.assign(what.style, { width: Math.max(1, Math.round(w * part)) + 'px', height: 'auto', aspectRatio: `${w} / ${h}` });
+  for (const e of ['load', 'loadedmetadata']) what.addEventListener(e, () => inPlace(what, () => what.removeAttribute('style')), { once: true });
+  return what;
+}
+
+// A sticker is no photo: smaller, without a bubble around it, and there is
+// nothing to enlarge.
+function sticker(m, file) {
+  const what = roomFor(m, isFilm(m) ? moving(m) : el('img', { src: mediaUrl(m), alt: KINDS.sticker }));
+  what.classList.add('sticks');
+  what.addEventListener('error', () => { if (what.isConnected) inPlace(what, () => what.replaceWith(file())); });
+  return what;
+}
+
 // --- files and contacts ----------------------------------------------------------------
 
 const ENDINGS = { doc: 'Word', docx: 'Word', xls: 'Excel', xlsx: 'Excel', ppt: 'PowerPoint', pptx: 'PowerPoint', txt: 'Text', md: 'Text' };
@@ -76,6 +98,9 @@ function aboutFile({ name, size: bytes }) {
 }
 const fileRow = (m) => saveButton(m, 'thing file', [drawing(m.kind) || drawing('file'),
   el('span', {}, el('span', { class: 'name', text: m.attachment.name || 'File' }), el('span', { class: 'how', text: aboutFile(m.attachment) }))]);
+
+// Someone's voice; a song or a recording from elsewhere has its name above it.
+const isVoice = (m) => m.attachment.voice || !m.attachment.name || /^voice message/i.test(m.attachment.name);
 
 const isContact = (m) => m.kind === 'file' && /^text\/(x-)?(vcard|vcf|directory)\b/.test(m.attachment?.type || '');
 // The index has a name, then numbers and addresses, each in its line; an empty

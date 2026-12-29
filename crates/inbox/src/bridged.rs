@@ -281,11 +281,12 @@ fn sounds(name: &str) -> bool {
 }
 
 /// The line that says a message was passed on, with its end, and the rest.
-fn split_header(body: &str) -> (&str, &str) {
-    if !body.starts_with("↷ Forwarded ") {
+pub(crate) fn split_header(body: &str) -> (&str, &str) {
+    let line = body.lines().next().unwrap_or("");
+    if line != FORWARDED && !line.starts_with("↷ Forwarded from ") {
         return ("", body);
     }
-    body.split_at(body.find('\n').map_or(body.len(), |end| end + 1))
+    body.split_at(body.len().min(line.len() + 1))
 }
 
 fn between<'a>(text: &'a str, start: &str, end: &str) -> Option<&'a str> {

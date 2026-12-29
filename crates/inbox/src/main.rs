@@ -129,9 +129,11 @@ fn index(once: bool) -> Result<()> {
         let client = Client::new(&owner.homeserver, &owner.access_token);
         let ix = Indexer { store: &store, owner: owner.user_id.clone() };
         if once {
-            // Sync, then page back until every chat's history is in.
+            // Sync, then page back until every chat's history is in, and read
+            // again what an older version knew less about.
             ix.round(&client, 0)?;
             while ix.backfill(&client, 50)? {}
+            while ix.renew_old(&client, 50)? {}
             return Ok(());
         }
         // Long-poll only once all history is in.

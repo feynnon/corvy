@@ -86,7 +86,7 @@ function drawQuoted() {
 }
 
 const KINDS = { image: 'Photo', audio: 'Voice message', video: 'Video', file: 'File', sticker: 'Sticker' };
-const said = (m) => [drawing(m.kind), m.text ? m.text.replace(/\s+/g, ' ') : (m.kind === 'file' && m.attachment?.name) || KINDS[m.kind] || ''];
+const said = (m) => [drawing(m.kind), wordsIn(m).replace(/\s+/g, ' ') || (m.kind === 'file' && (m.attachment || m.missing)?.name) || KINDS[m.kind] || ''];
 
 // ⌘↑ goes up through the messages, ⌘↓ down again and off the last one.
 function quoteStep(by) {
@@ -130,7 +130,7 @@ function messageMenu(m, at) {
   menu(at, 'Message', [
     reactable(m) && emojiBar(m, at),
     { text: 'Reply', key: COMMANDS.reply.key, sign: 'reply', run: () => answerTo(m) },
-    m.text && { text: 'Copy text', key: '⌘C', sign: 'copy', run: () => navigator.clipboard.writeText(m.text).catch((x) => notice(String(x), true)) },
+    wordsIn(m) && { text: 'Copy text', key: '⌘C', sign: 'copy', run: () => navigator.clipboard.writeText(wordsIn(m)).catch((x) => notice(String(x), true)) },
     m.attachment && { text: 'Save', key: '⌘S', sign: 'save', run: async () => { try { await invoke('save_attachment', { messageId: m.id }); } catch (x) { notice(String(x), true); } } },
   ].filter(Boolean));
 }

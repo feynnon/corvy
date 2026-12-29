@@ -332,11 +332,11 @@ fn download(m: &Media) -> anyhow::Result<Vec<u8>> {
 
 /// What the window shows or plays inline: pictures, sounds and videos.
 /// Everything else is a file. app.js has the same list.
-const INLINE: [&str; 17] = [
-    "image/jpeg", "image/png", "image/gif", "image/webp", "image/heic",
+const INLINE: [&str; 22] = [
+    "image/jpeg", "image/png", "image/gif", "image/webp", "image/heic", "image/avif", "image/bmp", "image/tiff",
     "audio/ogg", "audio/opus", "audio/mpeg", "audio/mp4", "audio/m4a", "audio/x-m4a", "audio/aac", "audio/wav",
-    "audio/webm",
-    "video/mp4", "video/quicktime", "video/webm",
+    "audio/webm", "audio/flac",
+    "video/mp4", "video/quicktime", "video/webm", "video/3gpp",
 ];
 
 type Played = Arc<OnceLock<Option<Arc<Vec<u8>>>>>;
@@ -579,7 +579,8 @@ fn self_check(app: tauri::AppHandle) {
               sounds: [...document.querySelectorAll('audio')].map((a) => ({ seconds: Math.round(a.duration), played: a.currentTime > 0, error: a.error?.code })), \
               waves: [...document.querySelectorAll('.sound audio')].map((a) => wave(a.getAttribute('src')).bars?.length), \
               originals: document.querySelectorAll('.small[aria-pressed=true]').length, \
-              files: document.querySelectorAll('.file').length, spaces: (state.status?.workspaces || []).map((s) => s.chats), chips: document.querySelectorAll('.chip').length, \
+              files: document.querySelectorAll('.file').length, missing: document.querySelectorAll('.absent').length, contacts: document.querySelectorAll('.thing:has(.way)').length, \
+              stickers: [...document.querySelectorAll('.sticks')].map((e) => e.naturalWidth || e.videoWidth), moving: [...document.querySelectorAll('.msg video')].map((v) => !v.paused && v.currentTime > 0), spaces: (state.status?.workspaces || []).map((s) => s.chats), chips: document.querySelectorAll('.chip').length, \
               networks: (state.status?.networks || []).map((n) => n.network + ' ' + n.chats), ended: document.querySelectorAll('#ended .notice').length, \
               faces: ((all) => ({ rows: all.filter((i) => i.closest('.row')).length, shown: all.filter((i) => i.naturalWidth).length, chat: all.filter((i) => i.closest('#chat') && i.naturalWidth).length }))([...document.querySelectorAll('.avatar img')]), \
               groups: [...document.querySelectorAll('.group')].map((g) => g.innerText.replace(/\\s+/g, ' ')), column: [document.querySelector('.side').offsetWidth, document.getElementById('sidebar').getBoundingClientRect().top], buttons: document.querySelectorAll('#chat header button').length, menu: menuBar.ready ? Object.keys(inMenu).length : 0, \

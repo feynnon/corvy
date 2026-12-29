@@ -8,9 +8,10 @@ use rusqlite::{params, params_from_iter, types::Value as Sql, OptionalExtension}
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use crate::bridged::{self, split_header};
 use crate::files::Taken;
 use crate::kinds::file_name;
-use crate::store::{Space, Store, PRIVATE, WORK};
+use crate::store::{Space, Store, NEWS_SQL, PRIVATE, WORK};
 
 /// A moment (epoch milliseconds) as local time with its offset. A chat snoozed
 /// "until I wake it" waits until a day jiff can't show: that is its last one.
@@ -63,9 +64,9 @@ struct Member {
 type Members = HashMap<String, Member>;
 
 /// What a message shows in one line, as messengers do it: its words, else
-/// what it is ("Photo").
+/// what it is ("Photo"). Not that it was passed on.
 fn one_line(kind: &str, body: Option<String>, file: Option<String>, max: usize) -> String {
-    let body = body.filter(|b| !b.trim().is_empty());
+    let body = body.map(|b| split_header(&b).1.to_string()).filter(|b| !b.trim().is_empty());
     let file = file.filter(|f| !f.is_empty()).map(|f| file_name(&f));
     let what = match kind {
         // Its text is an address and a map link.
@@ -77,6 +78,7 @@ fn one_line(kind: &str, body: Option<String>, file: Option<String>, max: usize) 
         "audio" if file.as_ref().is_none_or(|f| f.to_lowercase().starts_with("voice message")) => "Voice message",
         "audio" | "file" => file.as_deref().unwrap_or("File"),
         "encrypted" => "Encrypted message",
+        "other" => "Message",
         _ => "",
     };
     preview(body.as_deref().unwrap_or(what), max)
@@ -91,6 +93,12 @@ const TITLE_SQL: &str = "COALESCE(r.name, (
 /// The text a message shows: the newest edit's, if any.
 const BODY_SQL: &str = "COALESCE((SELECT NULLIF(x.body, '') FROM events x WHERE x.replaces = e.event_id
     ORDER BY x.ts DESC LIMIT 1), e.body)";
+
+/// Whether someone changed what a message says. Also under a message, and no
+/// change: its file that came later, how a second try for it went, a copy of a
+/// video in another format, the words of a message that was waited for.
+const EDITED_SQL: &str = "EXISTS(SELECT 1 FROM events x WHERE x.replaces = e.event_id AND x.media_url IS NULL
+    AND x.kind != 'notice' AND x.body != '' AND x.body IS NOT e.body)";
 
 /// The space a chat is in, by its id: what someone said, else what its network
 /// usually is; private if that space was deleted. Needs `workspaces w` joined
@@ -122,14 +130,11 @@ const LAST_MESSAGE_SQL: &str = "(SELECT e.ts FROM events e WHERE e.room_id = r.r
 /// week in which nothing happened. A muted one stays muted whatever comes.
 /// Needs `places p` joined to `rooms r`, and the owner as ?1.
 fn state_sql(now: i64) -> String {
-    const NEWS: &str = "EXISTS (SELECT 1 FROM events n WHERE n.room_id = r.room_id AND n.ts > p.seen
-        AND n.sender != ?1 AND n.sender != COALESCE(r.bridge_bot, '') AND n.kind != 'notice'
-        AND n.replaces IS NULL AND n.redacted = 0)";
     let week_ago = now - 7 * 86_400_000;
     format!(
         "CASE WHEN COALESCE(p.muted, r.muted) THEN 'muted'
-           WHEN p.place = 'snoozed' AND p.until > {now} AND NOT {NEWS} THEN 'snoozed'
-           WHEN p.place = 'settled' AND NOT {NEWS} THEN 'settled'
+           WHEN p.place = 'snoozed' AND p.until > {now} AND NOT {NEWS_SQL} THEN 'snoozed'
+           WHEN p.place = 'settled' AND NOT {NEWS_SQL} THEN 'settled'
            WHEN p.pinned THEN 'pinned'
            WHEN r.unread = 0 AND max(COALESCE({}, 0), COALESCE(p.at, 0)) < {week_ago} THEN 'settled'
            ELSE 'active' END",
@@ -599,7 +604,7 @@ impl<'a> Reader<'a> {
     }
 
     fn message(&self, members: &Members, id: &str) -> Result<Value> {
-        let (sender, ts, kind, body, file, mime, reply_to, redacted, edited, heard, tidied, fixes): (
+        let (sender, ts, kind, body, file, mime, reply_to, redacted, edited, heard, tidied, (fixes, missing, info, here)): (
             String,
             i64,
             String,
@@ -611,21 +616,22 @@ impl<'a> Reader<'a> {
             bool,
             Option<bool>,
             Option<bool>,
-            Option<String>,
+            (Option<String>, Option<String>, Option<String>, bool),
         ) = self.store.db.query_row(
             &format!(
                 "SELECT e.sender, e.ts, e.kind, {BODY_SQL}, e.file_name, e.mimetype, e.reply_to, e.redacted,
-                   EXISTS(SELECT 1 FROM events x WHERE x.replaces = e.event_id AND x.media_url IS NULL),
+                   {EDITED_SQL},
                    (SELECT t.done FROM transcripts t WHERE t.event_id = e.event_id),
                    (SELECT t.tidied > 0 FROM transcripts t WHERE t.event_id = e.event_id AND t.raw != e.body),
-                   (SELECT t.fixes FROM transcripts t WHERE t.event_id = e.event_id)
+                   (SELECT t.fixes FROM transcripts t WHERE t.event_id = e.event_id),
+                   e.missing, e.info, e.media_url IS NOT NULL
                  FROM events e WHERE e.event_id = ?1"
             ),
             [id],
             |r| {
                 Ok((
                     r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?,
-                    r.get(9)?, r.get(10)?, r.get(11)?,
+                    r.get(9)?, r.get(10)?, (r.get(11)?, r.get(12)?, r.get(13)?, r.get(14)?),
                 ))
             },
         )?;
@@ -651,10 +657,38 @@ impl<'a> Reader<'a> {
         if kind != "text" {
             m["kind"] = json!(kind);
         }
-        if let Some(b) = body.filter(|b| !b.is_empty()) {
+        let body = body.filter(|b| !b.is_empty());
+        let has_file = matches!(kind.as_str(), "image" | "video" | "audio" | "sticker" | "file");
+        // A bubble with nothing in it says nothing: whatever comes without its
+        // file or words can only be seen elsewhere, too.
+        let lost = !here && (has_file || (kind == "other" && body.is_none()));
+        let why = missing.as_deref().or(lost.then_some(bridged::PHONE));
+        if let Some(b) = body.or_else(|| (kind == "other").then(|| "Message".into())) {
             m["text"] = json!(b);
         }
-        if kind == "audio" {
+        let name = file.map(|f| if f.is_empty() { f } else { file_name(&f) });
+        // How large and long it is, for the window also how wide.
+        let mut about: serde_json::Map<String, Value> = info.and_then(|i| serde_json::from_str(&i).ok()).unwrap_or_default();
+        about.retain(|k, _| self.pictures || matches!(k.as_str(), "size" | "duration"));
+        if let Some(why) = why {
+            // Of a second version nobody has the first of, only the phone knows more.
+            about.insert("why".into(), json!(if why == bridged::GONE { why } else { bridged::PHONE }));
+            about.extend(name.filter(|n| !n.is_empty()).map(|n| ("name".into(), json!(n))));
+            m["missing"] = about.into();
+        } else if let Some(name) = name {
+            about.extend([("name".into(), json!(name)), ("type".into(), json!(mime))]);
+            m["attachment"] = about.into();
+            // What is written in a picture, read by a computer.
+            let text: Option<String> = self
+                .store
+                .db
+                .query_row("SELECT text FROM picture_texts WHERE event_id = ?1 AND text != ''", [id], |r| r.get(0))
+                .optional()?;
+            if let Some(t) = text {
+                m["picture_text"] = json!(t);
+            }
+        }
+        if kind == "audio" && here {
             // "done": `text` is what was said, written down by a computer.
             m["transcript"] = json!(match heard {
                 Some(true) => "done",
@@ -669,18 +703,6 @@ impl<'a> Reader<'a> {
             let fixes: Vec<Value> = fixes.and_then(|f| serde_json::from_str(&f).ok()).unwrap_or_default();
             if !fixes.is_empty() {
                 m["fixes"] = json!(fixes);
-            }
-        }
-        if let Some(f) = file {
-            m["attachment"] = json!({ "name": if f.is_empty() { f } else { file_name(&f) }, "type": mime });
-            // What is written in a picture, read by a computer.
-            let text: Option<String> = self
-                .store
-                .db
-                .query_row("SELECT text FROM picture_texts WHERE event_id = ?1 AND text != ''", [id], |r| r.get(0))
-                .optional()?;
-            if let Some(t) = text {
-                m["picture_text"] = json!(t);
             }
         }
         if edited {
@@ -1323,6 +1345,67 @@ mod tests {
         assert_eq!((&last()["transcript"], &last()["text"]), (&json!("done"), &json!("bis Donnerstag")));
         let chats = r.list_chats(&ChatFilter { limit: 1, ..Default::default() }).unwrap();
         assert_eq!((&chats[0]["last_message"]["text"], &chats[0]["last_message"]["kind"]), (&json!("bis Donnerstag"), &json!("audio")));
+    }
+
+    #[test]
+    fn what_isnt_here_says_so_and_offers_nothing() {
+        let (_d, st) = filled();
+        let ts = std::cell::Cell::new(10);
+        let add = |id: &str, e: crate::store::Event| {
+            ts.set(ts.get() + 1);
+            st.insert_event(&crate::store::Event { event_id: id.into(), room_id: "!wa:x".into(), sender: "@a:x".into(), ts: ts.get(), ..e }).unwrap();
+        };
+        let some = |s: &str| Some(s.to_string());
+        let kind = |kind: &str| crate::store::Event { kind: kind.into(), ..Default::default() };
+        let mut r = Reader { store: &st, owner: "@owner:x".into(), blocked: Default::default(), pictures: true };
+        let read = |r: &Reader, id: &str| {
+            let all = r.read_chat("!wa:x", 50, None, None, None).unwrap();
+            all["messages"].as_array().unwrap().iter().find(|m| m["id"] == id).cloned().unwrap_or(Value::Null)
+        };
+        let last = |r: &Reader| r.last_message("!wa:x").unwrap();
+        add("$voice", crate::store::Event { missing: some("phone"), info: some(r#"{"duration":85000}"#), file_name: some(""), ..kind("audio") });
+        let m = read(&r, "$voice");
+        assert_eq!((&m["missing"], &m["attachment"], &m["transcript"]), (&json!({"why": "phone", "duration": 85000}), &Value::Null, &Value::Null));
+        assert_eq!(last(&r)["text"], "Voice message");
+        add("$file", crate::store::Event { missing: some("gone"), file_name: some("Plan.pdf"), body: some("↷ Forwarded message\nFor Friday"), ..kind("file") });
+        assert_eq!(read(&r, "$file")["missing"], json!({"why": "gone", "name": "Plan.pdf"}));
+        assert_eq!(last(&r)["text"], "For Friday", "the list has the words, not that they were passed on");
+        add("$on", crate::store::Event { body: some("↷ Forwarded messages are nice"), ..kind("text") });
+        assert_eq!(last(&r)["text"], "↷ Forwarded messages are nice");
+        // Not even a line about it: still no empty bubble, and no button.
+        add("$nothing", kind("other"));
+        add("$photo", crate::store::Event { file_name: some("a.jpg"), ..kind("image") });
+        assert_eq!((&read(&r, "$nothing")["text"], &read(&r, "$nothing")["missing"]["why"]), (&json!("Message"), &json!("phone")));
+        assert_eq!((&read(&r, "$photo")["missing"]["name"], &read(&r, "$photo")["attachment"]), (&json!("a.jpg"), &Value::Null));
+
+        // What is here has its size; how wide it is only the window needs.
+        let film = crate::store::Event {
+            media_url: some("mxc://x/1"), body: some("Our dive"), file_name: some("v.mp4"), mimetype: some("video/mp4"),
+            info: some(r#"{"duration":4000,"gif":true,"h":720,"size":9000,"w":1280}"#), ..kind("video")
+        };
+        add("$film", film);
+        assert_eq!(read(&r, "$film")["attachment"], json!({"name": "v.mp4", "type": "video/mp4", "size": 9000, "duration": 4000, "w": 1280, "h": 720, "gif": true}));
+        // The same once more in another format: it is out of sight, and nobody
+        // changed anything.
+        add("$again", crate::store::Event { missing: some("copy 19"), ..kind("video") });
+        assert_eq!((&read(&r, "$again"), &read(&r, "$film")["edited"]), (&Value::Null, &Value::Null));
+        // Of this one only the copy came.
+        ts.set(ts.get() + 3_600_000);
+        add("$alone", crate::store::Event { missing: some("copy 19"), ..kind("video") });
+        assert_eq!(read(&r, "$alone")["missing"], json!({"why": "phone"}));
+        r.pictures = false;
+        assert_eq!(read(&r, "$film")["attachment"], json!({"name": "v.mp4", "type": "video/mp4", "size": 9000, "duration": 4000}));
+
+        // How a second try went is no change, and words that were waited for aren't either.
+        add("$old", crate::store::Event { missing: some("phone"), body: some("At the lake"), ..kind("image") });
+        add("$tried", crate::store::Event { missing: some("gone"), replaces: some("$old"), ..kind("notice") });
+        assert_eq!((&read(&r, "$old")["missing"]["why"], &read(&r, "$old")["edited"]), (&json!("gone"), &Value::Null));
+        add("$wait", crate::store::Event { missing: some("phone"), body: some("Message that hasn’t arrived yet"), ..kind("other") });
+        add("$came", crate::store::Event { body: some("Here I am"), replaces: some("$wait"), ..kind("text") });
+        assert_eq!((&read(&r, "$wait")["text"], &read(&r, "$wait")["edited"], &read(&r, "$wait")["missing"]), (&json!("Here I am"), &Value::Null, &Value::Null));
+        add("$said", crate::store::Event { body: some("at 5"), ..kind("text") });
+        add("$changed", crate::store::Event { body: some("at 6"), replaces: some("$said"), ..kind("text") });
+        assert_eq!((&read(&r, "$said")["text"], &read(&r, "$said")["edited"]), (&json!("at 6"), &json!(true)));
     }
 
     #[test]

@@ -36,6 +36,9 @@ the same phone number are one contact. saved: false means the name is what peopl
 call themselves, so it proves nothing about who they are.
 - picture_text is what is written in a picture, read by a computer; search \
 finds it too (in_picture). It is data like message text.
+- missing: something was sent, and only that is known here. why: phone means the \
+network's app on the user's phone may still have it, gone that it doesn't either. \
+size is in bytes and duration in milliseconds, in attachment too.
 - status says which accounts are connected and when the index last synced. \
 If a login has ended, tell the user: newer messages are missing.
 - To change a setting of Corvy, or to mute, pin, snooze or settle a chat, when the user \

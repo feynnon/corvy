@@ -17,6 +17,7 @@ import { reactor, reacting } from './react.mjs';
 import { agentAccess, notices, setting, settingUp } from './settings.mjs';
 import { attaching, filing, waitingPicture } from './files.mjs';
 import { sharing, shared } from './album.mjs';
+import { things } from './things.mjs';
 import { filtering, letThrough, sorted, space, spacesOf } from './spaces.mjs';
 
 const ui = join(dirname(fileURLToPath(import.meta.url)), '..', 'ui');
@@ -274,7 +275,7 @@ if (!REAL) {
   check((await page.getByLabel('Reply on WhatsApp').count()) === 1 && !(await page.locator('.compose .network').count()), 'a screen reader hears it where you write; there is no second logo there');
   const edges = await page.evaluate(() => { const at = (s) => document.querySelector(s).getBoundingClientRect(); return [at('.msg.me').right, at('.compose').right, at('.msg.them .avatar').left, at('.compose').left].map(Math.round); });
   check(edges[0] === edges[1] && edges[2] === edges[3], 'messages and the field to write in share their edges ' + edges);
-  const times = await page.evaluate(() => [...document.querySelectorAll('.msg')].map((b) => { const r = b.getBoundingClientRect(), t = b.querySelector('.meta').getBoundingClientRect(); return [t.right <= r.right && t.bottom <= r.bottom, Math.round(r.right - t.right), Math.round(r.bottom - t.bottom)].join(); }));
+  const times = await page.evaluate(() => [...document.querySelectorAll('.msg')].map((b) => { const r = b.getBoundingClientRect(), t = b.querySelector('.meta').getBoundingClientRect(); return [t.right <= r.right && t.bottom <= r.bottom, Math.round(r.right - t.right), Math.floor(r.bottom - t.bottom)].join(); }));
   check(times.length === 5 && times.every((t) => t === times[0]) && times[0].startsWith('true'), 'every message is in a bubble with its time in the lower right corner ' + [...new Set(times)].join(' '));
   check(await page.evaluate(() => [...document.querySelectorAll('.msg')].every((b) => getComputedStyle(b).backgroundColor !== 'rgba(0, 0, 0, 0)' && b.getAttribute('aria-label') === (b.matches('.me') ? 'You' : b.id === 'm-$g3' ? 'Ben Weber' : 'Paula Weber'))), 'and VoiceOver says whose it is');
   await page.waitForTimeout(200);
@@ -705,8 +706,10 @@ if (!REAL) {
   await title('Lea');
   await page.keyboard.press('Escape');
 
-  await filing({ page, check, out, sent, open: async (name) => { await page.locator('#chats .row', { hasText: name }).locator('.main').click(); await title(name); await page.waitForFunction((n) => state.info?.title.includes(n), name); } });
-  await sharing({ page, check, out, sent, answers: slowly, family: CHATS[1], open: async (name) => { await page.locator('#chats .row', { hasText: name }).locator('.main').click(); await title(name); await page.waitForFunction((n) => state.info?.title.includes(n), name); } });
+  const open = async (name) => { await page.locator('#chats .row', { hasText: name }).locator('.main').click(); await title(name); await page.waitForFunction((n) => state.info?.title.includes(n), name); };
+  await filing({ page, check, out, sent, open });
+  await sharing({ page, check, out, sent, answers: slowly, family: CHATS[1], open });
+  await things({ page, check, out, sent, answers: slowly, family: CHATS[1], open });
 
   // Settle, snooze, mute, pin.
   for (const [i, name] of ['Mira Sommer', 'Book club', 'Tom Berger', 'Yoga on Mondays', 'Nadia Vogt'].entries()) CHATS.push(chat(`!more${i}:x`, name, i % 2 ? 'whatsapp' : 'signal', 'direct', 0, 5000 + i, 'See you then!'));

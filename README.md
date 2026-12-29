@@ -189,6 +189,14 @@ nothing leaves this Mac and nothing has to be installed. Search finds it, and
 agents get it as `picture_text` wherever they may read the chat. `inbox pictures`
 reads everything that is waiting at once.
 
+Stickers and GIFs move by themselves, unless macOS is set to reduce motion. A contact
+shows its name and numbers; any other file has its name, kind and size, and a click
+saves it to Downloads.
+
+Some things never reach this Mac: photos your phone no longer had when you linked
+it, what can be seen only once, a location request. Corvy says what it was and
+whether your phone still has it. Agents get the same as `missing`.
+
 ## Spaces
 
 You see all chats until you turn on the filter (⇧⌘F), for a space, a network, what

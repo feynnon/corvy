@@ -10,9 +10,10 @@ const NETWORKS = {
   facebook: 'Messenger', elster: 'ELSTER', ba: 'Arbeitsagentur', gmail: 'Gmail', slack: 'Slack',
 };
 const LOGOS = ['whatsapp', 'signal', 'slack', 'facebook', 'instagram']; // in networks/, shown by style.css
-const PICTURES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/heic'];
-const FILMS = ['video/mp4', 'video/quicktime', 'video/webm'];
-const SOUNDS = ['audio/ogg', 'audio/opus', 'audio/mpeg', 'audio/mp4', 'audio/m4a', 'audio/x-m4a', 'audio/aac', 'audio/wav', 'audio/webm'];
+// What the window shows and plays itself; main.rs has the same list.
+const PICTURES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/heic', 'image/avif', 'image/bmp', 'image/tiff'];
+const FILMS = ['video/mp4', 'video/quicktime', 'video/webm', 'video/3gpp'];
+const SOUNDS = ['audio/ogg', 'audio/opus', 'audio/mpeg', 'audio/mp4', 'audio/m4a', 'audio/x-m4a', 'audio/aac', 'audio/wav', 'audio/webm', 'audio/flac'];
 const VIEWS = [['reply', 'Needs reply'], ['unread', 'Unread'], ['official', 'Official mail']];
 const TINTS = ['#3d5a80', '#2f6f4f', '#6b4fa0', '#8a5a1c', '#7a3b52', '#3b6b75'];
 
@@ -90,6 +91,8 @@ const DRAWINGS = {
   sticker: 'M3.6 2.4h8.8a1.2 1.2 0 0 1 1.2 1.2v5.6l-4.4 4.4H3.6a1.2 1.2 0 0 1-1.2-1.2V3.6a1.2 1.2 0 0 1 1.2-1.2zM13.6 9.2h-3.2a1.2 1.2 0 0 0-1.2 1.2v3.2',
   location: 'M8 14.2s4.4-4.2 4.4-7.8a4.4 4.4 0 0 0-8.8 0c0 3.6 4.4 7.8 4.4 7.8zM8 4.8a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2z',
   file: 'M4 1.8h5L12.2 5v9.2H4zM9 1.8V5h3.2',
+  phone: 'M5 1.8h6a1 1 0 0 1 1 1v10.4a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V2.8a1 1 0 0 1 1-1zM7.2 12h1.6',
+  contact: 'M8 2.6a2.6 2.6 0 1 0 0 5.2 2.6 2.6 0 0 0 0-5.2zM3 13.6a5 5 0 0 1 10 0',
   // What can be done with a chat, see places.js.
   settle: 'M8 1.8a6.2 6.2 0 1 0 0 12.4A6.2 6.2 0 0 0 8 1.8zM5.3 8.2l1.9 1.9 3.6-4',
   front: 'M5.6 3L2.6 6l3 3M2.6 6h6.8a3.8 3.8 0 0 1 0 7.6H6.6',
@@ -417,7 +420,7 @@ function saveButton(m, cls, label, key) {
 const players = new Map();
 function player(m, file) {
   if (players.has(m.id)) return players.get(m.id);
-  const box = sound({ src: mediaUrl(m), label: 'Voice message', failed: () => { players.delete(m.id); box.replaceWith(file()); stay(); } });
+  const box = sound({ src: mediaUrl(m), label: isVoice(m) ? 'Voice message' : m.attachment.name, failed: () => { players.delete(m.id); box.replaceWith(file()); stay(); } });
   box.audio.addEventListener('play', () => players.set(m.id, box));
   return box;
 }
@@ -442,10 +445,11 @@ const isFilm = (m) => FILMS.includes(typeOf(m));
 // Pictures and videos show and sounds play in the chat; anything else is saved
 // to Downloads and shown in the Finder, never opened from here.
 function attachment(m) {
-  const file = () => saveButton(m, 'file', [drawing(m.kind) || drawing('file'), m.kind === 'audio' && /^voice message/i.test(m.attachment.name || 'voice message') ? 'Voice message' : m.attachment.name || 'Attachment']);
+  const file = () => fileRow(m);
   if (playable(m)) return player(m, file);
-  if (!(isFilm(m) ? !unplayable(m) : PICTURES.includes(m.attachment.type))) return file();
-  const what = isFilm(m) ? look(m) : el('img', { class: 'pic', src: mediaUrl(m), alt: m.attachment.name || 'picture' });
+  if (!(isFilm(m) ? !unplayable(m) : PICTURES.includes(typeOf(m)))) return file();
+  if (m.kind === 'sticker') return sticker(m, file);
+  const what = roomFor(m, isFilm(m) ? look(m) : el('img', { class: 'pic', src: mediaUrl(m), alt: m.attachment.name || 'picture' }));
   const open = el('button', { class: 'enlarge', type: 'button', 'aria-label': isFilm(m) ? 'Play the video' : 'Show the picture large', onclick: () => viewer.open(m.id) }, what);
   pictures.set(m.id, m);
   what.addEventListener('error', () => { if (!open.isConnected) return; pictures.delete(m.id); inPlace(open, () => open.replaceWith(file())); });
@@ -515,7 +519,7 @@ function transcript(m) {
   }
 
   function draw() {
-    text.replaceChildren(...(asHeard ? [heard] : marked(m.text, fixes, !list.hidden, flip)));
+    text.replaceChildren(...(asHeard ? [heard] : marked(wordsIn(m), fixes, !list.hidden, flip)));
     original.ariaPressed = String(asHeard);
     list.replaceChildren(...fixes.map((f, i) => el('li', { class: f.state },
       el('span', { class: 'was', text: f.heard }), ' → ', el('span', { text: f.meant + (f.state === 'maybe' ? '?' : '') }),
@@ -572,12 +576,17 @@ function frame(m, goesOn, named, answers) {
 }
 const timeOf = (m) => el('span', { class: 'meta', text: new Date(m.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + (m.edited ? ', edited' : '') });
 
-function bubble(m, goesOn, named) {
-  const b = frame(m, goesOn, named, m.reply_to);
+// `all`: things that aren't here and take one line together.
+function bubble(m, goesOn, named, all = [m]) {
+  const b = frame(m, goesOn, named, m.reply_to), [on, text] = saidOf(m);
+  if (on) b.append(passedOnLine());
+  if (absent(m)) { b.classList.add('absent'); b.append(absentLine(all)); }
   if (m.deleted) b.append(el('span', { class: 'att', text: 'Message deleted' }));
-  if (m.attachment) b.append(attachment(m));
-  if (m.text && m.transcript) b.append(...transcript(m));
-  else if (m.text) b.append(m.attachment ? el('div', { text: m.text }) : document.createTextNode(m.text));
+  if (playable(m) && !isVoice(m)) b.append(el('div', { class: 'title', text: m.attachment.name }));
+  if (isContact(m)) b.append(...contact(m));
+  else if (m.attachment) b.append(attachment(m));
+  if (text && m.transcript) b.append(...transcript(m));
+  else if (text) b.append(m.attachment || absent(m) ? el('div', { text }) : document.createTextNode(text));
   if (m.picture_text) b.append(...pictureText(m));
   const unheard = { pending: 'Transcribing…', failed: 'No transcript' }[m.transcript];
   if (unheard) b.append(el('div', { class: 'att', text: unheard }));
@@ -602,13 +611,13 @@ function onlyWriter(msgs) {
 function withDays(msgs) {
   const out = [], only = onlyWriter(msgs);
   let day = '', before = null, at = 0;
-  for (const parts of gathered(msgs)) {
+  for (const parts of gatheredAbsent(gathered(msgs))) {
     const [m] = parts;
     const d = new Date(m.at).toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
     if (d !== day) { out.push(el('div', { class: 'day', text: d })); day = d; before = null; }
     if (parts.some((p) => p.id === state.newFrom)) { out.push(el('div', { class: 'new', role: 'separator' }, el('span', { text: 'New' }))); before = null; }
     const who = m.from + ' ' + (m.picture || ''), goesOn = before === who && sentAt(m) - at < 10 * 60e3;
-    out.push(parts.length > 1 ? album(parts, goesOn, m.from !== only) : bubble(m, goesOn, m.from !== only));
+    out.push(parts.length > 1 && !absent(m) ? album(parts, goesOn, m.from !== only) : bubble(m, goesOn, m.from !== only, parts));
     [before, at] = [who, sentAt(parts.at(-1))];
   }
   return out;

@@ -92,6 +92,19 @@ asks for it in parts, but the server only gives whole files, so the last ones it
 for stay in memory, up to 64 MB. A video is read once it can be seen: for its first
 picture, as the bridges send none.
 
+What a bridge can't bring over comes as a line in English ("Old photo. Media will be
+requested…"). `bridged.rs` makes the thing out of it that it was, with the words people
+wrote: its kind, and in `events.missing` why its file isn't here, `phone` (the network's
+app may have it) or `gone`. If the file comes later, with an edit, the message has it.
+WhatsApp sends some videos twice, in two formats, and the bridge can't read the second:
+`copy 19` and the like, which stands under the first one (`replaces`) and shows only
+where that one never came. `events.info` is what the message says about its file: size,
+length, width and height, whether it is a GIF. What an older Corvy put into the index is read
+once more from the Matrix server, 1,000 messages a round, newest first (`renew.rs`); no
+network is asked, and no chat wakes or moves for it. Who is on a contact card becomes the
+text of its message. Every kind, and what happens to it:
+[research](research/2026-12-29-kinds.md).
+
 Several pictures shared together are several messages, in the index and for agents. No
 bridge says which belong together, so only the window puts them into one album, by who
 sent them and when (`app/ui/album.js`, [research](research/2026-12-29-albums.md)). For

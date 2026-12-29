@@ -7,7 +7,7 @@
 use crate::bridged;
 use crate::matrix::{refusal, Client};
 use crate::store::Event;
-use crate::sync::{message_from, Indexer};
+use crate::sync::{message_from, says_now, Indexer};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -37,17 +37,8 @@ struct Pass {
 
 /// A message as the server tells it, if there is more to it.
 fn understood(room: &str, ev: &Value) -> Option<Event> {
-    let mut e = message_from(room, ev)?;
-    let content = &ev["content"];
-    let now = if e.replaces.is_some() && content["m.new_content"].is_object() { &content["m.new_content"] } else { content };
-    if e.redacted {
-        return None;
-    }
-    if !bridged::read_into(&mut e, now) {
-        e.info = bridged::info(now);
-        return Some(e).filter(|e| e.media_url.is_some() && e.info.is_some());
-    }
-    Some(e)
+    let e = message_from(room, ev).filter(|e| !e.redacted)?;
+    (e.info.is_some() || bridged::meant(says_now(&ev["content"])).is_some()).then_some(e)
 }
 
 impl Indexer<'_> {
@@ -189,7 +180,7 @@ mod tests {
                     conn.read_line(&mut line).unwrap();
                     path.get_or_insert(line.clone());
                 }
-                let id = path.unwrap().split_whitespace().nth(1).unwrap().rsplit('/').next().unwrap().replace("%24", "$");
+                let id = path.unwrap().split_whitespace().nth(1).unwrap().split('?').next().unwrap().rsplit('/').next().unwrap().replace("%24", "$");
                 let (code, body) = match (codes.get(&id), has.get(&id)) {
                     (Some(code), _) => (*code, b"{}".to_vec()),
                     (None, Some(body)) => (200, body.clone()),
@@ -406,6 +397,28 @@ mod tests {
         o.st.set_state(PASS, "{}").unwrap();
         assert!(!o.renew(&client, 9).unwrap());
         assert_eq!(o.all(), before);
+    }
+
+    #[test]
+    fn news_come_in_while_old_messages_have_to_wait() {
+        let mut o = old();
+        o.chat("!a:x");
+        o.line("!a:x", "$l", 1, OLD_PHOTO);
+        for done in ["member_pictures", "network_mutes", "files_taken"] {
+            o.st.set_state(done, "1").unwrap();
+        }
+        let news = json!({ "next_batch": "s1", "rooms": { "join": { "!a:x": { "timeline": { "events": [
+            { "type": "m.room.message", "event_id": "$new", "sender": "@mia:x", "origin_server_ts": 2, "content": { "msgtype": "m.text", "body": "Hello" } }
+        ] } } } } });
+        o.has.push(("sync".into(), news.to_string().into_bytes()));
+        let round = |client: &Client| Indexer { store: &o.st, owner: "@owner:x".into() }.round(client, 0);
+        // The server is busy: all it still answers is what is new.
+        let (busy, _) = refusing(o.has.clone(), &[("$l", 503), (WELL, 503)]);
+        assert!(!round(&busy).unwrap(), "and it isn't asked again at once");
+        assert_eq!((o.is("$new"), o.is("$l").0.as_str()), (is("text", "Hello", ""), "notice"));
+        let (well, _) = server(o.has.clone());
+        while round(&well).unwrap() {}
+        assert_eq!(o.is("$l"), is("image", "", "phone"));
     }
 
     #[test]

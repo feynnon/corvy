@@ -4,7 +4,7 @@ use anyhow::Result;
 use serde_json::Value;
 use std::collections::HashSet;
 
-use crate::files;
+use crate::{bridged, files};
 use crate::matrix::{Client, Refused};
 use crate::store::{Event, Reaction, Store};
 
@@ -59,8 +59,7 @@ pub fn message_from(room: &str, ev: &Value) -> Option<Event> {
     let rel = &content["m.relates_to"];
     if s(&rel["rel_type"]) == Some("m.replace") {
         e.replaces = s(&rel["event_id"]).map(String::from);
-        let new = &content["m.new_content"];
-        set_content(&mut e, ty, if new.is_object() { new } else { content });
+        set_content(&mut e, ty, says_now(content));
         return Some(e);
     }
     e.reply_to = s(&rel["m.in_reply_to"]["event_id"]).map(String::from);
@@ -74,8 +73,17 @@ pub fn message_from(room: &str, ev: &Value) -> Option<Event> {
     Some(e)
 }
 
-/// What a message says: its kind, its text and its attachment.
+/// What an edit makes of a message; the content itself, if it is none.
+pub(crate) fn says_now(content: &Value) -> &Value {
+    Some(&content["m.new_content"]).filter(|new| new.is_object()).unwrap_or(content)
+}
+
+/// What a message says: its kind, its text and its attachment. A bridge's line
+/// about something it couldn't bring over is that thing.
 fn set_content(e: &mut Event, ty: &str, content: &Value) {
+    if bridged::read_into(e, content) {
+        return;
+    }
     e.kind = kind_of(ty, s(&content["msgtype"]));
     let body = s(&content["body"]).unwrap_or("");
     e.body = Some(body.to_string());
@@ -86,6 +94,7 @@ fn set_content(e: &mut Event, ty: &str, content: &Value) {
         .or(s(&content["file"]["url"]))
         .map(String::from);
     e.mimetype = s(&content["info"]["mimetype"]).map(String::from);
+    e.info = bridged::info(content);
     // Since Matrix 1.10 `body` is the caption when `filename` is set.
     let name = s(&content["filename"]).unwrap_or(body);
     e.file_name = Some(name.to_string());
@@ -469,7 +478,7 @@ impl<'a> Indexer<'a> {
     }
 
     /// One round: sync (waiting up to `timeout_ms` for news), accept
-    /// invites, page back a little history.
+    /// invites, page back a little history, read a few old messages again.
     pub fn round(&self, client: &Client, timeout_ms: u64) -> Result<bool> {
         let since = self.store.get_state("next_batch")?;
         let wait = if since.is_some() { timeout_ms } else { 0 };
@@ -486,7 +495,20 @@ impl<'a> Indexer<'a> {
         let more = self.backfill(client, 10)?;
         self.store
             .set_state("synced_at", &jiff::Timestamp::now().as_second().to_string())?;
-        Ok(more)
+        Ok(self.catch_up(client) || more)
+    }
+
+    /// What isn't news: it goes on in the next round, and whatever goes wrong
+    /// with it, new messages come in.
+    fn catch_up(&self, client: &Client) -> bool {
+        let cards = self.read_cards(client).map(|()| false);
+        let old = self.renew_old(client, 5);
+        [("contacts", cards), ("old messages", old)].into_iter().any(|(what, done)| {
+            done.unwrap_or_else(|e| {
+                eprintln!("the {what} wait: {e:#}");
+                false
+            })
+        })
     }
 }
 
@@ -549,6 +571,43 @@ mod tests {
         let hits: i64 = st.db.query_row("SELECT count(*) FROM events_fts WHERE events_fts MATCH 'morgen'", [], |r| r.get(0)).unwrap();
         assert_eq!(hits, 1, "the edit's text is searchable");
         assert_eq!(st.get_state("next_batch").unwrap().as_deref(), Some("s1"));
+    }
+
+    #[test]
+    fn a_bridge_s_line_is_the_thing_it_is_about() {
+        let (_d, st) = store();
+        let ix = Indexer { store: &st, owner: "@owner:x".into() };
+        st.ensure_room("!r:x", "join").unwrap();
+        let send = |id: &str, ts: i64, content: Value| {
+            ix.apply_timeline("!r:x", &json!({"type":"m.room.message","event_id":id,"sender":"@a:x","origin_server_ts":ts,"content":content})).unwrap()
+        };
+        let edit = |of: &str, new: Value| json!({"msgtype":"m.text","body":"* ","m.new_content":new,"m.relates_to":{"rel_type":"m.replace","event_id":of}});
+        let is = |id: &str| -> Vec<Option<String>> {
+            let sql = "SELECT kind, body, media_url, missing, info, replaces FROM events WHERE event_id = ?1";
+            st.db.query_row(sql, [id], |r| (0..6).map(|i| r.get(i)).collect()).unwrap()
+        };
+        let some = |all: [&str; 6]| all.map(|s| Some(s.to_string()).filter(|s| !s.is_empty())).to_vec();
+        let old = json!({"msgtype":"m.notice","body":"Old photo. Media will be requested from your phone automatically soon.\n\nAt the lake"});
+        let photo = json!({"msgtype":"m.image","body":"","filename":"a.jpg","url":"mxc://x/a","info":{"mimetype":"image/jpeg","size":9,"w":4,"h":3}});
+        send("$photo", 1000, old.clone());
+        assert_eq!(is("$photo"), some(["image", "At the lake", "", "phone", "", ""]));
+        // The phone sent it after all.
+        send("$photo2", 2000, edit("$photo", photo.clone()));
+        assert_eq!(is("$photo"), some(["image", "At the lake", "mxc://x/a", "", r#"{"h":3,"size":9,"w":4}"#, ""]));
+        // A film, and the same in another format right after it: an empty
+        // video message, tied to the first one as WhatsApp does it for HEVC.
+        let film = json!({"msgtype":"m.video","body":"v.mp4","url":"mxc://x/v","info":{"mimetype":"video/mp4","duration":4000}});
+        let again = json!({"msgtype":"m.notice","body":"Unknown message type, please view it on the WhatsApp app","fi.mau.whatsapp.unsupported_message_data": "2gUXChVKAjoAmgIOUgwIExIIGgYzRUIwQUE="});
+        send("$film", 3000, film);
+        send("$again", 4000, again);
+        assert_eq!(is("$film")[..4], some(["video", "", "mxc://x/v", "", "", ""])[..4]);
+        assert_eq!(is("$again")[5].as_deref(), Some("$film"), "it stands under the first one");
+        // What people write stays what it is, and so does what was deleted.
+        send("$said", 5000, json!({"msgtype":"m.text","body":"Old photo. I like it."}));
+        assert_eq!(is("$said"), some(["text", "Old photo. I like it.", "", "", "", ""]));
+        ix.apply_timeline("!r:x", &json!({"type":"m.room.message","event_id":"$gone","sender":"@a:x","origin_server_ts":6000,"content":old,
+            "unsigned":{"redacted_because":{}}})).unwrap();
+        assert_eq!(is("$gone"), some(["other", "", "", "", "", ""]));
     }
 
     /// A WhatsApp chat with one message, `$m`, and what happens to its reactions.

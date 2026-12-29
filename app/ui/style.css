@@ -245,14 +245,14 @@ kbd.hold { display: none; }
 .msg:hover :is(.answer, .react), .msg :is(.answer, .react):focus-visible, .msg.reacting .react { opacity: 1; }
 .msg.reacting .react .act { background: var(--chip); }
 .msg.quoted, .msg.found, .msg.framed { outline: 2px solid var(--accent); outline-offset: 2px; }
-.msg .quote .kind, .file .kind { width: 13px; height: 13px; vertical-align: -2px; margin-right: 4px; }
+.msg .quote .kind { width: 13px; height: 13px; vertical-align: -2px; margin-right: 4px; }
 .msg .att { color: var(--quiet); }
 .msg .under { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 2px; user-select: none; }
 .msg .under .act { margin: -6px; color: var(--quiet); } /* the sign, not its 28, stands in the line */
 .msg.me .under .act:hover { background: rgb(0 0 0 / .16); }
 .msg .small { all: unset; font-size: var(--size-small); color: var(--quiet); text-decoration: underline; text-underline-offset: 3px; cursor: default; }
 .msg .small[aria-pressed="true"] { color: inherit; font-weight: 600; }
-.msg .small:focus-visible, .msg .quote:focus-visible, .file:focus-visible, .enlarge:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.msg .small:focus-visible, .msg .quote:focus-visible, .enlarge:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 .msg .fixes { list-style: none; margin: 8px 0 0; padding: 8px 0 0; border-top: 1px solid var(--line); font-size: var(--size-small); display: grid; gap: 4px; }
 .msg.me .fixes { border-color: var(--me-soft); }
 .msg .fixes[hidden] { display: none; }
@@ -305,7 +305,6 @@ kbd.hold { display: none; }
 .msg .read { max-width: 60ch; color: var(--soft); font-size: var(--size-small); }
 .msg.me .read { color: var(--me-soft); }
 .msg .read.folded { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden; }
-.file { all: unset; text-decoration: underline; text-underline-offset: 3px; cursor: default; overflow-wrap: anywhere; }
 
 /* --- a sound, in a message or before it is sent (sound.js) ------------------------------ */
 .sound { --rest: var(--edge); display: flex; align-items: center; gap: 10px; width: fit-content; max-width: 100%; margin: 4px 0; padding: 5px 12px 5px 5px; border: 1px solid var(--line); border-radius: var(--r-float); background: var(--bubble); color: var(--text); white-space: normal; user-select: none; }

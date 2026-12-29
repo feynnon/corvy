@@ -52,5 +52,61 @@ export async function things({ page, check, out, sent, answers, family, open }) 
   // --- passed on ---
   await show(m(undefined, { text: `${FORWARDED}\nMeet at 6` }), m(undefined, { text: FORWARDED + 's are nice' }), photo({ text: FORWARDED }));
   check((await said(0)) === 'Paula Weber\nForwarded\nMeet at 6' && (await said(1)) === '↷ Forwarded messages are nice' && (await said(2)) === `Forwarded\nPhoto\n${phone}`, 'what was passed on says so in one small line');
+
+  // --- stickers and GIFs ---
+  const at = (id, x) => ({ ...x, id });
+  const picture = (n, more) => at('$s' + n, m('image', { attachment: { name: `IMG_${n}.jpg`, type: 'image/jpeg', w: 1600, h: 1200 }, ...more }));
+  const film = (n, more) => m('video', { attachment: { name: `VID_${n}.mp4`, type: 'video/mp4', w: 640, h: 360, ...more } });
+  const stick = (id, type, more) => at(id, m('sticker', { attachment: { name: 'sticker.webp', type, w: 512, h: 512 }, ...more }));
+  await show(stick('$s101', 'image/webp'), stick('$s102', 'image/webp', { text: undefined, reply_to: { id: '$t1', from: 'me', text: 'Coming?' } }), stick('$v103', 'video/webm'), stick('$s104gone', 'image/webp'),
+    at('$v105', film(105, { gif: true })), at('$v106', film(106, {})), at('$v107', film(107, { gif: true })));
+  await page.waitForFunction(() => [...document.querySelectorAll('.sticks')].every((e) => e.naturalWidth || e.videoWidth) && document.querySelectorAll('.sticks').length === 3 && document.querySelector('.msg .film canvas'));
+  const sticks = await page.evaluate(() => [...document.querySelectorAll('.sticks')].map((e) => [e.offsetWidth <= 190 && e.offsetHeight <= 190 && e.offsetWidth > 60, getComputedStyle(e.closest('.msg')).backgroundColor, !!e.closest('button')].join()));
+  check(sticks.every((x) => x === 'true,rgba(0, 0, 0, 0),false'), 'a sticker is small, has no bubble and is nothing to enlarge ' + sticks.join(' '));
+  check((await said(1)).startsWith('You: Coming?') && (await said(3)) === 'sticker.webp\nWEBP', 'one can answer something, and one that is lost is a file');
+  const goes = () => page.waitForFunction(() => { const all = [...document.querySelectorAll('.msg video')]; return all.length === 3 && all.every((v) => !v.paused && v.muted && v.loop && v.currentTime > 0); }, null, { timeout: 5000 }).then(() => true, () => false);
+  check(await goes(), 'GIFs and stickers that move go on by themselves, without a sound');
+  await page.evaluate(() => drawMessages());
+  check(await goes(), 'also after the chat is drawn anew');
+  check((await count()) === 7 && (await page.locator('.album').count()) === 0, 'a GIF isn’t part of an album');
+  await page.screenshot({ path: join(out, 't3-stickers.png') });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await show(at('$v108', film(108, { gif: true })), stick('$v109', 'video/webm'));
+  await page.waitForFunction(() => document.querySelector('.msg .film canvas') && document.querySelector('.sticks').videoWidth);
+  check(await page.evaluate(() => document.querySelectorAll('.msg video').length === 1 && document.querySelector('.sticks').paused), 'and where nothing is to move, it waits for a click');
+  await page.emulateMedia({ reducedMotion: null });
+
+  // --- albums, and the room a picture gets ---
+  const soon = (all) => all.map((x, i) => ({ ...x, at: new Date(start + 9e5 + i * 1000).toISOString(), ts: start + 9e5 + i * 1000 }));
+  await show(soon([picture(111), picture(112), photo(), picture(113), picture(114)]));
+  check((await page.locator('.album').count()) === 2 && (await page.locator('.tile').count()) === 4 && (await count()) === 3, 'a photo that isn’t here is no empty tile');
+  await show(soon([picture(121, { text: FORWARDED }), picture(122, { text: FORWARDED }), picture(123, { text: `${FORWARDED}\nThe lake` })]));
+  check((await page.locator('.album').count()) === 1 && (await said(0)) === 'Paula Weber\nForwarded\nThe lake', 'photos that were passed on together are one album, which says so once');
+  await page.screenshot({ path: join(out, 't4-album.png') });
+  const room = await page.evaluate(() => {
+    const what = el('img', { class: 'pic' }), open = el('button', { class: 'enlarge' }, what), b = el('div', { class: 'msg them' }, open);
+    $('msgs').append(b);
+    roomFor({ attachment: { w: 3000, h: 4000 } }, what);
+    const size = [what.offsetWidth, what.offsetHeight].join();
+    what.dispatchEvent(new Event('load'));
+    const after = what.getAttribute('style');
+    b.remove();
+    return [size, after].join(' ');
+  });
+  check(room === '240,320 ', 'a picture has its size before it is there ' + room);
+
+  // --- words ---
+  await show(m('audio', { text: `${FORWARDED}\nSee you at six`, transcript: 'done', attachment: { name: 'Voice message.ogg', type: 'audio/ogg' } }), m('file', { missing: { why: 'phone', name: 'Plan.pdf' } }));
+  check((await said(0)).startsWith('Paula Weber\nForwarded\n') && (await said(0)).includes('\nSee you at six') && !(await said(0)).includes('↷'), 'a voice message that was passed on has its words below');
+  const quote = async (i) => { await page.evaluate((i) => { const b = document.querySelectorAll('#msgs .msg')[i]; answerTo(messages.get(b)); }, i); const t = await page.locator('#quoted .quote').innerText(); await page.evaluate(() => answerTo(null)); return t.replace(/\s+/g, ' '); };
+  check((await quote(0)) === 'Paula Weber See you at six' && (await quote(1)) === 'Paula Weber Plan.pdf', 'in an answer stands what it is about');
+  const sound = (name, more) => at('$voice', m('audio', { attachment: { name, type: 'audio/mpeg', ...more } }));
+  await show(sound('Our song.mp3', { size: 4100000 }));
+  check((await said(0)).startsWith('Paula Weber\nOur song.mp3\n') && (await page.locator('.sound').count()) === 1, 'a song has its name above it');
+  await show(sound('IMG-WA0001.opus', { voice: true }));
+  check(!(await said(0)).includes('WA0001'), 'someone’s voice hasn’t');
+  await show(at('$lost', m('audio', { attachment: { name: 'Our song.mp3', type: 'audio/mpeg', size: 4100000 } })));
+  await page.waitForFunction(() => document.querySelector('.msg .file'));
+  check((await said(0)) === 'Paula Weber\nOur song.mp3\nMP3, 4.1 MB', 'one that can’t be played is a file, with its name once');
   answers.delete(family.chat_id);
 }
