@@ -73,7 +73,10 @@ CREATE TABLE IF NOT EXISTS events (
   -- Why what was sent isn't here (bridged.rs): 'gone' from the phone too,
   -- 'phone' has it maybe, 'copy 19' and the like: a second version of another
   -- message, which it then replaces. NULL: all of it is here.
-  missing TEXT
+  missing TEXT,
+  -- About a file (JSON): size in bytes, duration in ms, w and h; gif: a video
+  -- that plays like one, voice: someone speaking. As the message says it.
+  info TEXT
 );
 CREATE INDEX IF NOT EXISTS events_room_ts ON events (room_id, ts);
 -- Who wrote how much where, for contacts.rs: five times as fast with it.
@@ -233,6 +236,7 @@ pub struct Event {
     pub replaces: Option<String>,
     pub redacted: bool,
     pub missing: Option<String>,
+    pub info: Option<String>,
 }
 
 /// Someone's reaction to a message, `target`.
@@ -326,7 +330,7 @@ fn add_missing(db: &Connection) -> Result<()> {
         && has_in(db, "rooms", "files_taken")?
         && has_in(db, "workspaces", "space_at")?
         && has_in(db, "spaces", "id")?
-        && has_in(db, "events", "missing")?
+        && has_in(db, "events", "info")?
     {
         return Ok(());
     }
@@ -364,6 +368,9 @@ fn add_missing(db: &Connection) -> Result<()> {
     }
     if !has_in(&tx, "events", "missing")? {
         tx.execute_batch("ALTER TABLE events ADD COLUMN missing TEXT;")?;
+    }
+    if !has_in(&tx, "events", "info")? {
+        tx.execute_batch("ALTER TABLE events ADD COLUMN info TEXT;")?;
     }
     // Not in SCHEMA, because the first two belong into it once.
     if !has_in(&tx, "spaces", "id")? {
@@ -500,8 +507,8 @@ impl Store {
     pub fn insert_event(&self, e: &Event) -> Result<bool> {
         let n = self.db.execute(
             "INSERT OR IGNORE INTO events (event_id, room_id, sender, ts, kind, body, media_url,
-               file_name, mimetype, reply_to, thread_root, replaces, redacted, missing)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+               file_name, mimetype, reply_to, thread_root, replaces, redacted, missing, info)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 e.event_id,
                 e.room_id,
@@ -516,7 +523,8 @@ impl Store {
                 e.thread_root,
                 e.replaces,
                 e.redacted as i64,
-                e.missing
+                e.missing,
+                e.info
             ],
         )?;
         if n > 0 && e.replaces.is_none() {
@@ -539,9 +547,9 @@ impl Store {
         // message with an edit, or first the small picture and then the good
         // one. That one may come without the words of the first.
         self.db.execute(
-            "UPDATE events SET (kind, body, media_url, file_name, mimetype, missing) =
+            "UPDATE events SET (kind, body, media_url, file_name, mimetype, info, missing) =
                (SELECT x.kind, CASE WHEN events.media_url IS NULL AND events.missing IS NULL THEN x.body ELSE COALESCE(x.body, events.body) END,
-                  x.media_url, x.file_name, x.mimetype, NULL
+                  x.media_url, x.file_name, x.mimetype, x.info, NULL
                 FROM events x WHERE x.replaces = ?1 AND x.media_url IS NOT NULL ORDER BY x.ts DESC LIMIT 1)
              WHERE event_id = ?1 AND redacted = 0 AND (media_url IS NULL OR kind IN ('image', 'video'))
                AND EXISTS (SELECT 1 FROM events x WHERE x.replaces = ?1 AND x.media_url IS NOT NULL
@@ -550,8 +558,8 @@ impl Store {
         )?;
         // "Waiting for this message", and then it came.
         self.db.execute(
-            "UPDATE events SET (kind, body, file_name, mimetype, missing) =
-               (SELECT x.kind, x.body, x.file_name, x.mimetype, x.missing FROM events x
+            "UPDATE events SET (kind, body, file_name, mimetype, info, missing) =
+               (SELECT x.kind, x.body, x.file_name, x.mimetype, x.info, x.missing FROM events x
                 WHERE x.replaces = ?1 AND x.kind != 'notice' ORDER BY x.ts DESC LIMIT 1)
              WHERE event_id = ?1 AND redacted = 0 AND kind = 'other' AND missing IS NOT NULL
                AND EXISTS (SELECT 1 FROM events x WHERE x.replaces = ?1 AND x.kind != 'notice')",
@@ -635,14 +643,20 @@ impl Store {
     /// so does all the user did with it.
     pub(crate) fn renew(&self, e: &Event) -> Result<()> {
         let n = self.db.execute(
-            "UPDATE events SET kind = ?2, body = ?3, file_name = ?4, mimetype = ?5, missing = ?6
+            "UPDATE events SET kind = ?2, body = ?3, file_name = ?4, mimetype = ?5, missing = ?6, info = ?7
              WHERE event_id = ?1 AND media_url IS NULL AND redacted = 0",
-            params![e.event_id, e.kind, e.body, e.file_name, e.mimetype, e.missing],
+            params![e.event_id, e.kind, e.body, e.file_name, e.mimetype, e.missing, e.info],
         )?;
         if n > 0 {
             self.settle_edits(e.replaces.as_deref().unwrap_or(&e.event_id))?;
             self.pair_copy(e)?;
         }
+        Ok(())
+    }
+
+    /// What a message says about its file, for one whose file is here.
+    pub(crate) fn set_info(&self, event_id: &str, info: &str) -> Result<()> {
+        self.db.execute("UPDATE events SET info = ?2 WHERE event_id = ?1 AND media_url IS NOT NULL AND info IS NULL", [event_id, info])?;
         Ok(())
     }
 
@@ -1039,7 +1053,7 @@ impl Store {
     /// A redaction removes the text, not the fact that a message was there.
     pub fn redact(&self, event_id: &str) -> Result<()> {
         self.db.execute(
-            "UPDATE events SET redacted = 1, body = NULL, media_url = NULL, file_name = NULL
+            "UPDATE events SET redacted = 1, body = NULL, media_url = NULL, file_name = NULL, info = NULL
              WHERE event_id = ?1 OR replaces = ?1",
             [event_id],
         )?;
@@ -1741,7 +1755,7 @@ mod tests {
     fn an_index_from_before_what_is_missing_gets_the_column() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("i.sqlite");
-        Store::open(&path).unwrap().db.execute_batch("ALTER TABLE events DROP COLUMN missing;").unwrap();
+        Store::open(&path).unwrap().db.execute_batch("ALTER TABLE events DROP COLUMN missing; ALTER TABLE events DROP COLUMN info;").unwrap();
         for id in ["$a", "$b"] {
             let st = Store::open(&path).unwrap();
             st.db

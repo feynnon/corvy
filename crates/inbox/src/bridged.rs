@@ -31,6 +31,29 @@ pub struct Meant {
     /// Why it isn't here, as in `events.missing`: `GONE`, `PHONE`, or that it
     /// is a copy of something else (`copy_of`). None: it is all here.
     pub missing: Option<&'static str>,
+    /// As in `events.info`.
+    pub info: Option<String>,
+}
+
+/// What a message says about its file, for `events.info`: only what is used,
+/// and only numbers that can be true.
+pub fn info(content: &Value) -> Option<String> {
+    let said = &content["info"];
+    let mut out = serde_json::Map::new();
+    for (key, most) in [("size", 1 << 40), ("duration", 7 * 86_400_000), ("w", 100_000), ("h", 100_000)] {
+        // A bridge may write 12.0.
+        let number = said[key].as_u64().or_else(|| said[key].as_f64().filter(|n| *n > 0.0).map(|n| n as u64));
+        if let Some(n) = number.filter(|n| (1..=most).contains(n)) {
+            out.insert(key.into(), n.into());
+        }
+    }
+    if said["fi.mau.gif"] == true {
+        out.insert("gif".into(), true.into());
+    }
+    if content["org.matrix.msc3245.voice"].is_object() {
+        out.insert("voice".into(), true.into());
+    }
+    (!out.is_empty()).then(|| Value::Object(out).to_string())
 }
 
 /// Makes a message out of a bridge's line about it. `content` is what the
@@ -41,7 +64,7 @@ pub fn read_into(e: &mut Event, content: &Value) -> bool {
     e.kind = m.kind.unwrap_or("notice").into();
     e.body = Some(m.body).filter(|b| !b.is_empty());
     (e.file_name, e.mimetype, e.media_url) = (m.file_name, m.mimetype, None);
-    e.missing = m.missing.map(String::from);
+    (e.missing, e.info) = (m.missing.map(String::from), m.info);
     true
 }
 
@@ -64,6 +87,7 @@ pub fn meant(content: &Value) -> Option<Meant> {
                 file_name: Some(name).filter(|n| !n.is_empty()),
                 mimetype: was["info"]["mimetype"].as_str().map(String::from),
                 missing: Some(PHONE),
+                info: info(was),
             });
         }
         if let Some(raw) = content["fi.mau.whatsapp.unsupported_message_data"].as_str() {
@@ -647,7 +671,18 @@ mod tests {
         let found = meant(&kept("Plan.pdf", "For Friday")).unwrap();
         assert_eq!((found.kind, found.body.as_str(), found.missing), (Some("file"), "For Friday", Some(PHONE)));
         assert_eq!((found.file_name.as_deref(), found.mimetype.as_deref()), (Some("Plan.pdf"), Some("application/pdf")));
+        assert_eq!(found.info.as_deref(), Some(r#"{"size":1000}"#));
         assert_eq!(meant(&kept("Plan.pdf", "Plan.pdf")).unwrap().body, "");
+    }
+
+    #[test]
+    fn what_a_message_says_about_its_file_is_kept_if_it_can_be_true() {
+        let said = |c: Value| info(&c).map(|i| serde_json::from_str::<Value>(&i).unwrap());
+        let film = json!({ "info": { "size": 1000, "duration": 2500.0, "w": 720, "h": 1280, "mimetype": "video/mp4", "fi.mau.gif": true, "thumbnail_url": "mxc://x/1" } });
+        assert_eq!(said(film), Some(json!({ "size": 1000, "duration": 2500, "w": 720, "h": 1280, "gif": true })));
+        assert_eq!(said(json!({ "info": { "size": 9 }, "org.matrix.msc3245.voice": {} })), Some(json!({ "size": 9, "voice": true })));
+        assert_eq!(said(json!({ "info": { "size": -1, "w": 0, "h": "720", "duration": 1e300 } })), None);
+        assert_eq!(said(json!({ "body": "Hello" })), None);
     }
 
     #[test]

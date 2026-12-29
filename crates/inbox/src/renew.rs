@@ -18,17 +18,25 @@ const DONE: &str = "done";
 const PIECE: i64 = 200;
 
 /// The messages that may be more than they look like: a bridge's line about
-/// something it couldn't bring over, a call, a poll, a place without words.
-const OLD: &str = "redacted = 0 AND media_url IS NULL AND (kind = 'notice'
+/// something it couldn't bring over, a call, a poll, a place without words. And
+/// files, whose size nobody kept.
+const OLD: &str = "redacted = 0 AND ((media_url IS NOT NULL AND info IS NULL) OR kind = 'notice'
     OR (kind = 'text' AND (body LIKE '%(This message is a poll. Please open % to vote.)' OR body LIKE 'Incoming %call. Use the WhatsApp app to answer.'))
     OR (kind = 'location' AND COALESCE(body, '') = ''))";
 
-/// A message as the server tells it, if it stands for something else.
+/// A message as the server tells it, if there is more to it.
 fn understood(room: &str, ev: &Value) -> Option<Event> {
     let mut e = message_from(room, ev)?;
     let content = &ev["content"];
     let now = if e.replaces.is_some() && content["m.new_content"].is_object() { &content["m.new_content"] } else { content };
-    (!e.redacted && bridged::read_into(&mut e, now)).then_some(e)
+    if e.redacted {
+        return None;
+    }
+    if !bridged::read_into(&mut e, now) {
+        e.info = bridged::info(now);
+        return Some(e).filter(|e| e.media_url.is_some() && e.info.is_some());
+    }
+    Some(e)
 }
 
 impl Indexer<'_> {
@@ -60,7 +68,10 @@ impl Indexer<'_> {
             let last = old.last().map(|(rowid, ..)| rowid.to_string());
             self.store.unnoticed(&self.owner, || {
                 for e in &found {
-                    self.store.renew(e)?;
+                    match (&e.media_url, &e.info) {
+                        (Some(_), Some(info)) => self.store.set_info(&e.event_id, info)?,
+                        _ => self.store.renew(e)?,
+                    }
                 }
                 if last.is_none() {
                     self.better_pictures()?;
@@ -218,6 +229,7 @@ mod tests {
         o.add("!a:x", "$gone2", 3, json!({ "edits": "$gone", "msgtype": "m.notice", "body": "Failed to bridge media after re-requesting it from your phone: media no longer available on phone" }));
         o.add("!a:x", "$poll", 4, json!({ "msgtype": "m.text", "body": POLL }));
         o.line("!a:x", "$pinned", 5, "Mia Berg pinned a message");
+        o.add("!a:x", "$film", 7, json!({ "msgtype": "m.video", "body": "film.mp4", "url": "mxc://x/1", "info": { "mimetype": "video/mp4", "size": 1000, "w": 720, "h": 1280 } }));
         o.add("!a:x", "$words", 6, json!({ "msgtype": "m.text", "body": "Old photo. I like it." }));
         let (client, asked) = server(o.has.clone());
         assert!(!o.renew(&client, 9).unwrap());
@@ -226,6 +238,8 @@ mod tests {
         assert_eq!(o.is("$poll"), is("text", "Poll: When?\n1. Friday\n2. Saturday\n\nYou can vote in WhatsApp.", ""));
         assert_eq!(o.is("$pinned"), is("notice", "Mia Berg pinned a message", ""));
         assert_eq!(o.is("$words"), is("text", "Old photo. I like it.", ""));
+        let info: String = o.st.db.query_row("SELECT info FROM events WHERE event_id = '$film'", [], |r| r.get(0)).unwrap();
+        assert_eq!((o.is("$film").0.as_str(), info.as_str()), ("video", r#"{"h":1280,"size":1000,"w":720}"#));
         let asked = asked.lock().unwrap();
         assert!(!asked.contains(&"$words".to_string()), "what someone wrote isn't asked for");
         let found = |word: &str| -> i64 { o.st.db.query_row("SELECT count(*) FROM events_fts WHERE events_fts MATCH ?1", [word], |r| r.get(0)).unwrap() };
