@@ -12,14 +12,17 @@ const LIST = [...code.slice(code.indexOf('pub const SWITCHES')).matchAll(/Switch
 const NETWORKS = ['linkedin', 'signal', 'whatsapp'].map((n) => ({ name: `agents.${n}`, network: n, part: 'Accounts', title: `Agents may read ${n}`, about: '', protects_you: true, on: true, usually: true, waits: null, helps: null, changed: null, note: null }));
 
 const it = { list: [...LIST, ...NETWORKS], told: [], terminal: { is: 'missing' }, broken: null, trouble: [] };
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 const find = (name) => it.list.find((s) => s.name === name);
 export const agentAccess = () => it.list.filter((s) => s.network && !s.on).map((s) => s.network);
 export const notices = () => it.told;
 
 export function setting(cmd, args) {
   switch (cmd) {
-    case 'settings': return { list: it.trouble.length ? it.list.filter((s) => s.network) : it.list, trouble: it.trouble };
-    case 'set_setting': if (it.broken) throw it.broken; Object.assign(find(args.name), { on: args.on, changed: null, note: null }); return {};
+    case 'settings': if (it.late) { const old = structuredClone({ list: it.list, trouble: it.trouble }), { late } = it; it.late = 0; return pause(late).then(() => old); }
+      return { list: it.trouble.length ? it.list.filter((s) => s.network) : it.list, trouble: it.trouble };
+    case 'set_setting': if (it.slow) { const { slow } = it; it.slow = 0; return pause(slow).then(() => setting(cmd, args)); }
+      if (it.broken) throw it.broken; Object.assign(find(args.name), { on: args.on, changed: null, note: null }); return {};
     // An answer counts only for the note that was seen, as in the app.
     case 'answer_change': {
       const s = find(args.key), told = it.told.find((n) => n.key === args.key);
@@ -95,6 +98,31 @@ export async function settingUp({ page, check, out, calls, latest, accounts, kep
   await page.waitForFunction(() => !document.querySelector('[data-id="sort-chats"] [role=alert]'));
   await knob('sort-chats').click();
   await page.waitForFunction(() => document.querySelector('[data-id="sort-chats"] .switch').ariaChecked === 'true');
+
+  // What the app said before a change can arrive after it.
+  const until = async (done) => { for (let i = 0; i < 100 && !done(); i++) await page.waitForTimeout(20); };
+  const moves = () => page.evaluate(() => window.moved.join());
+  await page.evaluate(() => {
+    const knob = document.querySelector('[data-id="sort-chats"] .switch');
+    window.moved = [knob.ariaChecked];
+    new MutationObserver(() => { if (window.moved.at(-1) !== knob.ariaChecked) window.moved.push(knob.ariaChecked); }).observe(knob, { attributes: true, attributeFilter: ['aria-checked'] });
+  });
+  const lists = count('settings');
+  it.late = 400;
+  await page.evaluate(() => { settingsPage.refresh(); });
+  await until(() => count('settings') > lists);
+  it.slow = 600;
+  await knob('sort-chats').click();
+  await page.evaluate(() => settingsPage.draw());
+  await until(() => !find('sort-chats').on);
+  await page.waitForTimeout(200);
+  check((await moves()) === 'true,false' && !find('sort-chats').on, 'a switch stays where it was put, also if an older answer comes late');
+  it.slow = 200;
+  await knob('sort-chats').click();
+  await knob('sort-chats').click();
+  await knob('sort-chats').click();
+  await page.waitForTimeout(500);
+  check((await moves()) === 'true,false,true,false,true' && find('sort-chats').on, 'of several clicks the last one counts');
 
   // Accounts, and whether agents may read them.
   await page.waitForFunction(() => document.querySelector('[data-id="agents.telegram"]'));

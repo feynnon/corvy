@@ -8,7 +8,8 @@
 const settingsPage = (() => {
   // `back`: the chat that was open. `rows` stay the same elements while the page
   // is open, so a switch moves and the keyboard stays where it is.
-  const now = { open: false, back: null, list: [], command: null, rows: new Map(), wrong: new Map(), connecting: new Set() };
+  // `asked`: how often the list was asked for. `saving`: switches on their way.
+  const now = { open: false, asked: 0, saving: 0, back: null, list: [], command: null, rows: new Map(), wrong: new Map(), connecting: new Set() };
   const button = (text, onclick, more = {}) => el('button', { type: 'button', class: 'btn', onclick, ...more }, text);
   const link = (text, onclick) => el('button', { type: 'button', class: 'link', onclick, text });
 
@@ -26,11 +27,20 @@ const settingsPage = (() => {
 
   // --- a row ----------------------------------------------------------------
 
+  let saved = Promise.resolve();
   const toggle = (name, id) => el('button', { type: 'button', class: 'switch', role: 'switch', 'aria-label': name, onclick: async (e) => {
     const b = e.currentTarget, on = b.ariaChecked !== 'true';
+    const put = (on) => { const s = now.list.find((s) => s.name === id); if (s) s.on = on; };
     b.ariaChecked = String(on);
+    put(on); // it is drawn anew meanwhile, and stays where it was put
     now.wrong.delete(id);
-    try { await invoke('set_setting', { name: id, on }); } catch (err) { now.wrong.set(id, `Not saved, so it is still ${on ? 'off' : 'on'}: ${err}`); }
+    // One after the other: the last click is what counts in the end.
+    now.saving++;
+    await (saved = saved.then(() => invoke('set_setting', { name: id, on })).then(() => now.wrong.delete(id), (err) => {
+      put(!on);
+      now.wrong.set(id, `Not saved, so it is still ${on ? 'off' : 'on'}: ${err}`);
+    }));
+    now.saving--;
     await Promise.all([load(), refreshStatus()]);
   } }, el('i'));
 
@@ -171,8 +181,11 @@ const settingsPage = (() => {
   }
 
   async function load() {
+    const mine = ++now.asked;
     const got = await invoke('settings').catch((e) => ({ list: now.list, trouble: [String(e)] }));
-    if (!now.open) return;
+    // Only the newest answer counts, and none from before a switch was moved:
+    // it would jump back. When it is saved, the list is asked for again.
+    if (!now.open || mine !== now.asked || now.saving) return;
     now.list = got.list;
     now.loaded = true;
     now.trouble.replaceChildren(...got.trouble.map((text) => el('p', { text })));
