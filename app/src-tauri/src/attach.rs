@@ -314,9 +314,12 @@ fn tried(chat: &str, arrived: bool, doubt: Option<Unsure>) {
     drafts::tried(chat, arrived, all.get(chat).cloned().or(doubt));
 }
 
-/// The last ↩ in each chat, by its number, and what came of it; locked as long
-/// as it is on its way.
-type Last = Arc<Mutex<(String, Res)>>;
+/// The last ↩ in each chat, by their numbers, and what came of each, the newest
+/// first; locked as long as one is on its way.
+type Last = Arc<Mutex<Vec<(String, Res)>>>;
+/// So many are known, not only the last one: who waits longest isn't always next,
+/// so another ↩ may come before the one that is called again.
+const KNOWN: usize = 20;
 static LAST: Mutex<BTreeMap<String, Last>> = Mutex::new(BTreeMap::new());
 
 fn all_last() -> MutexGuard<'static, BTreeMap<String, Last>> {
@@ -327,12 +330,15 @@ fn all_last() -> MutexGuard<'static, BTreeMap<String, Last>> {
 /// the window is loaded anew while it waits for the answer, Tauri takes that for
 /// a failure and calls the same command again (its ipc-protocol.js).
 fn once(chat: &str, press: String, send: impl FnOnce() -> Res) -> Res {
-    let last = all_last().entry(chat.into()).or_insert_with(|| Arc::new(Mutex::new((String::new(), Ok(Value::Null))))).clone();
+    let last = all_last().entry(chat.into()).or_default().clone();
     let mut last = last.lock().unwrap_or_else(|broken| broken.into_inner());
-    if last.0 != press {
-        *last = (press, send());
+    if let Some((_, came)) = last.iter().find(|(before, _)| *before == press) {
+        return came.clone();
     }
-    last.1.clone()
+    let came = send();
+    last.insert(0, (press, came.clone()));
+    last.truncate(KNOWN);
+    came
 }
 
 /// The chats from which something is on its way now.
@@ -850,40 +856,69 @@ mod tests {
         detach(new[0].clone());
     }
 
-    /// Loaded anew while it waits for the answer, the window calls again.
+    /// Loaded anew while it waits for the answer, the window calls again, before
+    /// or after the next ↩.
     #[test]
     fn one_press_sends_once() {
-        use std::sync::mpsc::channel;
         const CHAT: &str = "!press:x";
-        let press = |n: &str, send: &dyn Fn() -> Res| once(CHAT, n.into(), send);
+        let press = |n: usize| once(CHAT, n.to_string(), || Ok(json!(n)));
+        let again = |n: usize| once(CHAT, n.to_string(), || panic!("{n} was sent twice"));
+        assert_eq!((press(1), again(1), press(2), again(2)), (Ok(json!(1)), Ok(json!(1)), Ok(json!(2)), Ok(json!(2))));
+        assert_eq!(again(1), Ok(json!(1)), "though another came before it");
+        assert_eq!(once(CHAT, "failed".into(), || Err("no answer".into())), Err("no answer".into()));
+        assert_eq!((press(3), once(CHAT, "failed".into(), || unreachable!())), (Ok(json!(3)), Err("no answer".into())));
+        // Not every ↩ is kept for good.
+        (4..4 + KNOWN).for_each(|n| assert!(press(n).is_ok()));
+        assert_eq!(again(4), Ok(json!(4)));
+        let last = all_last()[CHAT].clone();
+        assert_eq!(last.lock().unwrap().len(), KNOWN);
+    }
+
+    /// The first one waits until it is told that the answer is there, so nothing
+    /// here goes by how fast the Mac is.
+    #[test]
+    fn what_is_on_its_way_is_waited_for() {
+        use std::sync::mpsc::channel;
+        const CHAT: &str = "!way:x";
         let kept = |only: Option<&str>| drafts::waiting(only.map(str::to_string), |_, _| None);
+        let ok = |goes: bool| json!({ "text": "Ok", "reply_to": null, "goes": goes });
         let answered = AtomicBool::new(false);
-        let (begins, begun) = channel();
         keep_draft(CHAT.into(), "Ok".into(), None).unwrap();
-        std::thread::scope(|threads| {
-            let first = threads.spawn(|| {
-                press("1", &|| {
-                    begins.send(()).unwrap();
-                    std::thread::sleep(Duration::from_millis(300));
-                    answered.store(true, Ordering::Relaxed);
-                    Err("no answer".into())
-                })
+        for others in [false, true] {
+            answered.store(false, Ordering::Relaxed);
+            let ((begins, begun), (answers, answer)) = (channel(), channel());
+            let press = |n: &str| format!("{n}, {others}");
+            std::thread::scope(|threads| {
+                let first = threads.spawn(|| {
+                    let answer = answer; // it can't be shared
+                    once(CHAT, press("1"), || {
+                        begins.send(()).unwrap();
+                        answer.recv().unwrap();
+                        answered.store(true, Ordering::Relaxed);
+                        Err("no answer".into())
+                    })
+                });
+                begun.recv().unwrap();
+                assert_eq!(kept(None)[CHAT], ok(true), "asked at once, it is on its way");
+                assert_eq!(once("!other:x", press("1"), || Ok(json!("other"))), Ok(json!("other")), "another chat doesn't wait");
+                // The answer comes a moment after the others began to wait.
+                let later = threads.spawn(move || {
+                    std::thread::sleep(Duration::from_millis(100));
+                    answers.send(()).unwrap();
+                });
+                if others {
+                    let again = threads.spawn(|| once(CHAT, press("1"), || panic!("sent twice")));
+                    let next = threads.spawn(|| once(CHAT, press("2"), || Ok(json!(answered.load(Ordering::Relaxed)))));
+                    assert_eq!(again.join().unwrap(), Err("no answer".into()));
+                    assert_eq!(next.join().unwrap(), Ok(json!(true)), "another ↩ comes after it");
+                } else {
+                    assert_eq!(kept(Some(CHAT)), json!({ CHAT: ok(false) }));
+                    assert!(answered.load(Ordering::Relaxed), "asked for this one, it waits");
+                }
+                later.join().unwrap();
+                assert_eq!(first.join().unwrap(), Err("no answer".into()));
             });
-            begun.recv().unwrap();
-            let again = threads.spawn(|| press("1", &|| unreachable!()));
-            let next = threads.spawn(|| press("2", &|| Ok(json!(answered.load(Ordering::Relaxed)))));
-            assert_eq!(kept(None)[CHAT], json!({ "text": "Ok", "reply_to": null, "goes": true }), "asked at once, it is on its way");
-            assert!(!answered.load(Ordering::Relaxed));
-            assert_eq!(once("!other:x", "1".into(), || Ok(json!("other"))), Ok(json!("other")), "another chat doesn't wait");
-            assert!(!answered.load(Ordering::Relaxed));
-            assert_eq!(kept(Some(CHAT)), json!({ CHAT: { "text": "Ok", "reply_to": null, "goes": false } }));
-            assert!(answered.load(Ordering::Relaxed), "asked for this one, it waits");
-            assert_eq!(first.join().unwrap(), Err("no answer".into()));
-            let _ = again.join();
-            assert_eq!(next.join().unwrap(), Ok(json!(true)), "another ↩ comes after it");
-        });
-        assert_eq!(press("3", &|| Ok(json!(3))), Ok(json!(3)));
-        assert_eq!(press("3", &|| unreachable!()), Ok(json!(3)));
+        }
     }
 
     /// As after a restart: only what was written down is known.
