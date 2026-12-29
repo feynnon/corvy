@@ -16,6 +16,7 @@ pub mod sokki;
 pub mod sorter;
 pub mod store;
 pub mod sync;
+pub mod terminal;
 
 use serde_json::{json, Value};
 

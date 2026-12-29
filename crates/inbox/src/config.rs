@@ -5,8 +5,13 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::path::PathBuf;
 
-fn home() -> PathBuf {
+pub(crate) fn home() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+}
+
+/// Where `inbox`, the server and the bridges are.
+pub fn programs_dir() -> PathBuf {
+    data_dir().join("bin")
 }
 
 pub fn data_dir() -> PathBuf {
