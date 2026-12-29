@@ -119,12 +119,15 @@ pub async fn attach(window: tauri::WebviewWindow, chat_id: String, from: String)
         if Taken::of(&store, &chat_id).map_err(err)?.is_none() {
             return Err("This chat takes no files.".into());
         }
-        let came = match from.as_str() {
+        let mut came = match from.as_str() {
             "drop" => dropped().all(),
             "paste" => mac::pasted(&window)?,
             "pick" => mac::picked(&window)?,
             _ => return Err("drop, paste or pick".into()),
         };
+        if came.files.is_empty() && came.errors.is_empty() && from != "pick" {
+            came.errors.push("That is no file and no picture.".into());
+        }
         put_in(&chat_id, came)
     })
     .await
@@ -398,12 +401,15 @@ mod mac {
             Err(e) => return Came { errors: vec![format!("The files can’t be kept: {e}.")], ..Default::default() },
         };
         let (tx, written) = channel();
+        let queue = NSOperationQueue::new();
+        // Both have to stay until everything is written down.
+        let kept = (promises.clone(), queue.clone());
         let done = block2::RcBlock::new(move |url: NonNull<NSURL>, error: *mut NSError| {
+            let _ = &kept;
             let failed = unsafe { error.as_ref() }.map(|e| e.localizedDescription().to_string());
             let file = path_of(unsafe { url.as_ref() }).ok_or_else(|| "it has no name".to_string());
             let _ = tx.send(failed.map_or(file, Err));
         });
-        let queue = NSOperationQueue::new();
         let mut count = 0;
         for promise in &promises {
             unsafe { promise.receivePromisedFilesAtDestination_options_operationQueue_reader(&folder, &NSDictionary::new(), &queue, &done) };

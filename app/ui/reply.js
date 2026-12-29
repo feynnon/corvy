@@ -32,7 +32,7 @@ function composer(c) {
   const form = el('form', { class: 'compose', onsubmit: (e) => {
     e.preventDefault();
     const text = box.value;
-    if (wordsFirst(id) || sending.has(id) || !(text.trim() || cardsOf(id).length)) return;
+    if (wordsFirst(id) || sending.has(id) || !(text.trim() || cardsOf(id).length || coming.has(id))) return;
     sendAll(id, text, quoted.get(id));
   } },
   el('div', { id: 'quoted' }),

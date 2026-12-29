@@ -9,13 +9,14 @@ export function attaching(cmd, args) {
   if (!['attach', 'make_ready', 'detach', 'send_files'].includes(cmd)) return undefined;
   desk.asked.push({ cmd, ...args });
   switch (cmd) {
-    case 'attach': {
+    case 'attach': return (async () => {
+      await desk.hold.get('coming')?.wait;
       const files = desk.next.map(([name, size, looks, now]) => ({ id: `f${++desk.last}`, name, size, looks, now }));
       for (const f of files) desk.here.set(f.id, { ...f, chat: args.chatId });
       const errors = desk.errors;
       Object.assign(desk, { next: [], errors: [] });
       return { files: files.map(({ now, ...f }) => f), errors };
-    }
+    })();
     case 'make_ready': return (async () => {
       const f = desk.here.get(args.id);
       await desk.hold.get(f.name)?.wait;
@@ -154,6 +155,20 @@ export async function filing({ page, check, out, sent, open }) {
   never();
   await page.waitForFunction(() => !document.getElementById('reply').disabled);
   check(asked('send_files').length === 2, 'unless you take it away: then nothing goes');
+
+  // Before it is even there: Photos fetches one first, or you are quick after ⌘V.
+  const fetched = hold('coming');
+  await dropped([['Far.jpg', 1000, 'picture']]);
+  await page.locator('#files [role=status]').waitFor();
+  check((await page.locator('#files').innerText()) === 'Getting the files…', 'what is still on its way to Corvy says so');
+  await card('f5-coming.png');
+  await page.fill('#reply', 'With a picture');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(100);
+  check((await send()) === 'Preparing…' && asked('send_files').length === 2 && sent.length === words, 'the words don’t go without it');
+  fetched();
+  await page.waitForFunction(() => !document.getElementById('reply').disabled);
+  check(asked('send_files').length === 3 && asked('send_files')[2].text === 'With a picture' && asked('send_files')[2].ids.length === 1 && (await page.locator('#files').innerText()) === '', 'but with it');
 
   // What goes wrong.
   desk.broken['Torn.jpg'] = '“Torn.jpg” can’t be read as a picture. To send it as it is, compress it first.';

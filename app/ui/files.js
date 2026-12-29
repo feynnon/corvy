@@ -6,6 +6,7 @@
 'use strict';
 
 const attached = new Map(); // chat → its cards, in the order they came
+const coming = new Map(); // chat → files that were let go or pasted and aren't cards yet
 const troubles = new Map(); // chat → what went wrong there, as sentences
 const sending = new Map(); // chat → what its Send button says while it sends
 
@@ -27,15 +28,29 @@ function trouble(chat, ...what) {
 }
 
 // `from`: 'drop', 'paste' or 'pick'. Rust knows which files that means.
-async function attach(chat, from) {
+function attach(chat, from) {
+  const all = bring(chat, from).finally(() => {
+    const left = (coming.get(chat) || []).filter((x) => x !== all);
+    if (left.length) coming.set(chat, left); else coming.delete(chat);
+    drawFiles();
+  });
+  if (from === 'pick') return;
+  coming.set(chat, [...(coming.get(chat) || []), all]);
+  // Photos may have to fetch one from iCloud first.
+  setTimeout(() => { if (coming.has(chat)) drawFiles(); }, 300);
+}
+
+// Whether all of them came.
+async function bring(chat, from) {
   trouble(chat);
   let came;
-  try { came = await invoke('attach', { chatId: chat, from }); } catch (e) { trouble(chat, String(e)); return; }
+  try { came = await invoke('attach', { chatId: chat, from }); } catch (e) { trouble(chat, String(e)); return false; }
   if (came.errors.length) trouble(chat, ...came.errors);
   attached.set(chat, [...cardsOf(chat), ...came.files]);
   for (const f of came.files) f.done = makeReady(chat, f);
   drawFiles();
   if (here() === chat) $('reply').focus({ preventScroll: true });
+  return !came.errors.length;
 }
 
 // Whether it is ready; if not, its card is gone and it says why.
@@ -73,16 +88,16 @@ async function sendAll(chat, text, to) {
   let left = { sent: [], text_sent: false, error: null };
   trouble(chat);
   try {
-    if (cardsOf(chat).length) {
-      says(cardsOf(chat).every((f) => f.ready) ? 'Sending…' : 'Preparing…');
-      const all = inOrder(chat);
-      // One that can't be sent, or was taken away: then you decide anew.
+    says(coming.has(chat) || !cardsOf(chat).every((f) => f.ready) ? 'Preparing…' : 'Sending…');
+    // One that can't be sent, or was taken away: then you decide anew.
+    if (!(await Promise.all(coming.get(chat) || [])).every(Boolean)) return;
+    const all = inOrder(chat);
+    if (all.length) {
       const ready = (await Promise.all(all.map((f) => f.done))).every(Boolean);
       if (!ready || all.some((f) => !cardsOf(chat).includes(f))) return;
       says('Sending…');
       left = await invoke('send_files', { chatId: chat, ids: all.map((f) => f.id), text, replyTo: to ? to.id : null });
-    } else {
-      says('Sending…');
+    } else if (text.trim()) {
       await invoke('send', { chatId: chat, text, replyTo: to ? to.id : null });
       left.text_sent = true;
     }
@@ -126,7 +141,8 @@ function drawFiles() {
   const line = (f) => el('div', { class: 'line', role: 'listitem', 'data-id': f.id, title: f.name },
     drawing('file'), el('span', { class: 'name', text: f.name }), el('span', { class: 'how', text: how(f) || size(f.size) }), away(f));
   const tiles = all.filter(flat), lines = all.filter((f) => !flat(f));
-  box.replaceChildren(...[tiles.length && el('div', { class: 'tiles' }, tiles.map(tile)), ...lines.map(line)].filter(Boolean));
+  box.replaceChildren(...[tiles.length && el('div', { class: 'tiles' }, tiles.map(tile)), ...lines.map(line),
+    coming.has(chat) && el('div', { class: 'line how', role: 'status', text: 'Getting the files…' })].filter(Boolean));
   fit();
 }
 

@@ -26,7 +26,8 @@ pub struct Line {
 
 /// What the process may do: load itself and what belongs to macOS, and use
 /// the chips Vision computes on. DIR is the program's folder, whose name
-/// macOS looks up; what is in it stays closed. IOSurfaceAccelerator makes
+/// macOS looks up; what is in it stays closed. Inside an app macOS also wants to
+/// know which one, from its Info.plist, and crashes without. IOSurfaceAccelerator makes
 /// pictures larger and smaller: without it, small print is missed. The chip
 /// that unpacks JPEGs isn't needed. IOAccelerator is the graphics chip of an
 /// Intel Mac, AppleParavirt that of a virtual one.
@@ -35,6 +36,7 @@ const SANDBOX: &str = r#"(version 1)
 (import "system.sb")
 (allow process-exec (literal (param "ME")))
 (allow file-read* (literal (param "ME")) (literal (param "DIR"))
+  (literal (param "APP")) (literal (param "CONTENTS")) (literal (param "INFO"))
   (subpath "/System") (subpath "/usr/lib") (subpath "/usr/share") (subpath "/Library/Apple"))
 (allow iokit-open-user-client
   (iokit-connection "IOAccelerator")
@@ -51,12 +53,19 @@ const MAX_TEXT: u64 = 1 << 20;
 /// `program` in the sandbox. It gets no environment either.
 pub fn in_sandbox(program: &Path) -> Result<Command> {
     let program = program.canonicalize()?;
-    let mut me = std::ffi::OsString::from("ME=");
-    me.push(&program);
-    let mut dir = std::ffi::OsString::from("DIR=");
-    dir.push(program.parent().context("a program without a folder")?);
+    let dir = program.parent().context("a program without a folder")?;
     let mut command = Command::new("/usr/bin/sandbox-exec");
-    command.args(["-p", SANDBOX, "-D"]).arg(me).arg("-D").arg(dir).arg(program).env_clear().current_dir("/");
+    command.args(["-p", SANDBOX]);
+    let app = if dir.ends_with("Contents/MacOS") { dir.ancestors().nth(2) } else { None };
+    let (app, contents) = app.map_or((dir.into(), dir.into()), |app| (app.to_path_buf(), app.join("Contents")));
+    let info = contents.join("Info.plist");
+    for (name, path) in [("ME", &*program), ("DIR", dir), ("APP", &*app), ("CONTENTS", &*contents), ("INFO", &*info)] {
+        let mut value = std::ffi::OsString::from(name);
+        value.push("=");
+        value.push(path);
+        command.arg("-D").arg(value);
+    }
+    command.arg(&program).env_clear().current_dir("/");
     Ok(command)
 }
 

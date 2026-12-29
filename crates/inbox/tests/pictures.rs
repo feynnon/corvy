@@ -20,6 +20,19 @@ fn a_screenshot_is_read_and_a_broken_picture_is_an_error() {
     assert!(ocr::text_in(inbox, b"\xff\xd8\xff only the start").is_err());
 }
 
+/// The window draws pictures itself. Inside an app, macOS asks which one it is.
+#[test]
+fn it_works_inside_an_app_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let contents = dir.path().join("Made Up.app/Contents");
+    std::fs::create_dir_all(contents.join("MacOS")).unwrap();
+    let info = r#"<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>org.example.made-up</string></dict></plist>"#;
+    std::fs::write(contents.join("Info.plist"), info).unwrap();
+    let program = contents.join("MacOS/inbox");
+    std::fs::copy(INBOX, &program).unwrap();
+    assert!(ocr::text_in(&program, SCREENSHOT).unwrap().contains("Freitag"));
+}
+
 /// The same screenshot in the formats people send, and in others.
 #[test]
 fn only_the_formats_people_send_are_opened() {

@@ -132,8 +132,10 @@ impl std::error::Error for NoAnswer {}
 fn unreachable(e: ureq::Error) -> anyhow::Error {
     use ureq::ErrorKind::{ConnectionFailed, Dns, InvalidUrl, ProxyConnect, UnknownScheme};
     match e.kind() {
-        ConnectionFailed | Dns | InvalidUrl | ProxyConnect | UnknownScheme => anyhow!("Matrix server not reachable: {e}"),
-        _ => NoAnswer(e.to_string()).into(),
+        // While it starts again, after an update for example.
+        ConnectionFailed => anyhow!("Corvy’s server isn’t running right now. Try again in a moment"),
+        Dns | InvalidUrl | ProxyConnect | UnknownScheme => anyhow!("Matrix server not reachable: {e}"),
+        _ => NoAnswer(e.kind().to_string()).into(),
     }
 }
 

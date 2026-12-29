@@ -382,7 +382,7 @@ impl Sending<'_> {
         for file in files.iter_mut() {
             step(done.sent);
             let name = file.ready.name.clone();
-            let failed = |e: anyhow::Error| e.context(format!("“{name}” wasn’t sent"));
+            let failed = |e: anyhow::Error| not_sent(&format!("“{name}”"), e);
             if let Some((content, with)) = &file.unsure {
                 self.client.send_message(room, content, &file.txn).map_err(failed)?;
                 done.text_sent |= with.as_deref() == Some(text);
@@ -391,7 +391,7 @@ impl Sending<'_> {
                 if !done.text_sent && !together {
                     self.alone(room, &own, text, quote.take(), done)?;
                 }
-                self.upload(file).map_err(failed)?;
+                self.upload(file).with_context(|| format!("“{name}” wasn’t sent"))?;
                 let content = content_of(file, together.then_some(text), quote);
                 if let Err(e) = self.client.send_message(room, &content, &file.txn) {
                     file.unsure = e.is::<NoAnswer>().then(|| (content, together.then(|| text.to_string())));
@@ -413,7 +413,7 @@ impl Sending<'_> {
         let mut hash = DefaultHasher::new();
         text.hash(&mut hash);
         let txn = format!("{own}-{:x}", hash.finish());
-        self.client.send_message(room, &text_message(text, None, quote), &txn).context("The text wasn’t sent")?;
+        self.client.send_message(room, &text_message(text, None, quote), &txn).map_err(|e| not_sent("The text", e))?;
         done.text_sent = true;
         Ok(())
     }
@@ -437,6 +437,15 @@ impl Sending<'_> {
         };
         file.uploaded = Some((self.client.upload(bytes, ready.size, &ready.mime)?, small));
         Ok(())
+    }
+}
+
+/// Without an answer nobody knows, and it would be wrong to say it wasn't sent.
+fn not_sent(what: &str, e: anyhow::Error) -> anyhow::Error {
+    if e.is::<NoAnswer>() {
+        anyhow::anyhow!("{what} may not have been sent: Corvy’s server gave no answer. Send it again; it doesn’t arrive twice.")
+    } else {
+        e.context(format!("{what} wasn’t sent"))
     }
 }
 
@@ -685,7 +694,7 @@ mod tests {
             let mut files = [c.picture("c.jpg")];
             c.moods(&[Mood::Silent]);
             let first = c.send(&mut files, "Look", None);
-            assert!(first.sent == 0 && !first.text_sent && first.error.unwrap().contains("gave no answer"));
+            assert!(first.sent == 0 && !first.text_sent && first.error.unwrap().starts_with("“c.jpg” may not have been sent"));
             assert_eq!(c.send(&mut files, text, None), all(1));
             assert_eq!(c.sent(), after);
         }
@@ -707,7 +716,7 @@ mod tests {
         let mut files = [c.file(SOUND, "f.mp3", "audio/mpeg")];
         c.moods(&[Mood::Silent]);
         let first = c.send(&mut files, "Listen", None);
-        assert!(!first.text_sent && first.error.unwrap().starts_with("The text wasn’t sent"));
+        assert!(!first.text_sent && first.error.unwrap().starts_with("The text may not have been sent"));
         assert_eq!(c.send(&mut files, "Listen", None), all(1));
         assert_eq!(c.sent(), ["m.text: Listen", "m.audio: f.mp3"]);
     }
@@ -724,7 +733,7 @@ mod tests {
         let gone = Client::new("http://127.0.0.1:1", "token");
         let sending = Sending { store: &c.store, client: &gone, ready: &|_| Ok(()) };
         let no = sending.send("!r:x", &mut files, "Teh", None, &|_| ());
-        assert!(no.sent == 0 && !no.text_sent && no.error.unwrap().contains("not reachable"));
+        assert!(no.sent == 0 && !no.text_sent && no.error.unwrap().ends_with("isn’t running right now. Try again in a moment"));
         assert_eq!(c.send(&mut files, "The", None), all(1));
         assert_eq!(c.sent(), ["m.image: The [a.jpg]"]);
         // Swept away behind Corvy's back.
