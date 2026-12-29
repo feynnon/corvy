@@ -107,6 +107,7 @@ function made(cmd, args) {
     case 'heard': return 'um hi just calling about Thursday';
     case 'setup_state': return first.state;
     case 'services_trouble': { const t = first.trouble; first.trouble = null; return t ?? null; }
+    case 'services_moving': return !!first.moving;
     case 'copy_from_before': return first.copy ?? null;
     case 'show_copy': first.shown = true; return null;
     case 'set_up': return first.setUp();
@@ -947,6 +948,14 @@ if (!REAL) {
   await bar.getByText('Everything runs from the app now.').waitFor();
   check(true, 'when the app could not take over what ran before, it says so and can try again');
   await page.waitForTimeout(5200);
+  first.moving = true;
+  await page.evaluate(() => window.__heard['services-moving']({}));
+  await bar.getByText('If you quit, it goes on the next time you open Corvy.').waitFor();
+  await page.screenshot({ path: join(out, '10d-moving.png') });
+  first.moving = false;
+  await page.evaluate(() => window.__heard['services-ready']({}));
+  await page.waitForTimeout(100);
+  check(!(await bar.innerText()), 'while the services move it says that quitting does no harm, and no longer than that');
   first.copy = { until: new Date(2027, 0, 12).getTime() };
   await page.evaluate(() => window.__heard['services-ready']({}));
   await bar.getByText(/copy of your chats from before stays until (12 January|January 12)\./).waitFor();

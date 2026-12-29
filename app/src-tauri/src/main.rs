@@ -374,6 +374,15 @@ async fn set_up(app: tauri::AppHandle) -> Res {
 #[derive(Default)]
 struct Trouble(Mutex<Option<String>>);
 
+/// The services are moving to the app, or back.
+#[derive(Default)]
+struct Moving(AtomicBool);
+
+#[tauri::command]
+fn services_moving(app: tauri::AppHandle) -> bool {
+    app.state::<Moving>().0.load(Ordering::Relaxed)
+}
+
 #[tauri::command(async)]
 fn services_trouble(app: tauri::AppHandle) -> Res {
     Ok(json!(app.state::<Trouble>().0.lock().map_err(err)?.take()))
@@ -828,6 +837,7 @@ fn main() {
             connect,
             setup_state,
             set_up,
+            services_moving,
             services_trouble,
             copy_from_before,
             show_copy,
@@ -864,9 +874,16 @@ fn main() {
             // have to be started from where it is now.
             // The services built from source move to the app the same way.
             app.manage(Trouble::default());
+            app.manage(Moving::default());
             let window = app.handle().clone();
             std::thread::spawn(move || {
-                if let Err(e) = setup::resume() {
+                let moving = |yes| window.state::<Moving>().0.store(yes, Ordering::Relaxed);
+                let done = setup::resume(&|| {
+                    moving(true);
+                    let _ = window.emit("services-moving", ());
+                });
+                moving(false);
+                if let Err(e) = done {
                     eprintln!("the services could not be started: {e:#}");
                     if let Ok(mut t) = window.state::<Trouble>().0.lock() {
                         *t = Some(format!("{e:#}"));
@@ -912,6 +929,7 @@ fn main() {
         .expect("the inbox window failed to start")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
+                setup::stop_between();
                 attach::leave();
                 inbox::map::stop();
             }

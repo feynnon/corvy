@@ -374,9 +374,10 @@ Signal doesn't ring for notes to yourself: they come from your own account
 ## Principles
 
 - **Local only.** Every process binds to `127.0.0.1`. Federation is off. No
-  telemetry, no URL previews, no crash reporting. The daily look for a new version
-  is all that Corvy itself asks the internet, and you can turn it off. Reach it from elsewhere only
-  through your own Tailscale, if you want to.
+  telemetry, no URL previews, no crash reporting. Corvy itself asks the internet for
+  two things: once a day whether there is a new version, which you can turn off, and
+  maps, which are off unless you turn them on. Reach it from elsewhere only through
+  your own Tailscale, if you want to.
 - **Upstream unchanged.** Tuwunel and the bridges are pinned to release tags in
   [`versions.env`](versions.env) and built from those tags as they are.
   `scripts/update.sh` moves the pins. Fixes go upstream as pull requests; this
@@ -445,7 +446,7 @@ scripts/remove-bridge.sh instagram      # and off again
 scripts/build-app.sh       # the whole app, as in a release: build/<arch>/Corvy.app
 tests/setup.sh build/arm64/Corvy.app    # installs it next to yours, tries everything, removes it
 WINDOW_AT=40,40 tests/takeover.sh build/arm64/Corvy.app   # moving from the scripts to the app, and back; 10 minutes, with windows
-WINDOW_AT=40,40 tests/takeover-trouble.sh build/arm64/Corvy.app   # the same with a full disk, power cuts, broken programs; half an hour
+WINDOW_AT=40,40 tests/takeover-trouble.sh build/arm64/Corvy.app   # the same with a full disk, power cuts, broken programs; an hour
 ```
 
 Releases are built by [GitHub](.github/workflows/build.yml) from this repository,

@@ -57,6 +57,14 @@ async function servicesTrouble() {
 listen('services-trouble', servicesTrouble);
 servicesTrouble();
 
+// It takes minutes, and whoever quits then should know that it does no harm.
+const MOVING = 'Corvy is changing how it runs in the background. That takes a few minutes. If you quit, it goes on the next time you open Corvy.';
+async function servicesMoving() {
+  if (await invoke('services_moving').catch(() => false)) updateBar(MOVING);
+}
+listen('services-moving', servicesMoving);
+servicesMoving();
+
 // After the app has taken over, once: there is a copy of the chats on this Mac
 // that nobody would look for, and when it goes.
 async function copyFromBefore() {
@@ -68,5 +76,8 @@ async function copyFromBefore() {
     ['Close', () => { remember('copy', String(copy.until)); updateAt.replaceChildren(); }],
   ]);
 }
-listen('services-ready', copyFromBefore);
+listen('services-ready', () => {
+  if (updateAt.textContent === MOVING) updateAt.replaceChildren();
+  copyFromBefore();
+});
 copyFromBefore();

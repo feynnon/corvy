@@ -53,12 +53,14 @@ Corvy.app/Contents
 - **The indexer watches the app it comes from.** Replaced (by the app itself, by
   Homebrew, by hand): all services start again with the new programs. Gone for two
   minutes: they stop and take themselves out of launchd, data untouched. A
-  missing external disk only makes it wait. So nothing keeps running after the
+  missing external disk only makes it wait, and an app that is there without its
+  programs counts as damaged: what runs goes on, and the window says what is wrong.
+  So nothing keeps running after the
   app is deleted, and Homebrew needs no `uninstall launchctl:`, which would also
   run at every upgrade.
 - **When the window opens** and the services are gone, or belong to an app that is
   no longer there or in no Applications folder, it puts them back (`setup::resume`).
-- **Only from an Applications folder** (`/Applications`, or the user's own) does an
+- **Only from `/Applications` or the user's own `~/Applications`** does an
   app start services: they need a place that stays. From the disk image, from
   Downloads or where macOS runs a hidden copy, it offers to move there. A build that
   somebody tries out elsewhere never touches the services that are at work.
@@ -77,16 +79,23 @@ Corvy.app/Contents
     copy is readable for the user only; the window says that it is there, and it is
     deleted after 14 days.
   - `before-app/stage.json` is written before the first change and says "moved" only
-    when every service with a launchd file was seen running for five seconds, within
-    a minute: macOS now and then ends a new program at its first start. What
-    was cut off, on the way there or back, goes on at the next start of the app.
+    when every service that was there was seen running for five seconds, within
+    a minute: macOS now and then ends a new program at its first start. One that keeps
+    running without an answer is only slow and gets three minutes. What was cut off, on
+    the way there or back, goes on at the next start of the app. Quitting waits until
+    no service is stopped, and `setup.lock` keeps a second setup and the uninstaller out.
   - If one doesn't run, everything goes back at once, through all services whatever
-    fails, and the window says so. Only a newer version tries again by itself. A
-    network whose database only the newer program opens gets the copy of minutes ago;
-    what it replaces stays in `before-app/replaced` for the same 14 days.
+    fails, and the window says so. Only another build of the app tries again by itself.
+  - A copy is put in the place of the data only if the old program can't open that any
+    more, and only in the first hour. A bridge's database says so itself: `compat` in one
+    of its version tables is higher than the version the old program had brought it to.
+    The server's doesn't, so there it is a newer server before and an old one that ends
+    again and again. What is replaced stays in `before-app/replaced` for the same 14 days.
+  - If the old programs don't run any more either, it is the app after all (`only_on`):
+    one that is broken there waits for a new version, the others run.
   - `inbox setup --undo` goes back later, for good. The copy isn't used for that, it
     would lose what came since: if an old program doesn't open the data any more,
-    everything goes forward to the app again.
+    everything goes forward to the app in the same way.
   - `tests/takeover.sh` and `tests/takeover-trouble.sh` go through all of that.
 - **Deleting everything** (`setup::uninstall`) looks at all three folders before it
   touches anything. Each has to be called `local-inbox`, hold what Corvy puts there,

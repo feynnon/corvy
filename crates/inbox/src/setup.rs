@@ -14,6 +14,7 @@ use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::config::{self, Owner, BRIDGES};
@@ -101,11 +102,19 @@ pub fn move_app() -> Result<()> {
     run("/usr/bin/open", &["-n".as_ref(), there.as_os_str()])
 }
 
-/// In /Applications, or in the user's own Applications folder. Only such an app
-/// starts services: they have to find it again tomorrow, and a build that
-/// somebody tries out must not take over the ones that are at work.
+/// Only such an app starts services: they have to find it again tomorrow, and a
+/// build that somebody tries out must not take over the ones that are at work.
 fn installed(app: &Path) -> bool {
-    app.parent().is_some_and(|folder| folder.ends_with("Applications"))
+    stays(app, &config::home(), config::MOVABLE.iter().all(|v| config::moved(v).is_some()))
+}
+
+/// In /Applications, or in the user's own Applications folder. A test, whose
+/// whole installation is `moved`, has one of its own: without the variables that
+/// say so, an app left over there must not touch the real services.
+fn stays(app: &Path, home: &Path, moved: bool) -> bool {
+    let Some(folder) = app.parent() else { return false };
+    let is = |f: &Path| f == folder || f.canonicalize().is_ok_and(|f| f == folder);
+    is(Path::new("/Applications")) || is(&home.join("Applications")) || moved && folder.ends_with("Applications")
 }
 
 fn program(name: &str) -> PathBuf {
@@ -201,6 +210,9 @@ pub fn run(start: &[&str], say: &dyn Fn(Step)) -> Result<()> {
     not_from_elsewhere()?;
     for p in [SERVER, "inbox"] {
         if !program(p).exists() {
+            if programs_are_gone() {
+                bail!(INCOMPLETE);
+            }
             bail!("{p} is missing in {}", config::programs_dir().display());
         }
     }
@@ -286,6 +298,20 @@ fn alone() -> Result<fs::File> {
     Ok(lock)
 }
 
+fn alone_if_there() -> Result<Option<fs::File>> {
+    if config::data_dir().exists() { alone().map(Some) } else { Ok(None) }
+}
+
+const INCOMPLETE: &str = "This copy of Corvy isn't complete: its server and its bridges are missing. \
+    What runs goes on until the next restart of the Mac. Install the whole app again.";
+
+/// The services run from an app that has no programs any more: a window that was
+/// built alone took its place.
+fn programs_are_gone() -> bool {
+    let gone = |p: PathBuf| !p.exists() && p.parent().is_some_and(|d| d.ends_with("Contents/Helpers"));
+    services().iter().any(|s| installed_program(s).is_some_and(gone))
+}
+
 fn set_up(start: &[&str], say: &dyn Fn(Step)) -> Result<()> {
     say(Step::Settings);
     let data = config::data_dir();
@@ -326,30 +352,38 @@ fn set_up(start: &[&str], say: &dyn Fn(Step)) -> Result<()> {
         register_owner()?;
     }
 
+    // One that can't be started doesn't keep the others from it.
+    let mut all = Ok(());
     for b in BRIDGES {
         let runs = plist_path(&bridge_service(b)).exists();
         // One that runs already moves to these programs, if it is among them.
         if start.contains(&b) || runs && program(&bridge_service(b)).exists() {
-            run_bridge(b)?;
+            all = all.and(run_bridge(b));
         }
     }
     say(Step::Index);
-    service(INDEX, &["index"], &data)?;
+    all = all.and(service(INDEX, &["index"], &data).map(drop));
     if with_app {
-        link_program()?;
+        all = all.and(link_program());
     }
-    Ok(())
+    all
 }
 
 /// For the app at every start. Finishes what was cut off (takeover.rs). Puts
 /// services back that are gone or belong to an app that is no longer there,
 /// because Corvy was moved, or deleted and installed again. And takes over an
-/// installation that was built from source.
-pub fn resume() -> Result<()> {
-    let Some(app) = config::app_bundle() else { return Ok(()) };
+/// installation that was built from source. `moving` is called when services
+/// begin to move for that.
+pub fn resume(moving: &dyn Fn()) -> Result<()> {
     if state() != State::Ready {
         return Ok(());
     }
+    let Some(app) = config::app_bundle() else {
+        if programs_are_gone() {
+            bail!(INCOMPLETE);
+        }
+        return Ok(());
+    };
     let works = |s: &str| installed_program(s).is_some_and(|p| p.exists());
     if !installed(&app) {
         if works(SERVER) {
@@ -361,6 +395,7 @@ pub fn resume() -> Result<()> {
     if takeover::is_going_back() {
         return patiently(|| {
             let _alone = alone()?;
+            moving();
             takeover::finish_going_back()
         });
     }
@@ -369,7 +404,7 @@ pub fn resume() -> Result<()> {
         if takeover::is_declined() {
             return Ok(());
         }
-        return patiently(|| run(&[], &|_| {}));
+        return patiently(|| run(&[], &|_| moving()));
     }
     // Also back from an app that somebody only tried out.
     let elsewhere = |s: &str| {
@@ -750,23 +785,44 @@ fn service(name: &str, args: &[&str], dir: &Path) -> Result<bool> {
     Ok(true)
 }
 
+/// Held while a service is stopped that is to run again.
+static BETWEEN: Mutex<()> = Mutex::new(());
+
+/// For the window before it quits: waits until no service is stopped, and none
+/// is from then on. The next start goes on from there.
+pub fn stop_between() {
+    std::mem::forget(BETWEEN.lock());
+}
+
 /// Has launchd run a service as this file says, instead of how it runs now.
 fn load(name: &str, text: &str) -> Result<()> {
+    swap(name, text, || takeover::keep_copy(name))
+}
+
+/// The same, with something to do while it doesn't run.
+fn swap(name: &str, text: &str, meanwhile: impl FnOnce() -> Result<()>) -> Result<()> {
     let file = plist_path(name);
     fs::create_dir_all(config::agents_dir())?;
     // Before anything stops: on a full disk the service goes on as it is. The
     // file changes only once it has stopped, so the two always belong together.
     let new = if fs::read_to_string(&file).is_ok_and(|t| t == text) { None } else { Some(write_beside(&file, text, 0o644)?) };
-    let stopped = unload(name).and_then(|()| takeover::keep_copy(name));
-    if let Some(new) = new {
-        if let Err(e) = stopped {
-            let _ = fs::remove_file(new);
-            return Err(e);
-        }
-        fs::rename(new, &file)?;
-    } else {
-        stopped?;
+    let _between = BETWEEN.lock();
+    let done = unload(name).and_then(|()| meanwhile()).and_then(|()| match &new {
+        Some(new) => fs::rename(new, &file).with_context(|| format!("{} can't be written", file.display())),
+        None => Ok(()),
+    });
+    if let (Err(_), Some(new)) = (&done, new) {
+        let _ = fs::remove_file(new);
     }
+    // Also if that failed: then it goes on as before.
+    if done.is_ok() || file.exists() {
+        done.and(bootstrap(name, &file))
+    } else {
+        done
+    }
+}
+
+fn bootstrap(name: &str, file: &Path) -> Result<()> {
     let mut said = String::new();
     for _ in 0..5 {
         let r = launchctl(&["bootstrap", &session()?, &file.to_string_lossy()])?;
@@ -814,18 +870,29 @@ fn services() -> Vec<String> {
 /// stay; `resume` brings the services back.
 pub fn remove_services() -> Result<()> {
     whole()?;
+    let _alone = alone_if_there()?;
+    remove(|_| true)
+}
+
+/// Those whose program is one of `which`, with setup.lock held.
+fn remove(which: impl Fn(&Path) -> bool) -> Result<()> {
+    whole()?;
     let link = config::data_dir().join("bin/inbox");
-    if link.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
+    if fs::read_link(&link).is_ok_and(|to| which(&to)) {
         let _ = fs::remove_file(link);
     }
     for s in services() {
+        if installed_program(&s).is_some_and(|p| !which(&p)) {
+            continue;
+        }
         let _ = fs::remove_file(plist_path(&s));
         launchctl(&["bootout", &address(&s)?])?;
     }
     Ok(())
 }
 
-/// Changes when the app is replaced by another version. None if it is gone.
+/// Changes when the app is replaced by another version. None while its programs
+/// aren't there.
 fn stamp(app: &Path) -> Option<Vec<(String, u64, i64, u64)>> {
     let mut files: Vec<_> = fs::read_dir(app.join("Contents/Helpers"))
         .ok()?
@@ -837,6 +904,12 @@ fn stamp(app: &Path) -> Option<Vec<(String, u64, i64, u64)>> {
         .collect();
     files.sort();
     (!files.is_empty()).then_some(files)
+}
+
+/// Not there any more. Only macOS saying so counts: it may also not let us look,
+/// and an app without its programs is one all the same.
+fn is_gone(app: &Path) -> bool {
+    matches!(app.try_exists(), Ok(false))
 }
 
 /// The indexer looks after the app the services come from. After an update
@@ -857,17 +930,14 @@ fn watch(app: &Path, every: Duration, patience: u32) {
         }
         std::thread::sleep(every);
         let now = stamp(app);
-        if now.is_some() {
-            missing = 0;
-        } else if app.components().nth(1).is_some_and(|c| c.as_os_str() == "Volumes") {
-            // Its disk may only be unplugged.
-            continue;
-        } else {
-            missing += 1;
-        }
+        // If it was on another disk, that may only be unplugged.
+        let unplugged = app.components().nth(1).is_some_and(|c| c.as_os_str() == "Volumes");
+        missing = if is_gone(app) && !unplugged { missing + 1 } else { 0 };
         if missing >= patience {
+            // Perhaps the app is being set up in its new place at this moment.
+            let Ok(_alone) = alone() else { continue };
             eprintln!("{} is gone; stopping", app.display());
-            if let Err(e) = remove_services() {
+            if let Err(e) = remove(|program| program.starts_with(app)) {
                 eprintln!("could not stop: {e:#}");
             }
             return;
@@ -896,6 +966,7 @@ fn watch(app: &Path, every: Duration, patience: u32) {
 /// first whether all three folders are Corvy's; if not, nothing happens.
 pub fn uninstall() -> Result<()> {
     whole()?;
+    let _alone = alone_if_there()?;
     // What setting up puts there first.
     let folders = [
         (config::data_dir(), "tuwunel"),
@@ -915,7 +986,7 @@ pub fn uninstall() -> Result<()> {
         }
     }
     let all = services();
-    remove_services()?;
+    remove(|_| true)?;
     for s in all {
         wait(60, || !loaded(&s).unwrap_or(false))?;
     }
@@ -1044,18 +1115,34 @@ mod tests {
     }
 
     #[test]
-    fn only_an_app_in_an_applications_folder_starts_services() {
-        for there in ["/Applications/Corvy.app", "/somewhere/Applications/Corvy.app"] {
-            assert!(installed(Path::new(there)), "{there}");
+    fn only_the_two_folders_for_apps_count_as_installed() {
+        let home = std::env::temp_dir().canonicalize().unwrap().join(format!("corvy-installed-{}", std::process::id()));
+        let linked = home.join("other disk/Applications");
+        fs::create_dir_all(&linked).unwrap();
+        let app = |folder: &Path| folder.join("Corvy.app");
+        assert!(stays(&app(Path::new("/Applications")), &home, false));
+        assert!(stays(&app(&home.join("Applications")), &home, false));
+        for folder in ["Downloads", "", "Backup/Applications", "other disk/Applications", "Applications/Tools"] {
+            assert!(!stays(&app(&home.join(folder)), &home, false), "{folder}");
         }
-        for elsewhere in [
-            "/somewhere/corvy/build/arm64/Corvy.app",
-            "/somewhere/Downloads/Corvy.app",
-            "/Volumes/Corvy/Corvy.app",
-            "/private/var/folders/xy/T/AppTranslocation/ABC/d/Corvy.app",
-        ] {
-            assert!(!installed(Path::new(elsewhere)), "{elsewhere}");
+        for folder in ["/Volumes/Old Mac/Applications", "/Volumes/Corvy", "/private/var/folders/xy/T/AppTranslocation/ABC/d"] {
+            assert!(!stays(&app(Path::new(folder)), &home, false), "{folder}");
         }
+        // The user's own may be a link to another disk.
+        std::os::unix::fs::symlink(&linked, home.join("Applications")).unwrap();
+        assert!(stays(&app(&linked), &home, false));
+        // A test that has moved everything has a folder of its own.
+        assert!(stays(&app(&home.join("Backup/Applications")), &home, true) && !stays(&app(&home.join("Downloads")), &home, true));
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn an_app_without_its_programs_is_not_gone() {
+        let app = std::env::temp_dir().join(format!("corvy-gone-{}.app", std::process::id()));
+        assert!(is_gone(&app));
+        fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+        assert!(!is_gone(&app) && stamp(&app).is_none());
+        fs::remove_dir_all(app).unwrap();
     }
 
     #[test]

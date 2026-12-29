@@ -50,7 +50,11 @@ conf="$data/tuwunel/tuwunel.toml" whatsapp="$data/bridges/whatsapp/config.yaml" 
 sums() { (cd "$home" && find data/local-inbox/appservices data/local-inbox/bridges/{signal,slack,facebook,instagram}/config.yaml data/local-inbox/bridges/*/registration.yaml \
   data/local-inbox/{settings,agent-access}.json secrets -type f -exec shasum {} + | sort -k2); }
 sql() { sqlite3 -cmd ".timeout 10000" "$@"; }
-choices() { sql "$data/index.sqlite" "SELECT * FROM places WHERE room_id = '$room'; SELECT * FROM workspaces WHERE room_id = '$room'"; }
+# With the columns they had then.
+choices() {
+  sql "$data/index.sqlite" "SELECT room_id, muted, pinned, place, at, seen FROM places WHERE room_id = '$room'; SELECT room_id, workspace, by, at FROM workspaces WHERE room_id = '$room'"
+  jq -r '.[].text' "$data/drafts.json"
+}
 logins() { for n in "${networks[@]}"; do sql "$data/bridges/$n/bridge.db" "SELECT value FROM kv_store WHERE key = 'made-up login'"; done | xargs; }
 from() { grep -hA2 ProgramArguments "$agents"/*.plist | grep -c "<string>$1"; }
 matrix() {  # METHOD PATH [BODY]
@@ -131,6 +135,9 @@ is "… run from the data folder" 7 "$(from "$data/bin/")"
 # --- somebody has used it ---
 echo '{ "ask_claude": false }' > "$data/settings.json"
 echo '{ "networks": ["slack"], "chats": [] }' > "$data/agent-access.json"
+# A later window, still on the services from the scripts, has left these there.
+echo '{ "!allotment:inbox.localhost": { "text": "Half a sentence" } }' > "$data/drafts.json"; chmod 600 "$data/drafts.json"
+mkdir -p "$data/maps"; echo "a town" > "$data/maps/1"
 room="$(matrix POST createRoom '{"name": "Allotment"}' | jq -r .room_id)"
 matrix PUT "rooms/$room/send/m.room.message/1" '{"msgtype": "m.text", "body": "The marrows are ready"}' >/dev/null
 within 60 "a chat is in the index" bash -c "[[ \$(sqlite3 '$data/index.sqlite' \"SELECT count(*) FROM rooms WHERE room_id = '$room'\") == 1 ]]"
@@ -147,6 +154,6 @@ corvy="$home/.local/bin/corvy"
 mkdir -p "$home/.local/bin"; ln -s "$data/bin/inbox" "$corvy"
 is "the command corvy finds the chat" "The «marrows» are ready" "$(found)"
 sums="$(sums)" choices="$(choices)" device="$(matrix GET account/whoami | jq -r .device_id)"
-is "there are choices and logins to lose" "2 ${networks[*]}" "$(wc -l <<<"$choices" | xargs) $(logins)"
+is "there are choices and logins to lose" "3 ${networks[*]}" "$(wc -l <<<"$choices" | xargs) $(logins)"
 echo $base > "$data/port"
 config="$(cat "$conf")" asks="$(cat "$whatsapp")" plists="$(cat "$agents"/*.plist)" program="$(shasum < "$data/bin/inbox")"

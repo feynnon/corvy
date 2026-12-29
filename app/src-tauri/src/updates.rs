@@ -47,5 +47,7 @@ pub async fn update(app: AppHandle) -> Result<(), String> {
     };
     let done = update.download_and_install(progress, || {}).await;
     done.map_err(|e| format!("The new version could not be installed: {e}"))?;
-    app.restart()
+    // The same way as when it is quit, so nothing is cut off (RunEvent::Exit).
+    app.request_restart();
+    Ok(())
 }

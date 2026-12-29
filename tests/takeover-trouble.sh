@@ -1,19 +1,20 @@
 #!/usr/bin/env bash
 # What can go wrong when the app takes over an installation from the scripts:
 # programs that don't run, a full disk, a power cut on the way there or back,
-# data that the old programs don't open any more, and another copy of the app
-# that somebody only tries out. After each, every service has to run, from one
-# place, with nothing lost. takeover.sh has the way without trouble.
+# data that the old programs don't open any more, somebody who quits, updates or
+# removes Corvy meanwhile, and another copy of the app that is only tried out.
+# After each, every service has to run, from one place, with nothing lost.
+# takeover.sh has the way without trouble.
 #
 #   WINDOW_AT=X,Y tests/takeover-trouble.sh Corvy.app [NAME…]
 #
 # NAME: only these of the cases below; each starts with a fresh copy of the old
-# installation. KEEP_GOING=1 goes through all, whatever fails. Takes about half
-# an hour.
+# installation. KEEP_GOING=1 goes through all, whatever fails. Takes about an
+# hour.
 set -euo pipefail
 source "$(dirname "$0")/old-installation.sh"
 shift
-signal="$mine/Contents/Helpers/mautrix-signal" real="$mine/Contents/Helpers/real-signal"
+programs="$mine/Contents/Helpers" kept="$data/before-app"
 database="$data/bridges/signal/bridge.db"
 
 stop_all() {
@@ -27,25 +28,51 @@ start_all() { local p; for p in "$agents"/*.plist; do launchctl bootstrap "gui/$
 # As it was before the app, with the app beside it.
 fresh() {
   stop_all
-  chmod u+w "$agents" 2>/dev/null || true
+  chflags -R nouchg "$home"; chmod -R u+w "$home"
   rm -rf "${home:?}"
   cp -Rcp "$top/before" "$home"
   cp -Rcp "$app" "$mine"
   start_all
   within 60 "(as before the app)" all_up
 }
-# In the place of the app's Signal: a program that calls itself VERSION and does
-# what comes in on stdin.
-instead_of_signal() {  # VERSION
-  cp -c "$signal" "$real"
-  { printf '#!/bin/sh\n[ "$1" = --version ] && { echo "mautrix-signal v%s"; exit; }\n' "$1"; cat; } > "$top/program"
-  chmod +x "$top/program"; mv "$top/program" "$signal"
+# In the place of one of the app's programs, which is real-PROGRAM then: one that
+# calls itself VERSION and does what comes in on stdin.
+instead_of() {  # PROGRAM VERSION
+  cp -c "$programs/$1" "$programs/real-$1"
+  { printf '#!/bin/sh\n[ "$1" = --version ] && { echo "%s v%s"; exit; }\n' "$1" "$2"; cat; } > "$top/program"
+  chmod +x "$top/program"; mv "$top/program" "$programs/$1"
+}
+repaired() { mv "$programs/real-$1" "$programs/$1"; }  # PROGRAM
+# In the place of the old Signal, which is mautrix-real then.
+instead_of_the_old_signal() {
+  mv "$data/bin/mautrix-signal" "$data/bin/mautrix-real"
+  { printf '#!/bin/sh\n'; cat; } > "$data/bin/mautrix-signal"
+  chmod +x "$data/bin/mautrix-signal"
 }
 # Brings the database to a version that only a newer program knows.
 raise="/usr/bin/sqlite3 -cmd '.timeout 9000' '$database' 'UPDATE version SET version = version + 1000, compat = version + 1000'"
-server_from() {  # FOLDER: waits for the moment when the server, the first of all, moves there
+# A newer Signal that works, with a database that only it opens.
+newer_signal() {
+  local known; known="$(sql "$database" "SELECT version || ', compat = ' || compat FROM version")"
+  instead_of mautrix-signal 99.1 <<END
+/usr/bin/sqlite3 -cmd '.timeout 9000' '$database' "UPDATE version SET version = $known"
+"$programs/real-mautrix-signal" "\$@" &
+trap 'kill \$!; wait' TERM
+sleep 3
+$raise
+wait
+END
+}
+runs_from() { grep -q "<string>$2" "$agents/$labels.$1.plist"; }  # SERVICE FOLDER
+moves_to() {  # SERVICE FOLDER: waits for the moment when it does
   local end=$((SECONDS + 120))
-  until grep -q "<string>$1" "$agents/$labels.tuwunel.plist"; do (( SECONDS < end )) || fail "it never began"; sleep 0.05; done
+  until runs_from "$1" "$2"; do (( SECONDS < end )) || fail "$1 never moved"; sleep 0.05; done
+}
+cut_off_when() {  # SERVICE: setup, until it has moved
+  local setup
+  env "${moved[@]}" "$programs/inbox" setup 2>/dev/null & setup=$!
+  moves_to "$1" "$mine/"
+  cut_off "$programs/inbox setup"; wait $setup || true
 }
 cut_off() {  # PROGRAM: as when the power goes
   pkill -9 -f "$1" || fail "it was over before the cut"
@@ -61,7 +88,7 @@ nothing_lost() {
   is "… with the logins, the choices and the account" "$choices ${networks[*]} $device" "$(choices) $(logins) $(matrix GET account/whoami | jq -r .device_id)"
 }
 
-now="$("$app/Contents/Helpers/mautrix-signal" --version | awk '{ print substr($2, 2) }')"
+now="$("$app/Contents/Helpers/mautrix-signal" --version | awk '{ print substr($2, 2) }')"  # the version of all bridges
 mkdir -p "$home/Applications" "$home/elsewhere"
 stop_all
 cp -Rcp "$home" "$top/before"
@@ -71,7 +98,7 @@ cp -Rcp "$home" "$top/before"
 # macOS doesn't let one of the programs run.
 not_opened() {
   local before; before="$(pids)"
-  printf '#!/bin/sh\nexit 1\n' > "$signal"
+  printf '#!/bin/sh\nexit 1\n' > "$programs/mautrix-signal"
   open_app 45
   is "nothing is stopped" "$before" "$(pids)"
   is "… and the window says so" yes "$([[ "$(said)" == *"Signal can't be opened here. Everything goes on as before."* ]] && echo yes || said)"
@@ -80,26 +107,29 @@ not_opened() {
 # Signal's port is taken as soon as the old one lets go of it.
 port_taken() {
   local before
-  instead_of_signal "$now" <<END
+  instead_of mautrix-signal "$now" <<END
 /usr/bin/nc -lk 127.0.0.1 $((base + 3)) >/dev/null &
 sleep 1
-"$real" "\$@"
+"$programs/real-mautrix-signal" "\$@"
 END
-  open_app 260
+  open_app 330
   as_before "it goes back"
   is "… and the window says so" yes "$([[ "$(said)" == *"Signal did not start. Everything goes on as before."* ]] && echo yes || said)"
   nothing_lost
   before="$(pids)"
   open_app 15
   is "… it doesn't try that again at every start" "$before" "$(pids)"
+  repaired mautrix-signal; touch "$programs/inbox"
+  open_app 60
+  is "… but one that was put right does" "$all 7" "$(services) $(from "$mine/")"
 }
 
 # macOS ends a new program at its first start, which it sometimes does with one
 # that took the place of another; launchd starts it again after ten seconds.
 killed_once() {
-  instead_of_signal "$now" <<END
+  instead_of mautrix-signal "$now" <<END
 [ -e "$home/started" ] || { touch "$home/started"; kill -9 \$\$; }
-exec "$real" "\$@"
+exec "$programs/real-mautrix-signal" "\$@"
 END
   inbox setup 2>/dev/null
   is "the first start was cut off, and all run from the app" "yes $all 7" "$([[ -e "$home/started" ]] && echo yes) $(services) $(from "$mine/")"
@@ -135,9 +165,9 @@ another_copy() {
 # The app is quit when all have moved, but one is broken.
 quit_before_the_check() {
   local opened
-  instead_of_signal "$now" <<<'exit 1'
+  instead_of mautrix-signal "$now" <<<'exit 1'
   open_app 200 & opened=$!
-  within 120 "all have moved, to a Signal that doesn't run" grep -q "<string>$mine/" "$agents/$labels.index.plist"
+  within 120 "all have moved, to a Signal that doesn't run" runs_from index "$mine/"
   cut_off "$mine/Contents/MacOS/"; wait $opened || true
   sleep 5
   open_app 240
@@ -148,11 +178,9 @@ quit_before_the_check() {
 # The old Signal takes its time to start, and the new one is broken.
 slow_before() {
   launchctl bootout "gui/$uid/$labels.mautrix-signal"; sleep 2
-  mv "$data/bin/mautrix-signal" "$data/bin/mautrix-slow"
-  printf '#!/bin/sh\n[ "$1" = --version ] || sleep 35\nexec "%s" "$@"\n' "$data/bin/mautrix-slow" > "$data/bin/mautrix-signal"
-  chmod +x "$data/bin/mautrix-signal"
+  instead_of_the_old_signal <<<"[ \"\$1\" = --version ] || sleep 35; exec '$data/bin/mautrix-real' \"\$@\""
   launchctl bootstrap "gui/$uid" "$agents/$labels.mautrix-signal.plist"
-  instead_of_signal "$now" <<<'exit 1'
+  instead_of mautrix-signal "$now" <<<'exit 1'
   refused "Signal did not start. Everything goes on as before." inbox setup
   as_before "it goes back"
   nothing_lost
@@ -177,19 +205,36 @@ no_room() {
   as_before "it stays"
 }
 
+# The same, but only from the moment when it has begun.
+no_room_any_more() {
+  local setup
+  env "${moved[@]}" "$programs/inbox" setup 2>"$top/said" & setup=$!
+  until [[ -s "$kept/stage.json" ]]; do sleep 0.01; done
+  chmod a-w "$kept"
+  ! wait $setup || fail "it should have failed"
+  is "it says so" yes "$(tail -1 "$top/said" | grep -q "can't be written: Permission denied (os error 13). Everything goes on as before." && echo yes || cat "$top/said")"
+  as_before "it stays"
+  chmod u+w "$kept"
+  open_app 60
+  is "with room again it takes over" "$all 7" "$(services) $(from "$mine/")"
+  within 30 "… and they run" all_up
+  nothing_lost
+}
+
 power_cut() {
-  local setup half
-  env "${moved[@]}" "$mine/Contents/Helpers/inbox" setup 2>/dev/null & setup=$!
-  server_from "$mine/"
-  cut_off "$mine/Contents/Helpers/inbox setup"; wait $setup || true
+  local half
+  cut_off_when tuwunel
   half="$(from "$mine/")"
-  (( half < 7 )) || fail "the cut came too late"
+  runs_from index "$data/bin/" || fail "the cut came too late"
+  # As if it had come while the index was being copied. The old one runs on.
+  mkdir -p "$kept/data"; rm -f "$kept/data/index.sqlite"*; echo "the index of that day" > "$kept/data/index.sqlite"
   sleep 15
   is "nobody goes on with it by themselves" "$half of 7" "$(from "$mine/") of 7"
   open_app 120
   is "the next start finishes it" "$all 7" "$(services) $(from "$mine/")"
   within 30 "… and they run" all_up
   nothing_lost
+  is "… the copy is from when the old one stopped" "SQLite format 3 $room" "$(head -c 15 "$kept/data/index.sqlite") $(sql "$kept/data/index.sqlite" "SELECT room_id FROM places")"
   say "Bees 2" >/dev/null
   within 60 "… nothing is lost in the index" read_as "$words" "Bees 1 / Bees 2"
   is "… and it is whole" "ok 🐝" "$(sql "$data/index.sqlite" "PRAGMA integrity_check") $(sql "$data/index.sqlite" "$given")"
@@ -201,9 +246,9 @@ power_cut_on_the_way_back() {
   local undo
   inbox setup 2>/dev/null
   is "all run from the app" 7 "$(from "$mine/")"
-  env "${moved[@]}" "$mine/Contents/Helpers/inbox" setup --undo >/dev/null 2>&1 & undo=$!
-  server_from "$data/bin/"
-  cut_off "$mine/Contents/Helpers/inbox setup"; wait $undo || true
+  env "${moved[@]}" "$programs/inbox" setup --undo >/dev/null 2>&1 & undo=$!
+  moves_to tuwunel "$data/bin/"
+  cut_off "$programs/inbox setup"; wait $undo || true
   (( $(from "$mine/") > 0 )) || fail "the cut came too late"
   open_app 120
   as_before "the next start finishes going back"
@@ -216,24 +261,149 @@ power_cut_on_the_way_back() {
 
 # The new Signal changes its database, and then doesn't run.
 migrated_and_failed() {
-  instead_of_signal 99.1 <<<"$raise; exit 1"
+  # Its folder is on another disk, with a link to it in the usual place.
+  mv "$data/bridges/signal" "$home/elsewhere/signal"; ln -s "$home/elsewhere/signal" "$data/bridges/signal"
+  instead_of mautrix-signal 99.1 <<<"$raise; exit 1"
   refused "Signal did not start. Everything goes on as before." inbox setup
   as_before "it goes back, with the copy of Signal's data"
   nothing_lost
-  is "… and what the copy took the place of is still there" yes "$([[ -s "$data/before-app/replaced/bridges/signal/bridge.db" ]] && echo yes)"
+  is "… and what the copy took the place of is still there" yes "$([[ -s "$(echo "$kept"/replaced/*/bridges/signal/bridge.db)" ]] && echo yes)"
+}
+
+# The same with the server, whose data doesn't say who may open it.
+server_migrated_and_failed() {
+  instead_of tuwunel 99.1 <<<"echo changed > '$data/tuwunel/db/CURRENT'; exit 1"
+  refused "no answer after 120 seconds. Everything goes on as before." inbox setup
+  as_before "it goes back, with the copy of the server's data"
+  nothing_lost
+}
+
+# The way there is cut off, and the app is updated before it goes on: to one that
+# changes Signal's database, and whose Slack is broken.
+updated_meanwhile() {
+  cut_off_when tuwunel
+  newer_signal; instead_of mautrix-slack "$now" <<<'exit 1'
+  refused "Slack did not start. Everything goes on as before." inbox setup
+  as_before "it goes back, with the copy of Signal's data"
+  nothing_lost
+}
+
+# Nor is there a way back, because the copy is from hours ago.
+no_way_back() {
+  newer_signal; instead_of mautrix-slack "$now" <<<'exit 1'
+  cut_off_when mautrix-signal
+  sleep 12  # Signal has changed its database
+  jq '(.copied[]?, .begun) |= (. // 0) - 7200' "$kept/stage.json" > "$top/stage"; cat "$top/stage" > "$kept/stage.json"
+  refused "nor put it back: Signal did not start. With the app: Slack did not start" inbox setup
+  is "it is the app after all, for all of them" "$all 7" "$(services) $(from "$mine/")"
+  refused "Slack did not start. What ran here before the app doesn't run any more either" inbox setup
+  is "… and stays that" 7 "$(from "$mine/")"
+  repaired mautrix-slack
+  open_app 60
+  is "a new version puts it right" "moved $all 7" "$(jq -r .stage "$kept/stage.json") $(services) $(from "$mine/")"
+  within 30 "… and they run" all_up
+  nothing_lost
+}
+
+# The new Signal is newer, but the old one still opens its database, only slowly
+# this time. What came since must not go.
+only_slow() {
+  instead_of_the_old_signal <<<"[ \"\$1\" = --version ] || [ ! -e '$home/busy' ] || sleep 75; exec '$data/bin/mautrix-real' \"\$@\""
+  instead_of mautrix-signal 99.1 <<END
+/usr/bin/sqlite3 -cmd '.timeout 9000' '$database' "INSERT OR REPLACE INTO kv_store (bridge_id, key, value) VALUES ('test', 'since the app', 'there')"
+touch "$home/busy"
+exec "$programs/real-mautrix-signal" "\$@"
+END
+  instead_of mautrix-slack "$now" <<<'exit 1'
+  refused "Slack did not start. Everything goes on as before." inbox setup
+  as_before "it goes back"
+  is "… and what came since is still there" there "$(sql "$database" "SELECT value FROM kv_store WHERE key = 'since the app'")"
+  nothing_lost
+}
+
+# One can't be put back: the others are all the same.
+one_stays() {
+  local setup file="$agents/$labels.mautrix-whatsapp.plist"
+  instead_of mautrix-slack "$now" <<<'exit 1'
+  env "${moved[@]}" "$programs/inbox" setup 2>"$top/said" & setup=$!
+  within 120 "all have moved, to a Slack that doesn't run" runs_from index "$mine/"
+  chflags uchg "$file"
+  ! wait $setup || fail "it should have failed"
+  is "all but WhatsApp are back" "$all 6 1" "$(services) $(from "$data/bin/") $(from "$mine/")"
+  within 30 "… and they run, WhatsApp as well" all_up
+  is "… and it says so" yes "$(grep -q "nor put it back: .*mautrix-whatsapp.plist can't be written" "$top/said" && echo yes || cat "$top/said")"
+  chflags nouchg "$file"
+  open_app 60
+  as_before "the next start puts it back"
+  nothing_lost
+}
+
+# The app is quit while Signal, which takes its time to stop, is stopped.
+quit_in_between() {
+  local stopping="$home/stopping" opened app_pid
+  launchctl bootout "gui/$uid/$labels.mautrix-signal"; sleep 2
+  instead_of_the_old_signal <<END
+[ "\$1" != --version ] || exec "$data/bin/mautrix-real" "\$@"
+"$data/bin/mautrix-real" "\$@" &
+trap 'touch "$stopping"; sleep 15; kill \$!; wait; exit' TERM
+wait
+END
+  launchctl bootstrap "gui/$uid" "$agents/$labels.mautrix-signal.plist"
+  within 30 "Signal runs" nc -z 127.0.0.1 $((base + 3))
+  open_app 120 & opened=$!
+  within 60 "the app stops it" ls "$stopping"
+  # As ⌘Q does. Not by the app's name or id: another Corvy may be open here.
+  app_pid="$(pgrep -f "$mine/Contents/MacOS/")"
+  osascript -l JavaScript -e "ObjC.import('AppKit'); $.NSRunningApplication.runningApplicationWithProcessIdentifier($app_pid).terminate" >/dev/null
+  wait $opened || true
+  is "it was quit in the middle" "moving" "$(jq -r .stage "$kept/stage.json")"
+  (( $(from "$data/bin/") > 0 )) || fail "too late"
+  sleep 20  # by now it has stopped
+  is "… none of them stays stopped" "$all" "$(services)"
+  within 30 "… and they run" all_up
+  instead_of mautrix-slack "$now" <<<"sleep 20; exec '$programs/real-mautrix-slack' \"\$@\""
+  open_app 12
+  is "the next start goes on with it, and the window says so" yes "$([[ "$(said)" == *"If you quit, it goes on the next time you open Corvy."* ]] && echo yes || said)"
+  open_app 90
+  is "… until it is done" "moved $all 7" "$(jq -r .stage "$kept/stage.json") $(services) $(from "$mine/")"
+  nothing_lost
+}
+
+# Somebody wants to take Corvy away while it moves.
+removed_meanwhile() {
+  local setup
+  env "${moved[@]}" "$programs/inbox" setup 2>/dev/null & setup=$!
+  moves_to mautrix-whatsapp "$mine/"
+  refused "Corvy is being set up already" inbox uninstall --services
+  refused "Corvy is being set up already" inbox uninstall --everything
+  wait $setup || fail "the setup failed"
+  is "it goes on undisturbed" "$all 7" "$(services) $(from "$mine/")"
+  within 30 "… and they run" all_up
+  nothing_lost
+}
+
+# The app is replaced by one without the server and the bridges, as `tauri build`
+# alone makes it.
+without_programs() {
+  local before
+  inbox setup 2>/dev/null
+  before="$(pids)"
+  mv "$programs" "$home/programs"
+  sleep 150  # longer than it takes to believe that an app is gone
+  is "what runs goes on" "7 $before" "$(from "$mine/") $(pids)"
+  open_app 15
+  is "… and the window says what is wrong" yes "$([[ "$(said)" == *"This copy of Corvy isn't complete"* ]] && echo yes || said)"
+  is "… and leaves them alone" "7 $before" "$(from "$mine/") $(pids)"
+  mv "$home/programs" "$programs"
+  mv "$mine" "$home/away"
+  within 200 "an app that is gone does stop them" bash -c "! ls '$agents'/*.plist"
+  mv "$home/away" "$mine"
 }
 
 # Somebody goes back, but only the new Signal knows the database.
 migrated_and_undone() {
-  local known before
-  known="$(sql "$database" "SELECT version || ', compat = ' || compat FROM version")"
-  instead_of_signal 99.1 <<END
-/usr/bin/sqlite3 -cmd '.timeout 9000' '$database' "UPDATE version SET version = $known"
-"$real" "\$@" &
-sleep 3
-$raise
-wait
-END
+  local before
+  newer_signal
   # And Facebook only came with the app.
   launchctl bootout "gui/$uid/$labels.mautrix-facebook"; rm "$agents/$labels.mautrix-facebook.plist"; sleep 2
   inbox setup facebook 2>/dev/null
@@ -262,8 +432,9 @@ newer_than_the_app() {
 }
 
 cases=("$@")
-(( $# )) || cases=(not_opened port_taken killed_once another_copy quit_before_the_check slow_before dead_before no_room
-  power_cut power_cut_on_the_way_back migrated_and_failed migrated_and_undone newer_than_the_app)
+(( $# )) || cases=(not_opened port_taken killed_once another_copy quit_before_the_check slow_before dead_before no_room no_room_any_more
+  power_cut power_cut_on_the_way_back migrated_and_failed server_migrated_and_failed migrated_and_undone newer_than_the_app
+  updated_meanwhile no_way_back only_slow one_stays quit_in_between removed_meanwhile without_programs)
 bad=()
 for c in "${cases[@]}"; do
   echo "--- ${c//_/ }"
