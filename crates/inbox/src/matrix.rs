@@ -84,6 +84,12 @@ impl Client {
         Ok(found.and_then(|m| Some(m["event_id"].as_str()?.to_string())))
     }
 
+    /// One message as the server has it.
+    pub fn event(&self, room: &str, id: &str) -> Result<Value> {
+        let req = self.agent.get(&format!("{}/_matrix/client/v3/rooms/{}/event/{}", self.hs, encode(room), encode(id)));
+        self.call(req, None)
+    }
+
     /// Who is in a room: `{"joined": {user: {display_name, avatar_url}}}`.
     pub fn joined_members(&self, room: &str) -> Result<Value> {
         let req = self

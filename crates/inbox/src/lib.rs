@@ -17,6 +17,7 @@ pub mod ocr;
 pub mod picture;
 pub mod query;
 pub mod react;
+mod renew;
 pub mod settings;
 pub mod sokki;
 pub mod sorter;

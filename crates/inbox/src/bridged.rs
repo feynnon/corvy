@@ -8,6 +8,7 @@
 //! it came. `docs/research/2026-12-29-kinds.md` has where each line is from.
 
 use crate::kinds;
+use crate::store::Event;
 use serde_json::Value;
 
 /// The file is no longer on the phone either.
@@ -27,11 +28,21 @@ pub struct Meant {
     pub body: String,
     pub file_name: Option<String>,
     pub mimetype: Option<String>,
-    /// Why it isn't here: `GONE` or `PHONE`. None: it is all here.
+    /// Why it isn't here, as in `events.missing`: `GONE`, `PHONE`, or that it
+    /// is a copy of something else (`copy_of`). None: it is all here.
     pub missing: Option<&'static str>,
-    /// The same film or picture once more, in another format. Whoever has the
-    /// first one, of this kind and by the same sender, needn't see this one.
-    pub copy_of: Option<&'static str>,
+}
+
+/// Makes a message out of a bridge's line about it. `content` is what the
+/// message says now; false if it says it itself.
+pub fn read_into(e: &mut Event, content: &Value) -> bool {
+    let Some(m) = meant(content) else { return false };
+    // An edit that only says how a second try went. The kind is not looked at.
+    e.kind = m.kind.unwrap_or("notice").into();
+    e.body = Some(m.body).filter(|b| !b.is_empty());
+    (e.file_name, e.mimetype, e.media_url) = (m.file_name, m.mimetype, None);
+    e.missing = m.missing.map(String::from);
+    true
 }
 
 /// Reads the content of a message. None: it is what it says it is.
@@ -53,7 +64,6 @@ pub fn meant(content: &Value) -> Option<Meant> {
                 file_name: Some(name).filter(|n| !n.is_empty()),
                 mimetype: was["info"]["mimetype"].as_str().map(String::from),
                 missing: Some(PHONE),
-                copy_of: None,
             });
         }
         if let Some(raw) = content["fi.mau.whatsapp.unsupported_message_data"].as_str() {
@@ -313,21 +323,28 @@ const THINGS: [(u64, &str); 27] = [
     (136, "Request for where you are"),
 ];
 
-/// Second versions of a film or picture that WhatsApp sends along, and what the
-/// first one is: other formats, better ones, the seconds around a Live Photo.
+/// Second versions of a film or picture that WhatsApp sends along: other
+/// formats, better ones, the seconds around a Live Photo. How they are tied to
+/// the first one, their kind, the kind of the first one, `events.missing`.
 /// The bridge exchanges 5 and 10 for the first one itself.
-const COPIES: [(u64, &str, &str); 10] = [
-    (5, "video", "video"),
-    (19, "video", "video"),
-    (21, "video", "video"),
-    (22, "video", "video"),
-    (23, "video", "video"),
-    (25, "video", "video"),
-    (10, "image", "image"),
-    (24, "image", "image"),
-    (26, "image", "image"),
-    (12, "video", "image"),
+const COPIES: [(u64, &str, &str, &str); 10] = [
+    (5, "video", "video", "copy 5"),
+    (19, "video", "video", "copy 19"),
+    (21, "video", "video", "copy 21"),
+    (22, "video", "video", "copy 22"),
+    (23, "video", "video", "copy 23"),
+    (25, "video", "video", "copy 25"),
+    (10, "image", "image", "copy 10"),
+    (24, "image", "image", "copy 24"),
+    (26, "image", "image", "copy 26"),
+    (12, "video", "image", "copy 12"),
 ];
+
+/// The kind of the message that this one, by its `events.missing`, is a copy
+/// of. Whoever has that one, by the same sender, needn't see this one.
+pub fn copy_of(missing: &str) -> Option<&'static str> {
+    COPIES.iter().find(|(.., mark)| *mark == missing).map(|(_, _, first, _)| *first)
+}
 
 fn whatsapp(raw: &[u8], deep: u8) -> Option<Meant> {
     if deep > 4 {
@@ -370,7 +387,9 @@ fn whatsapp(raw: &[u8], deep: u8) -> Option<Meant> {
                     _ => None,
                 })
             });
-            found.copy_of = COPIES.iter().find(|(tie, own, _)| Some(*tie) == kind && Some(*own) == found.kind).map(|(.., first)| *first);
+            if let Some((.., mark)) = COPIES.iter().find(|(tie, own, ..)| Some(*tie) == kind && Some(*own) == found.kind) {
+                found.missing = Some(mark);
+            }
             found
         }
         n if WRAPS.contains(&n) => whatsapp(bytes(held, 1)?, deep + 1)?,
@@ -719,15 +738,19 @@ mod tests {
         let film = part(9, &part(7, b""));
         let tied = |kind: u8| part(35, &part(10, &[&[1 << 3, kind][..], &part(2, &part(3, b"3EB0AA"))].concat()));
         let child = |kind: u8, what: &[u8]| part(91, &part(1, &[what.to_vec(), tied(kind)].concat()));
-        // HEVC beside H.264. Without the first one it is a video that isn't here.
-        assert_eq!(unread(&child(19, &film)), Meant { copy_of: Some("video"), ..is("video", "", Some(PHONE)) });
+        let copied = |raw: &[u8]| unread(raw).missing.and_then(copy_of);
+        // HEVC beside H.264.
+        assert_eq!(unread(&child(19, &film)), is("video", "", Some("copy 19")));
+        assert_eq!(copied(&child(19, &film)), Some("video"));
         // The tie stands outside.
-        assert_eq!(unread(&[part(91, &part(1, &film)), tied(19)].concat()).copy_of, Some("video"));
+        assert_eq!(copied(&[part(91, &part(1, &film)), tied(19)].concat()), Some("video"));
         // The seconds around a Live Photo belong to the picture.
-        assert_eq!(unread(&child(12, &film)).copy_of, Some("image"));
-        // One of an album, and a tie nobody knows yet: no copy.
-        assert_eq!(unread(&child(1, &film)).copy_of, None);
-        assert_eq!(unread(&child(99, &film)).copy_of, None);
+        assert_eq!(copied(&child(12, &film)), Some("image"));
+        // One of an album, and a tie nobody knows yet: a video that isn't here.
+        for tie in [1, 99] {
+            assert_eq!(unread(&child(tie, &film)), is("video", "", Some(PHONE)));
+        }
+        assert_eq!(copy_of(GONE), None);
         assert_eq!(unread(&child(19, &part(1, b"Hello"))), is("text", "Hello", None));
     }
 
