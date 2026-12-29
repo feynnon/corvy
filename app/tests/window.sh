@@ -22,8 +22,10 @@ out="$(mktemp -d)/self.json"
 slow=false; [[ "${1:-}" == "--slow-bridges" ]] && { slow=true; shift; }
 copy=""; [[ "${1:-}" == "--review" ]] && { copy="$2"; shift 2; }
 if $slow; then
-  trap 'pkill -CONT -f "local-inbox/bin/mautrix-" || true' EXIT
-  pkill -STOP -f "local-inbox/bin/mautrix-"
+  # Built from source, or from the app.
+  bridges='(local-inbox/bin|/Applications/Corvy.app/Contents/Helpers)/mautrix-'
+  trap 'pkill -CONT -f "$bridges" || true' EXIT
+  pkill -STOP -f "$bridges"
 fi
 open -g -n -W ${1:+--env "LOCAL_INBOX_WINDOW_AT=$1"} ${copy:+--env "LOCAL_INBOX_DATA=$copy"} ${OPEN:+--env "LOCAL_INBOX_OPEN=$OPEN"} --env "LOCAL_INBOX_SELFTEST=$out" "$app"
 jq . "$out"

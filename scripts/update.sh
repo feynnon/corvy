@@ -8,6 +8,10 @@ here="$(cd "$(dirname "$0")/.." && pwd)"
 source "$here/scripts/lib.sh"
 source "$here/versions.env"
 check_only=false; [[ "${1:-}" == "--check" ]] && check_only=true
+if ! $check_only && grep -qs "\.app/Contents/Helpers/" "$(plist_path tuwunel)"; then
+  echo "Corvy runs from the app here and is updated with it. What this would build, nobody would run." >&2
+  exit 1
+fi
 
 latest() { gh release view -R "$1" --json tagName -q .tagName 2>/dev/null \
   || curl -fsSL "https://api.github.com/repos/$1/releases/latest" | jq -r .tag_name; }
