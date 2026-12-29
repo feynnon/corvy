@@ -1,6 +1,7 @@
 //! Corvy: index bridged chats from a local Matrix server and read them.
 #![allow(clippy::type_complexity)]
 
+pub mod bridged;
 pub mod change;
 pub mod cli;
 pub mod config;
