@@ -26,6 +26,7 @@ use inbox::sokki;
 use inbox::store::{Before, Label, Put, Store};
 
 mod attach;
+mod drafts;
 
 // Commands are `async` so they run off the main thread: a slow bridge or a
 // busy disk must not freeze the window.
@@ -689,7 +690,9 @@ fn main() {
             attach::forget_drop,
             attach::forget_text,
             attach::send,
-            attach::send_files
+            attach::send_files,
+            attach::keep_draft,
+            drafts::drafts
         ])
         .register_asynchronous_uri_scheme_protocol("media", |_ctx, req, responder| {
             let path = req.uri().path().to_string();

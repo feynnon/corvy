@@ -9,11 +9,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tauri::Emitter;
 
-use crate::{err, Res};
+use crate::{drafts, err, Res};
 use inbox::config::{self, Owner};
 use inbox::files::{self, Outgoing, Preparing, Ready, Sending, Taken, Unsure};
 use inbox::matrix::Client;
@@ -258,7 +258,8 @@ pub fn detach(id: String) {
 }
 
 /// A text that may have arrived, by chat: the same again is the same message.
-static UNSURE: Mutex<BTreeMap<String, Unsure>> = Mutex::new(BTreeMap::new());
+/// Also one that was on its way when Corvy last ended.
+static UNSURE: LazyLock<Mutex<BTreeMap<String, Unsure>>> = LazyLock::new(|| Mutex::new(drafts::unsure()));
 
 fn all_unsure() -> MutexGuard<'static, BTreeMap<String, Unsure>> {
     UNSURE.lock().unwrap_or_else(|broken| broken.into_inner())
@@ -278,6 +279,26 @@ fn with_unsure<T>(chat: &str, send: impl FnOnce(&mut Option<Unsure>) -> T) -> T 
 #[tauri::command(async)]
 pub fn forget_text(chat_id: String) {
     all_unsure().remove(&chat_id);
+    drafts::forget(&chat_id);
+}
+
+/// What stands in the reply field now, for a restart (drafts.rs).
+#[tauri::command(async)]
+pub fn keep_draft(chat_id: String, text: String, reply_to: Option<String>) -> Res {
+    if let Some(unsure) = all_unsure().get_mut(&chat_id) {
+        unsure.stands(&text);
+    }
+    drafts::keep(&chat_id, text, reply_to).map_err(err)?;
+    Ok(Value::Null)
+}
+
+/// What came of sending. A text that arrived is no longer unsure anywhere.
+fn tried(chat: &str, arrived: bool, doubt: Option<Unsure>) {
+    let mut all = all_unsure();
+    if arrived {
+        all.remove(chat);
+    }
+    drafts::tried(chat, arrived, all.get(chat).cloned().or(doubt));
 }
 
 /// Sends what is in the reply field without files.
@@ -289,8 +310,14 @@ pub fn send(chat_id: String, text: String, reply_to: Option<String>) -> Res {
     }
     let owner = Owner::load().map_err(err)?;
     let client = Client::new(&owner.homeserver, &owner.access_token);
-    with_unsure(&chat_id, |unsure| files::send_text(&client, &chat_id, text, reply_to.as_deref(), unsure)).map_err(|e| format!("{e:#}"))?;
+    send_alone(&client, &chat_id, text, reply_to.as_deref()).map_err(|e| format!("{e:#}"))?;
     Ok(Value::Null)
+}
+
+fn send_alone(client: &Client, chat: &str, text: &str, reply_to: Option<&str>) -> anyhow::Result<()> {
+    let sent = with_unsure(chat, |unsure| files::send_text(client, chat, text, reply_to, unsure, &|what| drafts::goes(chat, what)));
+    tried(chat, sent.is_ok(), None);
+    sent.map(|_| ())
 }
 
 /// Sends files from the reply field with the text there, in this order. Which
@@ -303,12 +330,14 @@ pub async fn send_files(app: tauri::AppHandle, chat_id: String, ids: Vec<String>
             let owner = Owner::load()?;
             let store = Store::open_read(&config::index_path())?;
             let client = Client::new(&owner.homeserver, &owner.access_token);
-            let sending = Sending { store: &store, client: &client, ready: &|network| inbox::can_send(network, &owner) };
+            let sending = Sending { store: &store, client: &client, ready: &|network| inbox::can_send(network, &owner), goes: &|what| drafts::goes(&chat_id, what) };
             let step = |at: usize| { let _ = app.emit("sending", json!({ "chat_id": chat_id, "at": at + 1, "of": ids.len() })); };
             Ok(with_unsure(&chat_id, |unsure| sending.send(&chat_id, &mut out, text.trim(), reply_to.as_deref(), unsure, &step)))
         })();
         let sent = sent.unwrap_or_else(|e| files::Outcome { error: Some(e.to_string()), ..Default::default() });
+        let doubt = out.iter().find_map(Outgoing::doubt);
         put_back(&chat_id, out, &sent);
+        tried(&chat_id, sent.text_sent, doubt);
         Ok(json!({ "sent": sent.sent, "text_sent": sent.text_sent, "error": sent.error }))
     })
     .await
@@ -645,7 +674,7 @@ mod tests {
             let (_d, ids, _) = put("!u:x", &["a.txt"]);
             ready(&ids[0]);
             let mut out = take_out("!u:x", &ids).unwrap();
-            let sending = Sending { store: &store, client: &client, ready: &|_| Ok(()) };
+            let sending = Sending { store: &store, client: &client, ready: &|_| Ok(()), goes: &|_| () };
             let done = with_unsure("!u:x", |unsure| sending.send("!u:x", &mut out, "Look", None, unsure, &|_| ()));
             assert!(done.error.as_ref().unwrap().starts_with("“a.txt” may not have been sent"), "{done:?}");
             assert!(!all_unsure().contains_key("!u:x"), "as long as the file is there, it is the one that is unsure");
@@ -660,6 +689,96 @@ mod tests {
             forget_text("!u:x".into());
             assert!(!all_unsure().contains_key("!u:x"));
         }
+    }
+
+    /// As after a restart: only what was written down is known.
+    fn restart(chat: &str) {
+        let mut all = all_unsure();
+        all.remove(chat);
+        all.extend(drafts::unsure().remove(chat).map(|unsure| (chat.to_string(), unsure)));
+    }
+
+    #[test]
+    fn a_text_that_outlasts_a_restart_arrives_once_and_the_same_words_later_again() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        // It takes each message once, by its number, and breaks off if it is told to.
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = Client::new(&format!("http://{}", server.local_addr().unwrap()), "token");
+        let (breaks, got) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(BTreeMap::new())));
+        let (off, log) = (breaks.clone(), got.clone());
+        std::thread::spawn(move || {
+            for conn in server.incoming() {
+                let (mut conn, mut head) = (BufReader::new(conn.unwrap()), String::new());
+                while !head.ends_with("\r\n\r\n") {
+                    conn.read_line(&mut head).unwrap();
+                }
+                let long = head.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length:")?.trim().parse().ok()).unwrap_or(0);
+                let mut body = vec![0; long];
+                conn.read_exact(&mut body).unwrap();
+                let body: Value = serde_json::from_slice(&body).unwrap();
+                log.lock().unwrap().insert(head.split(' ').nth(1).unwrap().to_string(), body["body"].as_str().unwrap().to_string());
+                if !off.load(Ordering::Relaxed) {
+                    let _ = conn.get_mut().write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 17\r\nConnection: close\r\n\r\n{\"event_id\":\"$e\"}");
+                }
+            }
+        });
+        const CHAT: &str = "!once:x";
+        let arrived = || std::mem::take(&mut *got.lock().unwrap()).into_values().collect::<Vec<_>>();
+        let send = |text: &str| send_alone(&client, CHAT, text, Some("$q"));
+        let field = |text: &str| { keep_draft(CHAT.into(), text.into(), Some("$q".into())).unwrap(); };
+        // `mid`: it was still waiting for the answer. Else it had said that there
+        // was none.
+        let ends_while_it_goes = |mid: bool| {
+            breaks.store(true, Ordering::Relaxed);
+            field("O"); // the rest was typed right before ↩
+            if mid {
+                let goes = |what: &Unsure| drafts::goes(CHAT, what);
+                assert!(files::send_text(&client, CHAT, "Ok", Some("$q"), &mut None, &goes).is_err());
+            } else {
+                assert!(send("Ok").is_err());
+            }
+            breaks.store(false, Ordering::Relaxed);
+            restart(CHAT);
+            let kept = drafts::drafts();
+            assert_eq!(kept[CHAT]["text"], "Ok", "it stands in the field again");
+        };
+
+        // Sent again as it stands there, also after a second restart.
+        for mid in [true, false] {
+            ends_while_it_goes(mid);
+            field("Ok ");
+            restart(CHAT);
+            send("Ok").unwrap();
+            assert_eq!(arrived(), ["Ok"], "ended while it waited: {mid}");
+        }
+        // It arrived, so the same words are a new message, now and later.
+        assert_eq!(drafts::drafts()[CHAT], Value::Null);
+        for _ in 0..2 {
+            restart(CHAT);
+            field("Ok");
+            send("Ok").unwrap();
+        }
+        assert_eq!(arrived(), ["Ok", "Ok"]);
+        // The field was emptied, or another text stood there, before Corvy ended
+        // once more: what is written then is new, whatever became of the first.
+        let changes: [&dyn Fn(); 3] = [&|| forget_text(CHAT.into()), &|| field(""), &|| field("Okay")];
+        for (change, mid) in changes.iter().flat_map(|c| [(c, true), (c, false)]) {
+            ends_while_it_goes(mid);
+            change();
+            restart(CHAT);
+            field("Ok");
+            send("Ok").unwrap();
+            assert_eq!(arrived(), ["Ok", "Ok"]);
+        }
+        // If nothing can be written down, it is sent all the same.
+        field("Ok");
+        let folder = drafts::path().parent().unwrap().to_path_buf();
+        let may = |mode| std::fs::set_permissions(&folder, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+        may(0o500);
+        assert!(keep_draft(CHAT.into(), "Okay".into(), None).is_err());
+        send("Ok").unwrap();
+        may(0o700);
+        assert_eq!(arrived(), ["Ok"]);
     }
 
     #[test]

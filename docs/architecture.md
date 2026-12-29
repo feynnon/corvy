@@ -40,6 +40,7 @@
 | `~/Library/Application Support/local-inbox/appservices/` | registrations Tuwunel loads (`appservice_dir`) |
 | `~/Library/Application Support/local-inbox/index.sqlite` | the search index (WAL), and what only you can say: your spaces (`spaces`), which chat is in which (`workspaces`) and which are settled, snoozed, muted or pinned (`places`). A new sync can't bring those three tables back |
 | `~/Library/Application Support/local-inbox/settings.json`, `agent-access.json` | what the user has set, and what agents may not read |
+| `~/Library/Application Support/local-inbox/drafts.json` (600) | what was written and not sent yet, by chat. Only the window reads it |
 | `~/.config/local-inbox/` (700) | owner password and access token, registration token, double-puppet token; `work.md`: what counts as work for you |
 | `~/Library/Logs/local-inbox/` | logs |
 
@@ -166,6 +167,18 @@ message arrived. An emptied field or another quote makes the same words a new me
 (`forget_text`). A file taken away meanwhile is passed over; the answer of `send_files`
 names those that went, so the window can say when it was too late. As with reactions, a bridge says when something failed, never when it
 arrived. Details and sources: [research](research/2026-12-29-files.md).
+
+**What was written and not sent** outlasts a restart (`drafts.rs` in the app): the text
+and the id of the message it answers, written down at most 200 ms after the last letter
+and gone once it is sent or the field is emptied. Files that wait aren't kept, because
+their copies go when Corvy ends. With the text lies its transaction, written down right
+before it goes out (`goes`): if Corvy is killed while it waits for the answer, the text
+stands in the field again and Send repeats the same message. That note holds only for
+the text beside it. As soon as another one stands there, or none, it is gone from the
+file: the server would take the same words, days later, for the message it already has,
+and nobody would get them. For the same reason it ends after a week, and after an hour
+if the text was changed and changed back while Corvy ran. If the file can't be written,
+sending goes on without it.
 
 Where a chat stands (`state`) is worked out when it is asked for, never stored:
 `places` has what you did and the time of the newest message then. A later

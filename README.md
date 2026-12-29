@@ -86,7 +86,8 @@ Drag files into the open chat, paste them with ⌘V (a screenshot, or what you c
 the Finder), or press the paperclip (⌘O). They wait above your words until you press
 Send, each can be taken out again, and they stay with their chat when you go to
 another. The words go with the first file, as in WhatsApp, and all of it can answer a
-message. What you add after pressing Send is for the next message.
+message. What you add after pressing Send is for the next message. Words you haven't sent
+are still there after a restart, files are not.
 
 - **Pictures and videos** go without the place and the camera. Photos from an iPhone
   (HEIC, MOV) become JPEG and MP4, which everyone can open, and a video too large for

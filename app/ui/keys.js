@@ -185,4 +185,5 @@ function startKeys() {
   menuBar.drawn.then(() => { menuBar.ready = true; });
   startDictating();
   startFiles();
+  startDrafts();
 }

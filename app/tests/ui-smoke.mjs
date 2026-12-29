@@ -18,6 +18,7 @@ import { agentAccess, notices, setting, settingUp } from './settings.mjs';
 import { attaching, filing, waitingPicture } from './files.mjs';
 import { sharing, shared } from './album.mjs';
 import { things } from './things.mjs';
+import { drafting, restarting } from './drafts.mjs';
 import { filtering, letThrough, sorted, space, spacesOf } from './spaces.mjs';
 
 const ui = join(dirname(fileURLToPath(import.meta.url)), '..', 'ui');
@@ -103,7 +104,7 @@ function made(cmd, args) {
     case 'heard': return 'um hi just calling about Thursday';
     case 'connect': return { network: args.bridge, ok: false, message: 'login window closed before the login finished' };
     case 'react': case 'reactions': return reactor(cmd, args, GROUP);
-    default: return setting(cmd, args) ?? dictating(cmd, args) ?? attaching(cmd, args) ?? space(cmd, args, CHATS) ?? {};
+    default: return setting(cmd, args) ?? dictating(cmd, args) ?? attaching(cmd, args) ?? drafting(cmd, args) ?? space(cmd, args, CHATS) ?? {};
   }
 }
 const REAL = process.env.REAL === '1';
@@ -144,7 +145,7 @@ SOUND.writeUInt16LE(1, 32); SOUND.writeUInt16LE(8, 34); SOUND.write('data', 36);
 // Each call has to fit its command in the app: the name, no argument it doesn't
 // know, none missing. Tauri says so only when the button is pressed.
 const src = join(ui, '..', 'src-tauri', 'src');
-const rust = (await Promise.all(['main.rs', 'settings.rs', 'attach.rs'].map((f) => readFile(join(src, f), 'utf8')))).join('\n');
+const rust = (await Promise.all(['main.rs', 'settings.rs', 'attach.rs', 'drafts.rs'].map((f) => readFile(join(src, f), 'utf8')))).join('\n');
 const listed = rust.slice(rust.indexOf('generate_handler!['), rust.indexOf('])', rust.indexOf('generate_handler![')));
 const COMMANDS = Object.fromEntries([...rust.matchAll(/#\[tauri::command[^\]]*\]\s*(?:pub )?(?:async )?fn (\w+)\(([^)]*)\)/g)]
   .filter(([, name]) => new RegExp(`\\b${name}\\b`).test(listed))
@@ -842,6 +843,7 @@ if (!REAL) {
   await page.waitForSelector('.group');
   check(!(await page.locator('.chip').count()), 'after a restart nothing is left out of the list');
   check((await group('muted').getAttribute('aria-expanded')) === 'true' && (await group('settled').getAttribute('aria-expanded')) === 'false', 'open groups stay open after a restart');
+  await restarting({ page, check, sent, open: async (name) => { await page.locator('#chats .row', { hasText: name }).locator('.main').click(); await title(name); } });
 }
 check(!wrong.size && Object.keys(COMMANDS).length > 15, `what the window asks for fits the app's ${Object.keys(COMMANDS).length} commands` + (wrong.size ? ': ' + [...wrong].join(', ') : ''));
 check(errors.length === 0, 'no page errors' + (errors.length ? ': ' + errors.join('; ') : ''));

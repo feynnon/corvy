@@ -3,10 +3,48 @@
 // Loaded after keys.js and places.js, before app.js.
 'use strict';
 
-// What was started, by chat: going to another chat keeps it. The files are in
-// files.js, which also sends.
-const drafts = new Map(); // chat → text
-const quoted = new Map(); // chat → the message being answered
+// What was started, by chat: going to another chat keeps it, and so does a
+// restart (drafts.rs). The files are in files.js, which also sends; they wait
+// only as long as Corvy runs.
+class Started extends Map {
+  set(chat, what) { super.set(chat, what); keep(chat); return this; }
+  delete(chat) { const had = super.delete(chat); if (had) keep(chat); return had; }
+  was(chat, what) { super.set(chat, what); } // it is written down already
+}
+const drafts = new Started(); // chat → text
+const quoted = new Started(); // chat → the message being answered
+
+// Written down a moment after it changed, so not with every letter; at once
+// when you leave the window. One after the other, so the last one stays.
+const unkept = new Set();
+let keeping = false, hurry = () => {};
+async function keep(chat) {
+  unkept.add(chat);
+  if (keeping) return;
+  keeping = true;
+  while (unkept.size) {
+    await new Promise((now) => { hurry = now; setTimeout(now, 200); });
+    const chats = [...unkept];
+    unkept.clear();
+    for (const chatId of chats) await invoke('keep_draft', { chatId, text: drafts.get(chatId) || '', replyTo: quoted.get(chatId)?.id ?? null }).catch(() => {});
+  }
+  keeping = false;
+}
+
+// What was there when Corvy last ended. What was written since then counts more.
+async function startDrafts() {
+  addEventListener('blur', () => hurry());
+  const kept = await invoke('drafts').catch(() => ({}));
+  for (const [chat, { text, reply_to }] of Object.entries(kept)) {
+    if (drafts.has(chat) || quoted.has(chat)) continue;
+    drafts.was(chat, text);
+    if (reply_to) quoted.was(chat, reply_to);
+    if (here() !== chat) continue;
+    $('reply').value = text;
+    drawQuoted();
+    fit();
+  }
+}
 const messages = new WeakMap(); // a message in the window → what it shows
 
 const quotable = (m) => !m.deleted && !['notice', 'encrypted', 'other'].includes(m.kind);
