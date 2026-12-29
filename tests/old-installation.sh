@@ -35,6 +35,7 @@ clean_up() {
   pkill -f "$home/.*/Contents/MacOS/" || true
   for s in $(services); do launchctl bootout "gui/$uid/$labels.$s" || true; done
   pkill -f "$home/" || true
+  chflags -R nouchg "$top" 2>/dev/null || true
   rm -rf "${top:?}"
 }
 trap clean_up EXIT

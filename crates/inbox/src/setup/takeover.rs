@@ -90,10 +90,11 @@ fn an_older_login_runs() -> Result<bool> {
 
 // --- how far it is -----------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Stage {
     /// On the way to the app, or not yet seen running from it.
+    #[default]
     Moving,
     /// Everything ran from the app.
     Moved,
@@ -103,12 +104,14 @@ enum Stage {
     Back,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// One that another version of the app has written may lack something.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
 struct Record {
     stage: Stage,
     /// When this stage began, in seconds since 1970.
     at: i64,
-    /// The app that did it, see `this_app`.
+    /// The app that the services move to, or that failed at it, see `this_app`.
     version: String,
     /// Going back because somebody wanted it, not because the app failed.
     asked: bool,
@@ -175,6 +178,11 @@ fn is_past(since: i64, age: Duration) -> bool {
     now() - since > age.as_secs() as i64
 }
 
+/// Whether there is something to move to this app, now or still.
+pub(super) fn is_due() -> bool {
+    is_moving() || !from_source().is_empty()
+}
+
 /// Whether the app should not try by itself: somebody went back, or this one
 /// has failed at it.
 pub(super) fn is_declined() -> bool {
@@ -230,6 +238,9 @@ pub(super) fn keep_copy(service: &str) -> Result<()> {
     };
     for part in data_of(service) {
         let (from, to) = (config::data_dir().join(&part), copy().join(&part));
+        if !from.exists() {
+            continue;
+        }
         // One that is there already is from an attempt that was cut off here, and
         // the old program has been running again since then. But on the way that
         // only leads to the app, it is the one from before all this.
@@ -238,9 +249,6 @@ pub(super) fn keep_copy(service: &str) -> Result<()> {
                 continue;
             }
             remove_all(&to)?;
-        }
-        if !from.exists() {
-            continue;
         }
         let folder = to.parent().context("no folder")?;
         private(&copy())?;
@@ -269,22 +277,62 @@ fn private(dir: &Path) -> Result<()> {
     Ok(fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?)
 }
 
-/// Puts the copy of a stopped service's data in place.
+/// Puts the copy of a stopped service's data in place, or changes nothing.
 fn use_copy(service: &str) -> Result<()> {
     // Each time a folder of its own: what an earlier attempt left there may be
     // the only place where a message still is.
     let this_time = replaced().join(now().to_string());
-    for part in data_of(service) {
-        let (data, copied, aside) = (config::data_dir().join(&part), copy().join(&part), this_time.join(&part));
-        if !copied.exists() {
-            continue;
+    let mut done = Vec::new();
+    let mut put = |from: PathBuf, to: PathBuf| -> Result<()> {
+        fs::rename(&from, &to).with_context(|| format!("{} can't be moved", from.display()))?;
+        done.push((from, to));
+        Ok(())
+    };
+    let mut all = || {
+        for part in data_of(service) {
+            let (data, copied, aside) = (config::data_dir().join(&part), copy().join(&part), this_time.join(&part));
+            if !copied.exists() {
+                continue;
+            }
+            if data.exists() {
+                private(&replaced())?;
+                fs::create_dir_all(aside.parent().context("no folder")?)?;
+                put(data.clone(), aside)?;
+            }
+            put(copied, data)?;
         }
-        if data.exists() {
-            private(&replaced())?;
-            fs::create_dir_all(aside.parent().context("no folder")?)?;
-            fs::rename(&data, aside)?;
+        Ok(())
+    };
+    let went = all();
+    if went.is_err() {
+        for (from, to) in done.into_iter().rev() {
+            let _ = fs::rename(to, from);
         }
-        fs::rename(copied, data)?;
+    }
+    went
+}
+
+/// `use_copy` was cut off: the data is set aside, and nothing is in its place.
+/// The app opens what was set aside, and it has all that came since the copy; so
+/// on the way there it comes back. Without this, everything would start empty.
+fn put_data_back(record: &Record) -> Result<()> {
+    let is_there = |p: &PathBuf| p.symlink_metadata().is_ok();
+    let mut aside: Vec<(i64, PathBuf)> = fs::read_dir(replaced())
+        .map(|all| all.filter_map(|d| Some((d.as_ref().ok()?.file_name().to_str()?.parse().ok()?, d.ok()?.path()))).collect())
+        .unwrap_or_default();
+    aside.sort();
+    // The index never gets a copy.
+    for s in every_service().iter().filter(|s| *s != INDEX) {
+        // What was set aside before the copy was made is from an earlier time.
+        let since = record.copied.get(s).copied().unwrap_or(i64::MAX);
+        for part in data_of(s) {
+            let data = config::data_dir().join(&part);
+            let mut from = aside.iter().rev().filter(|(at, _)| *at >= since).map(|(_, dir)| dir.join(&part)).chain([copy().join(&part)]);
+            if !is_there(&data) && let Some(from) = from.find(is_there) {
+                eprintln!("{s} was cut off from its data; it comes back from {}", from.display());
+                fs::rename(from, data)?;
+            }
+        }
     }
     Ok(())
 }
@@ -479,10 +527,9 @@ pub(super) fn take_over(start: &[&str], say: &dyn Fn(Step)) -> Result<()> {
     let mut start = start.to_vec();
     let (mut record, fits) = match Record::load().filter(|r| r.stage == Stage::Moving) {
         Some(mut r) => {
+            let fits = put_data_back(&r).and_then(|()| meet_this_app(&mut r));
             // One that came with the app may have been stopped on the way back.
             start.extend(used_bridges());
-            // This app may be another one than the one that began.
-            let fits = if r.only_on { Ok(()) } else { compare_kept().and_then(|newer| { r.newer |= newer; r.save() }) };
             (r, fits)
         }
         None => (begin()?, Ok(())),
@@ -499,6 +546,25 @@ pub(super) fn take_over(start: &[&str], say: &dyn Fn(Step)) -> Result<()> {
         Ok(Now::FromTheApp(_)) => Ok(()),
         Err(e) => bail!("The app could not take over what runs on this Mac ({why:#}), nor put it back: {e:#}{}", where_the_copy_is()),
     }
+}
+
+/// Goes on with an app that may be another one than the one that began.
+fn meet_this_app(record: &mut Record) -> Result<()> {
+    let (before, app) = (record.newer, this_app());
+    if !record.only_on {
+        record.newer |= compare_kept()?;
+    }
+    if record.version == app && record.newer == before {
+        return Ok(());
+    }
+    if record.version != app {
+        // Those that have moved still are what was in the app then.
+        for s in services().iter().filter(|s| installed_program(s) == Some(program_of(s))) {
+            load(s, &fs::read_to_string(plist_path(s))?)?;
+        }
+        record.version = app;
+    }
+    record.save()
 }
 
 /// Has everything run from this app, and looks whether it does.
@@ -583,7 +649,7 @@ fn begin() -> Result<Record> {
         }
     }
     let made = BRIDGES.into_iter().flat_map(parts).filter(|p| !p.exists()).collect();
-    let mut record = Record { stage: Stage::Moving, at: 0, version: this_app(), asked: false, made, newer, copied: HashMap::new(), only_on: false };
+    let mut record = Record { version: this_app(), made, newer, ..Record::default() };
     record.enter(Stage::Moving)?;
     Ok(record)
 }
@@ -652,7 +718,7 @@ fn go_back(mut record: Record) -> Result<Now> {
     (record.asked, record.only_on) = (false, true);
     record.note(Stage::Moving);
     // Also those that weren't there before the app, and have just been stopped.
-    match go_on(&mut record, &used_bridges(), &|_| {}) {
+    match put_data_back(&record).and_then(|()| go_on(&mut record, &used_bridges(), &|_| {})) {
         Ok(()) => Ok(Now::FromTheApp(trouble)),
         Err(e) => bail!("{trouble}. With the app: {e:#}"),
     }
@@ -842,6 +908,12 @@ mod tests {
         assert!(locked_out(), "one part of several is enough");
         assert!(versions(&dir, "signal").is_err());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn what_an_older_version_wrote_down_is_still_read() {
+        let r: Record = serde_json::from_str(r#"{ "stage": "back", "at": 7, "asked": true, "something new": 1 }"#).unwrap();
+        assert_eq!((r.stage, r.at, r.asked, r.only_on), (Stage::Back, 7, true, false));
     }
 
     #[test]

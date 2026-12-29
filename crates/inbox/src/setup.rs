@@ -235,6 +235,14 @@ fn full(path: &Path) -> bool {
 /// that come with the app start when they are first needed. If services built
 /// from source run here, the app takes them over.
 pub fn run(start: &[&str], say: &dyn Fn(Step)) -> Result<()> {
+    can_run()?;
+    private_folders()?;
+    let _alone = alone()?;
+    run_alone(start, say)
+}
+
+/// Whether this is a whole Corvy in a place where it can stay.
+fn can_run() -> Result<()> {
     whole()?;
     not_from_elsewhere()?;
     for p in [SERVER, "inbox"] {
@@ -251,14 +259,17 @@ pub fn run(start: &[&str], say: &dyn Fn(Step)) -> Result<()> {
             bail!("Corvy can't keep its data in a folder with this name: {}", p.display());
         }
     }
-    private_folders()?;
-    let _alone = alone()?;
+    Ok(())
+}
+
+/// With setup.lock held.
+fn run_alone(start: &[&str], say: &dyn Fn(Step)) -> Result<()> {
     // Without an account there is nothing yet that could be lost.
     if config::app_bundle().is_some() && Owner::load().is_ok() {
         if takeover::is_going_back() {
             takeover::finish_going_back()?;
         }
-        if takeover::is_moving() || !takeover::from_source().is_empty() {
+        if takeover::is_due() {
             return takeover::take_over(start, say);
         }
     }
@@ -330,6 +341,17 @@ fn alone() -> Result<fs::File> {
 
 fn alone_if_there() -> Result<Option<fs::File>> {
     if config::data_dir().exists() { alone().map(Some) } else { Ok(None) }
+}
+
+/// Does something with an installation, unless somebody has deleted it in the
+/// meantime: that must not bring it back, empty.
+fn if_there(work: impl Fn() -> Result<()>) -> Result<()> {
+    let Some(_alone) = alone_if_there()? else { return Ok(()) };
+    if state() != State::Ready {
+        return Ok(());
+    }
+    private_folders()?;
+    work()
 }
 
 const INCOMPLETE: &str = "This copy of Corvy isn't complete: its server and its bridges are missing. \
@@ -422,19 +444,25 @@ pub fn resume(moving: &dyn Fn()) -> Result<()> {
         bail!("Nothing new arrives here: Corvy works in the background only from your Applications folder. Move it there and open it again.");
     }
     takeover::clear_old_copy();
-    if takeover::is_going_back() {
-        return patiently(|| {
-            let _alone = alone()?;
-            moving();
-            takeover::finish_going_back()
-        });
-    }
-    if takeover::is_moving() || !takeover::from_source().is_empty() {
+    if takeover::is_going_back() || takeover::is_due() {
         // Nor is anything repaired by moving it to the app after all.
         if takeover::is_declined() {
             return Ok(());
         }
-        return patiently(|| run(&[], &|_| moving()));
+        can_run()?;
+        return patiently(|| {
+            if_there(|| {
+                // While it waited, all this may have been done, or undone.
+                if takeover::is_going_back() {
+                    moving();
+                    return takeover::finish_going_back();
+                }
+                if !takeover::is_due() || takeover::is_declined() {
+                    return Ok(());
+                }
+                takeover::take_over(&[], &|_| moving())
+            })
+        });
     }
     // Also back from an app that somebody only tried out.
     let elsewhere = |s: &str| {
@@ -446,7 +474,8 @@ pub fn resume(moving: &dyn Fn()) -> Result<()> {
     if whole && services().iter().all(|s| works(s) && !elsewhere(s)) {
         return update::went_well();
     }
-    run(&used_bridges(), &|_| {})
+    can_run()?;
+    if_there(|| run_alone(&used_bridges(), &|_| {}))
 }
 
 /// Those of the app's bridges that have run here: they have a database.

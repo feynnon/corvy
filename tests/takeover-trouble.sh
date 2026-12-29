@@ -9,8 +9,8 @@
 #   WINDOW_AT=X,Y tests/takeover-trouble.sh Corvy.app [NAME…]
 #
 # NAME: only these of the cases below; each starts with a fresh copy of the old
-# installation. KEEP_GOING=1 goes through all, whatever fails. Takes about an
-# hour.
+# installation. KEEP_GOING=1 goes through all, whatever fails. Takes an hour and
+# a half.
 set -euo pipefail
 source "$(dirname "$0")/old-installation.sh"
 shift
@@ -84,6 +84,9 @@ refused() {  # WORDS COMMAND…: it fails and says so
   grep -qF "$words" "$top/said" || fail "it says: $(cat "$top/said")"
   ok "it says: $words"
 }
+# What came since the app: it must not go when something else fails.
+since() { sql "$database" "INSERT OR REPLACE INTO kv_store (bridge_id, key, value) VALUES ('test', 'since the app', 'there')"; }
+still_there() { is "… and what came since is still there" there "$(sql "$database" "SELECT value FROM kv_store WHERE key = 'since the app'")"; }
 nothing_lost() {
   is "… with the logins, the choices and the account" "$choices ${networks[*]} $device" "$(choices) $(logins) $(matrix GET account/whoami | jq -r .device_id)"
 }
@@ -156,6 +159,11 @@ another_copy() {
   MINE="$mine" OTHER="$other_app" perl -pi -e 's/\Q$ENV{MINE}\E/$ENV{OTHER}/g' "$agents"/*.plist
   start_all
   within 60 "all run from the build elsewhere" all_up
+  chflags uchg "$agents/$labels.mautrix-whatsapp.plist"
+  open_app 30
+  is "one that can't be taken back doesn't keep the others" "6 1" "$(from "$mine/") $(from "$other_app/")"
+  is "… and the window says so" yes "$([[ "$(said)" == *"mautrix-whatsapp.plist can't be written"* ]] && echo yes || said)"
+  chflags nouchg "$agents/$labels.mautrix-whatsapp.plist"
   open_app 60
   is "the installed app takes them back" "$all 7" "$(services) $(from "$mine/")"
   within 30 "… and they run" all_up
@@ -282,10 +290,60 @@ server_migrated_and_failed() {
 # changes Signal's database, and whose Slack is broken.
 updated_meanwhile() {
   cut_off_when tuwunel
-  newer_signal; instead_of mautrix-slack "$now" <<<'exit 1'
+  newer_signal; instead_of mautrix-slack "$now" <<<'exit 1'; touch "$programs/inbox"
   refused "Slack did not start. Everything goes on as before." inbox setup
   as_before "it goes back, with the copy of Signal's data"
   nothing_lost
+}
+
+# The same with the server, which has moved already and still is what was in the
+# app before.
+newer_server_meanwhile() {
+  cut_off_when tuwunel
+  instead_of tuwunel 99.1 <<<"echo changed > '$data/tuwunel/db/CURRENT'; exit 1"; touch "$programs/inbox"
+  refused "no answer after 120 seconds. Everything goes on as before." inbox setup
+  as_before "it goes back, with the copy of the server's data"
+  nothing_lost
+}
+
+# On the way back the power goes when Signal's data is set aside and the copy isn't
+# in its place yet. And the disk was full: stage.json still says that it moves.
+cut_off_from_the_data() {
+  local aside
+  newer_signal; instead_of mautrix-slack "$now" <<<'exit 1'
+  cut_off_when index
+  sleep 12  # Signal has changed its database
+  since
+  launchctl bootout "gui/$uid/$labels.mautrix-signal"; sleep 6
+  aside="$kept/replaced/$(date +%s)/bridges"; mkdir -p "$aside"
+  mv "$data/bridges/signal" "$aside/"
+  cp "$kept/$labels.mautrix-signal.plist" "$agents/"
+  repaired mautrix-slack
+  open_app 60
+  is "the next start finishes it" "moved $all 7" "$(jq -r .stage "$kept/stage.json") $(services) $(from "$mine/")"
+  within 30 "… and they run" all_up
+  nothing_lost
+  still_there
+}
+
+# The data is set aside, and then the copy can't be moved to its place.
+copy_that_stays() {
+  local setup
+  newer_signal; instead_of mautrix-slack "$now" <<<'exit 1'
+  env "${moved[@]}" "$programs/inbox" setup 2>"$top/said" & setup=$!
+  moves_to index "$mine/"
+  chflags uchg "$kept/data/bridges"  # what is in it can be read, but not taken out
+  since
+  ! wait $setup || fail "it should have failed"
+  is "it is the app after all, for all of them" "$all 7" "$(services) $(from "$mine/")"
+  grep -q "mautrix-signal doesn't open its data any more" "$top/said" || fail "the copy was not to come: $(cat "$top/said")"
+  grep -q "nor put it back: Signal did not start. With the app: Slack did not start" "$top/said" || fail "it says: $(cat "$top/said")"
+  nothing_lost
+  still_there
+  chflags nouchg "$kept/data/bridges"
+  repaired mautrix-slack
+  open_app 60
+  within 5 "a new version puts it right" all_up
 }
 
 # Nor is there a way back, because the copy is from hours ago.
@@ -305,10 +363,10 @@ no_way_back() {
   nothing_lost
 }
 
-# The new Signal is newer, but the old one still opens its database, only slowly
-# this time. What came since must not go.
+# The new Signal is newer, but the old one still opens its database, only slower
+# than the three minutes it gets. What came since must not go.
 only_slow() {
-  instead_of_the_old_signal <<<"[ \"\$1\" = --version ] || [ ! -e '$home/busy' ] || sleep 75; exec '$data/bin/mautrix-real' \"\$@\""
+  instead_of_the_old_signal <<<"[ \"\$1\" = --version ] || [ ! -e '$home/busy' ] || sleep 200; exec '$data/bin/mautrix-real' \"\$@\""
   instead_of mautrix-signal 99.1 <<END
 /usr/bin/sqlite3 -cmd '.timeout 9000' '$database' "INSERT OR REPLACE INTO kv_store (bridge_id, key, value) VALUES ('test', 'since the app', 'there')"
 touch "$home/busy"
@@ -317,7 +375,7 @@ END
   instead_of mautrix-slack "$now" <<<'exit 1'
   refused "Slack did not start. Everything goes on as before." inbox setup
   as_before "it goes back"
-  is "… and what came since is still there" there "$(sql "$database" "SELECT value FROM kv_store WHERE key = 'since the app'")"
+  still_there
   nothing_lost
 }
 
@@ -399,6 +457,22 @@ removed_meanwhile() {
   nothing_lost
 }
 
+# Somebody deletes everything while the open app waits, because an account is being
+# connected.
+deleted_while_it_waits() {
+  local opened login
+  python3 -c 'import fcntl, sys, time; f = open(sys.argv[1], "a"); fcntl.flock(f, fcntl.LOCK_SH); time.sleep(90)' "$data/login.lock" & login=$!
+  sleep 1
+  open_app 45 & opened=$!
+  sleep 10
+  is "it waits" 7 "$(from "$data/bin/")"
+  until inbox uninstall --services 2>/dev/null; do sleep 0.3; done
+  # As --everything does, but not into the Trash of whoever runs this.
+  mkdir "$home/trash"; mv "$data" "$home/trash/data"; mv "$secrets" "$home/trash/secrets"; mv "$logs" "$home/trash/logs"
+  wait $opened; kill $login
+  is "Corvy doesn't come back, empty" "" "$(services)$(ls "$agents" "$home/data" "$home/secrets" "$home/logs" | grep local-inbox)"
+}
+
 # The app is replaced by one without the server and the bridges, as `tauri build`
 # alone makes it.
 without_programs() {
@@ -451,7 +525,8 @@ newer_than_the_app() {
 cases=("$@")
 (( $# )) || cases=(not_opened port_taken killed_once another_copy quit_before_the_check slow_before dead_before no_room no_room_any_more
   power_cut power_cut_on_the_way_back migrated_and_failed server_migrated_and_failed migrated_and_undone newer_than_the_app
-  updated_meanwhile no_way_back only_slow one_stays quit_in_between updated_to_a_broken_one removed_meanwhile without_programs)
+  updated_meanwhile newer_server_meanwhile cut_off_from_the_data copy_that_stays no_way_back only_slow one_stays quit_in_between
+  updated_to_a_broken_one removed_meanwhile deleted_while_it_waits without_programs)
 bad=()
 for c in "${cases[@]}"; do
   echo "--- ${c//_/ }"

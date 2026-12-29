@@ -15,7 +15,7 @@ function askToUninstall() {
     let stillIn;
     try { stillIn = await invoke('uninstall'); } catch (e) {
       box.oncancel = null;
-      say('Not everything could be deleted', String(e), button('Close', () => box.close()), button('Try again', remove));
+      say('Deleting did not work', String(e), button('Close', () => box.close()), button('Try again', remove));
       return;
     }
     const names = new Intl.ListFormat('en', { type: 'conjunction' }).format(stillIn || []);

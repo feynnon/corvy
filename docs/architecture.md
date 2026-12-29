@@ -86,8 +86,11 @@ Corvy.app/Contents
     when every service that was there was seen running for five seconds, within
     a minute: macOS now and then ends a new program at its first start. One that keeps
     running without an answer is only slow and gets three minutes. What was cut off, on
-    the way there or back, goes on at the next start of the app. Quitting waits until
+    the way there or back, goes on at the next start of the app; if that is another
+    version by then, what has moved already starts again with it. Quitting waits until
     no service is stopped, and `setup.lock` keeps a second setup and the uninstaller out.
+    The app doesn't hold it while it waits for a login to end, so it looks again
+    afterwards whether there still is something to move.
   - If one doesn't run, everything goes back at once, through all services whatever
     fails, and the window says so. Only another build of the app tries again by itself.
   - A copy is put in the place of the data only if the old program can't open that any
@@ -95,6 +98,8 @@ Corvy.app/Contents
     of its version tables is higher than the version the old program had brought it to.
     The server's doesn't, so there it is a newer server before and an old one that ends
     again and again. What is replaced stays in `before-app/replaced` for the same 14 days.
+    If the power goes between the two steps of that, the way back goes on with the copy,
+    and the way to the app with what was set aside.
   - If the old programs don't run any more either, it is the app after all (`only_on`):
     one that is broken there waits for a new version, the others run.
   - `inbox setup --undo` goes back later, for good. The copy isn't used for that, it

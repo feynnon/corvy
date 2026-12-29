@@ -14,7 +14,7 @@ pub(crate) fn home() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
 }
 
-/// The folder this variable names. Set but empty is like not set, as in
+/// The folder or label this variable names. Set but empty is like not set, as in
 /// `scripts/lib.sh`: it would be whichever folder someone is in.
 pub fn moved(var: &str) -> Option<PathBuf> {
     std::env::var_os(var).filter(|dir| !dir.is_empty()).map(PathBuf::from)
@@ -43,8 +43,8 @@ pub fn agents_dir() -> PathBuf {
 
 /// What launchd calls a service.
 pub fn label(service: &str) -> String {
-    let prefix = std::env::var("LOCAL_INBOX_LABELS").unwrap_or_else(|_| "org.local-inbox".into());
-    format!("{prefix}.{service}")
+    let prefix = moved("LOCAL_INBOX_LABELS").unwrap_or_else(|| "org.local-inbox".into());
+    format!("{}.{service}", prefix.display())
 }
 
 pub fn index_path() -> PathBuf {
