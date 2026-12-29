@@ -107,6 +107,32 @@ couldn't be taken back; `reactions_over` keeps those for a day for that. Notices
 from anyone else do nothing.
 Details and sources: [research](research/2026-12-29-reactions.md).
 
+Files are sent by the app alone as well (`files.rs`; `attach.rs` in the app). The window
+never gets a path or the right to read a file. It says which way one came: `drop`,
+`paste` or `pick`. Rust then takes what macOS says was dropped, copied or picked, and
+gives back a number, a name and a size (`attach`). `make_ready` copies the file into a
+folder only the user can read (`corvy-files` in the temporary folder, emptied when Corvy
+quits or starts) and turns it into something the chat takes, so what doesn't work shows
+before anything is sent. The small pictures come from `media://localhost/attached/<number>`.
+`send_files` takes numbers, and only of files that were put into that chat.
+
+What a chat takes is in the same state event as the reactions, field `file`, and kept in
+`rooms.files_taken`; without it there is no paperclip. The local server has a limit of
+its own (`max_request_size` in `tuwunel.toml`), asked for before each file.
+
+- A **picture** is drawn anew by a process of its own (`corvy picture-ready`) in the
+  sandbox that text recognition uses, and only the pixels are written: that is how the
+  place goes, and how a broken picture can do no harm.
+- A **video** is written anew by `avconvert`, only packed anew if it is H.264 already.
+  `qlmanage` draws its small picture, which the bridges can't do without ffmpeg.
+- **Everything else** goes byte for byte. A picture or a video that can't be read is
+  refused and not sent as a file, because then the place would go with it.
+
+Each file has its own Matrix transaction for good, so sending it again after a broken
+connection doesn't send it twice; what the server may have got is repeated exactly before
+anything else goes. As with reactions, a bridge says when something failed, never when it
+arrived. Details and sources: [research](research/2026-12-29-files.md).
+
 Where a chat stands (`state`) is worked out when it is asked for, never stored:
 `places` has what you did and the time of the newest message then. A later
 message from someone else means news, and a snoozed or settled chat with news is

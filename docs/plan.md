@@ -52,6 +52,7 @@ be installed by hand.
 - [x] Pictures inline (the app's own `media://` protocol); other files are saved
       to Downloads, marked as downloaded, and shown in the Finder.
 - [x] The app says how a login ended.
+- [x] Files sent from the app: dragged in, pasted or picked, without the place (2026-12-29).
 - [x] The window draws at once and doesn't wait for the bridges (before, slow
       bridges left it empty). Test in the real window: `app/tests/window.sh`.
 - [x] Settings on one page, and all of them on the command line, for agents too

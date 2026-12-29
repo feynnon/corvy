@@ -10,6 +10,8 @@ readable by you and by your AI agents. Nothing passes through anyone else's clou
 - **Official mail** (planned): ELSTER, Bundesagentur für Arbeit and Gmail, each
   shown as a chat.
 - **Voice messages as readable text**, written down on this Mac, and playable.
+- **Send pictures, videos and files:** drag them in, paste them, or pick them. The
+  place a photo was taken doesn't go with it.
 - **Dictate instead of typing**, with [Sokki](https://sokki.org).
 - **Text in pictures**, typed out by your Mac below the picture, so you and your
   agents find it.
@@ -58,6 +60,7 @@ numbers of the first nine chats.
 | Next chat, previous chat | ⌃⇥, ⌃⇧⇥ |
 | Write | ⌘R |
 | Send, new line | ↩, ⇧↩ |
+| Attach files | ⌘O, or ⌘V for what you copied |
 | Dictate, and stop | ⌘D |
 | Answer an earlier message, a later one, none | ⌘↑, ⌘↓, esc |
 | React to the last message, or to the one you went up to; take it back in the list of who reacted | ⇧⌘E, ⌫ |
@@ -75,6 +78,23 @@ Closing the window (⌘W) leaves Corvy running; a click in the Dock brings it ba
 Point at a message and press the arrow beside it, right-click it, or go up to it
 with ⌘↑. What you send then shows as a quote on the other side, on WhatsApp and
 Signal as anywhere else. A click on a quote shows the message it is about.
+
+## Sending files
+
+Drag files into the open chat, paste them with ⌘V (a screenshot, or what you copied in
+the Finder), or press the paperclip (⌘O). They wait above your words until you press
+Send, each can be taken out again, and they stay with their chat when you go to
+another. The words go with the first file, as in WhatsApp, and all of it can answer a
+message.
+
+- **Pictures and videos** go without the place and the camera. Photos from an iPhone
+  (HEIC, MOV) become JPEG and MP4, which everyone can open, and a video too large for
+  the chat is made smaller.
+- **All other files** go exactly as they are. To send a photo as the original, with all
+  that is in it, compress it first.
+- What a chat doesn't take is said before you send. If something can't be sent, it stays
+  where it was, with the reason; nothing goes twice.
+- 200 MB is the most for one file, less where the network takes less (Signal 100 MB).
 
 ## Reacting with an emoji
 
