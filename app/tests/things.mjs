@@ -9,6 +9,7 @@ export async function things({ page, check, out, sent, answers, family, open }) 
   const m = (kind, more, from = 'Paula Weber') => ({ id: `$t${++n}`, from, at: new Date(start + n * 2000).toISOString(), ts: start + n * 2000, kind, ...more });
   const photo = (more) => m('image', { missing: { why: 'phone', size: 280901, w: 1200, h: 1600 }, ...more });
   const file = (name, type, size, more) => m('file', { attachment: { name, type, size }, ...more });
+  const card = (name, more, words = 0, type = 'text/vcard') => m('file', { attachment: { name, type, size: 200, words }, ...more });
   let messages = [];
   answers.set(family.chat_id, () => ({ chat: { ...family, unread: 0, members: ['Paula Weber', 'Ben Weber'] }, messages, more_before: false }));
   const show = async (...all) => {
@@ -37,12 +38,15 @@ export async function things({ page, check, out, sent, answers, family, open }) 
 
   // --- files and contacts ---
   await show(file('Offer 2026.pdf', 'application/pdf', 1240000), file('Budget.xlsx', 'application/x', 48200, { text: 'For Friday' }), file('README', 'application/octet-stream', 900),
-    file('Jo Winter.vcf', 'text/vcard', 200, { text: 'Jo Winter\n+1 202-555-0100\njo@example.org' }),
-    file('two.vcf', 'text/x-vcard', 400, { text: `${FORWARDED}\nMia Berg\n+1 202-555-0101\n\nBen <i>Weber</i>\n+1 202-555-0102\n\nand 70 more` }), file('odd.vcf', 'text/vcard', 100, { text: '' }));
+    card('Jo Winter.vcf', { text: 'Jo Winter\n+1 202-555-0100\njo@example.org' }),
+    card('two.vcf', { text: `${FORWARDED}\nMia Berg\n+1 202-555-0101\n\nBen <i>Weber</i>\n+1 202-555-0102\n\nand 70 more` }, 0, 'text/x-vcard'), card('odd.vcf', { text: '' }),
+    card('Jo Winter.vcf', { text: `${FORWARDED}\nJo Winter\n+1 202-555-0100\n\nThe plumber\n\nfrom Friday on` }, 3), card('new.vcf', { text: 'The plumber' }, null));
   check((await said(0)) === 'Paula Weber\nOffer 2026.pdf\nPDF, 1.2 MB' && (await said(1)) === 'Budget.xlsx\nExcel, 48 KB\nFor Friday' && (await said(2)) === 'README\nFile, 1 KB', 'a file has its name, kind and size');
   check((await said(3)) === 'Jo Winter\n+1 202-555-0100\njo@example.org\nSave contact', 'a contact has a name and numbers');
   check((await said(4)) === 'Forwarded\nMia Berg\n+1 202-555-0101\nBen <i>Weber</i>\n+1 202-555-0102\nand 70 more\nSave contacts' && (await page.locator('.msg i').count()) === 0, 'several too, as text and nothing else');
   check((await said(5)) === 'odd.vcf\nVCF, 1 KB', 'a card nobody can read is a file');
+  check((await said(6)) === 'Forwarded\nJo Winter\n+1 202-555-0100\nSave contact\nThe plumber\n\nfrom Friday on', 'what someone wrote with a contact stands below it');
+  check((await said(7)) === 'new.vcf\nVCF, 1 KB\nThe plumber', 'and is no name while the card wasn’t read');
   await page.screenshot({ path: join(out, 't2-files.png') });
   const before = sent.length;
   await page.locator('.msg').nth(0).locator('.thing').click();
@@ -94,6 +98,15 @@ export async function things({ page, check, out, sent, answers, family, open }) 
     return [size, after].join(' ');
   });
   check(room === '240,320 ', 'a picture has its size before it is there ' + room);
+  const tall = await page.evaluate(() => ['image', 'video', 'gif', 'sticker'].map((kind) => {
+    const name = { image: 'a.jpg', sticker: 'a.webp' }[kind] || 'a.mp4', type = { image: 'image/jpeg', sticker: 'image/webp' }[kind] || 'video/mp4';
+    const b = el('div', { class: 'msg them' }, attachment({ id: '$tall' + kind, kind: kind === 'gif' ? 'video' : kind, attachment: { name, type, w: 1, h: 1e5, gif: kind === 'gif' } }));
+    $('msgs').append(b);
+    const height = b.offsetHeight;
+    b.remove();
+    return height;
+  }));
+  check(tall.every((h) => h > 100 && h < 360), 'nothing makes itself as high as it says it is ' + tall.join());
 
   // --- words ---
   await show(m('audio', { text: `${FORWARDED}\nSee you at six`, transcript: 'done', attachment: { name: 'Voice message.ogg', type: 'audio/ogg' } }), m('file', { missing: { why: 'phone', name: 'Plan.pdf' } }));

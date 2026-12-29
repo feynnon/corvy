@@ -501,8 +501,9 @@ impl<'a> Indexer<'a> {
     /// What isn't news: it goes on in the next round, and whatever goes wrong
     /// with it, new messages come in.
     fn catch_up(&self, client: &Client) -> bool {
-        let cards = self.read_cards(client).map(|()| false);
         let old = self.renew_old(client, 5);
+        // After that: a card that was read isn't renewed any more.
+        let cards = if matches!(old, Ok(false)) { self.read_cards(client).map(|()| false) } else { Ok(false) };
         [("contacts", cards), ("old messages", old)].into_iter().any(|(what, done)| {
             done.unwrap_or_else(|e| {
                 eprintln!("the {what} wait: {e:#}");

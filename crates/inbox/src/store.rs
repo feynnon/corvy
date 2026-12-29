@@ -330,6 +330,7 @@ fn add_missing(db: &Connection) -> Result<()> {
         && has_in(db, "rooms", "files_taken")?
         && has_in(db, "workspaces", "space_at")?
         && has_in(db, "spaces", "id")?
+        && has_in(db, "events", "missing")?
         && has_in(db, "events", "info")?
     {
         return Ok(());
@@ -538,7 +539,7 @@ impl Store {
             [first],
         )?;
         self.settle_edits(first)?;
-        let hidden = self.pair_copy(e)?;
+        let hidden = self.pair_copy(first)?;
         if e.replaces.is_none() && !hidden {
             self.db.execute(
                 "UPDATE rooms SET last_ts = MAX(COALESCE(last_ts, 0), ?2) WHERE room_id = ?1",
@@ -561,7 +562,7 @@ impl Store {
                     ELSE COALESCE(NULLIF(x.body, ''), events.body) END,
                   x.media_url, x.file_name, x.mimetype, x.info, NULL
                 FROM events x WHERE x.replaces = ?1 AND x.media_url IS NOT NULL ORDER BY x.ts DESC LIMIT 1)
-             WHERE event_id = ?1 AND redacted = 0 AND (media_url IS NULL OR kind IN ('image', 'video'))
+             WHERE event_id = ?1 AND redacted = 0 AND (media_url IS NULL OR missing IS NOT NULL OR kind IN ('image', 'video'))
                AND EXISTS (SELECT 1 FROM events x WHERE x.replaces = ?1 AND x.media_url IS NOT NULL
                  AND (events.media_url IS NULL OR x.kind = events.kind))",
             [event_id],
@@ -588,12 +589,20 @@ impl Store {
 
     /// Puts a second version of a film or picture under the first one, so that
     /// it doesn't show; each first one takes one of each sort. Without a first
-    /// one it stays a message, and says that something isn't here. True: `e` is
-    /// such a second one, and is out of sight now.
-    pub(crate) fn pair_copy(&self, e: &Event) -> Result<bool> {
+    /// one it stays a message, and says that something isn't here. Goes by what
+    /// the message is once its edits are in: one that was waited for can turn
+    /// out to be a copy. True: it is such a second one, and is out of sight now.
+    pub(crate) fn pair_copy(&self, event_id: &str) -> Result<bool> {
         // WhatsApp uploads the versions one after the other. Of a video that
         // comes later than this only the copy may have come: that has to be seen.
         const APART: i64 = 10 * 60_000;
+        let e = self.db.query_row(
+            "SELECT room_id, sender, ts, kind, missing FROM events WHERE event_id = ?1",
+            [event_id],
+            |r| Ok(Event { room_id: r.get(0)?, sender: r.get(1)?, ts: r.get(2)?, kind: r.get(3)?, missing: r.get(4)?, ..Default::default() }),
+        );
+        // Its edit can come before it does.
+        let Some(e) = e.optional()? else { return Ok(false) };
         let copy_of = e.missing.as_deref().and_then(bridged::copy_of);
         let pairs: Vec<(String, String)> = if let Some(first) = copy_of {
             let found = self.db.query_row(
@@ -601,22 +610,24 @@ impl Store {
                    AND f.replaces IS NULL AND (f.missing IS NULL OR f.missing IN ('gone', 'phone')) AND f.event_id != ?6
                    AND NOT EXISTS (SELECT 1 FROM events x WHERE x.replaces = f.event_id AND x.missing = ?7 AND x.event_id != ?6)
                  ORDER BY f.ts DESC LIMIT 1",
-                params![e.room_id, e.ts, APART, e.sender, first, e.event_id, e.missing],
+                params![e.room_id, e.ts, APART, e.sender, first, event_id, e.missing],
                 |r| r.get(0),
             );
-            found.optional()?.map(|first| (e.event_id.clone(), first)).into_iter().collect()
-        } else if matches!(e.kind.as_str(), "image" | "video") && e.replaces.is_none() {
-            // The first one came later, from history: it takes what waits.
+            found.optional()?.map(|first| (event_id.to_string(), first)).into_iter().collect()
+        } else if matches!(e.kind.as_str(), "image" | "video") {
+            // The first one came later, from history: it takes what waits, one of
+            // each sort. It is asked again with each of its edits.
             let mut st = self.db.prepare_cached(
                 "SELECT c.event_id, c.missing FROM events c WHERE c.room_id = ?1 AND c.ts BETWEEN ?2 AND ?2 + ?3 AND c.sender = ?4
-                   AND c.replaces IS NULL AND c.missing NOT IN ('gone', 'phone') ORDER BY c.ts",
+                   AND c.replaces IS NULL AND c.missing NOT IN ('gone', 'phone')
+                   AND NOT EXISTS (SELECT 1 FROM events x WHERE x.replaces = ?5 AND x.missing = c.missing) ORDER BY c.ts",
             )?;
-            let waiting = st.query_map(params![e.room_id, e.ts, APART, e.sender], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            let waiting = st.query_map(params![e.room_id, e.ts, APART, e.sender, event_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
             let mut taken = std::collections::HashSet::new();
             let waiting = waiting.collect::<Result<Vec<(String, String)>, _>>()?.into_iter();
             waiting
                 .filter(|(_, sort)| bridged::copy_of(sort) == Some(e.kind.as_str()) && taken.insert(sort.clone()))
-                .map(|(copy, _)| (copy, e.event_id.clone()))
+                .map(|(copy, _)| (copy, event_id.to_string()))
                 .collect()
         } else {
             return Ok(false);
@@ -663,8 +674,9 @@ impl Store {
             params![e.event_id, e.kind, e.body, e.file_name, e.mimetype, e.missing, e.info],
         )?;
         if n > 0 {
-            self.settle_edits(e.replaces.as_deref().unwrap_or(&e.event_id))?;
-            self.pair_copy(e)?;
+            let first = e.replaces.as_deref().unwrap_or(&e.event_id);
+            self.settle_edits(first)?;
+            self.pair_copy(first)?;
         }
         Ok(n > 0)
     }
@@ -676,13 +688,12 @@ impl Store {
     }
 
     /// Contact cards nobody has read, newest first: their message, their file and
-    /// what stands above it if it was passed on. Three tries, not right after
-    /// each other.
+    /// what someone wrote with it. Three tries, not right after each other.
     pub(crate) fn unread_cards(&self, now: i64) -> Result<Vec<(String, String, String)>> {
         let mut st = self.db.prepare_cached(
                 "SELECT e.event_id, e.media_url, COALESCE(e.body, '') FROM events e
                  WHERE e.kind = 'file' AND e.media_url IS NOT NULL AND e.redacted = 0 AND e.replaces IS NULL
-                   AND (e.body IS NULL OR (e.body LIKE '↷ Forwarded %' AND instr(e.body, char(10)) = 0))
+                   AND json_extract(COALESCE(e.info, '{}'), '$.words') IS NULL
                    AND (e.mimetype LIKE 'text/%vcard%' OR e.mimetype LIKE 'text/vcf%' OR e.mimetype LIKE 'text/directory%')
                    AND NOT EXISTS (SELECT 1 FROM state s WHERE s.key = 'card:' || e.event_id
                      AND (CAST(s.value AS INTEGER) >= 3 OR CAST(substr(s.value, 3) AS INTEGER) > ?1 - 900 * CAST(s.value AS INTEGER)))
@@ -692,12 +703,16 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Who is on a contact card becomes the text of its message; none if there
-    /// is no such file.
-    pub(crate) fn set_card(&self, event_id: &str, text: Option<&str>, now: i64) -> Result<()> {
+    /// Who is on a contact card becomes the text of its message, above what
+    /// someone wrote with it: so many lines at its end, which `info` keeps. None
+    /// if there is no such file.
+    pub(crate) fn set_card(&self, event_id: &str, card: Option<(&str, usize)>, now: i64) -> Result<()> {
         let key = format!("card:{event_id}");
-        if let Some(text) = text {
-            self.db.execute("UPDATE events SET body = ?2 WHERE event_id = ?1 AND redacted = 0", [event_id, text])?;
+        if let Some((text, words)) = card {
+            self.db.execute(
+                "UPDATE events SET body = ?2, info = json_set(COALESCE(info, '{}'), '$.words', ?3) WHERE event_id = ?1 AND redacted = 0",
+                params![event_id, text, words as i64],
+            )?;
             self.db.execute("DELETE FROM state WHERE key = ?1", [key])?;
             return Ok(());
         }
@@ -1612,6 +1627,11 @@ mod tests {
             st.set_files_taken("!r:x", Some("{}")).unwrap();
             assert_eq!(st.files_taken("!r:x").unwrap().as_deref(), Some("{}"));
         }
+        // Index from the version before, with one of two columns or the other.
+        for column in ["missing", "info"] {
+            Store::open(&path).unwrap().db.execute_batch(&format!("ALTER TABLE events DROP COLUMN {column}")).unwrap();
+            assert!(Store::open(&path).unwrap().insert_event(&event(column, "text", "Hello", None, None)).unwrap());
+        }
         // Index from the version before, with reactions already.
         Store::open(&path).unwrap().db.execute_batch("ALTER TABLE rooms DROP COLUMN files_taken").unwrap();
         assert_eq!(Store::open(&path).unwrap().files_taken("!r:x").unwrap(), None);
@@ -1739,6 +1759,15 @@ mod tests {
         assert_eq!(shown(&[Event { sender: "@b:x".into(), ..first.clone() }, copy.clone()]), ["$1", "$c1"]);
         // A quarter of an hour later it is another one's, which didn't come.
         assert_eq!(shown(&[at("$1", 1_000, None), at("$c1", 901_000, Some("copy 19"))]), ["$1", "$c1"]);
+        // What was waited for turns out to be the copy.
+        let wait = Event { kind: "other".into(), body: Some("Message that hasn’t arrived yet".into()), ..at("$w", 11_000, Some("phone")) };
+        let came = Event { replaces: Some("$w".into()), ..at("$came", 15_000, Some("copy 19")) };
+        assert_eq!(shown(&[first.clone(), wait.clone(), came.clone()]), ["$1"]);
+        assert_eq!(shown(&[wait, first.clone(), came]), ["$1"]);
+        // Two copies, and the first one of the second never came. It isn't lost
+        // when the words of the other one change.
+        let words = Event { replaces: Some("$1".into()), body: Some("At the lake".into()), ..at("$e", 14_000, None) };
+        assert_eq!(shown(&[first.clone(), copy.clone(), at("$c2", 12_000, Some("copy 19")), words]).len(), 2);
         // Two videos and three copies: one of the first ones never came.
         let many = [first, at("$2", 2_000, None), copy, at("$c2", 12_000, Some("copy 19")), at("$c3", 13_000, Some("copy 19"))];
         assert_eq!(shown(&many).len(), 3);

@@ -90,8 +90,9 @@ const TITLE_SQL: &str = "COALESCE(r.name, (
     WHERE m.room_id = r.room_id AND m.membership = 'join' AND m.user_id != ?1
       AND m.user_id != COALESCE(r.bridge_bot, '')), r.room_id)";
 
-/// The text a message shows: the newest edit's, if any.
-const BODY_SQL: &str = "COALESCE((SELECT NULLIF(x.body, '') FROM events x WHERE x.replaces = e.event_id
+/// The text a message shows: the newest edit's that has one. A copy of a video
+/// or a file that came later has no words, and takes none away.
+const BODY_SQL: &str = "COALESCE((SELECT x.body FROM events x WHERE x.replaces = e.event_id AND x.body != ''
     ORDER BY x.ts DESC LIMIT 1), e.body)";
 
 /// Whether someone changed what a message says. Also under a message, and no
@@ -289,8 +290,9 @@ impl<'a> Reader<'a> {
         }
         if f.needs_reply {
             sql.push_str(
+                // What could be seen once and has expired asks for nothing any more.
                 " AND (SELECT e.sender FROM events e WHERE e.room_id = r.room_id AND e.replaces IS NULL
-                   AND e.kind != 'notice' ORDER BY e.ts DESC LIMIT 1) != ?1",
+                   AND e.kind != 'notice' AND NOT (e.kind = 'other' AND e.missing IS 'gone') ORDER BY e.ts DESC LIMIT 1) != ?1",
             );
         }
         for n in &self.blocked.networks {
@@ -662,7 +664,8 @@ impl<'a> Reader<'a> {
         // A bubble with nothing in it says nothing: whatever comes without its
         // file or words can only be seen elsewhere, too.
         let lost = !here && (has_file || (kind == "other" && body.is_none()));
-        let why = missing.as_deref().or(lost.then_some(bridged::PHONE));
+        // An older Corvy brings in a file and doesn't know that it was missing.
+        let why = missing.as_deref().filter(|_| !here).or(lost.then_some(bridged::PHONE));
         if let Some(b) = body.or_else(|| (kind == "other").then(|| "Message".into())) {
             m["text"] = json!(b);
         }
@@ -1324,6 +1327,15 @@ mod tests {
             body: Some("Ada joined".into()), ..Default::default()
         }).unwrap();
         assert_eq!(waiting(), 1, "the last message there is still the user's");
+        let add = |id: &str, ts, kind: &str, missing: &str| {
+            st.insert_event(&crate::store::Event {
+                event_id: id.into(), room_id: "!wa:x".into(), sender: "@a:x".into(), ts, kind: kind.into(), missing: Some(missing.into()), ..Default::default()
+            }).unwrap();
+        };
+        add("$once", 10, "other", "gone");
+        assert_eq!(waiting(), 1, "it could be seen once, and that is over");
+        add("$photo", 11, "image", "gone");
+        assert_eq!(waiting(), 2, "a photo that didn't come was sent all the same");
     }
 
     #[test]
@@ -1395,6 +1407,17 @@ mod tests {
         assert_eq!(read(&r, "$alone")["missing"], json!({"why": "phone"}));
         r.pictures = false;
         assert_eq!(read(&r, "$film")["attachment"], json!({"name": "v.mp4", "type": "video/mp4", "size": 9000, "duration": 4000}));
+
+        // The words were put right. What comes after that without words, the same
+        // film once more or a second try, doesn't bring back the old ones.
+        add("$lake", crate::store::Event { media_url: some("mxc://x/2"), body: some("At the lkae"), ..kind("video") });
+        add("$right", crate::store::Event { body: some("At the lake"), replaces: some("$lake"), ..kind("video") });
+        for (id, missing) in [("$lake19", Some("copy 19")), ("$lakeagain", None)] {
+            let media_url = missing.is_none().then(|| "mxc://x/3".to_string());
+            add(id, crate::store::Event { missing: missing.map(Into::into), media_url, replaces: some("$lake").filter(|_| missing.is_none()), ..kind("video") });
+            assert_eq!((&read(&r, "$lake")["text"], &read(&r, "$lake")["edited"], &read(&r, id)), (&json!("At the lake"), &json!(true), &Value::Null), "{id}");
+            assert_eq!(last(&r)["text"], "At the lake");
+        }
 
         // How a second try went is no change, and words that were waited for aren't either.
         add("$old", crate::store::Event { missing: some("phone"), body: some("At the lake"), ..kind("image") });

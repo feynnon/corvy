@@ -100,9 +100,9 @@ WhatsApp sends some videos twice, in two formats, and the bridge can't read the 
 `copy 19` and the like, which stands under the first one (`replaces`) and shows only
 where that one never came. `events.info` is what the message says about its file: size,
 length, width and height, whether it is a GIF. What an older Corvy put into the index is read
-once more from the Matrix server, 1,000 messages a round, newest first (`renew.rs`); no
-network is asked, and no chat wakes or moves for it. Who is on a contact card becomes the
-text of its message. Every kind, and what happens to it:
+once more from the Matrix server, 1,000 messages or 3 seconds a round, newest first
+(`renew.rs`); no network is asked, and no chat wakes or moves for it. Who is on a contact
+card becomes the text of its message, above what someone wrote with it. Every kind, and what happens to it:
 [research](research/2026-12-29-kinds.md).
 
 Several pictures shared together are several messages, in the index and for agents. No

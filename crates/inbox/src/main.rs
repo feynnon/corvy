@@ -134,6 +134,7 @@ fn index(once: bool) -> Result<()> {
             ix.round(&client, 0)?;
             while ix.backfill(&client, 50)? {}
             while ix.renew_old(&client, 50)? {}
+            ix.read_cards(&client)?;
             return Ok(());
         }
         // Long-poll only once all history is in.

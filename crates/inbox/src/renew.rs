@@ -11,11 +11,14 @@ use crate::sync::{message_from, says_now, Indexer};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::time::{Duration, Instant};
 
 /// Raise it when `OLD` has something new: then all of it is read again.
 const PASS: &str = "renewed:1";
 /// How many messages are changed at once; meanwhile nobody else can write.
 const PIECE: i64 = 200;
+/// How long it goes on at most; meanwhile nothing new comes in.
+const AT_ONCE: Duration = Duration::from_secs(3);
 
 /// The messages that may be more than they look like: a bridge's line about
 /// something it couldn't bring over, a call, a poll, a place without words. And
@@ -42,10 +45,16 @@ fn understood(room: &str, ev: &Value) -> Option<Event> {
 }
 
 impl Indexer<'_> {
-    /// Reads up to `pieces` pieces of the old messages again. True: there are
-    /// more. Once all are read it looks at what came since: an older Corvy may
-    /// have run for a while. Not within a transaction, it has its own.
+    /// Reads up to `pieces` pieces of the old messages again, and fewer if the
+    /// server is slow. True: there are more. Once all are read it looks at what
+    /// came since: an older Corvy may have run for a while. Not within a
+    /// transaction, it has its own.
     pub fn renew_old(&self, client: &Client, pieces: u32) -> Result<bool> {
+        self.renew_for(client, pieces, AT_ONCE)
+    }
+
+    fn renew_for(&self, client: &Client, pieces: u32, at_once: Duration) -> Result<bool> {
+        let start = Instant::now();
         for _ in 0..pieces {
             let mut pass: Pass = self.store.get_state(PASS)?.and_then(|p| serde_json::from_str(&p).ok()).unwrap_or_default();
             if pass.at.is_none() {
@@ -63,8 +72,12 @@ impl Indexer<'_> {
                 rows.collect::<Result<_, _>>()?
             };
             // All of them are asked for before anything is held up.
-            let mut found = vec![];
-            for (_, room, id) in &old {
+            let (mut found, mut last) = (vec![], None);
+            for (row, room, id) in &old {
+                if last.is_some() && start.elapsed() >= at_once {
+                    break;
+                }
+                last = Some(*row);
                 match client.event(room, id) {
                     Ok(ev) => found.extend(understood(room, &ev)),
                     // Then it stays as it is.
@@ -72,7 +85,6 @@ impl Indexer<'_> {
                     Err(e) => return Err(e),
                 }
             }
-            let last = old.last().map(|(rowid, ..)| *rowid);
             self.store.unnoticed(&self.owner, || {
                 let mut changed = vec![];
                 for e in &found {
@@ -90,6 +102,9 @@ impl Indexer<'_> {
                 self.store.set_state(PASS, &serde_json::to_string(&pass)?)?;
                 Ok(changed)
             })?;
+            if start.elapsed() >= at_once {
+                break;
+            }
         }
         Ok(true)
     }
@@ -111,23 +126,27 @@ impl Indexer<'_> {
     }
 
     /// Writes who is on a contact card into its message: a name and numbers,
-    /// so that search and agents find them.
+    /// so that search and agents find them. What someone wrote with it stands
+    /// below.
     pub fn read_cards(&self, client: &Client) -> Result<()> {
         self.read_cards_at(client, jiff::Timestamp::now().as_second())
     }
 
     fn read_cards_at(&self, client: &Client, now: i64) -> Result<()> {
         const LARGEST: u64 = 5 << 20;
-        for (id, file, above) in self.store.unread_cards(now)? {
-            let text = match client.download_up_to(&file, LARGEST) {
+        for (id, file, body) in self.store.unread_cards(now)? {
+            let (header, words) = bridged::split_header(&body);
+            let card = match client.download_up_to(&file, LARGEST) {
                 Ok(f) => {
                     let people = bridged::cards_as_text(&bridged::cards(&String::from_utf8_lossy(&f)));
-                    Some(if above.is_empty() { people } else { format!("{above}\n{people}") })
+                    let said = [people.as_str(), words].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
+                    let lines = if words.is_empty() { 0 } else { words.split('\n').count() };
+                    Some((if header.is_empty() { said } else { format!("{}\n{said}", header.trim_end()) }, lines))
                 }
                 Err(e) if only_this(client, &e) => None,
                 Err(e) => return Err(e),
             };
-            self.store.set_card(&id, text.as_deref(), now)?;
+            self.store.set_card(&id, card.as_ref().map(|(text, lines)| (text.as_str(), *lines)), now)?;
         }
         Ok(())
     }
@@ -400,6 +419,48 @@ mod tests {
     }
 
     #[test]
+    fn a_slow_server_holds_nothing_up_for_long() {
+        let mut o = old();
+        o.chat("!a:x");
+        for i in 0..5 {
+            o.line("!a:x", &format!("$p{i}"), i, OLD_PHOTO);
+        }
+        let (client, asked) = server(o.has.clone());
+        let ix = Indexer { store: &o.st, owner: "@owner:x".into() };
+        // No time at all: still one after the other, and each only once.
+        for i in 1..=5 {
+            assert!(ix.renew_for(&client, 9, Duration::ZERO).unwrap());
+            assert_eq!((asked.lock().unwrap().len(), o.is(&format!("$p{}", 5 - i)).0.as_str()), (i, "image"));
+        }
+        while ix.renew_for(&client, 9, Duration::ZERO).unwrap() {}
+        assert_eq!(asked.lock().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn a_file_that_came_while_an_older_corvy_ran_is_here() {
+        let mut o = old();
+        o.chat("!a:x");
+        for (id, kind) in [("$song", "audio"), ("$film", "video")] {
+            o.st.insert_event(&Event {
+                event_id: id.into(), room_id: "!a:x".into(), sender: "@mia:x".into(), ts: 1, kind: kind.into(), missing: Some("phone".into()), ..Default::default()
+            }).unwrap();
+            let file = json!({ "edits": id, "msgtype": format!("m.{kind}"), "body": "a.bin", "url": "mxc://x/1", "info": { "size": 9 } });
+            o.add("!a:x", &format!("{id}2"), 2, file);
+            // It has no idea of `missing` and `info`.
+            o.st.db.execute("UPDATE events SET missing = 'phone', info = NULL WHERE event_id = ?1", [id]).unwrap();
+        }
+        let r = Reader { store: &o.st, owner: "@owner:x".into(), blocked: Default::default(), pictures: true };
+        let all = r.read_chat("!a:x", 9, None, None, None).unwrap()["messages"].clone();
+        assert_eq!((&all[0]["missing"], &all[1]["missing"], all.as_array().unwrap().len()), (&Value::Null, &Value::Null, 2), "at once");
+        o.has.extend(["$song", "$film"].map(|id| (id.to_string(), b"{}".to_vec())));
+        let (client, _) = server(o.has.clone());
+        while o.renew(&client, 9).unwrap() {}
+        assert_eq!((o.is("$song"), o.is("$film")), (is("audio", "", ""), is("video", "", "")));
+        let known: i64 = o.st.db.query_row("SELECT count(*) FROM events WHERE replaces IS NULL AND info LIKE '%\"size\":9%'", [], |r| r.get(0)).unwrap();
+        assert_eq!(known, 2);
+    }
+
+    #[test]
     fn news_come_in_while_old_messages_have_to_wait() {
         let mut o = old();
         o.chat("!a:x");
@@ -429,7 +490,12 @@ mod tests {
             event_id: id.into(), room_id: "!a:x".into(), sender: "@mia:x".into(), ts: 1, kind: "file".into(), body: body.map(String::from),
             media_url: Some(format!("mxc://x/{file}")), mimetype: Some("text/vcard".into()), file_name: Some("Jo.vcf".into()), ..Default::default()
         };
-        for (body, file, id) in [(None, "jo", "$jo"), (Some("↷ Forwarded message"), "jo", "$on"), (None, "empty", "$empty"), (None, "lost", "$lost")] {
+        let both = "↷ Forwarded message\nThe plumber\n\nfrom Friday on";
+        let all = [
+            (None, "jo", "$jo"), (Some("↷ Forwarded message"), "jo", "$on"), (Some("The plumber"), "jo", "$words"), (Some(both), "jo", "$both"),
+            (None, "empty", "$empty"), (Some("The plumber"), "empty", "$odd"), (None, "lost", "$lost"),
+        ];
+        for (body, file, id) in all {
             o.st.insert_event(&card(body, file, id)).unwrap();
         }
         let jo = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Jo Winter\r\nTEL;waid=12025550102:+1 202-555-0102\r\nEND:VCARD";
@@ -443,9 +509,44 @@ mod tests {
         }
         assert_eq!(o.is("$jo").1, "Jo Winter\n+1 202-555-0102");
         assert_eq!(o.is("$on").1, "↷ Forwarded message\nJo Winter\n+1 202-555-0102");
-        assert_eq!((o.is("$empty").1, o.is("$lost").1), (String::new(), String::new()));
+        // What someone wrote with it is no name: it stands below, and the window
+        // is told how many lines of it there are.
+        assert_eq!(o.is("$words").1, "Jo Winter\n+1 202-555-0102\n\nThe plumber");
+        assert_eq!(o.is("$both").1, "↷ Forwarded message\nJo Winter\n+1 202-555-0102\n\nThe plumber\n\nfrom Friday on");
+        assert_eq!((o.is("$empty").1, o.is("$odd").1, o.is("$lost").1), (String::new(), "The plumber".into(), String::new()));
+        let mut r = Reader { store: &o.st, owner: "@owner:x".into(), blocked: Default::default(), pictures: true };
+        let words = |r: &Reader| -> Vec<Value> {
+            let all = r.read_chat("!a:x", 9, None, None, None).unwrap();
+            ["$jo", "$on", "$words", "$both", "$empty", "$odd", "$lost"].map(|id| all["messages"].as_array().unwrap().iter().find(|m| m["id"] == id).unwrap()["attachment"]["words"].clone()).into()
+        };
+        assert_eq!(json!(words(&r)), json!([0, 0, 1, 3, 0, 1, null]));
+        r.pictures = false;
+        assert!(words(&r).iter().all(Value::is_null), "agents have the text");
         assert_eq!(asked.lock().unwrap().iter().filter(|f| *f == "lost").count(), 3, "then it is left alone");
-        assert_eq!(asked.lock().unwrap().len(), 6);
+        assert_eq!(asked.lock().unwrap().len(), 9);
+    }
+
+    #[test]
+    fn a_card_from_before_is_read_and_keeps_its_size() {
+        let mut o = old();
+        o.chat("!a:x");
+        for done in ["member_pictures", "network_mutes", "files_taken"] {
+            o.st.set_state(done, "1").unwrap();
+        }
+        o.add("!a:x", "$jo", 1, json!({ "msgtype": "m.file", "body": "Jo.vcf", "url": "mxc://x/jo", "info": { "mimetype": "text/vcard", "size": 90 } }));
+        o.has.push(("jo".into(), b"BEGIN:VCARD\nFN:Jo Winter\nEND:VCARD".to_vec()));
+        o.has.push(("sync".into(), br#"{"next_batch":"s1"}"#.to_vec()));
+        o.line("!a:x", "$l", 2, OLD_PHOTO);
+        let ix = Indexer { store: &o.st, owner: "@owner:x".into() };
+        // The server stumbles over a newer message, and the old ones wait.
+        let (client, _) = refusing(o.has.clone(), &[("$l", 500)]);
+        ix.round(&client, 0).unwrap();
+        assert_eq!(o.is("$jo").1, "", "not before its size is known");
+        for _ in 0..9 {
+            ix.round(&client, 0).unwrap();
+        }
+        let info: String = o.st.db.query_row("SELECT info FROM events WHERE event_id = '$jo'", [], |r| r.get(0)).unwrap();
+        assert_eq!((o.is("$jo").1.as_str(), info.as_str()), ("Jo Winter", r#"{"size":90,"words":0}"#));
     }
 
     #[test]

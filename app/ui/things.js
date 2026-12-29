@@ -19,7 +19,7 @@ function passedOn(text = '') {
 // contact and a thing that is only named have theirs in it already.
 function saidOf(m) {
   const [on, text] = passedOn(m.text);
-  if (isContact(m)) return [on, ''];
+  if (isContact(m)) return [on, cardOf(m)[1]];
   return [on, absent(m) && m.kind === 'other' ? text.split('\n').slice(1).join('\n') : text];
 }
 
@@ -104,9 +104,14 @@ const isVoice = (m) => m.attachment.voice || !m.attachment.name || /^voice messa
 
 const isContact = (m) => m.kind === 'file' && /^text\/(x-)?(vcard|vcf|directory)\b/.test(m.attachment?.type || '');
 // The index has a name, then numbers and addresses, each in its line; an empty
-// line before the next person.
+// line before the next person. The last ones, as many as `words` says, are what
+// someone wrote with it, and so are all as long as nobody has read the card.
+function cardOf(m) {
+  const lines = passedOn(m.text)[1].split('\n'), at = Math.max(0, lines.length - (m.attachment.words ?? lines.length));
+  return [lines.slice(0, at).join('\n'), lines.slice(at).join('\n')];
+}
 function contact(m) {
-  const people = passedOn(m.text)[1].split('\n\n').map((p) => p.split('\n').filter(Boolean)).filter((p) => p.length);
+  const people = cardOf(m)[0].split('\n\n').map((p) => p.split('\n').filter(Boolean)).filter((p) => p.length);
   if (!people.length) return [fileRow(m)];
   const more = people.length > 1 && /^and \d+ more$/.test(people.at(-1)[0]) && people.pop()[0]; // of a whole address book
   return [
