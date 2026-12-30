@@ -4,20 +4,19 @@
 //! First a file is made ready: copied to a folder of Corvy's own, turned into
 //! what the chat takes, and rid of the place it was taken. That happens as soon
 //! as the user has chosen it, so that what doesn't work shows before anything is
-//! sent. Then it goes to the local server and from there to the bridge.
+//! sent. Then it goes to the local server, and a message with it from there to
+//! the bridge (`Packing`).
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use rusqlite::OptionalExtension;
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
 
-use crate::matrix::{answer_to, text_message, Client, NoAnswer};
+use crate::matrix::{answer_to, Client};
 use crate::store::Store;
 use crate::{kinds, moving, picture, video};
 
@@ -86,9 +85,24 @@ impl Taken {
 
     /// Whether this text can go with such a file, or has to go on its own.
     fn caption(&self, kind: &str, text: &str) -> bool {
-        let Some(kind) = self.0.get(kind) else { return false };
-        let most = kind["max_caption_length"].as_u64().filter(|n| *n > 0).unwrap_or(u64::MAX);
-        kind["caption"].as_i64() > Some(0) && text.chars().count() as u64 <= most
+        text.chars().count() as u64 <= self.words(kind)
+    }
+
+    /// So many letters can go with such a file; 0: none.
+    fn words(&self, kind: &str) -> u64 {
+        let Some(kind) = self.0.get(kind).filter(|k| k["caption"].as_i64() > Some(0)) else { return 0 };
+        kind["max_caption_length"].as_u64().filter(|n| *n > 0).unwrap_or(1 << 40)
+    }
+
+    /// The same for a file that looks like this (`Ready::looks`). The window
+    /// goes by it when it draws a message before it is sent.
+    pub fn words_with(&self, looks: &str) -> u64 {
+        self.words(match looks {
+            "picture" => PICTURE,
+            "video" => VIDEO,
+            "sound" => SOUND,
+            _ => FILE,
+        })
     }
 }
 
@@ -392,270 +406,60 @@ fn seconds_of(sound: &Path) -> Option<f64> {
     said.split("estimated duration: ").nth(1)?.split(' ').next()?.parse().ok()
 }
 
-/// A file on its way out, over every try.
-pub struct Outgoing {
-    /// The number the window knows it by.
-    pub id: String,
-    pub ready: Ready,
-    /// Set when the user takes it away: it doesn't go then, unless it just has.
-    gone: Arc<AtomicBool>,
-    /// Its own for good: the server sends nothing twice under the same one.
-    txn: String,
-    /// Where it and its small picture are on the local server.
-    uploaded: Option<(String, Option<String>)>,
-    /// What was sent when the server gave no answer. Nobody knows whether it
-    /// got it, so exactly this is sent again before anything else. With it, the
-    /// text that went along.
-    unsure: Option<(Value, Option<String>)>,
-    /// The same about that text alone, for when the file is taken away. Goes
-    /// before that if the user empties the field.
-    pub doubt: Option<Unsure>,
-}
-
-impl Outgoing {
-    pub fn new(ready: Ready, id: &str, gone: Arc<AtomicBool>) -> Outgoing {
-        let txn = format!("file{}-{id}", jiff::Timestamp::now().as_nanosecond());
-        Outgoing { id: id.into(), ready, gone, txn, uploaded: None, unsure: None, doubt: None }
-    }
-
-    fn is_gone(&self) -> bool {
-        self.gone.load(Ordering::Relaxed)
-    }
-}
-
-/// A text nobody knows the fate of: it went alone and got no answer, or with a
-/// file that was taken away since. It stays that until it is settled, whatever
-/// goes wrong meanwhile. The same text again, to the same message, is the same.
-/// The window writes it down with the text, so it outlasts a restart too.
-#[derive(Clone, Serialize, Deserialize)]
-pub struct Unsure {
-    content: Value,
-    txn: String,
-    when: SystemTime,
-    /// The text in the field was another one since.
-    #[serde(skip)]
-    changed: bool,
-}
-
-impl Unsure {
-    /// Later the same words are meant as a new message. As long as the text just
-    /// stands there it is the same one, also over days and a restart.
-    const LASTS: Duration = Duration::from_secs(7 * 24 * 3600);
-    /// Changed and changed back it is probably a slip that was put right.
-    const CHANGED: Duration = Duration::from_secs(3600);
-
-    fn now(content: Value, txn: String) -> Unsure {
-        Unsure { content, txn, when: SystemTime::now(), changed: false }
-    }
-
-    fn new(text: &str, reply_to: Option<&str>) -> Unsure {
-        Unsure::now(text_message(text, None, reply_to), format!("app{}", jiff::Timestamp::now().as_nanosecond()))
-    }
-
-    pub fn text(&self) -> &str {
-        self.content["body"].as_str().unwrap_or_default()
-    }
-
-    pub fn reply_to(&self) -> Option<&str> {
-        self.content["m.relates_to"]["m.in_reply_to"]["event_id"].as_str()
-    }
-
-    /// This stands in the field now.
-    pub fn stands(&mut self, text: &str) {
-        self.changed |= text.trim() != self.text();
-    }
-
-    fn is(&self, text: &str, reply_to: Option<&str>) -> bool {
-        let answers = self.content.get("m.relates_to") == reply_to.map(answer_to).as_ref();
-        let lasts = if self.changed { Self::CHANGED } else { Self::LASTS };
-        self.text() == text && answers && self.when.elapsed().unwrap_or_default() < lasts
-    }
-}
-
-/// Sends a text on its own. `unsure` is what the last try in this chat left, and
-/// what this one leaves. `goes` hears what is sent right before it is: until
-/// this returns, nobody knows whether it arrived. Returns the id of the message.
-pub fn send_text(client: &Client, room: &str, text: &str, reply_to: Option<&str>, unsure: &mut Option<Unsure>, goes: &dyn Fn(&Unsure)) -> Result<String> {
-    let (mut one, mut again) = match unsure.take() {
-        Some(before) if before.is(text, reply_to) => (before, true),
-        _ => (Unsure::new(text, reply_to), false),
-    };
-    let sent = (|| {
-        // The file it went with isn't wanted any more, so that message can't be
-        // sent again; but the server knows whether it got it.
-        if let Some(file) = one.content["url"].as_str() {
-            if let Some(id) = client.message_with(room, file)? {
-                return Ok(id);
-            }
-            (one, again) = (Unsure::new(text, reply_to), false);
-        }
-        goes(&one);
-        client.send_message(room, &one.content, &one.txn)
-    })();
-    sent.map_err(|e| {
-        let unknown = again || e.is::<NoAnswer>();
-        if unknown {
-            *unsure = Some(one);
-        }
-        not_sent("The text", e, unknown)
-    })
-}
-
-pub struct Sending<'a> {
+/// Makes messages out of files, for one chat after the other. What comes out is
+/// written down and sent as it is, also if it has to be sent again (outbox.rs).
+pub struct Packing<'a> {
     pub store: &'a Store,
     pub client: &'a Client,
     /// Whether the user can send on this network now (`can_send`).
     pub ready: &'a dyn Fn(&str) -> Result<()>,
-    /// Hears of the text right before it goes, alone or with a file (`send_text`).
-    pub goes: &'a dyn Fn(&Unsure),
 }
 
-/// How far it got. What was sent is out; the rest stays with the user.
-#[derive(Debug, Default, PartialEq)]
-pub struct Outcome {
-    /// The numbers of the files that went.
-    pub sent: Vec<String>,
-    pub text_sent: bool,
-    pub error: Option<String>,
-}
-
-impl Sending<'_> {
-    /// Sends the files in their order, the text with the first of them; both
-    /// as an answer to `reply_to`, if there is one. What the last try left
-    /// unsure goes before all others. `step` hears which one it is at. A file
-    /// that is taken away meanwhile is passed over. Ends at the first thing that
-    /// doesn't work.
-    pub fn send(&self, room: &str, files: &mut [Outgoing], text: &str, reply_to: Option<&str>, unsure: &mut Option<Unsure>, step: &dyn Fn(usize)) -> Outcome {
-        let mut done = Outcome { text_sent: text.is_empty(), ..Default::default() };
-        if let Err(e) = self.all(room, files, text, reply_to, unsure, step, &mut done) {
-            done.error = Some(format!("{e:#}"));
-        }
-        done
+impl Packing<'_> {
+    /// Whether this text can go along with the file. If not, it goes before it on
+    /// its own; so does one that is the file's name, because the network would
+    /// take it for just that.
+    pub fn together(&self, room: &str, file: &Ready, text: &str) -> Result<bool> {
+        Ok(text.is_empty() || (self.taken(room)?.caption(file.kind, text) && text != file.name))
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn all(
-        &self,
-        room: &str,
-        files: &mut [Outgoing],
-        text: &str,
-        reply_to: Option<&str>,
-        unsure: &mut Option<Unsure>,
-        step: &dyn Fn(usize),
-        done: &mut Outcome,
-    ) -> Result<()> {
-        let taken = Taken::of(self.store, room)?.context("this chat takes no files")?;
-        self.logged_in(room)?;
-        let mut quote = reply_to;
-        // Changed, it is another one.
-        *unsure = unsure.take().filter(|u| u.is(text, reply_to));
-        files.sort_by_key(|f| f.unsure.is_none());
-        for (n, file) in files.iter_mut().enumerate() {
-            if file.is_gone() {
-                *unsure = file.doubt.take().filter(|u| u.is(text, quote)).or(unsure.take());
-                continue;
-            }
-            step(n);
-            let name = file.ready.name.clone();
-            let failed = |e, unknown| not_sent(&format!("“{name}”"), e, unknown);
-            if let Some((content, with)) = &file.unsure {
-                let doubt = (with.as_deref() == Some(text)).then(|| Unsure::now(content.clone(), file.txn.clone()));
-                doubt.iter().for_each(self.goes);
-                if let Err(e) = self.client.send_message(room, content, &file.txn) {
-                    file.doubt = doubt.or(file.doubt.take());
-                    return Err(failed(e, true));
-                }
-                done.text_sent |= doubt.is_some();
-                quote = quote.filter(|id| content["m.relates_to"] != answer_to(id));
-                done.sent.push(file.id.clone());
-                continue;
-            }
-            let up = self.upload(file);
-            // Its copy went with it, so that is no error.
-            if file.is_gone() {
-                continue;
-            }
-            up.with_context(|| format!("“{name}” wasn’t sent"))?;
-            // A text that may be there already goes first and alone: with a file
-            // it would be there twice.
-            let together = !done.text_sent && unsure.is_none() && taken.caption(file.ready.kind, text) && text != file.ready.name;
-            if !done.text_sent && !together {
-                send_text(self.client, room, text, quote.take(), unsure, self.goes)?;
-                done.text_sent = true;
-            }
-            let content = content_of(file, together.then_some(text), quote);
-            if file.is_gone() {
-                continue;
-            }
-            let doubt = together.then(|| Unsure::now(content.clone(), file.txn.clone()));
-            doubt.iter().for_each(self.goes);
-            if let Err(e) = self.client.send_message(room, &content, &file.txn) {
-                let unknown = e.is::<NoAnswer>();
-                file.doubt = doubt.filter(|_| unknown);
-                file.unsure = unknown.then(|| (content, together.then(|| text.to_string())));
-                return Err(failed(e, unknown));
-            }
-            done.text_sent |= together;
-            quote = None;
-            done.sent.push(file.id.clone());
-        }
-        // With every file taken away the text waits too: it was about them.
-        if !done.text_sent && !done.sent.is_empty() {
-            send_text(self.client, room, text, quote, unsure, self.goes)?;
-            done.text_sent = true;
-        }
-        Ok(())
-    }
-
-    fn logged_in(&self, room: &str) -> Result<()> {
+    /// Puts the file onto the local server and returns the message with it.
+    pub fn file(&self, room: &str, file: &Ready, text: &str, reply_to: Option<&str>) -> Result<Value> {
+        self.taken(room)?;
         let network: Option<String> =
             self.store.db.query_row("SELECT network FROM rooms WHERE room_id = ?1", [room], |r| r.get(0)).optional()?.flatten();
-        network.map_or(Ok(()), |n| (self.ready)(&n))
-    }
-
-    fn upload(&self, file: &mut Outgoing) -> Result<()> {
-        if file.uploaded.is_some() {
-            return Ok(());
-        }
-        let ready = &file.ready;
-        let bytes = std::fs::File::open(&ready.path).context("it isn’t on this Mac any more")?;
+        network.map_or(Ok(()), |n| (self.ready)(&n))?;
+        let bytes = std::fs::File::open(&file.path).with_context(|| format!("“{}” isn’t on this Mac any more", file.name))?;
         // Only a video needs the small one: the bridges can't make it here.
-        let small = match &ready.small {
-            Some((bytes, mime, _)) if ready.kind == VIDEO => Some(self.client.upload(&bytes[..], bytes.len() as u64, mime)?),
+        let small = match &file.small {
+            Some((bytes, mime, _)) if file.kind == VIDEO => Some(self.client.upload(&bytes[..], bytes.len() as u64, mime)?),
             _ => None,
         };
-        file.uploaded = Some((self.client.upload(bytes, ready.size, &ready.mime)?, small));
-        Ok(())
+        let url = self.client.upload(bytes, file.size, &file.mime)?;
+        Ok(content_of(file, &url, small.as_deref(), text, reply_to))
     }
-}
 
-/// `unknown`: without an answer to this try or one before, it would be wrong to
-/// say it wasn't sent.
-fn not_sent(what: &str, e: anyhow::Error, unknown: bool) -> anyhow::Error {
-    if !unknown {
-        return e.context(format!("{what} wasn’t sent"));
+    fn taken(&self, room: &str) -> Result<Taken> {
+        Taken::of(self.store, room)?.context("This chat takes no files any more")
     }
-    let why = if e.is::<NoAnswer>() { "Corvy’s server gave no answer".into() } else { format!("{e:#}") };
-    anyhow!("{what} may not have been sent: {why}. Send it again; it doesn’t arrive twice.")
 }
 
 /// The message. A `body` that isn't the file's name is the text to it.
-fn content_of(file: &Outgoing, text: Option<&str>, reply_to: Option<&str>) -> Value {
-    let ready = &file.ready;
-    let (url, small) = file.uploaded.clone().unwrap_or_default();
-    let mut info = json!({ "mimetype": ready.mime, "size": ready.size });
-    if let (Some((w, h)), true) = (ready.sides, ready.kind != FILE) {
+fn content_of(file: &Ready, url: &str, small: Option<&str>, text: &str, reply_to: Option<&str>) -> Value {
+    let mut info = json!({ "mimetype": file.mime, "size": file.size });
+    if let (Some((w, h)), true) = (file.sides, file.kind != FILE) {
         info["w"] = w.into();
         info["h"] = h.into();
     }
-    if let Some(ms) = ready.ms {
+    if let Some(ms) = file.ms {
         info["duration"] = ms.into();
     }
-    if let (Some(url), Some((bytes, mime, (w, h)))) = (small, &ready.small) {
+    if let (Some(url), Some((bytes, mime, (w, h)))) = (small, &file.small) {
         info["thumbnail_url"] = url.into();
         info["thumbnail_info"] = json!({ "mimetype": mime, "size": bytes.len(), "w": w, "h": h });
     }
-    let mut content = json!({ "msgtype": ready.kind, "body": text.unwrap_or(&ready.name), "filename": ready.name, "url": url, "info": info });
+    let body = if text.is_empty() { &file.name } else { text };
+    let mut content = json!({ "msgtype": file.kind, "body": body, "filename": file.name, "url": url, "info": info });
     if let Some(id) = reply_to {
         content["m.relates_to"] = answer_to(id);
     }
@@ -665,38 +469,18 @@ fn content_of(file: &Outgoing, text: Option<&str>, reply_to: Option<&str>) -> Va
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::{Cell, RefCell};
+    use crate::matrix::{passes, reason};
+    use std::cell::Cell;
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
-    /// What the server does with the next message.
-    #[derive(Clone, Copy, PartialEq)]
-    enum Mood {
-        Fine,
-        /// Says no.
-        Refuses,
-        /// Takes it, and the connection breaks off.
-        Silent,
-        /// The connection breaks off before it has taken it.
-        Deaf,
-    }
-
-    #[derive(Default)]
-    struct Heard {
-        uploads: Vec<(String, Vec<u8>)>,
-        /// Each message once, by its transaction, as Tuwunel does it.
-        messages: Vec<(String, Value)>,
-        moods: Vec<Mood>,
-        /// What the user does as soon as a message has arrived.
-        then: Option<Box<dyn FnMut() + Send>>,
-    }
-
-    fn server() -> (String, Arc<Mutex<Heard>>) {
+    /// Takes files and says how large they may be.
+    fn server() -> (String, Arc<Mutex<Vec<(String, Vec<u8>)>>>) {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let at = format!("http://{}", l.local_addr().unwrap());
-        let heard = Arc::new(Mutex::new(Heard::default()));
-        let log = heard.clone();
+        let uploads = Arc::new(Mutex::new(Vec::new()));
+        let log = uploads.clone();
         std::thread::spawn(move || {
             for conn in l.incoming() {
                 let mut conn = BufReader::new(conn.unwrap());
@@ -708,61 +492,27 @@ mod tests {
                 assert!(field("transfer-encoding:").is_none(), "its length is said before");
                 let mut body = vec![0; field("content-length:").map_or(0, |l| l.parse().unwrap())];
                 conn.read_exact(&mut body).unwrap();
-                let path = head.split(' ').nth(1).unwrap().to_string();
-                let mut heard = log.lock().unwrap();
-                let mut code = "200 OK";
-                let answer;
-                if path.ends_with("/media/v3/upload") {
-                    heard.uploads.push((field("content-type:").unwrap(), body));
-                    answer = json!({ "content_uri": format!("mxc://x/{}", heard.uploads.len()) });
-                } else if path.ends_with("/media/config") {
-                    answer = json!({ "m.upload.size": 25_165_824 });
-                } else if path.contains("/rooms/%21r%3Ax/messages?dir=b") {
-                    let all = heard.messages.iter().rev().enumerate();
-                    answer = json!({ "chunk": all.map(|(n, (_, m))| json!({ "event_id": format!("$m{n}"), "content": m })).collect::<Vec<_>>() });
+                let answer = if head.contains("/media/config") {
+                    json!({ "m.upload.size": 25_165_824 })
                 } else {
-                    assert!(path.contains("/rooms/%21r%3Ax/send/m.room.message/"), "{path}");
-                    let txn = path.rsplit('/').next().unwrap().to_string();
-                    let mood = if heard.moods.is_empty() { Mood::Fine } else { heard.moods.remove(0) };
-                    if mood == Mood::Refuses {
-                        code = "500 Internal Server Error";
-                        answer = json!({ "error": "disk full" });
-                    } else {
-                        let known = heard.messages.iter().position(|(t, _)| *t == txn);
-                        let n = match known {
-                            Some(n) => n,
-                            None if mood == Mood::Deaf => 0,
-                            None => {
-                                heard.messages.push((txn, serde_json::from_slice(&body).unwrap()));
-                                heard.then.iter_mut().for_each(|then| then());
-                                heard.messages.len() - 1
-                            }
-                        };
-                        if mood != Mood::Fine {
-                            continue;
-                        }
-                        answer = json!({ "event_id": format!("$e{n}") });
-                    }
+                    assert!(head.starts_with("POST /_matrix/media/v3/upload "), "{head}");
+                    let mut all = log.lock().unwrap();
+                    all.push((field("content-type:").unwrap(), body));
+                    json!({ "content_uri": format!("mxc://x/{}", all.len()) })
                 }
-                let answer = answer.to_string();
-                write!(conn.get_mut(), "HTTP/1.1 {code}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len()).unwrap();
+                .to_string();
+                write!(conn.get_mut(), "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len()).unwrap();
             }
         });
-        (at, heard)
+        (at, uploads)
     }
 
     struct Chat {
         dir: tempfile::TempDir,
         store: Store,
         client: Client,
-        heard: Arc<Mutex<Heard>>,
+        uploads: Arc<Mutex<Vec<(String, Vec<u8>)>>>,
         logged_out: Cell<bool>,
-        steps: RefCell<Vec<usize>>,
-        unsure: RefCell<Option<Unsure>>,
-        /// What was said right before a text went, as it is written down.
-        went: RefCell<Vec<String>>,
-        /// What the user does while it is at this file.
-        at_step: RefCell<Box<dyn FnMut(usize)>>,
     }
 
     impl Chat {
@@ -778,50 +528,26 @@ mod tests {
                 "m.file": { "mime_types": { "*/*": 2 }, "caption": 2 },
                 "m.sticker": { "mime_types": { "image/webp": 2 } } } });
             store.set_files_taken("!r:x", taken_in(&features).as_deref()).unwrap();
-            let (at, heard) = server();
-            let client = Client::new(&at, "token");
-            Chat { dir, store, client, heard, logged_out: Cell::new(false), steps: Default::default(), unsure: Default::default(), went: Default::default(), at_step: RefCell::new(Box::new(|_| ())) }
+            let (at, uploads) = server();
+            Chat { dir, store, client: Client::new(&at, "token"), uploads, logged_out: Cell::new(false) }
         }
 
-        fn file(&self, kind: &'static str, name: &str, mime: &str) -> Outgoing {
+        fn file(&self, kind: &'static str, name: &str, mime: &str) -> Ready {
             let path = self.dir.path().join(name);
             std::fs::write(&path, name).unwrap();
             let small = (kind == VIDEO).then(|| (b"still".to_vec(), "image/jpeg".to_string(), (256, 144)));
             let (sides, ms) = ((kind != FILE).then_some((1920, 1080)), (kind == VIDEO).then_some(12_500));
-            Outgoing::new(Ready { kind, name: name.into(), mime: mime.into(), path, size: name.len() as u64, sides, ms, small }, name, Default::default())
+            Ready { kind, name: name.into(), mime: mime.into(), path, size: name.len() as u64, sides, ms, small }
         }
 
-        fn picture(&self, name: &str) -> Outgoing {
-            self.file(PICTURE, name, "image/jpeg")
-        }
-
-        fn send(&self, files: &mut [Outgoing], text: &str, reply_to: Option<&str>) -> Outcome {
+        fn packing<T>(&self, client: &Client, how: impl FnOnce(&Packing) -> T) -> T {
             let ready = |network: &str| if self.logged_out.get() { bail!("{network} is logged out") } else { Ok(()) };
-            let sending = Sending { store: &self.store, client: &self.client, ready: &ready, goes: &|u| self.went.borrow_mut().push(serde_json::to_string(u).unwrap()) };
-            sending.send("!r:x", files, text, reply_to, &mut self.unsure.borrow_mut(), &|n| {
-                self.steps.borrow_mut().push(n);
-                (self.at_step.borrow_mut())(n);
-            })
+            how(&Packing { store: &self.store, client, ready: &ready })
         }
 
-        fn moods(&self, moods: &[Mood]) {
-            self.heard.lock().unwrap().moods = moods.to_vec();
+        fn pack(&self, file: &Ready, text: &str, reply_to: Option<&str>) -> Result<Value> {
+            self.packing(&self.client, |p| p.file("!r:x", file, text, reply_to))
         }
-
-        /// Each message as "kind: text", with ↩ if it is an answer.
-        fn sent(&self) -> Vec<String> {
-            let heard = self.heard.lock().unwrap();
-            let one = |m: &Value| {
-                let answer = if m["m.relates_to"]["m.in_reply_to"]["event_id"] == "$q" { "↩ " } else { "" };
-                let file = m["filename"].as_str().filter(|f| *f != m["body"]).map(|f| format!(" [{f}]")).unwrap_or_default();
-                format!("{answer}{}: {}{file}", m["msgtype"].as_str().unwrap(), m["body"].as_str().unwrap())
-            };
-            heard.messages.iter().map(|(_, m)| one(m)).collect()
-        }
-    }
-
-    fn all(ids: &[&str]) -> Outcome {
-        Outcome { sent: ids.iter().map(|id| id.to_string()).collect(), text_sent: true, error: None }
     }
 
     #[test]
@@ -848,320 +574,54 @@ mod tests {
     }
 
     #[test]
-    fn the_text_goes_with_the_first_file() {
+    fn a_file_is_put_onto_the_server_and_its_message_says_what_it_is() {
         let c = Chat::new();
-        let mut files = [c.picture("a.jpg"), c.file(VIDEO, "b.mp4", "video/mp4"), c.file(FILE, "c.pdf", "application/pdf")];
-        assert_eq!(c.send(&mut files, "From today", Some("$q")), all(&["a.jpg", "b.mp4", "c.pdf"]));
-        assert_eq!(c.sent(), ["↩ m.image: From today [a.jpg]", "m.video: b.mp4", "m.file: c.pdf"]);
-        assert_eq!(*c.steps.borrow(), [0, 1, 2]);
-        let heard = c.heard.lock().unwrap();
-        let types: Vec<_> = heard.uploads.iter().map(|(mime, bytes)| (mime.as_str(), bytes.as_slice())).collect();
-        assert_eq!(types, [("image/jpeg", &b"a.jpg"[..]), ("image/jpeg", b"still"), ("video/mp4", b"b.mp4"), ("application/pdf", b"c.pdf")]);
-        assert_eq!(heard.messages[0].1["info"], json!({ "mimetype": "image/jpeg", "size": 5, "w": 1920, "h": 1080 }));
-        assert_eq!(heard.messages[1].1["url"], "mxc://x/3");
-        assert_eq!(heard.messages[1].1["info"], json!({ "mimetype": "video/mp4", "size": 5, "w": 1920, "h": 1080, "duration": 12_500,
-            "thumbnail_url": "mxc://x/2", "thumbnail_info": { "mimetype": "image/jpeg", "size": 5, "w": 256, "h": 144 } }));
+        let picture = c.pack(&c.file(PICTURE, "a.jpg", "image/jpeg"), "From today", Some("$q")).unwrap();
+        assert_eq!(picture, json!({ "msgtype": "m.image", "body": "From today", "filename": "a.jpg", "url": "mxc://x/1",
+            "info": { "mimetype": "image/jpeg", "size": 5, "w": 1920, "h": 1080 }, "m.relates_to": { "m.in_reply_to": { "event_id": "$q" } } }));
+        // Read back, one without a text has none: its name stands there.
+        let video = c.pack(&c.file(VIDEO, "b.mp4", "video/mp4"), "", None).unwrap();
+        assert_eq!(video, json!({ "msgtype": "m.video", "body": "b.mp4", "filename": "b.mp4", "url": "mxc://x/3",
+            "info": { "mimetype": "video/mp4", "size": 5, "w": 1920, "h": 1080, "duration": 12_500,
+                "thumbnail_url": "mxc://x/2", "thumbnail_info": { "mimetype": "image/jpeg", "size": 5, "w": 256, "h": 144 } } }));
+        let uploads = c.uploads.lock().unwrap();
+        let types: Vec<_> = uploads.iter().map(|(mime, bytes)| (mime.as_str(), bytes.as_slice())).collect();
+        assert_eq!(types, [("image/jpeg", &b"a.jpg"[..]), ("image/jpeg", b"still"), ("video/mp4", b"b.mp4")]);
     }
 
     #[test]
-    fn a_text_that_cannot_go_with_the_file_goes_before_it() {
-        // Dropped with a sound, too long for a picture, and one the network
-        // would take for the file's name.
+    fn a_text_goes_along_where_the_network_takes_it_and_shows_it_as_one() {
         let c = Chat::new();
-        for (file, text) in [(c.file(SOUND, "a.mp3", "audio/mpeg"), "Listen"), (c.picture("b.jpg"), "longer than twenty letters"), (c.picture("c.jpg"), "c.jpg")] {
-            c.heard.lock().unwrap().messages.clear();
-            let (kind, name) = (file.ready.kind, file.ready.name.clone());
-            assert_eq!(c.send(&mut [file], text, Some("$q")), all(&[&name]));
-            assert_eq!(c.sent(), [format!("↩ m.text: {text}"), format!("{kind}: {name}")]);
-        }
-        // Read back, a file without a text has none.
-        assert_eq!(c.send(&mut [c.picture("d.jpg")], "", Some("$q")), all(&["d.jpg"]));
-        assert_eq!(c.sent().last().unwrap(), "↩ m.image: d.jpg");
-    }
-
-    #[test]
-    fn nothing_goes_out_twice_and_nothing_gets_lost() {
-        let c = Chat::new();
-        let mut files = vec![c.picture("a.jpg"), c.picture("b.jpg")];
-        // The server says no to the second one.
-        c.moods(&[Mood::Fine, Mood::Refuses]);
-        let no = "“b.jpg” wasn’t sent: Matrix server answered 500: {\"error\":\"disk full\"}".to_string();
-        assert_eq!(c.send(&mut files, "Hi", None), Outcome { error: Some(no), ..all(&["a.jpg"]) });
-        files.remove(0);
-        assert_eq!(c.send(&mut files, "", None), all(&["b.jpg"]));
-        assert_eq!(c.sent(), ["m.image: Hi [a.jpg]", "m.image: b.jpg"]);
-        assert_eq!(c.heard.lock().unwrap().uploads.len(), 2, "what is up there isn't put there again");
-
-        // It got the message, but nobody knows: the same again changes nothing.
-        for (text, after) in [("Look", vec!["m.image: Look [c.jpg]"]), ("Look here", vec!["m.image: Look [c.jpg]", "m.text: Look here"])] {
-            c.heard.lock().unwrap().messages.clear();
-            let mut files = [c.picture("c.jpg")];
-            c.moods(&[Mood::Silent]);
-            let first = c.send(&mut files, "Look", None);
-            assert!(first.sent.is_empty() && !first.text_sent && first.error.unwrap().starts_with("“c.jpg” may not have been sent"));
-            assert_eq!(c.send(&mut files, text, None), all(&["c.jpg"]));
-            assert_eq!(c.sent(), after);
-        }
-        // It didn't get it: then it does now.
-        c.heard.lock().unwrap().messages.clear();
-        let mut files = [c.picture("d.jpg")];
-        c.moods(&[Mood::Deaf]);
-        assert!(c.send(&mut files, "One", None).sent.is_empty());
-        assert_eq!(c.send(&mut files, "One", None), all(&["d.jpg"]));
-        assert_eq!(c.sent(), ["m.image: One [d.jpg]"]);
-        // After a clear no, a corrected text is the one that goes.
-        let mut files = [c.picture("e.jpg")];
-        c.moods(&[Mood::Refuses]);
-        c.send(&mut files, "Teh", None);
-        assert_eq!(c.send(&mut files, "The", None), all(&["e.jpg"]));
-        assert_eq!(c.sent().last().unwrap(), "m.image: The [e.jpg]");
-        // A text of its own is not sent twice either.
-        c.heard.lock().unwrap().messages.clear();
-        let mut files = [c.file(SOUND, "f.mp3", "audio/mpeg")];
-        c.moods(&[Mood::Silent]);
-        let first = c.send(&mut files, "Listen", None);
-        assert!(!first.text_sent && first.error.unwrap().starts_with("The text may not have been sent"));
-        assert_eq!(c.send(&mut files, "Listen", None), all(&["f.mp3"]));
-        assert_eq!(c.sent(), ["m.text: Listen", "m.audio: f.mp3"]);
-    }
-
-    /// After a break the user may add a file, and the cards stand in another
-    /// order. The text must not go once with each.
-    #[test]
-    fn what_is_unsure_goes_first_wherever_it_stands_now() {
-        let c = Chat::new();
-        // The picture went with the text. Now a sharper one stands before it.
-        c.moods(&[Mood::Silent]);
-        let first = c.picture("a.jpg");
-        let mut files = [c.picture("b.jpg"), first];
-        c.send(&mut files[1..], "Look", Some("$q"));
-        assert_eq!(c.send(&mut files, "Look", Some("$q")), all(&["a.jpg", "b.jpg"]));
-        assert_eq!(c.sent(), ["↩ m.image: Look [a.jpg]", "m.image: b.jpg"]);
-
-        // The text went on its own, because it was with a sound. With a picture
-        // it would go along, or it is sent without any file after all.
-        for more in [vec![c.picture("d.jpg")], vec![]] {
-            c.heard.lock().unwrap().messages.clear();
-            c.moods(&[Mood::Silent]);
-            let mut files = more;
-            files.push(c.file(SOUND, "c.mp3", "audio/mpeg"));
-            let last = files.len() - 1;
-            assert!(!c.send(&mut files[last..], "Listen", None).text_sent);
-            if last > 0 {
-                assert_eq!(c.send(&mut files, "Listen", None), all(&["d.jpg", "c.mp3"]));
-                assert_eq!(c.sent(), ["m.text: Listen", "m.image: d.jpg", "m.audio: c.mp3"]);
-            } else {
-                send_text(&c.client, "!r:x", "Listen", None, &mut c.unsure.borrow_mut(), &|_| ()).unwrap();
-                assert_eq!(c.sent(), ["m.text: Listen"]);
-            }
-            assert!(c.unsure.borrow().is_none());
+        let taken = Taken::of(&c.store, "!r:x").unwrap().unwrap();
+        assert_eq!(["picture", "video", "sound", "file"].map(|looks| taken.words_with(looks)), [20, 1 << 40, 0, 1 << 40]);
+        // With a sound, too long for a picture, and one that would be taken for
+        // the file's name.
+        for (kind, name, text, along) in [
+            (PICTURE, "a.jpg", "Look", true), (SOUND, "a.mp3", "Listen", false), (SOUND, "a.mp3", "", true),
+            (PICTURE, "b.jpg", "longer than twenty letters", false), (PICTURE, "c.jpg", "c.jpg", false),
+        ] {
+            let file = c.file(kind, name, "a/b");
+            assert_eq!(c.packing(&c.client, |p| p.together("!r:x", &file, text)).unwrap(), along, "{name}: {text}");
         }
     }
 
-    /// The second try meets a server that isn't there or says no. That says
-    /// nothing about the first.
     #[test]
-    fn what_was_unsure_stays_it_whatever_the_next_try_meets() {
+    fn what_doesnt_go_says_why_and_whether_it_may_soon() {
         let c = Chat::new();
+        let file = c.file(PICTURE, "a.jpg", "image/jpeg");
+        let no = |sent: Result<Value>| { let e = sent.unwrap_err(); (reason(&e), passes(&e)) };
+        c.logged_out.set(true);
+        assert_eq!(no(c.pack(&file, "Hi", None)), ("Whatsapp is logged out.".into(), false));
+        c.logged_out.set(false);
+        assert!(c.uploads.lock().unwrap().is_empty());
         let gone = Client::new("http://127.0.0.1:1", "token");
-        let away = |files: &mut [Outgoing], text| {
-            Sending { store: &c.store, client: &gone, ready: &|_| Ok(()), goes: &|_| () }.send("!r:x", files, text, None, &mut c.unsure.borrow_mut(), &|_| ())
-        };
-        let may = |done: Outcome, what: &str| {
-            let error = done.error.unwrap();
-            assert!(error.starts_with(&format!("{what} may not have been sent: ")) && error.ends_with("it doesn’t arrive twice."), "{error}");
-            assert!(done.sent.is_empty());
-        };
-        for (kind, name, what, sent) in [(SOUND, "a.mp3", "The text", vec!["m.text: Hi", "m.audio: a.mp3"]), (PICTURE, "b.jpg", "“b.jpg”", vec!["m.image: Hi [b.jpg]"])] {
-            c.heard.lock().unwrap().messages.clear();
-            let mut files = [c.file(kind, name, if kind == SOUND { "audio/mpeg" } else { "image/jpeg" })];
-            c.moods(&[Mood::Silent, Mood::Refuses]);
-            may(c.send(&mut files, "Hi", None), what);
-            may(c.send(&mut files, "Hi", None), what);
-            may(away(&mut files, "Hi"), what);
-            assert_eq!(c.send(&mut files, "Hi", None), all(&[name]));
-            assert_eq!(c.sent(), sent);
-        }
-        let mut unsure = None;
-        c.heard.lock().unwrap().messages.clear();
-        c.moods(&[Mood::Silent, Mood::Refuses]);
-        for (client, why) in [(&c.client, "gave no answer"), (&gone, "isn’t running right now"), (&c.client, "answered 500")] {
-            let error = send_text(client, "!r:x", "Yes", None, &mut unsure, &|_| ()).unwrap_err().to_string();
-            assert!(error.starts_with("The text may not have been sent: ") && error.contains(why), "{error}");
-        }
-        send_text(&c.client, "!r:x", "Yes", None, &mut unsure, &|_| ()).unwrap();
-        assert!(c.sent() == ["m.text: Yes"] && unsure.is_none());
-    }
-
-    /// The picture may be there with the text, and the user takes it away. Then
-    /// the text goes only if it isn't.
-    #[test]
-    fn a_text_whose_file_was_taken_away_arrives_once() {
-        for (mood, there) in [(Mood::Silent, true), (Mood::Deaf, false)] {
-            let c = Chat::new();
-            let mut unsure = None;
-            let start = || {
-                c.heard.lock().unwrap().messages.clear();
-                let mut files = [c.picture("a.jpg")];
-                c.moods(&[mood]);
-                assert!(!c.send(&mut files, "Look", Some("$q")).text_sent);
-                files
-            };
-            let [mut file] = start();
-            unsure = file.doubt.take().or(unsure);
-            let gone = Client::new("http://127.0.0.1:1", "token");
-            let error = send_text(&gone, "!r:x", "Look", Some("$q"), &mut unsure, &|_| ()).unwrap_err().to_string();
-            assert!(error.starts_with("The text may not have been sent") && unsure.is_some());
-            send_text(&c.client, "!r:x", "Look", Some("$q"), &mut unsure, &|_| ()).unwrap();
-            assert_eq!(c.sent(), [if there { "↩ m.image: Look [a.jpg]" } else { "↩ m.text: Look" }]);
-
-            // It is taken away while the next try begins, and there is another.
-            let [file] = start();
-            file.gone.store(true, Ordering::Relaxed);
-            let mut files = [file, c.picture("b.jpg")];
-            assert_eq!(c.send(&mut files, "Look", Some("$q")), all(&["b.jpg"]));
-            assert_eq!(c.sent(), [if there { "↩ m.image: Look [a.jpg]" } else { "↩ m.text: Look" }, "m.image: b.jpg"]);
-            // The field was emptied and the same is written again: once the file
-            // was tried with it, that is unsure anew.
-            let mut files = start();
-            files[0].doubt = None;
-            c.moods(&[mood]);
-            assert!(!c.send(&mut files, "Look", Some("$q")).text_sent && files[0].doubt.as_ref().is_some_and(|u| u.is("Look", Some("$q"))));
-            // With another text there is nothing to be unsure about.
-            let [file] = start();
-            file.gone.store(true, Ordering::Relaxed);
-            let mut files = [file, c.picture("b.jpg")];
-            assert_eq!(c.send(&mut files, "Look here", None), all(&["b.jpg"]));
-            assert_eq!(c.sent().last().unwrap(), "m.image: Look here [b.jpg]");
-        }
-        // One without a text leaves no doubt about any.
-        let c = Chat::new();
-        let mut files = [c.picture("a.jpg")];
-        c.moods(&[Mood::Silent]);
-        c.send(&mut files, "", None);
-        assert!(files[0].unsure.is_some() && files[0].doubt.is_none());
-    }
-
-    #[test]
-    fn a_text_alone_arrives_once_too() {
-        let c = Chat::new();
-        let send = |text: &str, reply_to| send_text(&c.client, "!r:x", text, reply_to, &mut c.unsure.borrow_mut(), &|_| ()).map_err(|e| format!("{e:#}"));
-        for mood in [Mood::Silent, Mood::Deaf] {
-            c.heard.lock().unwrap().messages.clear();
-            c.moods(&[mood]);
-            assert!(send("Hi", Some("$q")).unwrap_err().starts_with("The text may not have been sent"));
-            send("Hi", Some("$q")).unwrap();
-            assert_eq!(c.sent(), ["↩ m.text: Hi"]);
-            // Once it is through, the same words are a new message.
-            send("Hi", Some("$q")).unwrap();
-            assert_eq!(c.sent(), ["↩ m.text: Hi", "↩ m.text: Hi"]);
-        }
-        // To another message they mean something else.
-        c.heard.lock().unwrap().messages.clear();
-        for (before, now) in [(None, Some("$q")), (Some("$q"), None), (Some("$p"), Some("$q"))] {
-            c.moods(&[Mood::Silent]);
-            assert!(send("Yes", before).is_err());
-            send("Yes", now).unwrap();
-        }
-        assert_eq!(c.sent(), ["m.text: Yes", "↩ m.text: Yes", "↩ m.text: Yes", "m.text: Yes", "m.text: Yes", "↩ m.text: Yes"]);
-        // Another text, or the same much later, is another message.
-        c.heard.lock().unwrap().messages.clear();
-        c.moods(&[Mood::Silent, Mood::Fine, Mood::Silent]);
-        assert!(send("Hi", None).is_err());
-        send("Hi Ada", None).unwrap();
-        assert!(send("Hi", None).is_err());
-        let long_ago = SystemTime::now().checked_sub(Unsure::LASTS).unwrap();
-        c.unsure.borrow_mut().as_mut().unwrap().when = long_ago;
-        send("Hi", None).unwrap();
-        assert_eq!(c.sent(), ["m.text: Hi", "m.text: Hi Ada", "m.text: Hi", "m.text: Hi"]);
-        // A slip that was put right is the same soon after, but not hours later.
-        c.heard.lock().unwrap().messages.clear();
-        for (later, times) in [(0, 1), (3600, 3)] {
-            c.moods(&[Mood::Silent]);
-            assert!(send("Ok", None).is_err());
-            if let Some(u) = c.unsure.borrow_mut().as_mut() {
-                u.when = SystemTime::now().checked_sub(Duration::from_secs(later)).unwrap();
-                u.stands("Okk");
-                u.stands("Ok");
-            }
-            send("Ok", None).unwrap();
-            assert_eq!(c.sent().len(), times);
-        }
-        // A clear no leaves nothing behind.
-        c.moods(&[Mood::Refuses]);
-        assert!(send("Hi", None).unwrap_err().starts_with("The text wasn’t sent: Matrix server answered 500"));
-        assert!(c.unsure.borrow().is_none());
-    }
-
-    #[test]
-    fn a_text_arrives_once_also_if_corvy_ended_while_it_went() {
-        // Alone, then with a file, which is gone after the restart. The server got
-        // it, or it didn't.
-        for (with_file, mood) in [(false, Mood::Silent), (false, Mood::Deaf), (true, Mood::Silent), (true, Mood::Deaf)] {
-            let c = Chat::new();
-            c.moods(&[mood]);
-            if with_file {
-                assert!(c.send(&mut [c.picture("a.jpg")], "Look", Some("$q")).error.is_some());
-            } else {
-                let goes = |u: &Unsure| c.went.borrow_mut().push(serde_json::to_string(u).unwrap());
-                assert!(send_text(&c.client, "!r:x", "Look", Some("$q"), &mut None, &goes).is_err());
-            }
-            // Only what was written down before it went is left.
-            let written = c.went.borrow().concat();
-            let mut unsure = Some(serde_json::from_str(&written).unwrap());
-            send_text(&c.client, "!r:x", "Look", Some("$q"), &mut unsure, &|_| ()).unwrap();
-            let arrived = if with_file && mood == Mood::Silent { "↩ m.image: Look [a.jpg]" } else { "↩ m.text: Look" };
-            assert_eq!(c.sent(), [arrived], "with a file: {with_file}");
-            assert!(unsure.is_none());
-        }
-        // A file without a text has nothing to say about one.
-        let c = Chat::new();
-        c.send(&mut [c.picture("a.jpg")], "", None);
-        assert!(c.went.borrow().is_empty());
-    }
-
-    #[test]
-    fn a_file_taken_away_meanwhile_doesnt_go() {
-        let c = Chat::new();
-        // While the first goes out, the user takes the second away; its copy
-        // goes at once.
-        let mut files = [c.picture("a.jpg"), c.picture("b.jpg"), c.picture("c.jpg")];
-        let take = |file: &Outgoing| {
-            let (gone, path) = (file.gone.clone(), file.ready.path.clone());
-            move || {
-                gone.store(true, Ordering::Relaxed);
-                let _ = std::fs::remove_file(&path);
-            }
-        };
-        let second = take(&files[1]);
-        *c.at_step.borrow_mut() = Box::new(move |n| if n == 0 { second() });
-        assert_eq!(c.send(&mut files, "Hi", None), all(&["a.jpg", "c.jpg"]));
-        assert_eq!(c.sent(), ["m.image: Hi [a.jpg]", "m.image: c.jpg"]);
-        assert_eq!(*c.steps.borrow(), [0, 2]);
-
-        // The first, while it is being uploaded: the text goes with the next.
-        c.heard.lock().unwrap().messages.clear();
-        let mut files = [c.picture("d.jpg"), c.picture("e.jpg")];
-        let first = take(&files[0]);
-        *c.at_step.borrow_mut() = Box::new(move |n| if n == 0 { first() });
-        assert_eq!(c.send(&mut files, "Hi", None), all(&["e.jpg"]));
-        assert_eq!(c.sent(), ["m.image: Hi [e.jpg]"]);
-
-        // All of them: then the text waits as well.
-        for (file, text) in [(c.picture("f.jpg"), "Hi"), (c.file(SOUND, "g.mp3", "audio/mpeg"), "Hi")] {
-            c.heard.lock().unwrap().messages.clear();
-            let only = take(&file);
-            *c.at_step.borrow_mut() = Box::new(move |_| only());
-            assert_eq!(c.send(&mut [file], text, None), Outcome::default());
-            assert!(c.sent().is_empty());
-        }
-
-        // A sound, in the moment its text has gone before it.
-        *c.at_step.borrow_mut() = Box::new(|_| ());
-        let file = c.file(SOUND, "h.mp3", "audio/mpeg");
-        c.heard.lock().unwrap().then = Some(Box::new(take(&file)));
-        assert_eq!(c.send(&mut [file], "Listen", None), all(&[]));
-        assert_eq!(c.sent(), ["m.text: Listen"]);
+        assert_eq!(no(c.packing(&gone, |p| p.file("!r:x", &file, "Hi", None))), ("Corvy’s server isn’t running right now.".into(), true));
+        // Swept away behind Corvy's back.
+        std::fs::remove_file(&file.path).unwrap();
+        let (why, soon) = no(c.pack(&file, "", None));
+        assert!(why.starts_with("“a.jpg” isn’t on this Mac any more") && !soon, "{why}");
+        c.store.set_files_taken("!r:x", None).unwrap();
+        assert_eq!(no(c.pack(&file, "", None)), ("This chat takes no files any more.".into(), false));
     }
 
     #[test]
@@ -1171,30 +631,6 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(5));
         assert_eq!(within(Duration::from_secs(9), Command::new("/bin/echo").arg("made up")).unwrap(), b"made up\n");
         assert!(within(Duration::from_secs(9), &mut Command::new("/usr/bin/false")).is_err());
-    }
-
-    #[test]
-    fn without_a_login_or_a_server_nothing_starts() {
-        let c = Chat::new();
-        let mut files = [c.picture("a.jpg")];
-        c.logged_out.set(true);
-        assert_eq!(c.send(&mut files, "Hi", None), Outcome { error: Some("whatsapp is logged out".into()), ..Default::default() });
-        c.logged_out.set(false);
-        assert!(c.heard.lock().unwrap().uploads.is_empty());
-        // The server isn't running: the text can still be corrected.
-        let gone = Client::new("http://127.0.0.1:1", "token");
-        let sending = Sending { store: &c.store, client: &gone, ready: &|_| Ok(()), goes: &|_| () };
-        let no = sending.send("!r:x", &mut files, "Teh", None, &mut None, &|_| ());
-        assert!(no.sent.is_empty() && !no.text_sent && no.error.unwrap().ends_with("isn’t running right now. Try again in a moment"));
-        assert_eq!(c.send(&mut files, "The", None), all(&["a.jpg"]));
-        assert_eq!(c.sent(), ["m.image: The [a.jpg]"]);
-        // Swept away behind Corvy's back.
-        let mut files = [c.picture("b.jpg")];
-        std::fs::remove_file(&files[0].ready.path).unwrap();
-        assert!(c.send(&mut files, "", None).error.unwrap().contains("isn’t on this Mac any more"));
-        // The chat has stopped taking files.
-        c.store.set_files_taken("!r:x", None).unwrap();
-        assert_eq!(c.send(&mut files, "", None).error.as_deref(), Some("this chat takes no files"));
     }
 
     #[test]

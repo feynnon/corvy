@@ -28,6 +28,7 @@ use inbox::store::{Before, Label, Put, Store};
 
 mod attach;
 mod drafts;
+mod outbox;
 
 // Commands are `async` so they run off the main thread: a slow bridge or a
 // busy disk must not freeze the window.
@@ -96,7 +97,9 @@ fn list_chats(view: String, network: Option<String>, query: Option<String>, work
 
 #[tauri::command(async)]
 fn read_chat(chat_id: String, before: Option<i64>) -> Res {
-    with_reader(|r| r.read_chat(&chat_id, 80, before, None, None))
+    let chat = with_reader(|r| r.read_chat(&chat_id, 80, before, None, None))?;
+    outbox::arrived(&chat_id, &chat["messages"]);
+    Ok(chat)
 }
 
 /// Messages with these words, in the chats the filter lets through. While it
@@ -531,16 +534,7 @@ fn media(path: &str, range: Option<&str>) -> tauri::http::Response<Vec<u8>> {
         .unwrap_or_default();
     }
     if let Some(id) = id.strip_prefix("attached/") {
-        let reply = tauri::http::Response::builder();
-        return match attach::picture(id) {
-            Some((bytes, mime)) => reply
-                .header("Content-Type", mime)
-                .header("X-Content-Type-Options", "nosniff")
-                .header("Cache-Control", "no-store")
-                .body(bytes),
-            None => reply.status(404).body(Vec::new()),
-        }
-        .unwrap_or_default();
+        return shown(attach::picture(id).map(|(bytes, mime)| (Arc::new(bytes), mime)), range, "no-store");
     }
     let found = media_of(&id).ok().and_then(|m| {
         // "audio/ogg; codecs=opus"
@@ -549,12 +543,17 @@ fn media(path: &str, range: Option<&str>) -> tauri::http::Response<Vec<u8>> {
         let bytes = if mime.starts_with("image/") { Arc::new(download(&m).ok()?) } else { played(&m)? };
         Some((bytes, mime))
     });
+    shown(found, range, "private, max-age=86400")
+}
+
+/// The answer with a picture, sound or video, or with the part that was asked for.
+fn shown(found: Option<(Arc<Vec<u8>>, &'static str)>, range: Option<&str>, keep: &str) -> tauri::http::Response<Vec<u8>> {
     let reply = tauri::http::Response::builder();
     let Some((bytes, mime)) = found else { return reply.status(404).body(Vec::new()).unwrap_or_default() };
     let reply = reply
         .header("Content-Type", mime)
         .header("X-Content-Type-Options", "nosniff")
-        .header("Cache-Control", "private, max-age=86400")
+        .header("Cache-Control", keep)
         // The window reads a sound itself to draw its wave.
         .header("Access-Control-Allow-Origin", "tauri://localhost")
         .header("Accept-Ranges", "bytes");
@@ -828,11 +827,12 @@ fn main() {
             attach::make_ready,
             attach::detach,
             attach::forget_drop,
-            attach::forget_text,
-            attach::send,
-            attach::send_files,
-            attach::keep_draft,
-            drafts::drafts
+            drafts::keep_draft,
+            drafts::drafts,
+            outbox::post,
+            outbox::again,
+            outbox::take_back,
+            outbox::outbox
         ])
         .register_asynchronous_uri_scheme_protocol("media", |_ctx, req, responder| {
             let path = req.uri().path().to_string();
@@ -845,6 +845,7 @@ fn main() {
                 let _ = Store::open(&config::index_path());
             }
             attach::sweep();
+            outbox::start(app.handle());
             // After Corvy was moved, or deleted and installed again, its services
             // have to be started from where it is now.
             // The services built from source move to the app the same way.
@@ -903,6 +904,7 @@ fn main() {
         .expect("the inbox window failed to start")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
+                outbox::finish();
                 setup::stop_between();
                 attach::leave();
                 inbox::map::stop();

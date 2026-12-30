@@ -46,6 +46,8 @@ pub fn message_from(room: &str, ev: &Value) -> Option<Event> {
         room_id: room.to_string(),
         sender: s(&ev["sender"])?.to_string(),
         ts: ev["origin_server_ts"].as_i64().unwrap_or(0),
+        // The server tells it only who sent the message.
+        txn: s(&ev["unsigned"]["transaction_id"]).map(String::from),
         ..Default::default()
     };
     if ev["unsigned"]["redacted_because"].is_object() || content.as_object().is_some_and(|c| c.is_empty()) {
@@ -578,6 +580,26 @@ mod tests {
         let hits: i64 = st.db.query_row("SELECT count(*) FROM events_fts WHERE events_fts MATCH 'morgen'", [], |r| r.get(0)).unwrap();
         assert_eq!(hits, 1, "the edit's text is searchable");
         assert_eq!(st.get_state("next_batch").unwrap().as_deref(), Some("s1"));
+    }
+
+    /// The window shows what you send before it is here, and has to know it then.
+    #[test]
+    fn a_message_keeps_the_number_it_was_sent_with() {
+        let (_d, st) = store();
+        let ix = Indexer { store: &st, owner: "@owner:x".into() };
+        let mut mine = msg("$1", "@owner:x", 1000, "Hi");
+        mine["unsigned"] = json!({ "age": 5, "transaction_id": "1767-0.5-0" });
+        st.ensure_room("!r:x", "join").unwrap();
+        for ev in [mine, msg("$2", "@a:x", 2000, "Hello")] {
+            ix.apply_timeline("!r:x", &ev).unwrap();
+        }
+        let numbers = |window: bool| {
+            let r = crate::query::Reader { store: &st, owner: "@owner:x".into(), blocked: Default::default(), pictures: window };
+            let chat = r.read_chat("!r:x", 10, None, None, None).unwrap();
+            chat["messages"].as_array().unwrap().iter().map(|m| m["txn"].as_str().map(String::from)).collect::<Vec<_>>()
+        };
+        assert_eq!(numbers(true), [Some("1767-0.5-0".into()), None]);
+        assert_eq!(numbers(false), [None, None], "agents don't need it");
     }
 
     #[test]

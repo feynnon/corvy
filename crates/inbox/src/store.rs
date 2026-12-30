@@ -78,7 +78,10 @@ CREATE TABLE IF NOT EXISTS events (
   -- that plays like one, voice: someone speaking. As the message says it.
   info TEXT,
   -- Of a location: "latitude,longitude" (place.rs).
-  geo TEXT
+  geo TEXT,
+  -- What the window called it when it sent it (outbox.rs in the app), so that
+  -- it knows its own message again. NULL: it came from elsewhere.
+  txn TEXT
 );
 CREATE INDEX IF NOT EXISTS events_room_ts ON events (room_id, ts);
 -- Who wrote how much where, for contacts.rs: five times as fast with it.
@@ -242,6 +245,7 @@ pub struct Event {
     pub missing: Option<String>,
     pub info: Option<String>,
     pub geo: Option<String>,
+    pub txn: Option<String>,
 }
 
 /// Someone's reaction to a message, `target`.
@@ -338,6 +342,7 @@ fn add_missing(db: &Connection) -> Result<()> {
         && has_in(db, "events", "missing")?
         && has_in(db, "events", "info")?
         && has_in(db, "events", "geo")?
+        && has_in(db, "events", "txn")?
     {
         return Ok(());
     }
@@ -381,6 +386,9 @@ fn add_missing(db: &Connection) -> Result<()> {
     }
     if !has_in(&tx, "events", "geo")? {
         tx.execute_batch("ALTER TABLE events ADD COLUMN geo TEXT;")?;
+    }
+    if !has_in(&tx, "events", "txn")? {
+        tx.execute_batch("ALTER TABLE events ADD COLUMN txn TEXT;")?;
     }
     // Not in SCHEMA, because the first two belong into it once.
     if !has_in(&tx, "spaces", "id")? {
@@ -519,8 +527,8 @@ impl Store {
     pub fn insert_event(&self, e: &Event) -> Result<bool> {
         let n = self.db.execute(
             "INSERT OR IGNORE INTO events (event_id, room_id, sender, ts, kind, body, media_url,
-               file_name, mimetype, reply_to, thread_root, replaces, redacted, missing, info, geo)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+               file_name, mimetype, reply_to, thread_root, replaces, redacted, missing, info, geo, txn)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
             params![
                 e.event_id,
                 e.room_id,
@@ -537,7 +545,8 @@ impl Store {
                 e.redacted as i64,
                 e.missing,
                 e.info,
-                e.geo
+                e.geo,
+                e.txn
             ],
         )?;
         if n == 0 {

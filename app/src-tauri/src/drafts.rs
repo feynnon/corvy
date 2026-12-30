@@ -1,19 +1,13 @@
-//! What was written and not sent yet, by chat, so that an update, a crash or a
-//! logout doesn't take it. It lies in `drafts.json` in the data folder, only the
+//! What was written and isn't sent yet, by chat, so that an update, a crash or a
+//! logout doesn't take it: what stands in the reply field, and the messages on
+//! their way (outbox.rs). It lies in `drafts.json` in the data folder, only the
 //! user can read it, and only the window knows of it: `inbox`, with its MCP
 //! server and its command line, never reads it. Which message a text answers is
-//! kept as its id; the files that wait with it aren't kept (attach.rs).
-//!
-//! With the text lies what is known of an attempt to send it (`Unsure`). It is
-//! written down before the text goes out: if Corvy ends in that moment, the text
-//! stands in the field again, and ↩ sends the same message, not a second one. It
-//! holds for this text only and goes as soon as another one stands there, or
-//! none: otherwise the server would take the same words, days later, for the
-//! message it already has, and nobody would get them.
+//! kept as its id; the files that wait in the field aren't kept (attach.rs).
 
-use crate::attach;
-use inbox::files::Unsure;
-use serde::{Deserialize, Serialize};
+use crate::outbox::{self, File, Out};
+use crate::Res;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -27,14 +21,22 @@ struct Draft {
     text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reply_to: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    unsure: Option<Unsure>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "each")]
+    out: Vec<Out>,
+    /// Until 0.3 a text that may have arrived stayed in the field.
+    #[serde(default, skip_serializing)]
+    unsure: Option<Value>,
+}
+
+/// One that can't be read takes no other along.
+fn each<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Out>, D::Error> {
+    Ok(Vec::<Value>::deserialize(d)?.into_iter().filter_map(|out| serde_json::from_value(out).ok()).collect())
 }
 
 type Drafts = BTreeMap<String, Draft>;
 
 #[cfg(not(test))]
-fn path() -> PathBuf {
+pub fn path() -> PathBuf {
     inbox::config::data_dir().join("drafts.json")
 }
 
@@ -48,7 +50,7 @@ pub fn path() -> PathBuf {
 /// One that can't be read is as good as none, and takes no other along.
 fn read(at: &Path) -> Drafts {
     let all: BTreeMap<String, Value> = std::fs::read(at).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-    all.into_iter().filter_map(|(chat, draft)| Some((chat, serde_json::from_value(draft).ok()?))).collect()
+    all.into_iter().filter_map(|(chat, draft)| Some((chat, serde_json::from_value::<Draft>(draft).ok()?.up_to_date()))).collect()
 }
 
 /// The old file stays until the new one is whole. One that Corvy didn't get to
@@ -66,19 +68,12 @@ fn change(at: &Path, chat: &str, how: impl FnOnce(&mut Draft)) -> std::io::Resul
     let mut all = read(at);
     let mut draft = all.remove(chat).unwrap_or_default();
     how(&mut draft);
-    if !draft.text.is_empty() {
+    if !draft.text.is_empty() || !draft.out.is_empty() {
         all.insert(chat.into(), draft);
     } else if !at.exists() {
         return Ok(());
     }
     write(at, &all)
-}
-
-/// Sending goes on without it.
-fn change_or_say(chat: &str, how: impl FnOnce(&mut Draft)) {
-    if let Err(e) = change(&path(), chat, how) {
-        eprintln!("drafts.json can't be written: {e}");
-    }
 }
 
 impl Draft {
@@ -87,69 +82,94 @@ impl Draft {
     fn put(&mut self, text: String, reply_to: Option<String>) {
         let empty = text.trim().is_empty();
         (self.text, self.reply_to) = if empty { Default::default() } else { (text, reply_to) };
-        self.doubt(self.unsure.clone());
     }
 
-    /// Only about the text that stands there.
-    fn doubt(&mut self, unsure: Option<Unsure>) {
-        self.unsure = unsure.filter(|u| !self.text.is_empty() && u.text() == self.text.trim());
+    /// What an older Corvy left unsure is a message that may not have been sent.
+    /// The user says whether it goes again, as the same one. The text beside it
+    /// is that message, and after a week it is just a text.
+    fn up_to_date(mut self) -> Draft {
+        const WEEK: u64 = 7 * 24 * 3600;
+        let Some(unsure) = self.unsure.take() else { return self };
+        let (content, secs) = (&unsure["content"], unsure["when"]["secs_since_epoch"].as_u64().unwrap_or(0));
+        let (Some(id), Some(text)) = (unsure["txn"].as_str(), content["body"].as_str()) else { return self };
+        let old = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_secs().saturating_sub(secs) >= WEEK;
+        if old || text != self.text.trim() {
+            return self;
+        }
+        let looks = match content["msgtype"].as_str() {
+            Some("m.image") => "picture",
+            Some("m.video") => "video",
+            _ => "file",
+        };
+        let file = content["filename"].as_str().map(|name| File {
+            name: name.into(),
+            size: content["info"]["size"].as_u64().unwrap_or(0),
+            looks: looks.into(),
+            ..Default::default()
+        });
+        self.out.push(Out {
+            id: id.into(),
+            at: secs as i64 * 1000,
+            text: text.into(),
+            reply_to: self.reply_to.take(),
+            file,
+            content: Some(content.clone()),
+            unsure: true,
+            failed: Some("Corvy’s server gave no answer.".into()),
+            away: true,
+            ..Default::default()
+        });
+        self.text.clear();
+        self
     }
 }
 
-pub fn keep(chat: &str, text: String, reply_to: Option<String>) -> std::io::Result<()> {
-    change(&path(), chat, |draft| draft.put(text, reply_to))
-}
-
-/// Everything that waits: chat → `text`, and `reply_to`, the message it answers
-/// as the chat shows it now. Without it if that one was deleted. `goes`: it is
-/// on its way, because only the window was loaded anew (macOS may end a page,
-/// Tauri loads it again). With `chat_id` only that one, once it isn't any more.
+/// What stands in the reply field now, for a restart.
 #[tauri::command(async)]
-pub fn drafts(chat_id: Option<String>) -> Value {
-    waiting(chat_id, |chat, id| {
-        let near = crate::with_reader(|r| r.read_chat(chat, 20, None, None, Some(id))).ok()?;
-        near["messages"].as_array()?.iter().find(|m| m["id"] == id && m["deleted"] != true).cloned()
+pub fn keep_draft(chat_id: String, text: String, reply_to: Option<String>) -> Res {
+    if !outbox::tested() {
+        change(&path(), &chat_id, |draft| draft.put(text, reply_to)).map_err(crate::err)?;
+    }
+    Ok(Value::Null)
+}
+
+/// The messages on their way from this chat. `posted`: the field is empty, as
+/// what stood there is one of them now.
+pub fn queue(at: &Path, chat: &str, out: &[Out], posted: bool) -> std::io::Result<()> {
+    change(at, chat, |draft| {
+        draft.out = out.to_vec();
+        if posted {
+            draft.put(String::new(), None);
+        }
     })
 }
 
-pub fn waiting(only: Option<String>, message: impl Fn(&str, &str) -> Option<Value>) -> Value {
-    only.iter().for_each(|chat| attach::went(chat));
-    // Asked first: what is over by the time the file is read isn't in it.
-    let on_the_way = attach::on_the_way();
-    let all = read(&path()).into_iter().filter(|(chat, d)| !d.text.is_empty() && only.as_ref().is_none_or(|one| one == chat));
+/// Those that were on their way when Corvy last ended.
+pub fn queued(at: &Path) -> Vec<(String, Vec<Out>)> {
+    read(at).into_iter().filter(|(_, d)| !d.out.is_empty()).map(|(chat, d)| (chat, d.out)).collect()
+}
+
+/// What stood in the fields: chat → `text`, and `reply_to`, the message it
+/// answers as the chat shows it now. Without it if that one was deleted.
+#[tauri::command(async)]
+pub fn drafts() -> Value {
+    waiting(message)
+}
+
+fn waiting(message: impl Fn(&str, &str) -> Option<Value>) -> Value {
+    let all = read(&path()).into_iter().filter(|(_, d)| !d.text.is_empty());
     all.map(|(chat, d)| {
         let answers = d.reply_to.and_then(|id| message(&chat, &id));
-        let goes = on_the_way.contains(&chat);
-        (chat, json!({ "text": d.text, "reply_to": answers, "goes": goes }))
+        (chat, json!({ "text": d.text, "reply_to": answers }))
     })
     .collect::<serde_json::Map<_, _>>()
     .into()
 }
 
-/// The texts that may have arrived before Corvy ended.
-pub fn unsure() -> BTreeMap<String, Unsure> {
-    read(&path()).into_iter().filter_map(|(chat, d)| Some((chat, d.unsure?))).collect()
-}
-
-/// This is about to be sent. Its last letters may not have been kept yet.
-pub fn goes(chat: &str, what: &Unsure) {
-    change_or_say(chat, |draft| {
-        if draft.text.trim() != what.text() {
-            draft.text = what.text().into();
-        }
-        draft.reply_to = what.reply_to().map(str::to_string);
-        draft.doubt(Some(what.clone()));
-    });
-}
-
-/// It was sent, and nothing is left; or not, and maybe nobody knows.
-pub fn tried(chat: &str, sent: bool, unsure: Option<Unsure>) {
-    change_or_say(chat, |draft| if sent { *draft = Draft::default() } else { draft.doubt(unsure) });
-}
-
-/// The field was emptied: what is written next is a new message.
-pub fn forget(chat: &str) {
-    change_or_say(chat, |draft| draft.unsure = None);
+/// A message of a chat, unless it was deleted.
+pub fn message(chat: &str, id: &str) -> Option<Value> {
+    let near = crate::with_reader(|r| r.read_chat(chat, 20, None, None, Some(id))).ok()?;
+    near["messages"].as_array()?.iter().find(|m| m["id"] == id && m["deleted"] != true).cloned()
 }
 
 #[cfg(test)]
@@ -178,7 +198,7 @@ mod tests {
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "nothing else is left there");
         write("!ben:x", "", None);
         assert_eq!(texts(&at), [ada]);
-        change(&at, "!ada:x", |d| *d = Draft::default()).unwrap();
+        write("!ada:x", "", None);
         assert_eq!(std::fs::read_to_string(&at).unwrap(), "{}");
         // One that is broken is begun anew, and a single text in it alone.
         for broken in ["{\"!ada:x\": {\"te", "{\"!ada:x\": {\"text\": 1}, \"!lea:x\": null, \"!ben:x\": {\"text\": \"Hi\"}}"] {
@@ -191,15 +211,46 @@ mod tests {
     }
 
     #[test]
-    fn a_text_sent_before_it_was_kept_is_there_with_what_it_answers() {
-        let what: Unsure = serde_json::from_value(json!({
-            "content": { "body": "Ok", "m.relates_to": { "m.in_reply_to": { "event_id": "$q" } } },
-            "txn": "app1", "when": std::time::SystemTime::now() }))
-        .unwrap();
-        goes("!ada:x", &what);
-        assert_eq!(texts(&path()), [("!ada:x".into(), "Ok".into(), Some("$q".into()))]);
-        assert_eq!(unsure().len(), 1);
-        tried("!ada:x", true, None);
-        assert!(texts(&path()).is_empty() && unsure().is_empty());
+    fn a_message_on_its_way_and_the_next_text_lie_side_by_side() {
+        let chat = "!ada:x";
+        let keep = |text: &str| { keep_draft(chat.into(), text.into(), Some("$q".into())).unwrap(); };
+        let out = |id: &str| Out { id: id.into(), text: "Hi".into(), ..Default::default() };
+        let there = || (texts(&path()), queued(&path()).into_iter().flat_map(|(_, all)| all).map(|o| o.id).collect::<Vec<_>>());
+        keep("Hi");
+        assert_eq!(waiting(|chat, id| Some(json!([chat, id]))), json!({ chat: { "text": "Hi", "reply_to": [chat, "$q"] } }));
+        // One step: it is never in both places, and never in none.
+        queue(&path(), chat, &[out("1")], true).unwrap();
+        assert_eq!(there(), (vec![(chat.into(), String::new(), None)], vec!["1".to_string()]));
+        assert_eq!(waiting(|_, _| None), json!({}));
+        keep("And");
+        queue(&path(), chat, &[out("1"), out("2")], false).unwrap();
+        assert_eq!(there(), (vec![(chat.into(), "And".into(), Some("$q".into()))], vec!["1".to_string(), "2".into()]));
+        queue(&path(), chat, &[], false).unwrap();
+        keep("");
+        assert_eq!(there(), (vec![], vec![]));
+        // One that can't be read is left out, alone.
+        std::fs::write(path(), r#"{"!ada:x":{"text":"And","out":[{"id":1},{"id":"2","text":"Hi"},null]}}"#).unwrap();
+        assert_eq!(there(), (vec![(chat.into(), "And".into(), None)], vec!["2".to_string()]));
+    }
+
+    /// Written by 0.3: a text in the field that may have arrived.
+    #[test]
+    fn what_an_older_corvy_left_unsure_goes_as_the_same_message_if_it_goes() {
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        let left = |text: &str, days: u64, content: Value| {
+            let when = json!({ "secs_since_epoch": now - days * 86_400, "nanos_since_epoch": 0 });
+            let all = json!({ "!ada:x": { "text": text, "reply_to": "$q", "unsure": { "content": content, "txn": "app1", "when": when } } });
+            std::fs::write(path(), all.to_string()).unwrap();
+            (texts(&path())[0].1.clone(), queued(&path()).pop().map(|(_, mut all)| all.remove(0)))
+        };
+        let ok = json!({ "msgtype": "m.text", "body": "Ok", "m.relates_to": { "m.in_reply_to": { "event_id": "$q" } } });
+        let (field, out) = left("Ok ", 1, ok.clone());
+        let out = out.unwrap();
+        assert_eq!((field.as_str(), out.id.as_str(), out.text.as_str(), out.reply_to.as_deref()), ("", "app1", "Ok", Some("$q")));
+        assert!(out.unsure && out.failed.is_some() && out.content == Some(ok.clone()) && out.file.is_none());
+        let (_, out) = left("Look", 1, json!({ "msgtype": "m.image", "body": "Look", "filename": "a.jpg", "url": "mxc://x/1", "info": { "size": 5 } }));
+        assert_eq!(out.unwrap().file.map(|f| (f.name, f.size, f.looks)), Some(("a.jpg".into(), 5, "picture".into())));
+        // Later, or changed, it is a text like any other.
+        assert!(left("Ok", 8, ok.clone()).1.is_none() && left("Okay", 1, ok).1.is_none());
     }
 }

@@ -157,21 +157,24 @@ pub fn can_send(network: &str, owner: &Owner) -> anyhow::Result<()> {
     let (Some(port), Some(secret)) = (config::bridge_port(network), config::provisioning_secret(network)) else { return Ok(()) };
     let why = match matrix::bridge_whoami(port, &secret, &owner.user_id) {
         Ok(whoami) => cannot_send(&whoami),
-        Err(_) => Some("isn’t running right now. Try again in a moment"),
+        Err(_) => Some(("isn’t running right now", true)),
     };
-    why.map_or(Ok(()), |why| Err(anyhow::anyhow!("{} {why}", network_name(network))))
+    let Some((why, passes)) = why else { return Ok(()) };
+    let why = format!("{} {why}", network_name(network));
+    Err(if passes { matrix::Away(why).into() } else { anyhow::anyhow!(why) })
 }
 
-/// A short break in the connection is no reason: what is sent then goes out later.
-fn cannot_send(whoami: &Value) -> Option<&'static str> {
+/// Why nothing goes out, and whether that passes by itself. A short break in the
+/// connection is no reason: what is sent then goes out later.
+fn cannot_send(whoami: &Value) -> Option<(&'static str, bool)> {
     let logins = whoami["logins"].as_array().map(Vec::as_slice).unwrap_or_default();
     let is = |l: &Value, states: &[&str]| l["state"]["state_event"].as_str().is_some_and(|s| states.contains(&s));
     if logins.iter().any(|l| !is(l, &["BAD_CREDENTIALS", "LOGGED_OUT", "CONNECTING"])) {
         None
     } else if logins.iter().any(|l| is(l, &["CONNECTING"])) {
-        Some("is still connecting. Try again in a moment")
+        Some(("is still connecting", true))
     } else {
-        Some("is logged out. Connect it again first")
+        Some(("is logged out. Connect it again first", false))
     }
 }
 
@@ -479,9 +482,9 @@ mod tests {
             assert_eq!(cannot_send(&whoami(fine)), None, "{fine:?}");
         }
         for out in [&[][..], &["LOGGED_OUT"], &["BAD_CREDENTIALS"]] {
-            assert!(cannot_send(&whoami(out)).unwrap().contains("logged out"), "{out:?}");
+            assert!(cannot_send(&whoami(out)).is_some_and(|(why, passes)| why.contains("logged out") && !passes), "{out:?}");
         }
-        assert!(cannot_send(&whoami(&["CONNECTING"])).unwrap().contains("still connecting"));
+        assert_eq!(cannot_send(&whoami(&["CONNECTING"])), Some(("is still connecting", true)));
         assert!(cannot_send(&Value::Null).is_some());
     }
 

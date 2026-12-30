@@ -76,14 +76,6 @@ impl Client {
         self.call(req, None)
     }
 
-    /// The message with this file, if it is among the last ones of a room.
-    pub fn message_with(&self, room: &str, mxc: &str) -> Result<Option<String>> {
-        let req = self.agent.get(&format!("{}/_matrix/client/v3/rooms/{}/messages", self.hs, encode(room)));
-        let last = self.call(req.query("dir", "b").query("limit", "100"), None)?;
-        let found = last["chunk"].as_array().into_iter().flatten().find(|m| m["content"]["url"] == mxc);
-        Ok(found.and_then(|m| Some(m["event_id"].as_str()?.to_string())))
-    }
-
     /// One message as the server has it.
     pub fn event(&self, room: &str, id: &str) -> Result<Value> {
         let req = self.agent.get(&format!("{}/_matrix/client/v3/rooms/{}/event/{}", self.hs, encode(room), encode(id)));
@@ -118,6 +110,19 @@ impl Client {
     }
 }
 
+/// Nobody was there to be asked, so nothing was done. Worded as the window shows
+/// it: a moment later it may work.
+#[derive(Debug)]
+pub struct Away(pub String);
+
+impl std::fmt::Display for Away {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{}. Try again in a moment", self.0)
+    }
+}
+
+impl std::error::Error for Away {}
+
 /// The server is there, but doesn't do what was asked.
 #[derive(Debug)]
 pub struct Refused(u16, String);
@@ -143,7 +148,7 @@ pub(crate) fn refusal(e: &anyhow::Error) -> Option<u16> {
 /// The server had been asked when the connection broke off: maybe it did what
 /// it was asked to, maybe not. The same transaction again settles it.
 #[derive(Debug)]
-pub struct NoAnswer(String);
+pub struct NoAnswer(pub String);
 
 impl std::fmt::Display for NoAnswer {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -157,10 +162,33 @@ fn unreachable(e: ureq::Error) -> anyhow::Error {
     use ureq::ErrorKind::{ConnectionFailed, Dns, InvalidUrl, ProxyConnect, UnknownScheme};
     match e.kind() {
         // While it starts again, after an update for example.
-        ConnectionFailed => anyhow!("Corvy’s server isn’t running right now. Try again in a moment"),
+        ConnectionFailed => Away("Corvy’s server isn’t running right now".into()).into(),
         Dns | InvalidUrl | ProxyConnect | UnknownScheme => anyhow!("Matrix server not reachable: {e}"),
         _ => NoAnswer(e.kind().to_string()).into(),
     }
+}
+
+/// Whether the same may work a moment later, because nobody was there or had the
+/// time to answer. Everything else is a no, and stays one.
+pub fn passes(e: &anyhow::Error) -> bool {
+    e.is::<Away>() || e.is::<NoAnswer>() || e.downcast_ref::<Refused>().is_some_and(|r| matches!(r.0, 429 | 502 | 503 | 504))
+}
+
+/// Why something didn't go out, as a sentence for the window.
+pub fn reason(e: &anyhow::Error) -> String {
+    let why = if let Some(Away(why)) = e.downcast_ref() {
+        why.clone()
+    } else if e.is::<NoAnswer>() {
+        "Corvy’s server gave no answer".into()
+    } else if let Some(Refused(code, said)) = e.downcast_ref() {
+        let said: Value = serde_json::from_str(said).unwrap_or_default();
+        format!("Corvy’s server refused it ({})", said["error"].as_str().map_or(code.to_string(), str::to_string))
+    } else {
+        format!("{e:#}")
+    };
+    let mut letters = why.trim_end_matches('.').chars();
+    let first = letters.next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+    format!("{first}{}.", letters.as_str())
 }
 
 impl Client {
@@ -173,10 +201,12 @@ impl Client {
         self.put(room, "send/m.room.message", content, txn)
     }
 
-    /// Sends a message with this content as the owner (files.rs; the app only,
+    /// Sends a message with this content as the owner (the app only, outbox.rs;
     /// the MCP server never sends). The bridge forwards it to the network. With a
     /// transaction the server already knows it sends nothing and answers with
-    /// what it said then. Returns the message's id.
+    /// what it said then; it knows it for good, also after a restart or a crash
+    /// of its own (docs/research/2026-12-30-instant-send.md). Returns the
+    /// message's id.
     pub fn send_message(&self, room: &str, content: &Value, txn: &str) -> Result<String> {
         event_id(self.send(room, content.clone(), txn)?)
     }
@@ -191,7 +221,7 @@ impl Client {
             .set("Content-Length", &size.to_string())
             .send(file.take(size));
         let answer: Value = match answer {
-            Ok(r) => r.into_json()?,
+            Ok(r) => r.into_json().map_err(|e| NoAnswer(e.to_string()))?,
             Err(ureq::Error::Status(413, _)) => return Err(anyhow!("it is too large for the Matrix server")),
             Err(ureq::Error::Status(code, r)) => {
                 return Err(Refused(code, r.into_string().unwrap_or_default().chars().take(300).collect()).into());
@@ -241,7 +271,7 @@ fn event_id(answer: Value) -> Result<String> {
 }
 
 /// `reply_to` is the message it answers; the network shows it as a quote.
-pub(crate) fn text_message(text: &str, html: Option<&str>, reply_to: Option<&str>) -> Value {
+pub fn text_message(text: &str, html: Option<&str>, reply_to: Option<&str>) -> Value {
     let mut content = serde_json::json!({ "msgtype": "m.text", "body": text });
     if let Some(h) = html {
         content["format"] = "org.matrix.custom.html".into();
@@ -371,5 +401,39 @@ mod tests {
         assert_eq!(answer["m.relates_to"]["m.in_reply_to"]["event_id"], "$q:x");
         // Read back, it is the message and what it answers, nothing else.
         assert_eq!(answer["body"], "Yes");
+    }
+
+    /// Sending goes by this: what it tries again, and what it says to the user.
+    #[test]
+    fn a_no_is_told_from_no_answer_and_from_nobody_there() {
+        use std::io::{BufRead, BufReader, Write};
+        // Answers once with this; with nothing, it takes the message and breaks off.
+        let asked = |answer: &'static str| {
+            let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let client = Client::new(&format!("http://{}", server.local_addr().unwrap()), "token");
+            let one = std::thread::spawn(move || {
+                let mut conn = BufReader::new(server.accept().unwrap().0);
+                let (mut head, mut body) = (String::new(), vec![0; r#"{"body":"Hi"}"#.len()]);
+                while !head.ends_with("\r\n\r\n") {
+                    conn.read_line(&mut head).unwrap();
+                }
+                conn.read_exact(&mut body).unwrap();
+                write!(conn.get_mut(), "{answer}").unwrap();
+                head.lines().next().unwrap().to_string()
+            });
+            let sent = client.send_message("!r:x", &serde_json::json!({ "body": "Hi" }), "1767-0.5-0");
+            assert_eq!(one.join().unwrap(), "PUT /_matrix/client/v3/rooms/%21r%3Ax/send/m.room.message/1767-0.5-0 HTTP/1.1");
+            sent
+        };
+        let no = |sent: Result<String>| { let e = sent.unwrap_err(); (passes(&e), e.is::<NoAnswer>(), reason(&e)) };
+        assert_eq!(asked("HTTP/1.1 200 OK\r\nContent-Length: 17\r\n\r\n{\"event_id\":\"$e\"}").unwrap(), "$e");
+        let none = (true, true, "Corvy’s server gave no answer.".to_string());
+        assert_eq!(no(asked("")), none);
+        assert_eq!(no(asked("HTTP/1.1 200 OK\r\nContent-Length: 17\r\n\r\n{\"eve")), none, "half an answer is none");
+        assert_eq!(no(asked("HTTP/1.1 403 Forbidden\r\nContent-Length: 27\r\n\r\n{\"error\":\"You left the chat\"}")), (false, false, "Corvy’s server refused it (403).".into()));
+        assert_eq!(no(asked("HTTP/1.1 403 Forbidden\r\nContent-Length: 29\r\n\r\n{\"error\":\"You left the chat\"}")), (false, false, "Corvy’s server refused it (You left the chat).".into()));
+        assert_eq!(no(asked("HTTP/1.1 429 Slow down\r\nContent-Length: 2\r\n\r\n{}")), (true, false, "Corvy’s server refused it (429).".into()));
+        let gone = Client::new("http://127.0.0.1:1", "token");
+        assert_eq!(no(gone.send_message("!r:x", &serde_json::json!({}), "1")), (true, false, "Corvy’s server isn’t running right now.".into()));
     }
 }

@@ -387,7 +387,7 @@ impl<'a> Reader<'a> {
             "SELECT r.room_id, {TITLE_SQL}, r.network, r.is_dm, r.unread, r.last_ts,
                (SELECT count(*) FROM members m WHERE m.room_id = r.room_id AND m.membership = 'join'
                  AND m.user_id != COALESCE(r.bridge_bot, '')),
-               {WORKSPACE_SQL}, CASE WHEN {} THEN COALESCE(w.reason, '') END, r.avatar, {}, p.until
+               {WORKSPACE_SQL}, CASE WHEN {} THEN COALESCE(w.reason, '') END, r.avatar, {}, p.until, p.place IS 'settled'
              FROM {matching}",
             to_review_sql(),
             state_sql(now)
@@ -422,6 +422,13 @@ impl<'a> Reader<'a> {
                     "last_activity": last_ts.map(time),
                 });
                 add_state(&mut chat, r.get(10)?, r.get(11)?, last_ts, now);
+                if self.pictures {
+                    // For the window, which shows what you send before it is here.
+                    chat["ts"] = json!(last_ts);
+                    if chat["state"] == "settled" && !r.get::<_, bool>(12)? {
+                        chat["settled_itself"] = json!(true);
+                    }
+                }
                 if let Some(reason) = r.get::<_, Option<String>>(8)? {
                     chat["sorted_by_agent"] = json!({ "reason": reason, "reviewed": false });
                 }
@@ -625,7 +632,7 @@ impl<'a> Reader<'a> {
     }
 
     fn message(&self, members: &Members, id: &str) -> Result<Value> {
-        let (sender, ts, kind, body, file, mime, reply_to, redacted, edited, heard, tidied, (fixes, missing, info, here)): (
+        let (sender, ts, kind, body, file, mime, reply_to, redacted, edited, heard, tidied, (fixes, missing, info, here, txn)): (
             String,
             i64,
             String,
@@ -637,7 +644,7 @@ impl<'a> Reader<'a> {
             bool,
             Option<bool>,
             Option<bool>,
-            (Option<String>, Option<String>, Option<String>, bool),
+            (Option<String>, Option<String>, Option<String>, bool, Option<String>),
         ) = self.store.db.query_row(
             &format!(
                 "SELECT e.sender, e.ts, e.kind, {BODY_SQL}, e.file_name, e.mimetype, e.reply_to, e.redacted,
@@ -645,14 +652,14 @@ impl<'a> Reader<'a> {
                    (SELECT t.done FROM transcripts t WHERE t.event_id = e.event_id AND (t.done OR t.tries > 0)),
                    (SELECT t.tidied > 0 FROM transcripts t WHERE t.event_id = e.event_id AND t.raw != e.body),
                    (SELECT t.fixes FROM transcripts t WHERE t.event_id = e.event_id),
-                   e.missing, e.info, e.media_url IS NOT NULL
+                   e.missing, e.info, e.media_url IS NOT NULL, e.txn
                  FROM events e WHERE e.event_id = ?1"
             ),
             [id],
             |r| {
                 Ok((
                     r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?,
-                    r.get(9)?, r.get(10)?, (r.get(11)?, r.get(12)?, r.get(13)?, r.get(14)?),
+                    r.get(9)?, r.get(10)?, (r.get(11)?, r.get(12)?, r.get(13)?, r.get(14)?, r.get(15)?),
                 ))
             },
         )?;
@@ -666,6 +673,9 @@ impl<'a> Reader<'a> {
         }
         if self.pictures {
             m["ts"] = json!(ts);
+            if let Some(txn) = txn {
+                m["txn"] = json!(txn);
+            }
         }
         if redacted {
             m["deleted"] = json!(true);
@@ -1274,7 +1284,16 @@ mod tests {
             let chats = r.list_chats(&ChatFilter { limit: 10, ..Default::default() }).unwrap();
             let listed = chats.as_array().unwrap().iter().find(|c| c["chat_id"] == "!wa:x").unwrap().clone();
             assert_eq!(info["state"], listed["state"]);
+            assert!(listed.get("ts").is_none() && listed.get("settled_itself").is_none(), "only the window hears that");
             listed["state"].as_str().unwrap().to_string()
+        };
+        // Whether something you write would bring it back.
+        let window = Reader { store: &st, owner: "@owner:x".into(), blocked: Default::default(), pictures: true };
+        let itself = || {
+            let chats = window.list_chats(&ChatFilter { limit: 10, ..Default::default() }).unwrap();
+            let c = chats.as_array().unwrap().iter().find(|c| c["chat_id"] == "!wa:x").unwrap().clone();
+            assert!(c["ts"].is_i64());
+            c["settled_itself"] == true
         };
         let mut n = 0;
         let mut write = |sender: &str, kind: &str, ts: i64| {
@@ -1283,6 +1302,7 @@ mod tests {
             st.insert_event(&e).unwrap();
         };
         assert_eq!(state(), "settled", "nothing happened for a week");
+        assert!(itself());
         st.put(&room(), Put::Front, now).unwrap();
         assert_eq!(state(), "active", "brought back, although it is old");
         write("@a:x", "text", now - 5000);
@@ -1290,6 +1310,7 @@ mod tests {
 
         let before = st.put(&room(), Put::Settle, now).unwrap();
         assert_eq!(state(), "settled");
+        assert!(!itself());
         st.put_back(&before).unwrap();
         assert_eq!(state(), "active", "undone");
         st.put(&room(), Put::Settle, now).unwrap();
