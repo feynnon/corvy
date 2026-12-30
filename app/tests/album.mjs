@@ -189,9 +189,10 @@ export async function sharing({ page, check, out, sent, answers, family, open })
   await page.keyboard.press('Enter');
   await page.keyboard.press('ArrowRight');
   check((await count()) === '5 of 7', 'and the keyboard stays with them');
-  // Two fingers on the trackpad.
+  // Two fingers on the trackpad. All of it is on its way at once: with a gap of 300 ms, as on a
+  // busy Mac, WebKit takes one push for two.
   await page.mouse.move(640, 400);
-  const swipe = async (x, y = 0) => { for (let i = 0; i < 10; i++) { await page.mouse.wheel(x / 10, y / 10); await page.waitForTimeout(16); } await page.waitForTimeout(900); };
+  const swipe = async (x, y = 0) => { await Promise.all(Array.from({ length: 10 }, () => page.mouse.wheel(x / 10, y / 10))); await page.waitForTimeout(900); };
   await swipe(900);
   check((await becomes('6 of 7')) && (await shown()), 'two fingers push it aside, one at a time ' + (await count()));
   await swipe(-900);
