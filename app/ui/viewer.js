@@ -53,11 +53,12 @@ const viewer = (() => {
   function load(s) {
     if (s.what) return;
     const video = isFilm(s.m);
-    const what = s.what = video ? el('video', { controls: true, playsinline: true, preload: 'metadata', src: mediaUrl(s.m) })
+    const what = s.what = video ? el('video', { controls: true, playsinline: true, preload: 'metadata', poster: stillUrl(s.m), src: mediaUrl(s.m) })
       : el('img', { src: mediaUrl(s.m), alt: s.m.attachment.name || 'picture' });
     what.addEventListener(video ? 'loadedmetadata' : 'load', () => {
       if (s.what !== what) return; // it was taken away meanwhile
       s.sides = [what.naturalWidth || what.videoWidth, what.naturalHeight || what.videoHeight];
+      what.style.aspectRatio = '';
       whole(s);
     });
     what.addEventListener('error', () => {
@@ -70,6 +71,9 @@ const viewer = (() => {
       draw(s, own(s), (e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
     });
     s.room.replaceChildren(what);
+    // Its first picture is there before the video is, as large as that will be.
+    const { w, h } = s.m.attachment;
+    if (video && w && h) { s.sides = [w, h]; what.style.aspectRatio = `${w} / ${h}`; whole(s); }
   }
   function drop(s) {
     if (s.what?.pause) { s.what.pause(); s.what.removeAttribute('src'); s.what.load(); }
@@ -180,7 +184,9 @@ const viewer = (() => {
     read(false);
     box.showModal();
     box.focus(); // not a button, or the space bar would press it
-    show(Math.max(0, all.findIndex((s) => s.m.id === id)));
+    at = Math.max(0, all.findIndex((s) => s.m.id === id));
+    head(); // before anything is made as large as the room it leaves
+    show(at);
     stage.scrollLeft = at * stage.clientWidth;
     now().what.play?.().catch(() => {}); // a click on a video plays it
   }

@@ -40,6 +40,8 @@ jq -e '.ms_until_shown | .networks < 3000 and .list < 3000' "$out" >/dev/null ||
 if [[ "${OPEN:-}" != settings ]]; then
   jq -e '.press.ok' "$out" >/dev/null || { echo "FAIL: what you send doesn't show at once: $(jq -c .press "$out")" >&2; exit 1; }
 fi
+# How much there is to see on the first picture of each video; 0 is an empty one.
+jq -e '.page | ((.films // []) | all(. > 0)) and .film_click != false' "$out" >/dev/null || { echo "FAIL: a video shows no picture, or a click doesn't play it: $(jq -c '.page | [.films, .film_click]' "$out")" >&2; exit 1; }
 if [[ -n "$copy" ]]; then
   sqlite3 "$copy/index.sqlite" "SELECT 'put away: ' || group_concat(place) FROM places;
     SELECT count(*) || ' corrected by hand' FROM workspaces WHERE by = 'you';

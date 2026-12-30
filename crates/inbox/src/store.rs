@@ -152,6 +152,16 @@ CREATE TABLE IF NOT EXISTS picture_texts (
   at INTEGER NOT NULL
 );
 
+-- The first picture of a video, small and as a JPEG. The window makes it once, or it
+-- would read the whole file each time. It belongs to the file it was made from.
+CREATE TABLE IF NOT EXISTS stills (
+  event_id TEXT PRIMARY KEY,
+  media_url TEXT NOT NULL,
+  picture BLOB NOT NULL,
+  -- How long the video is: not every message says so.
+  ms INTEGER
+);
+
 -- Which space a chat is in, as far as someone has said so. The networks can't
 -- give this back: don't delete it.
 CREATE TABLE IF NOT EXISTS workspaces (
@@ -991,6 +1001,22 @@ impl Store {
         Ok(())
     }
 
+    /// Keeps the first picture of a video, unless it was deleted meanwhile.
+    pub fn keep_still(&self, event_id: &str, picture: &[u8], ms: Option<i64>) -> Result<()> {
+        self.db.execute(
+            "INSERT OR REPLACE INTO stills (event_id, media_url, picture, ms)
+             SELECT event_id, media_url, ?2, ?3 FROM events WHERE event_id = ?1 AND media_url IS NOT NULL AND redacted = 0",
+            params![event_id, picture, ms],
+        )?;
+        Ok(())
+    }
+
+    /// The first picture of a video, if it is kept and still of the file the message has.
+    pub fn still(&self, event_id: &str) -> Result<Option<Vec<u8>>> {
+        let sql = "SELECT s.picture FROM stills s JOIN events e USING (event_id, media_url) WHERE event_id = ?1";
+        Ok(self.db.query_row(sql, [event_id], |r| r.get(0)).optional()?)
+    }
+
     pub fn has_event(&self, event_id: &str) -> Result<bool> {
         Ok(self
             .db
@@ -1154,6 +1180,7 @@ impl Store {
         )?;
         self.db.execute("DELETE FROM transcripts WHERE event_id = ?1", [event_id])?;
         self.db.execute("DELETE FROM picture_texts WHERE event_id = ?1", [event_id])?;
+        self.db.execute("DELETE FROM stills WHERE event_id = ?1", [event_id])?;
         Ok(())
     }
 
@@ -1910,6 +1937,27 @@ mod tests {
         }
         let of = |id: &str| -> Option<String> { st.db.query_row("SELECT replaces FROM events WHERE event_id = ?1", [id], |r| r.get(0)).unwrap() };
         assert_eq!((of("$c").as_deref(), of("$c2").as_deref()), (Some("$v"), Some("$2")));
+    }
+
+    #[test]
+    fn a_still_goes_with_its_message_and_its_file() {
+        let (_d, st) = store();
+        let film = event("$v", "video", "At the lake", Some("mxc://x/1"), None);
+        st.insert_event(&film).unwrap();
+        st.keep_still("$v", b"one", Some(21_000)).unwrap();
+        st.keep_still("$v", b"another", None).unwrap();
+        assert_eq!(st.still("$v").unwrap().as_deref(), Some(&b"another"[..]));
+        // An edit brings another file.
+        st.insert_event(&Event { ts: 2, ..event("$e", "video", "At the lake", Some("mxc://x/2"), Some("$v")) }).unwrap();
+        assert_eq!((row(&st, "$v").2.as_deref(), st.still("$v").unwrap()), (Some("mxc://x/2"), None));
+        st.keep_still("$v", b"the new one", None).unwrap();
+        assert!(st.still("$v").unwrap().is_some());
+        st.redact("$v").unwrap();
+        // The window has read it, but it was deleted meanwhile.
+        st.keep_still("$v", b"late", None).unwrap();
+        st.keep_still("$nobody", b"late", None).unwrap();
+        let left: i64 = st.db.query_row("SELECT count(*) FROM stills", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0);
     }
 
     #[test]

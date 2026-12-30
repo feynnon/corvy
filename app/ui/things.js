@@ -72,7 +72,7 @@ const absentLine = (all) => el('div', { class: 'thing' }, drawing(all[0].kind) |
 // It has its size before it is there, so nothing jumps; then it has its own.
 function roomFor(m, what) {
   const { w, h } = m.attachment;
-  if (!w || !h || what.videoWidth || (what.naturalWidth && !what.dataset.small) || what.querySelector('canvas')) return what;
+  if (!w || !h || what.videoWidth || (what.naturalWidth && !what.dataset.small) || what.querySelector('canvas') || what.querySelector('.still')?.naturalWidth) return what;
   const part = Math.min(1, 420 / w, 320 / h); // as in style.css
   Object.assign(what.style, { width: Math.max(1, Math.round(w * part)) + 'px', height: 'auto', aspectRatio: `${w} / ${h}` });
   for (const e of ['load', 'loadedmetadata']) what.addEventListener(e, () => inPlace(what, () => what.removeAttribute('style')), { once: true });

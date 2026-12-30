@@ -181,8 +181,13 @@ those in memory. Agents don't get the addresses.
 
 A message's own picture, sound or video is `media://localhost/<message id>`. A player
 asks for it in parts, but the server only gives whole files, so the last ones it asked
-for stay in memory, up to 64 MB. A video is read once it can be seen: for its first
-picture, as the bridges send none.
+for stay in memory, up to 64 MB. For the first picture of a video the whole file has to
+be read, as the bridges send none. So the window does it once, when the video can be
+seen, and gives the app a small JPEG for the table `stills` (`keep_still`). From then on
+it is `media://localhost/still/<message id>`. It goes with the message, and counts only
+for the file it was made from. WebKit draws it, not the app: it reads files from
+strangers in a sandbox, and has a picture of exactly what the window can play
+([how, and what went wrong before](research/2026-12-30-video-stills.md)).
 
 What a bridge can't bring over comes as a line in English ("Old photo. Media will be
 requested…"). `bridged.rs` makes the thing out of it that it was, with the words people

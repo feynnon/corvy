@@ -17,7 +17,7 @@ import { agentAccess, isOn, notices, setting, settingUp, switchTo } from './sett
 import { locating, locations, mapsAreOn, mapSquare } from './location.mjs';
 import { attaching, filing, waitingPicture } from './files.mjs';
 import { recording, recorder, SPEECH } from './voice.mjs';
-import { sharing, shared } from './album.mjs';
+import { keeping, sharing, shared } from './album.mjs';
 import { things } from './things.mjs';
 import { drafting, reloading, restarting } from './drafts.mjs';
 import { forget, handedOver, posting, sending, server as outbox, withPosted } from './outbox.mjs';
@@ -126,7 +126,7 @@ function made(cmd, args) {
     case 'newest_version': return { version: first.newest, this: '0.1.0' };
     case 'connect': return first.connect(args.bridge);
     case 'react': case 'reactions': return reactor(cmd, args, GROUP);
-    default: return drafting(cmd, args) ?? posting(cmd, args, sent) ?? setting(cmd, args) ?? locating(cmd, args) ?? attaching(cmd, args) ?? recorder(cmd, args) ?? space(cmd, args, CHATS) ?? {};
+    default: return drafting(cmd, args) ?? posting(cmd, args, sent) ?? setting(cmd, args) ?? locating(cmd, args) ?? attaching(cmd, args) ?? recorder(cmd, args) ?? keeping(cmd, args) ?? space(cmd, args, CHATS) ?? {};
   }
 }
 const REAL = process.env.REAL === '1';
@@ -281,7 +281,7 @@ await page.addInitScript(() => {
   const attr = Element.prototype.setAttribute;
   Element.prototype.setAttribute = function (n, v) {
     if (this instanceof HTMLImageElement && n === 'src') return set.call(this, String(v).replace('media://localhost', '/media'));
-    if (this instanceof HTMLMediaElement && n === 'src') return attr.call(this, n, String(v).replace('media://localhost', '/media'));
+    if (this instanceof HTMLMediaElement && (n === 'src' || n === 'poster')) return attr.call(this, n, String(v).replace('media://localhost', '/media'));
     return attr.call(this, n, v);
   };
   const get = window.fetch;

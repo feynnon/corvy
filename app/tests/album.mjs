@@ -4,7 +4,9 @@ import { forget, handedOver } from './outbox.mjs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-const film = await readFile(new URL('../../crates/inbox/tests/film-h264.mov', import.meta.url));
+// One has its first picture only at 0.08 s, as some from WhatsApp, the other begins with 0.7 s of black.
+const [late, fade] = await Promise.all(['film-late.mp4', 'film-fade.mp4'].map((f) => readFile(new URL(f, import.meta.url))));
+const stills = new Map(); // a video's message → its first picture, as the window gave it to the app
 const SKIES = [['#f6d7b0', '#e58f6b', '#6d4a63', '#3b2b45'], ['#bfe0f2', '#7fb4d6', '#4b7a68', '#2f5247'], ['#efe3f6', '#b9a3d8', '#6a5a94', '#40386a'], ['#ffe9c2', '#f3bd6b', '#a3643c', '#5b3a2a'], ['#cfeee0', '#86c8ad', '#3f7f77', '#24504f']];
 const wanted = []; // the files the window asked for
 let held = null; // while set, pictures wait for it
@@ -15,12 +17,25 @@ function view(n) {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><defs><linearGradient id="g" x2="0" y2="1"><stop stop-color="${top}"/><stop offset="1" stop-color="${low}"/></linearGradient></defs><rect width="${w}" height="${h}" fill="url(#g)"/><circle cx="${w * (0.25 + (n % 4) * 0.17)}" cy="${h * 0.32}" r="90" fill="#fff" opacity=".8"/><path d="M0 ${h * 0.62}Q${w * 0.25} ${h * 0.42} ${w * 0.5} ${h * 0.6}T${w} ${h * 0.55}V${h}H0z" fill="${far}"/><path d="M0 ${h * 0.8}Q${w * 0.35} ${h * 0.62} ${w * 0.66} ${h * 0.78}T${w} ${h * 0.74}V${h}H0z" fill="${near}"/></svg>`;
 }
 
-/** Answers for `media://localhost/<id>`: $s7 is a view, $v7 a video, the ones with "gone" are missing. */
+export function keeping(cmd, { messageId, picture, ms }) {
+  if (cmd !== 'keep_still') return undefined;
+  stills.set(messageId, { jpeg: Buffer.from(picture), ms });
+  return null;
+}
+
+/** Answers for `media://localhost/<id>`: $s7 is a view, $v7 a video, $v7fade one that begins black, $v7cut one that says what it is and then ends, the ones with "gone" are missing. */
 export async function shared(id, req, res) {
-  const [, kind, n, gone] = /^\$(s|v)(\d+)(gone)?$/.exec(id) || [];
+  const [, kind, n, how = ''] = /^(?:still\/)?\$(s|v)(\d+)(gone|fade|cut)?$/.exec(id) || [];
   if (!kind) return false;
   wanted.push(id);
-  if (gone) { res.statusCode = 404; res.end(); return true; }
+  if (id.startsWith('still/')) {
+    const { jpeg } = stills.get(id.slice('still/'.length)) || {};
+    if (!jpeg) res.statusCode = 404; else res.setHeader('content-type', 'image/jpeg');
+    res.end(jpeg);
+    return true;
+  }
+  const film = how === 'fade' ? fade : how === 'cut' ? late.subarray(0, late.indexOf('mdat') + 40) : late;
+  if (how === 'gone') { res.statusCode = 404; res.end(); return true; }
   if (kind === 's') {
     await held;
     res.setHeader('content-type', 'image/svg+xml');
@@ -28,7 +43,7 @@ export async function shared(id, req, res) {
     return true;
   }
   const [from, to] = (req.headers.range || 'bytes=0-').slice(6).split('-').map((x) => (x ? Number(x) : film.length - 1));
-  res.writeHead(206, { 'content-type': 'video/quicktime', 'accept-ranges': 'bytes', 'content-range': `bytes ${from}-${to}/${film.length}` });
+  res.writeHead(206, { 'content-type': 'video/mp4', 'accept-ranges': 'bytes', 'content-range': `bytes ${from}-${to}/${film.length}` });
   res.end(film.subarray(from, to + 1));
   return true;
 }
@@ -266,13 +281,18 @@ export async function sharing({ page, check, out, sent, answers, family, open })
 
   await show(photo(1, 0), video(2, 1), { ...photo(3, 2), id: '$s3gone' }, text('$t1', 60, 'Hm'));
   await page.waitForFunction(() => document.querySelector('.tile canvas') && document.querySelector('.tile .how'));
+  const cursor = (what) => what.evaluate((e) => getComputedStyle(e).cursor);
   check((await tiles.nth(1).getAttribute('aria-label')) === 'Video 2 of 3' && /^0:0\d$/.test(await tiles.nth(1).innerText()) && (await tiles.nth(1).locator('[data-kind=play]').count()) === 1, 'a video shows its first picture, a triangle and how long it is ' + (await tiles.nth(1).innerText()));
-  check(await page.locator('.tile canvas').evaluate((c) => { const [r, g, b] = c.getContext('2d').getImageData(c.width / 2, c.height / 2, 1, 1).data; return r + g + b > 0; }), 'which is no empty one');
+  // As it is seen: 0 is an empty one, up to 16 has one colour all over (contrast in album.js).
+  const seen = () => page.evaluate(() => [...document.querySelectorAll('#msgs .film')].map((f) => { const p = f.querySelector('canvas, .still'); return p ? contrast(p) : 0; }));
+  const painted = (all) => all.length > 0 && all.every((x) => x > 16);
+  check(painted(await seen()), 'which is no empty one ' + (await seen()));
   check((await tiles.nth(2).locator('[data-kind=image]').count()) === 1, 'a picture that is missing leaves a sign');
   await shot('12-album-video.png');
-  await tiles.nth(1).click();
+  check((await cursor(tiles.nth(1))) === 'default' && (await cursor(tiles.nth(1).locator('.plays'))) === 'pointer' && (await cursor(tiles.first())) === 'zoom-in', 'over a video the pointer stays as it is, and is a hand only over the triangle; a picture has its magnifier');
+  await tiles.nth(1).click({ position: { x: 6, y: 6 } });
   const plays = () => page.waitForFunction(() => { const v = document.querySelector('.viewer .on video'); return v && !v.paused && v.currentTime > 0; }, null, { timeout: 15000 }).then(() => true, () => false);
-  check(await plays(), 'a click on a video plays it');
+  check(await plays(), 'a click on a video plays it, wherever it is');
   await page.keyboard.press(' ');
   check(await page.locator('.viewer .on video').evaluate((v) => v.paused), 'the space bar stops it');
   await page.keyboard.press(' ');
@@ -282,6 +302,10 @@ export async function sharing({ page, check, out, sent, answers, family, open })
   await page.keyboard.press('ArrowRight');
   await page.waitForFunction(() => document.querySelector('.viewer .on .att'));
   check((await page.locator('.viewer .on').innerText()) === 'This picture can’t be shown.' && (await count()) === '3 of 3', 'one that is missing says so');
+  await page.keyboard.press('Escape');
+  await tiles.nth(1).focus();
+  await page.keyboard.press('Enter');
+  check(await plays(), 'so does ↩');
   await page.keyboard.press('Escape');
 
   // A video on its own.
@@ -309,13 +333,59 @@ export async function sharing({ page, check, out, sent, answers, family, open })
   });
   check(Math.abs(kept[0] - kept[1]) <= 1 && kept[2] > 0, 'what you read stays in its place when a video above it gets its picture ' + kept);
   await page.evaluate(() => { document.getElementById('msgs').scrollTop = 1e6; });
-  await lone.locator('.enlarge').click();
-  check(await plays(), 'a click plays it');
+  const box = lone.locator('.enlarge');
+  check((await cursor(box)) === 'default' && (await cursor(box.locator('.plays'))) === 'pointer', 'on its own it has the same pointer');
+  await box.focus();
+  await page.keyboard.press('Enter');
+  check(await plays(), '↩ plays it');
+  await page.keyboard.press('Escape');
+  await box.click({ position: { x: 6, y: 6 } });
+  check(await plays(), 'and a click, wherever it is');
   const video7 = page.locator('.viewer .on video');
   await video7.evaluate((v) => { v.pause(); v.currentTime = v.duration - 0.1; });
   check((await page.waitForFunction(() => { const v = document.querySelector('.viewer .on video'); return !v.seeking && v.currentTime > v.duration - 0.2; }).then(() => true, () => false)) && (await video7.evaluate((v) => v.controls && !v.muted)), 'with its sound, and it can be wound on');
   check((await count()) === '3 of 3' && (await page.locator('.viewer .on .words').innerText()) === 'Our first dive', 'from there it goes on to the others in the chat');
   await shot('12-video-large.png');
+  await page.keyboard.press('Escape');
+
+  // The first picture isn't where one would look for it: only after 0.08 s, or black.
+  const films = ['$v201', '$v202fade'], both = (more, ids = films) => ids.map((id, i) => ({ ...video(0, i * 100), id, ...more }));
+  const drawn = () => page.waitForFunction((n) => [...document.querySelectorAll('#msgs .film')].filter((f) => f.querySelector('canvas') || f.querySelector('.still')?.naturalWidth).length === n, 2, { timeout: 5000 }).then(() => true, () => false);
+  await show(both());
+  check((await drawn()) && painted(await seen()), 'also one that begins a moment later, or with black, shows a picture ' + (await seen()));
+  await shot('12-video-late.png');
+  // Kept, it is there the next time without the video being read.
+  await page.waitForFunction((n) => performance.now() > n, (await page.evaluate(() => performance.now())) + 300);
+  const jpegs = films.map((id) => stills.get(id)), sizes = () => page.locator('#msgs .film').evaluateAll((all) => all.map((f) => [f.offsetWidth, f.offsetHeight].join('×')).join());
+  const [size, attachment] = [await sizes(), { name: 'VID.mp4', type: 'video/mp4', still: true, duration: 1000, w: 640, h: 360 }];
+  check(jpegs.every((s) => s?.jpeg.readUInt16BE() === 0xffd8 && s.ms >= 1000 && s.ms < 2000), 'the app gets it as a JPEG, and how long the video is ' + JSON.stringify(jpegs.map((s) => [s?.jpeg.length, s?.ms])));
+  wanted.length = 0;
+  await show(both({ attachment }));
+  const early2 = await sizes();
+  check((await drawn()) && painted(await seen()) && wanted.every((id) => id.startsWith('still/')) && (await page.locator('.film .how').allInnerTexts()).join() === '0:01,0:01', 'once it is kept, it is there without the video being read ' + JSON.stringify([await seen(), wanted]));
+  check(early2 === size && (await sizes()) === size, 'as large as before, also while it loads ' + [size, early2, await sizes()]);
+  await page.evaluate(() => drawMessages());
+  check((await sizes()) === size, 'and when the chat is drawn again');
+  const large = () => page.evaluate(() => { const v = document.querySelector('.viewer .on video'); return [v.offsetWidth, v.offsetHeight].join('×'); });
+  const before = await page.evaluate(() => { document.querySelector('.enlarge').click(); const v = document.querySelector('.viewer .on video'); return [v.readyState, v.poster.endsWith('still%2F%24v201')].join(); }), sizeAtOnce = await large();
+  check((await plays()) && before === '0,true' && sizeAtOnce === (await large()) && sizeAtOnce === '1256×707', 'large its picture is there in the same moment, before the video is, and as large ' + [before, sizeAtOnce, await large()]);
+  await page.keyboard.press('Escape');
+  await show(both({ attachment }, ['$v204', '$v205fade']));
+  await page.waitForFunction(() => document.querySelectorAll('#msgs .film canvas').length === 2);
+  check(painted(await seen()) && (await sizes()) === size, 'one that got lost is read again');
+  // WebKit doesn't always say that there is one.
+  await page.evaluate(() => { const p = HTMLVideoElement.prototype; window.was = p.requestVideoFrameCallback; p.requestVideoFrameCallback = () => 0; });
+  await show(video(206, 0));
+  await page.waitForFunction(() => document.querySelector('.film canvas'));
+  await page.evaluate(() => { HTMLVideoElement.prototype.requestVideoFrameCallback = window.was; });
+  check(painted(await seen()), 'then the window looks for itself');
+  // No picture comes at all: it is black like a screen that is off, and can be clicked.
+  await show({ ...video(0, 0), id: '$v207cut' });
+  await page.waitForFunction(() => document.querySelector('.film.blank .how'));
+  check((await page.locator('.film').evaluate((f) => [getComputedStyle(f).backgroundColor, f.offsetWidth, f.offsetHeight].join(' '))) === 'rgb(0, 0, 0) 240 180' && (await page.locator('.film [data-kind=play]').isVisible()), 'a video without a picture still looks like a video');
+  await shot('12-video-blank.png');
+  await page.locator('.enlarge').click();
+  check(await page.locator('.viewer .on video').isVisible(), 'and a click opens it');
   await page.keyboard.press('Escape');
 
   // An album that answers something: WhatsApp's bridge says that in a notice before it.

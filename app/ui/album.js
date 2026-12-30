@@ -141,14 +141,22 @@ function photo(m) {
 
 // --- a video ------------------------------------------------------------------------------
 
-// Its first picture, a triangle and how long it is. For that the whole file is
-// read, so only once it can be seen, and one after the other.
+// Its first picture, a triangle and how long it is. Once the picture is read, it
+// is kept in the index and there at once. Until then the whole file is read for
+// it, so only when it can be seen, and one after the other.
 const toRead = new WeakMap(), failed = new Map(); // a video's message → when it couldn't be read
 const unplayable = (m) => failed.get(m.id) > Date.now() - 60e3;
+const stillUrl = (m) => 'media://localhost/' + encodeURIComponent('still/' + m.id);
+const howLong = (seconds) => el('span', { class: 'how', text: clock(seconds) });
 function film(m) {
-  const box = el('span', { class: 'film' }, el('span', { class: 'plays' }, drawing('play')));
+  const { still, duration } = m.attachment;
+  const box = el('span', { class: 'film' }, el('span', { class: 'plays' }, drawing('play')), duration ? howLong(duration / 1000) : null);
   toRead.set(box, m);
-  inView.observe(box);
+  if (!still) { inView.observe(box); return box; }
+  const kept = el('img', { class: 'still', alt: '', crossorigin: 'anonymous', src: stillUrl(m) });
+  kept.addEventListener('load', () => box.dispatchEvent(new Event('load'))); // the room it was given goes (things.js)
+  kept.addEventListener('error', () => { kept.remove(); inView.observe(box); });
+  box.prepend(kept);
   return box;
 }
 let lastRead = Promise.resolve();
@@ -157,28 +165,70 @@ const inView = new IntersectionObserver((all) => all.filter((e) => e.isIntersect
   const m = toRead.get(box);
   lastRead = lastRead.then(() => (box.isConnected ? firstPicture(mediaUrl(m)) : null)).then((read) => {
     if (!read) { looks.delete(m.id); return; } // another chat is open by now
-    inPlace(box, () => { box.querySelectorAll('img, .how').forEach((x) => x.remove()); box.prepend(read.still); box.removeAttribute('style'); });
-    if (read.seconds < Infinity) box.append(el('span', { class: 'how', text: clock(read.seconds) }));
+    const { picture, seconds } = read;
+    if (picture) {
+      inPlace(box, () => { box.querySelectorAll('img').forEach((x) => x.remove()); box.prepend(picture); box.removeAttribute('style'); });
+      picture.toBlob(async (jpeg) => {
+        if (jpeg) invoke('keep_still', { messageId: m.id, picture: [...new Uint8Array(await jpeg.arrayBuffer())], ms: seconds < Infinity ? Math.round(seconds * 1000) : null }).catch(() => {}); // it is read again next time
+      }, 'image/jpeg', 0.8);
+    } else if (document.hidden) inView.observe(box); // nothing is drawn for a window nobody sees: once it is seen again
+    else box.classList.add('blank');
+    if (seconds < Infinity && !box.querySelector('.how')) box.append(howLong(seconds));
   }).catch(() => {
     failed.set(m.id, Date.now());
     looks.delete(m.id);
     box.dispatchEvent(new Event('error')); // on its own it turns into its file; in an album the triangle stays
   });
 }));
-function firstPicture(src) {
-  const v = el('video', { preload: 'auto', playsinline: true });
+// It takes what WebKit says is there to be seen. With `seeked` or `loadeddata` it isn't
+// yet: what is drawn then stays empty, and the window stands still for up to a second.
+// And no time is asked for: some videos have their first picture only after 0.08 s.
+async function firstPicture(src) {
+  const v = el('video', { preload: 'auto', playsinline: true, crossorigin: 'anonymous' });
   v.muted = true;
-  return new Promise((yes, no) => {
-    setTimeout(no, 15e3);
-    v.addEventListener('error', no);
-    v.addEventListener('loadedmetadata', () => { v.currentTime = 0.01; });
-    v.addEventListener('seeked', () => {
-      if (!v.videoWidth) return no(); // only sound
-      const small = Math.min(1, 640 / Math.min(v.videoWidth, v.videoHeight));
-      const still = el('canvas', { width: Math.round(v.videoWidth * small), height: Math.round(v.videoHeight * small) });
-      still.getContext('2d').drawImage(v, 0, 0, still.width, still.height);
-      yes({ still, seconds: v.duration });
-    }, { once: true });
+  const broken = new Promise((_, no) => {
+    v.addEventListener('error', () => no(new Error('it can’t be played')));
+    v.addEventListener('loadedmetadata', () => { if (!v.videoWidth) no(new Error('it has only sound')); });
+  });
+  const opened = new Promise((yes) => v.addEventListener('loadedmetadata', yes));
+  const told = () => Promise.race([broken, new Promise((yes) => v.requestVideoFrameCallback(() => yes(true)))]);
+  const over = (ms) => new Promise((yes) => setTimeout(yes, ms, false));
+  try {
+    const first = told();
     v.setAttribute('src', src);
-  }).finally(() => { v.removeAttribute('src'); v.load(); }); // or it would hold the whole file
+    await Promise.race([first, opened, over(15e3)]);
+    let picture = null;
+    // Now and then WebKit doesn't say so while others play: then one looks.
+    for (const ms of [500, 500, 2e3]) if (!picture && ((await Promise.race([first, over(ms)])) || contrast(v))) picture = drawn(v);
+    // Many begin with black: then one from a little later, if there is more on it.
+    for (const at of [0.5, 1, 2, 4]) {
+      if (!picture || contrast(picture) > FLAT || !(at < v.duration)) break;
+      const next = told();
+      v.currentTime = at;
+      await Promise.race([next, over(500)]);
+      if (contrast(v) > FLAT) picture = drawn(v);
+    }
+    return { picture, seconds: v.duration };
+  } finally { v.removeAttribute('src'); v.load(); } // or it would hold the whole file
+}
+// Sharp at the largest it is shown, 420 × 320 on its own and 164 in an album (style.css).
+function drawn(v) {
+  const { videoWidth: w, videoHeight: h } = v, part = Math.min(1, Math.max(Math.min(840 / w, 640 / h), 328 / Math.min(w, h)));
+  const c = el('canvas', { width: Math.max(1, Math.round(w * part)), height: Math.max(1, Math.round(h * part)) });
+  c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+  return c;
+}
+// How far its spots are apart in the colour they differ in most, from 1 (one colour
+// all over) to 256; 0 if nothing was drawn somewhere. The tests ask this too.
+const FLAT = 16;
+function contrast(picture) {
+  const x = el('canvas', { width: 32, height: 32 }).getContext('2d', { willReadFrequently: true });
+  x.drawImage(picture, 0, 0, 32, 32);
+  const { data } = x.getImageData(0, 0, 32, 32);
+  const low = [255, 255, 255], high = [0, 0, 0];
+  for (let i = 0; i < data.length; i++) {
+    if (i % 4 < 3) { low[i % 4] = Math.min(low[i % 4], data[i]); high[i % 4] = Math.max(high[i % 4], data[i]); }
+    else if (!data[i]) return 0;
+  }
+  return Math.max(...high.map((h, c) => h - low[c])) + 1;
 }

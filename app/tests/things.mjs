@@ -72,12 +72,18 @@ export async function things({ page, check, out, sent, answers, family, open }) 
   check(await goes(), 'GIFs and stickers that move go on by themselves, without a sound');
   await page.evaluate(() => drawMessages());
   check(await goes(), 'also after the chat is drawn anew');
+  const pointer = (id) => page.evaluate((id) => getComputedStyle(document.getElementById('m-' + id).querySelector('.enlarge')).cursor, id);
+  check((await pointer('$v105')) === 'zoom-in' && (await pointer('$v106')) === 'default', 'a GIF is enlarged like a picture, a video isn’t');
   check((await count()) === 7 && (await page.locator('.album').count()) === 0, 'a GIF isn’t part of an album');
   await page.screenshot({ path: join(out, 't3-stickers.png') });
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await show(at('$v108', film(108, { gif: true })), stick('$v109', 'video/webm'));
   await page.waitForFunction(() => document.querySelector('.msg .film canvas') && document.querySelector('.sticks').videoWidth);
   check(await page.evaluate(() => document.querySelectorAll('.msg video').length === 1 && document.querySelector('.sticks').paused), 'and where nothing is to move, it waits for a click');
+  check((await pointer('$v108')) === 'default' && (await page.evaluate(() => contrast(document.querySelector('.msg .film canvas')))) > 16, 'a GIF then looks like a video, with its first picture');
+  await page.locator('.msg .enlarge').click({ position: { x: 6, y: 6 } });
+  check(await page.waitForFunction(() => { const v = document.querySelector('.viewer .on video'); return v && !v.paused && v.currentTime > 0; }, null, { timeout: 5000 }).then(() => true, () => false), 'and a click plays it');
+  await page.keyboard.press('Escape');
   await page.emulateMedia({ reducedMotion: null });
 
   // --- albums, and the room a picture gets ---

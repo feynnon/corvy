@@ -519,7 +519,8 @@ fn picture(mxc: &str) -> tauri::http::Response<Vec<u8>> {
 }
 
 /// `media://localhost/<message id>`: a message's picture, sound or video, for
-/// `<img>`, `<audio>` and `<video>`. Players ask for ranges.
+/// `<img>`, `<audio>` and `<video>`. Players ask for ranges. `still/<message id>`
+/// is the first picture of a video, once `keep_still` has it.
 fn media(path: &str, range: Option<&str>) -> tauri::http::Response<Vec<u8>> {
     let id = percent_decode(path.trim_start_matches('/'));
     if let Some(mxc) = id.strip_prefix("picture/") {
@@ -543,6 +544,10 @@ fn media(path: &str, range: Option<&str>) -> tauri::http::Response<Vec<u8>> {
     }
     if let Some(id) = id.strip_prefix("attached/") {
         return shown(attach::picture(id).map(|(bytes, mime)| (Arc::new(bytes), mime)), range, "no-store");
+    }
+    if let Some(id) = id.strip_prefix("still/") {
+        let still = Store::open_read(&config::index_path()).and_then(|s| s.still(id)).ok().flatten();
+        return shown(still.map(|jpeg| (Arc::new(jpeg), "image/jpeg")), None, "private, max-age=86400");
     }
     let found = media_of(&id).ok().and_then(|m| {
         // "audio/ogg; codecs=opus"
@@ -629,6 +634,16 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Keeps the first picture of a video, which the window has drawn.
+#[tauri::command(async)]
+fn keep_still(message_id: String, picture: Vec<u8>, ms: Option<i64>) -> Res {
+    if !picture.starts_with(&[0xff, 0xd8]) || picture.len() > 2 << 20 {
+        return Err("not a small JPEG".into());
+    }
+    Store::open(&config::index_path()).and_then(|s| s.keep_still(&message_id, &picture, ms)).map_err(err)?;
+    Ok(Value::Null)
+}
+
 /// Saves an attachment to Downloads and shows it in the Finder. It is never
 /// opened from here.
 #[tauri::command(async)]
@@ -705,14 +720,21 @@ fn self_check(app: tauri::AppHandle) {
               const film0 = () => { const f = document.querySelector('.film'); if (!f || window.filmTried) return window.filmTried; \
                 const v = window.filmTried = el('video', { src: mediaUrl(toRead.get(f)) }); v.muted = true; \
                 v.addEventListener('loadedmetadata', () => { v.currentTime = v.duration * 0.6; }); v.addEventListener('seeked', () => { v.wound = true; v.play(); }, { once: true }); return v; }; \
-              if (!viewer.box?.open) document.querySelector('.enlarge:has(.pic)')?.click(); \
+              const unread = [...document.querySelectorAll('.film:not(.blank)')].find((f) => !f.querySelector('canvas, .still')); \
+              if (unread) unread.scrollIntoView({ block: 'center' }); \
+              const click = window.filmClick ||= {}, one = document.querySelector(':is(.enlarge, .tile):has(.film)'); \
+              if (one && !unread && window.filmTried?.currentTime > 0 && !click.done && !viewer.box?.open) { click.done = true; window.filmTried.pause(); one.click(); const v = viewer.box?.querySelector('.on video'); \
+                const from = performance.now(), look = () => { const ms = Math.round(performance.now() - from); \
+                  if (v.currentTime > 0 || ms > 4000) { click.plays = v.currentTime > 0 && ms; viewer.close(); } else setTimeout(look, 20); }; \
+                if (v) { v.muted = true; look(); } } \
+              if (!viewer.box?.open && (!one || click.plays != null)) document.querySelector('.enlarge:has(.pic)')?.click(); \
               const large = viewer.box?.querySelector('.on img'); \
               JSON.stringify({ messages: document.querySelectorAll('.msg').length, \
               large: large && { picture: [large.offsetWidth, large.offsetHeight], room: [large.parentElement.clientWidth, large.parentElement.clientHeight], which: viewer.box.innerText.match(/\\d+ of \\d+/)?.[0] }, \
               texts: document.querySelectorAll('.textsign').length, \
               pictures: [...document.querySelectorAll('img.pic')].map((i) => i.naturalWidth), \
               albums: [...document.querySelectorAll('.album')].map((a) => a.querySelectorAll('.tile').length + (a.querySelector('.rest')?.textContent || '')), \
-              films: [...document.querySelectorAll('.film')].map((f) => f.querySelector('canvas')?.width || 0), \
+              films: [...document.querySelectorAll('.film')].map((f) => { const p = f.querySelector('canvas, .still'); return p ? contrast(p) : 0; }), film_click: click.plays, \
               film: ((v) => v && ({ seconds: Math.round(v.duration), at: Math.round(v.currentTime), wound: v.wound, ready: v.readyState, net: v.networkState, error: v.error?.code }))(film0()), \
               sounds: [...document.querySelectorAll('audio')].map((a) => ({ seconds: Math.round(a.duration), played: a.currentTime > 0, error: a.error?.code })), \
               waves: [...document.querySelectorAll('.sound audio')].map((a) => wave(a.getAttribute('src')).bars?.length), \
@@ -880,6 +902,7 @@ fn main() {
             updates::newest_version,
             updates::update,
             save_attachment,
+            keep_still,
             attach::attach,
             attach::make_ready,
             attach::detach,

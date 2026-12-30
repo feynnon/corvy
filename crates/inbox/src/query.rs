@@ -714,6 +714,16 @@ impl<'a> Reader<'a> {
             m["missing"] = about.into();
         } else if let Some(name) = name {
             about.extend([("name".into(), json!(name)), ("type".into(), json!(mime))]);
+            // The window has the first picture of this video already (`Store::still`).
+            let sql = "SELECT s.ms FROM stills s JOIN events e USING (event_id, media_url) WHERE event_id = ?1";
+            if self.pictures
+                && let Some(ms) = self.store.db.query_row(sql, [id], |r| r.get::<_, Option<i64>>(0)).optional()?
+            {
+                about.insert("still".into(), json!(true));
+                if let (Some(ms), false) = (ms, about.contains_key("duration")) {
+                    about.insert("duration".into(), json!(ms));
+                }
+            }
             m["attachment"] = about.into();
             // What is written in a picture, read by a computer.
             let text: Option<String> = self
@@ -1475,6 +1485,31 @@ mod tests {
         add("$said", crate::store::Event { body: some("at 5"), ..kind("text") });
         add("$changed", crate::store::Event { body: some("at 6"), replaces: some("$said"), ..kind("text") });
         assert_eq!((&read(&r, "$said")["text"], &read(&r, "$said")["edited"]), (&json!("at 6"), &json!(true)));
+    }
+
+    #[test]
+    fn the_window_hears_that_a_still_is_kept() {
+        let (_d, st) = filled();
+        for (id, info) in [("$film", None), ("$told", Some(r#"{"duration":4000}"#))] {
+            st.insert_event(&crate::store::Event {
+                event_id: id.into(), room_id: "!wa:x".into(), sender: "@a:x".into(), ts: 9, kind: "video".into(),
+                media_url: Some("mxc://x/1".into()), file_name: Some("a.mp4".into()), mimetype: Some("video/mp4".into()),
+                info: info.map(Into::into), ..Default::default()
+            }).unwrap();
+        }
+        let about = |id: &str, pictures| {
+            let r = Reader { store: &st, owner: "@owner:x".into(), blocked: Default::default(), pictures };
+            let chat = r.read_chat("!wa:x", 5, None, None, None).unwrap();
+            let a = chat["messages"].as_array().unwrap().iter().find(|m| m["id"] == id).unwrap()["attachment"].clone();
+            (a["still"].clone(), a["duration"].clone())
+        };
+        assert_eq!(about("$film", true), (Value::Null, Value::Null));
+        for id in ["$film", "$told"] {
+            st.keep_still(id, b"jpeg", Some(4200)).unwrap();
+        }
+        assert_eq!(about("$film", true), (json!(true), json!(4200)), "how long it is was only seen by reading it");
+        assert_eq!(about("$told", true), (json!(true), json!(4000)));
+        assert_eq!(about("$film", false), (Value::Null, Value::Null), "agents don't need it");
     }
 
     #[test]
