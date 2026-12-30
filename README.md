@@ -93,6 +93,14 @@ Point at a message and press the arrow beside it, right-click it, or go up to it
 with ⌘↑. What you send then shows as a quote on the other side, on WhatsApp and
 Signal as anywhere else. A click on a quote shows the message it is about.
 
+## Sending
+
+A message is in the chat the moment you press ↩, and you can write the next one; Corvy
+sends them one after the other. If one can't be sent, it stays in the chat and says why,
+with Try again and Delete. None goes twice, and none is lost if Corvy or the Mac stops in
+between. If nobody could tell whether one arrived, it says so. What couldn't go out for
+ten minutes because the Mac slept or Corvy was closed waits for your Try again.
+
 ## Sending files
 
 Drag files into the open chat, paste them with ⌘V (a screenshot, or what you copied in
@@ -109,9 +117,8 @@ are still there after a restart, files are not.
 - **All other files** go exactly as they are, with all that is in them. That includes
   sounds, a camera's raw photos, Photoshop files, and WebM and MKV videos. To send a photo
   as the original, compress it first.
-- What a chat doesn't take is said before you send. If something can't be sent, it stays
-  where it was, with the reason; nothing goes twice. One you take away while it is being
-  sent doesn't go, or Corvy says that it was too late.
+- What a chat doesn't take is said before you send. You can write on while files are made
+  ready and sent; Cancel puts them back into the field, or Corvy says that it was too late.
 - 200 MB is the most for one file, less where the network takes less (Signal 100 MB).
 
 ## Reacting with an emoji

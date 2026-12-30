@@ -17,6 +17,10 @@ A raven brings the messages home and then gets out of the way.
    decoration is gold.
 3. **Everything can be taken back.** Do it at once and offer Undo for five
    seconds instead of asking "Are you sure?".
+4. **What you do you see in the same frame; waiting happens behind it.** Nothing you
+   press waits for the server, the index or the disk. What takes time goes on without
+   you, and speaks up only if it takes long or fails (the owner's decision, 2026-12-30:
+   "that must never get longer"). `app/tests/instant.mjs` measures it before every merge.
 
 ## Colour
 
@@ -130,7 +134,9 @@ decision, 2026-12-29). Colours, gold, signs, icon and logos stay Corvy's.
 | answer field | one card with corners of 16: the words above; below, a paperclip at the left, Send at the right. No paperclip where the chat takes no files |
 | files that wait for Send | in the answer field above the words, below a quote. Pictures and videos first, as tiles of 64 with corners of 8, 8 apart; a video has a triangle. The others in lines of 32 with a sign, the name and the size. Each has a cross to take it away. While one is made ready, it says how far it is. While they are still on their way to Corvy, a line says "Getting the files…", with a cross to stop that. A click on a picture shows it large |
 | files dragged over the chat | the whole chat has a dashed edge in `--accent`, and in the middle "Drop files to attach". Where it takes none, the same in `--edge` says so. The list takes none: a file must not go to a chat you don't see |
-| what wasn't sent | above the answer field in `--alert`, with the reason and a cross; the words and the files stay in the field. If another chat is open by then, a notice names the chat and the reason, also if it never came to sending |
+| what is on its way | the bubble as it will stay, at once. Nothing says that it is on its way, because nearly always it has arrived before you could read that. After two seconds a clock of 12 stands in the place of the time, in the same room, so nothing moves. Files that aren't ready say so after 0.4 seconds below the bubble, at the right in `--muted`: "Preparing… 40 %", with Cancel, which puts all of it back into the field |
+| what wasn't sent | it stays in the chat. Below its bubble, at the right in `--alert`, "Not sent." and why, and in `--text`, underlined, Try again and Delete. If it may have arrived it says "This may not have been sent.", never the other. The row in the list begins with "Not sent: " or "Maybe not sent: ". If another chat is open by then, a notice names the chat and the reason |
+| files that couldn't be taken | above the answer field in `--alert`, with the reason and a cross; the others stay in the field |
 | menu | on `--float`, corners of 12, 4 inside; 32 for each line, with sign, name and key. Where lines are chosen, the one that is on has a tick in the place of the sign. A hint that says what a click does ("Connect") has `--accent` |
 | filter | a menu: All chats; the spaces, with "2 new" and their key, and New space…; the networks as one row of logos, 34 high, the chosen one on `--active`; Needs reply, Unread, Official mail. A click on what is on turns it off. A right click on a space renames or deletes it |
 | what is on in the filter | a chip for each, 24 high, corners of 6, on `--active`: the network's logo, the name, a cross that takes only this one away |

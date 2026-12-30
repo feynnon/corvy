@@ -275,46 +275,63 @@ its own (`max_request_size` in `tuwunel.toml`), asked for before each file.
   place would go with it. So is a TIFF with several pages.
 
 What belongs to a message is settled when Send is pressed: the cards there, and those
-that are still on their way. Each file has its own Matrix transaction for good, and so
-has a text that goes alone, so sending it again after a broken connection doesn't send it
-twice. What the server may have got is repeated first and exactly, wherever it stands by
-then, until it is settled: a later try that fails for another reason settles nothing. If
-its file was taken away, a text isn't repeated with it; the server is asked whether that
-message arrived. An emptied field or another quote makes the same words a new message
-(`forget_text`). A file taken away meanwhile is passed over; the answer of `send_files`
-names those that went, so the window can say when it was too late. As with reactions, a bridge says when something failed, never when it
-arrived. Details and sources: [research](research/2026-12-29-files.md).
+that are still on their way. Each file is a message of its own, and the text goes with
+the first one if the chat takes that, else before it. As with reactions, a bridge says
+when something failed, never when it arrived. Details and sources:
+[research](research/2026-12-29-files.md).
 
-**What was written and not sent** outlasts a restart (`drafts.rs` in the app): the text
-and the id of the message it answers, written down at most 200 ms after the last letter
-and gone once it is sent or the field is emptied. Files that wait aren't kept, because
-their copies go when Corvy ends. With the text lies its transaction, written down right
-before it goes out (`goes`): if Corvy is killed while it waits for the answer, the text
-stands in the field again and Send repeats the same message. That note holds only for
-the text beside it. As soon as another one stands there, or none, it is gone from the
-file: the server would take the same words, days later, for the message it already has,
-and nobody would get them. For the same reason it ends after a week, and after an hour
-if the text was changed and changed back while Corvy ran. The same holds for a text that
-went with a file that still waits (`Outgoing::doubt`): what became of it in the field
-counts when the file is taken away later. If the file can't be written, sending goes on
-without it, and the window tries again with the next change or when you leave it.
+**What you send** stands in the chat in the moment you press ↩ (`outbox.js`), before
+anyone else knows of it. Only then does Rust get it (`post`), which answers once it is
+written down, and nothing in the window waits for that. When the index has the message,
+the real one takes the place of the one that was drawn: `events.txn` keeps the number
+the window gave it, so it is known by that, never by its words.
+
+`outbox.rs` has a queue for each chat. One message goes after the other, in the order
+they were written, and one chat never waits for another.
+
+- **Nothing twice.** The number of a message is its Matrix transaction for good. What
+  goes out is written down right before (`unsure`), and after a broken connection, a crash
+  or a restart exactly the same goes again: the server knows the number and only says
+  that it has it.
+- **Nothing lost.** From ↩ until the server has it, a message lies in `drafts.json`
+  beside the drafts. If that file can't be written, sending goes on without it.
+- **Nobody answers**: it is tried again for a minute, with longer and longer pauses.
+  Then it says "Not sent", with Try again and Delete, and so do those behind it, because
+  they were waiting for it. One Try again sends all of them. Any new ↩ in that chat wakes
+  the queue as well.
+- **The server says no** to one: only that one stays, the others go on.
+- **What may have arrived is never called not sent.** That is so if no answer came, and
+  also after an answer that tells of trouble inside the server (500 and up): Tuwunel may
+  have stored the message before that. It says "This may not have been sent", in the list
+  "Maybe not sent", and so it does when you take it back or delete it.
+- **Late.** If the Mac slept or Corvy was closed for ten minutes or more since ↩, a
+  message doesn't go by itself any more: by then you may have said it elsewhere. One that
+  only waits behind a long video, or for its files, goes however long that takes.
+- **Files** go while you write on. Their copies end with Corvy, so after a restart a
+  message whose file wasn't at the server yet says so. If there were words with it, the
+  button says "Send only the words".
+
+**What was written** outlasts a restart (`drafts.rs`): the text in the field and the
+id of the message it answers, written down at most 200 ms after the last letter. Files
+that wait in the field aren't kept. The file is on the disk before it takes the place of
+the old one (`F_BARRIERFSYNC`). Only a file that isn't there is empty: one that can't be
+read now is left alone, and what couldn't be read from it stays in it. A broken one is
+put aside as `drafts-broken.json`, what is good in it is kept, and the window says so.
 
 **The window can be loaded anew** while Corvy runs: macOS ends the process of a page that
 crashed or took too much memory, and Tauri loads it again. The menu macOS shows on an
 empty spot of a page would do the same, with the line Reload, so it comes only where you
 write and on selected words, a player or a link (`reply.js`). What was being sent goes on
-in Rust, and `drafts` says so (`goes`): the field shows its text, locked, until it is
-settled. Tauri also repeats a command whose answer was cut off that way, so each press of
-Send has a number, and nothing goes out twice for one (`once` in `attach.rs`).
+in Rust, and `outbox` tells the new page what is on its way. Tauri also repeats a command
+whose answer was cut off that way: a number that is known isn't taken twice. Only files
+that were still being fetched are lost with the page; their words are in the field again.
 
 Known, and left as it is:
 
-- A text that may have arrived, was changed and changed back, arrives twice if Corvy was
-  restarted since: its note was gone from the file with the change.
-- Whether a message whose file was taken away arrived is looked up among the last 100
-  events of the chat (`message_with`). After more than that its text arrives twice.
-- An "Ok" that did arrive, though no answer came, and stays in the field for days until
-  it is meant as a new one, isn't sent again: for a week it counts as the same message.
+- Two copies of the app on the same data both send what is in `drafts.json`. The server
+  still has each message once, but the one doesn't see what the other wrote down last.
+- A file that is slow to copy, from a network drive, holds up files in other chats: they
+  are made ready one after the other.
 
 Where a chat stands (`state`) is worked out when it is asked for, never stored:
 `places` has what you did and the time of the newest message then. A later
@@ -416,7 +433,7 @@ read, voice messages, pictures and sorting wait, and while `agent-access.json` c
 agents get nothing. The settings name the file; what is in the other one still works.
 
 What a command changes is also noted in the index (`changed:NAME` in `state`):
-when, and how the user had it. The window looks at the index every second, so the note
+when, and how the user had it. The window draws when the index changes, so the note
 is what makes it draw again. It is written before the file is, so nothing is ever
 changed without one. If a command turns on what protects the user while it is off, there
 is always a note, whatever stood there before: another command may have turned it off

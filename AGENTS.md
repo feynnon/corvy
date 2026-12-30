@@ -23,9 +23,10 @@ docs/design.md how it looks and speaks.
 | | |
 |---|---|
 | `crates/inbox` | index, MCP server, command line (`inbox`) |
-| `app/src-tauri` | the window's commands: reads the index, sends as the owner; `attach.rs` takes files that are dropped, pasted or picked, `drafts.rs` keeps what isn't sent yet |
-| `app/ui` | the window: plain HTML, CSS and JavaScript, no build step. `tokens.css` has every colour and size, `keys.js` every shortcut and the menu bar, `reply.js` the field you write in, `files.js` the files in it, `react.js` and `emoji.js` reactions, `sound.js` the player for voice messages, `album.js` pictures shared together and how a video looks, `viewer.js` a picture as large as the window, `things.js` stickers, files, contacts and what isn't on this Mac, `written.js` the card with what is written in a picture or was heard in a voice message, `places.js` settle, snooze, mute and pin, `settings.js` the settings, `map.js` draws maps, `location.js` places in the chat, `setup.js` the first screen, `update.js` new versions, `app.js` the rest |
+| `app/src-tauri` | the window's commands: reads the index, sends as the owner; `attach.rs` takes files that are dropped, pasted or picked, `outbox.rs` sends what you wrote, `drafts.rs` keeps what isn't sent yet |
+| `app/ui` | the window: plain HTML, CSS and JavaScript, no build step. `tokens.css` has every colour and size, `keys.js` every shortcut and the menu bar, `reply.js` the field you write in, `files.js` the files in it, `outbox.js` what you sent until the index has it, `react.js` and `emoji.js` reactions, `sound.js` the player for voice messages, `album.js` pictures shared together and how a video looks, `viewer.js` a picture as large as the window, `things.js` stickers, files, contacts and what isn't on this Mac, `written.js` the card with what is written in a picture or was heard in a voice message, `places.js` settle, snooze, mute and pin, `settings.js` the settings, `map.js` draws maps, `location.js` places in the chat, `setup.js` the first screen, `update.js` new versions, `app.js` the rest |
 | `crates/inbox/src/bridged.rs` | what a bridge's line stands for: a photo that didn't come, a poll, a comment, a contact |
+| `crates/inbox/src/watch.rs` | tells the window when the index changes |
 | `crates/inbox/src/settings.rs` | every setting, in one list: the window, the command line and its help are made from it. `change.rs` has the commands, `terminal.rs` sets up the command `corvy` |
 | `crates/inbox/src/setup.rs`, `config` | setting a Mac up: configs, launchd services, uninstalling |
 | `scripts`, `versions.env` | building the parts, the app and a release |
@@ -38,11 +39,17 @@ bundle id): renaming it would lose people's logins.
 ```sh
 cargo test --workspace
 cd app && bun install && node tests/ui-smoke.mjs   # the window in headless WebKit; SCHEME=dark, OUT=folder for pictures
+node app/tests/instant.mjs                         # what you do shows in the next picture; how: press.js, also in the built app
 app/tests/window.sh X,Y                            # the built app, on a display nobody looks at; macOS brings a window outside all of them back
 scripts/build-app.sh && tests/setup.sh build/$(uname -m)/Corvy.app   # installs it in folders of its own, 5 minutes
 scripts/merge-gate.sh                              # all of it, before a merge
 scripts/holes.sh                                   # known holes in our libraries; --all: in the bridges too
 ```
+
+**What you do you see in the same frame; waiting happens behind it.** That must never
+get longer: nothing a key or a click does waits for `invoke`. Draw first, then ask, and say
+so if it fails. `instant.mjs` fails otherwise; its limits only ever go down
+([why these](docs/research/2026-12-30-instant-send.md)).
 
 A change to the window comes with a check in `ui-smoke.mjs`; one to the index
 with a test beside the code. A button or a line of a menu that has a key shows it,

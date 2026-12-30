@@ -171,7 +171,7 @@ await page.evaluate(() => { world.busy = setInterval(world.change, 33); });
 const arrive = async () => { const all = []; for (let i = 0; i < TIMES; i++) { all.push(await page.evaluate(() => world.arrives())); await pause(300 + Math.random() * 300); } return all; };
 await measure('a message from someone else while the index changes all the time', arrive, { whole: 'bubble', limit: 600 });
 const read = await page.evaluate(async () => { const n = world.asked.read_chat; await new Promise((r) => setTimeout(r, 3000)); return (world.asked.read_chat - n) / 3; });
-say(read < 6, `and the window doesn’t draw all of it: ${read.toFixed(1)} times a second, for thirty changes`);
+say(read < 4, `and the window doesn’t draw all of it: ${read.toFixed(1)} times a second, for thirty changes`);
 await start();
 await measure('a message from someone else', arrive, { whole: 'bubble', limit: NOTICED });
 
