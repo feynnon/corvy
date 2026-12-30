@@ -294,7 +294,8 @@ they were written, and one chat never waits for another.
   or a restart exactly the same goes again: the server knows the number and only says
   that it has it.
 - **Nothing lost.** From ↩ until the server has it, a message lies in `drafts.json`
-  beside the drafts. If that file can't be written, sending goes on without it.
+  beside the drafts. If that file can't be written, sending goes on without it, and the
+  window says that what waits is lost if you quit.
 - **Nobody answers**: it is tried again for a minute, with longer and longer pauses.
   Then it says "Not sent", with Try again and Delete, and so do those behind it, because
   they were waiting for it. One Try again sends all of them. Any new ↩ in that chat wakes
@@ -304,8 +305,9 @@ they were written, and one chat never waits for another.
   also after an answer that tells of trouble inside the server (500 and up): Tuwunel may
   have stored the message before that. It says "This may not have been sent", in the list
   "Maybe not sent", and so it does when you take it back or delete it.
-- **Late.** If the Mac slept or Corvy was closed for ten minutes or more since ↩, a
-  message doesn't go by itself any more: by then you may have said it elsewhere. One that
+- **Late.** If the Mac slept or Corvy was closed for ten minutes or more since ↩, also
+  while a video was made ready, a message doesn't go by itself any more: by then you may
+  have said it elsewhere. One that
   only waits behind a long video, or for its files, goes however long that takes.
 - **Files** go while you write on. Their copies end with Corvy, so after a restart a
   message whose file wasn't at the server yet says so. If there were words with it, the
@@ -315,8 +317,10 @@ they were written, and one chat never waits for another.
 id of the message it answers, written down at most 200 ms after the last letter. Files
 that wait in the field aren't kept. The file is on the disk before it takes the place of
 the old one (`F_BARRIERFSYNC`). Only a file that isn't there is empty: one that can't be
-read now is left alone, and what couldn't be read from it stays in it. A broken one is
-put aside as `drafts-broken.json`, what is good in it is kept, and the window says so.
+read now is left alone. If that was so when the window started, it doesn't know the texts
+in it, so they stay there for the next start, whatever is written or sent in those chats
+meanwhile. Of a broken one a copy is put aside as `drafts-broken.json`, what is good in it
+is kept, and the window says so.
 
 **The window can be loaded anew** while Corvy runs: macOS ends the process of a page that
 crashed or took too much memory, and Tauri loads it again. The menu macOS shows on an

@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::Emitter;
@@ -215,6 +215,8 @@ pub struct Outbox {
     way: Box<dyn Way>,
     pace: Pace,
     chats: Mutex<BTreeMap<String, Chat>>,
+    /// The window knows that nothing can be written down.
+    warned: AtomicBool,
     stir: Condvar,
 }
 
@@ -231,7 +233,7 @@ impl Outbox {
             let known = outs.iter().map(|o| o.id.clone()).collect();
             chats.insert(chat, Chat { outs, known, ..Default::default() });
         }
-        Arc::new(Outbox { at, way, pace, chats: Mutex::new(chats), stir: Condvar::new() })
+        Arc::new(Outbox { at, way, pace, chats: Mutex::new(chats), warned: AtomicBool::new(false), stir: Condvar::new() })
     }
 
     pub fn start(self: &Arc<Self>) {
@@ -244,7 +246,8 @@ impl Outbox {
     }
 
     /// Changes a chat's messages, writes them down and tells the window. If they
-    /// can't be written down, they go all the same. `posted`: what stood in the
+    /// can't be written down, they go all the same, and the window says once what
+    /// that means for those that wait. `posted`: what stood in the
     /// field is among them now, so it is no draft any more; one step, or a crash
     /// between the two would leave it in both places or in none.
     fn change<T>(&self, chat: &str, posted: bool, how: impl FnOnce(&mut Chat) -> T) -> T {
@@ -254,8 +257,18 @@ impl Outbox {
         let done = how(c);
         c.gone.extend(before.into_iter().filter(|id| c.outs.iter().all(|o| o.id != *id)));
         match drafts::queue(&self.at, chat, &c.outs, &c.gone, posted) {
-            Ok(()) => c.gone.clear(),
-            Err(e) => eprintln!("drafts.json can't be read or written: {e}"),
+            Ok(()) => {
+                c.gone.clear();
+                if !c.outs.is_empty() {
+                    self.warned.store(false, Ordering::Relaxed);
+                }
+            }
+            Err(e) => {
+                eprintln!("drafts.json can't be read or written: {e}");
+                if !c.outs.is_empty() && !self.warned.swap(true, Ordering::Relaxed) {
+                    self.way.tell(&json!({ "trouble": "Corvy can’t write down what you send. Don’t quit until it is sent, or it is lost." }));
+                }
+            }
         }
         c.went.retain(|o| o.event.as_ref().is_some_and(|(_, when)| when.elapsed() < RECENT));
         let shown = json!(c.shown());
@@ -309,18 +322,20 @@ impl Outbox {
         self.go(chat);
     }
 
-    /// The user doesn't want it any more. One that is out can't be taken back.
+    /// The user doesn't want it any more. One that is out can't be taken back, nor
+    /// one that has gone while they still saw it waiting.
     /// Says whether an earlier try may have arrived all the same.
     pub fn take_back(self: &Arc<Self>, chat: &str, id: &str) -> Result<bool, String> {
         let gone = self.change(chat, false, |c| {
             if c.goes.as_deref() == Some(id) {
                 return Err("It is on its way already.".to_string());
             }
+            let place = c.place(id).ok_or("It has been sent already.")?;
             c.stirred += 1;
-            Ok(c.place(id).map(|place| c.outs.remove(place)))
+            Ok(c.outs.remove(place))
         })?;
-        let unsure = gone.as_ref().is_some_and(|o| o.unsure);
-        if let Some(file) = gone.and_then(|o| o.file) {
+        let unsure = gone.unsure;
+        if let Some(file) = gone.file {
             self.way.done(&file.id, false);
         }
         self.go(chat); // it may have held up the others
@@ -427,7 +442,11 @@ impl Outbox {
         // Corvy ends before the answer is there.
         let goes = self.change(chat, false, |c| {
             let Some(o) = c.find(&out.id) else { return false };
-            (o.content, o.unsure) = (Some(content.clone()), true);
+            o.content = Some(content.clone());
+            if o.missed() >= self.pace.young {
+                return false; // the Mac slept while it was made ready: the next round says so
+            }
+            o.unsure = true;
             c.goes = Some(out.id.clone());
             true
         });
@@ -641,7 +660,6 @@ pub fn outbox() -> Res {
 mod tests {
     use super::*;
     use inbox::matrix::{Away, NoAnswer, Refused};
-    use std::sync::atomic::AtomicBool;
 
     /// What the server does with the next message.
     #[derive(Clone, Copy, PartialEq)]
@@ -670,10 +688,15 @@ mod tests {
         asked: AtomicU64,
         told: Mutex<Vec<Value>>,
         done: Mutex<Vec<(String, bool)>>,
+        /// Nothing gets ready until this is let go; `packing`: something waits for it.
+        packs: Mutex<()>,
+        packing: AtomicBool,
     }
 
     impl Way for Arc<Server> {
         fn pack(&self, _: &str, out: &Out) -> anyhow::Result<Packed> {
+            self.packing.store(true, Ordering::Relaxed);
+            drop(self.packs.lock().unwrap());
             let answers = if out.reply_to.is_some() { "↩ " } else { "" };
             Ok(match &out.file {
                 Some(f) if f.name.starts_with("broken") => anyhow::bail!("“{}” is broken", f.name),
@@ -996,6 +1019,36 @@ mod tests {
         assert_eq!(c.server.got(), ["A long video", " [b.jpg]", "And this"]);
     }
 
+    /// The lid is closed while a video is made ready: that is a sleep like any other.
+    #[test]
+    fn what_was_made_ready_in_a_sleep_does_not_go_by_itself() {
+        let c = Corvy::new();
+        let ready = c.server.packs.lock().unwrap();
+        c.outbox.post(CHAT, vec![file("1", "film.mp4", "video", "The film")], None);
+        c.post("2", "Did you see it?");
+        until("it is being made ready", || c.server.packing.load(Ordering::Relaxed));
+        // Eight hours pass, but not on the clock that stands still in a sleep.
+        c.outbox.lock().get_mut(CHAT).unwrap().outs.iter_mut().for_each(|o| o.at -= 8 * 3_600_000);
+        drop(ready);
+        all_done(&c);
+        assert_eq!(c.server.got(), [""; 0]);
+        assert_eq!(c.stand(), ["1", "2"].map(|id| format!("{id}: The Mac slept before it went out.")));
+        // It is ready by now, and doesn't have to be made so again.
+        assert!(c.written()[0].content.is_some());
+        c.outbox.again(CHAT, "1");
+        all_done(&c);
+        assert_eq!(c.server.got(), ["The film [film.mp4]", "Did you see it?"]);
+    }
+
+    /// The menu was still open when it went.
+    #[test]
+    fn what_has_gone_cannot_be_taken_back() {
+        let c = Corvy::new();
+        c.post("1", "One");
+        all_done(&c);
+        assert_eq!(c.outbox.take_back(CHAT, "1").unwrap_err(), "It has been sent already.");
+    }
+
     /// Corvy ended while the message was out. The server got it, or it didn't.
     #[test]
     fn after_a_crash_or_a_restart_the_same_message_goes_again() {
@@ -1099,14 +1152,22 @@ mod tests {
         may(0o500);
         c.post("1", "One");
         all_done(&c);
+        // Those that wait now would be lost with Corvy: the window says it, once.
+        let warned = || c.server.told.lock().unwrap().iter().filter(|t| t["trouble"].is_string()).count();
+        assert_eq!(warned(), 1);
         c.post("2", "Two");
-        may(0o700);
         all_done(&c);
+        assert_eq!(warned(), 1);
+        may(0o700);
         assert_eq!(c.server.got(), ["One", "Two"]);
         // What went or was deleted meanwhile is gone with the next that can be.
         c.outbox.post("!ben:x", vec![Out { waits: true, ..out("3", "Three") }], None);
         may(0o500);
         c.outbox.take_back("!ben:x", "3").unwrap();
+        assert_eq!(warned(), 1, "there is nothing to lose");
+        c.outbox.post("!cleo:x", vec![Out { waits: true, ..out("5", "Five") }], None);
+        assert_eq!(warned(), 2, "it had worked meanwhile");
+        c.outbox.take_back("!cleo:x", "5").unwrap();
         may(0o700);
         assert_eq!(c.written().len(), 1);
         c.outbox.post("!ben:x", vec![Out { waits: true, ..out("4", "Four") }], None);

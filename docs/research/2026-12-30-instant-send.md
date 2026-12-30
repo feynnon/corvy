@@ -115,6 +115,8 @@ at the server some milliseconds later.
   itself, the old one still runs while the new one starts, so the new one has to wait for the lock, for how long, and what
   the window shows meanwhile. That is about 30 lines and a decision of its own.
 - **A file that is slow to copy**, from a network drive, holds up files in other chats: one thread makes them ready.
+- **If the index is deleted together with its `-wal` and `-shm`** while the window is open, the window keeps the old file
+  open and hears of nothing more until it is started again (`watch.rs`). Nothing in Corvy does that while the window goes on.
 - `make_ready` keeps the list of files locked while it opens the index, up to ten seconds if that is busy.
 
 ## Sources

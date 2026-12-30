@@ -157,13 +157,13 @@ function areThere(chat, all) {
 // only the window was loaded anew.
 // `kept`: the drafts are here.
 async function startOutbox(kept) {
-  listen('outbox', (e) => heard(e.payload));
+  listen('outbox', ({ payload }) => (payload?.trouble ? notice(payload.trouble, true) : heard(payload)));
   (await invoke('outbox').catch(() => []))?.forEach?.(heard);
   // Nobody fetches files any more for a window that is gone.
-  const left = [...going].flatMap(([chat, outs]) => outs.filter((o) => o.waits && !o.late).map((o) => [chat, o]));
+  const left = [...going].map(([chat, outs]) => [chat, outs.filter((o) => o.waits && !o.late)]).filter(([, outs]) => outs.length);
   await kept;
-  for (const [chat, o] of left) {
-    await takeBack(chat, [o], true);
+  for (const [chat, outs] of left) {
+    await takeBack(chat, outs, true);
     notice(`${titleOf(chat)}: Nothing was sent. The files weren’t here yet.`, true);
   }
 }
@@ -180,8 +180,12 @@ async function tryAgain(chat, outs) {
 }
 
 // Deleted, or with `keep` into the field again: the words, what they answer, and
-// the files that wait there.
-async function takeBack(chat, outs, keep) {
+// the files that wait there. The last one first, as each goes above what is there.
+async function takeBack(chat, all, keep) {
+  const outs = all.filter((o) => !o.leaves); // pressed twice
+  if (!outs.length) return;
+  if (keep) outs.reverse();
+  for (const o of outs) o.leaves = true;
   const known = (o) => o.posted || !o.failed, ask = (o) => inTurn('take_back', { chatId: chat, id: o.id });
   // An earlier try may have arrived, though the answer didn't: only Rust knows that.
   let maybe = outs.some((o) => o.unsure);
@@ -190,7 +194,7 @@ async function takeBack(chat, outs, keep) {
     o.late?.forEach((one) => one.callOff());
     if (keep && known(o)) {
       let it;
-      try { it = await ask(o); } catch (e) { notice(String(e), true); continue; } // it is out already
+      try { it = await ask(o); } catch (e) { o.leaves = false; notice(String(e), true); continue; } // it is out already
       maybe ||= !!it?.unsure;
     } else if (known(o)) ask(o).then((it) => { if (it?.unsure && !maybe) say(); }, () => {});
     setGoing(chat, goingIn(chat).filter((x) => x.id !== o.id));

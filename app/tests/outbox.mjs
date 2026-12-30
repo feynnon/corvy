@@ -55,9 +55,10 @@ export function posting(cmd, args, sent) {
     case 'again': outsOf(chat).filter((o) => o.id === args.id || o.failed).forEach((o) => { o.failed = null; go(chat, o); }); return said(chat);
     case 'take_back': {
       const it = outsOf(chat).find((o) => o.id === args.id);
+      if (!it || it.event_id) throw 'It has been sent already.';
       server.taken.push(args.id);
       server.outs.set(chat, outsOf(chat).filter((o) => o !== it));
-      return { unsure: !!(it?.unsure || it?.tried) };
+      return { unsure: !!(it.unsure || it.tried) };
     }
     case 'drafts_trouble': return server.lost || null;
     case 'outbox': return [...server.outs.keys()].filter((c) => outsOf(c).length).map(said);
@@ -181,11 +182,23 @@ export async function sending({ page, check, out, sent, chats, open }) {
   check(await comes(async () => (await page.locator('#notice').innerText()).startsWith('Back in the field. It may have been sent all the same.')) && (await page.inputValue('#reply')) === 'See you at 7', 'what comes back into the field says so too, if it may have arrived');
   await page.locator('#notice .act').click();
   await page.fill('#reply', '');
-  await press('On second thoughts');
-  await comes(() => outsOf(LEA).length);
+  // It goes while the menu is still open.
+  await press('Just gone');
+  await comes(() => outsOf(LEA).some((o) => o.text === 'Just gone'));
   await page.locator('#msgs .msg').last().click({ button: 'right' });
+  outsOf(LEA).at(-1).event_id = '$gone';
   await page.getByRole('menuitem', { name: 'Don’t send' }).click();
-  check(await comes(async () => (await page.inputValue('#reply')) === 'On second thoughts') && !(await last()).startsWith('On second') && !(await page.locator('#notice .notice').count()), 'what hasn’t gone yet can be taken back into the field');
+  check(await comes(async () => (await page.locator('#notice').innerText()).startsWith('It has been sent already.')) && !(await page.inputValue('#reply')) && (await last()) === 'Just gone', 'what has gone meanwhile can’t be taken back: it stays, and the field stays empty');
+  await page.locator('#notice .act').click();
+  server.outs.clear();
+  await page.evaluate(() => { going.clear(); lastSent.clear(); return refreshMessages(); });
+  const thoughts = 'On second thoughts\nnot today\nand not tomorrow';
+  await page.fill('#reply', thoughts);
+  await press();
+  await comes(() => outsOf(LEA).length);
+  await page.evaluate(() => { const [o] = going.get('!lea:x'); takeBack('!lea:x', [o], true); takeBack('!lea:x', [o], true); });
+  check(await comes(async () => (await page.inputValue('#reply')) === thoughts) && !(await last()).startsWith('On second') && !(await page.locator('#notice .notice').count()), 'what hasn’t gone yet can be taken back into the field, once');
+  check(await page.evaluate(() => { const box = document.getElementById('reply'); return box.clientHeight >= box.scrollHeight && box.clientHeight > 50; }), 'and all its lines are to be seen there');
   await page.fill('#reply', '');
 
   // In another chat you hear of it below the list; back there it stands in the chat.
@@ -218,15 +231,20 @@ export async function sending({ page, check, out, sent, chats, open }) {
   await shot('13-files-gone.png');
   await page.evaluate(() => { going.clear(); });
   // Only the window was loaded anew: nobody fetches the files any more.
-  server.outs.set(LEA, [{ id: 'c', at: Date.now(), text: 'And these', waits: true, failed: null, event_id: null }]);
+  server.outs.set(LEA, ['And these', 'And those'].map((text, i) => ({ id: 'c' + i, at: Date.now() + i, text, waits: true, failed: null, event_id: null })));
   const went = sent.length;
   await page.reload();
   await page.waitForSelector('.row');
   const told = await comes(async () => (await page.locator('#notice').innerText()).includes('Nothing was sent. The files weren’t here yet.'));
   await open('Lea');
-  check(told && (await page.inputValue('#reply')) === 'And these' && !outsOf(LEA).length && sent.length === went, 'what waited for files when the window was loaded anew is back in the field');
+  check(told && (await page.inputValue('#reply')) === 'And these\nAnd those' && !outsOf(LEA).length && sent.length === went, 'what waited for files when the window was loaded anew is back in the field, in its order');
   await page.locator('#notice .act').click();
   await page.fill('#reply', '');
+
+  // Rust can't write down what waits: it would be lost with Corvy.
+  await page.evaluate(() => window.__heard.outbox({ payload: { trouble: 'Corvy can’t write down what you send.' } }));
+  check((await page.locator('#notice').innerText()).startsWith('Corvy can’t write down what you send.'), 'if nothing can be written down, it says so');
+  await page.locator('#notice .act').click();
 
   // Someone reads further up when a message comes: it is there once they are back.
   const theirs = (text) => { const now = Date.now(); server.there.set(LEA, [...(server.there.get(LEA) || []), { id: '$' + now, from: 'Lea Krause', at: new Date(now).toISOString(), ts: now, text }]); };
@@ -237,6 +255,9 @@ export async function sending({ page, check, out, sent, chats, open }) {
   theirs('Kettle is on');
   await news();
   const up = await last();
+  // Or goes up while it is still being read.
+  const stays = await page.evaluate(async () => { const m = document.getElementById('msgs'); m.scrollTop = m.scrollHeight; await new Promise((r) => setTimeout(r, 50)); const read = refreshMessages(); m.scrollTop = 0; await read; return m.scrollTop === 0; });
+  check(stays, 'who scrolls up isn’t thrown back to the end by what comes in that moment');
   await page.evaluate(() => { const m = document.getElementById('msgs'); m.scrollTop = m.scrollHeight; });
   check(up !== 'Kettle is on' && await comes(async () => (await last()) === 'Kettle is on'), 'what came while you read further up is there when you are back');
   // ↩ brings you back too.

@@ -61,6 +61,7 @@ function drawStarted(chat) {
   $('reply').value = drafts.get(chat) || '';
   drawQuoted();
   drawFiles();
+  fit();
 }
 const messages = new WeakMap(); // a message in the window → what it shows
 

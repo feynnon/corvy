@@ -118,7 +118,8 @@ are still there after a restart, files are not.
   sounds, a camera's raw photos, Photoshop files, and WebM and MKV videos. To send a photo
   as the original, compress it first.
 - What a chat doesn't take is said before you send. You can write on while files are made
-  ready and sent; Cancel puts them back into the field, or Corvy says that it was too late.
+  ready and sent; Cancel stops that and puts the words back into the field, or Corvy says
+  that it was too late.
 - 200 MB is the most for one file, less where the network takes less (Signal 100 MB).
 
 ## Reacting with an emoji

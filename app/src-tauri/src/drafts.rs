@@ -52,6 +52,15 @@ fn my_turn() -> MutexGuard<'static, ()> {
 /// Files that were put aside, until the window has said so.
 static ASIDE: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
+/// Where the window couldn't get what stood in the fields when it started, and
+/// the chats that have such a text, once that can be read. The window doesn't know
+/// of it, so nothing it says takes its place: it is there at the next start.
+static UNSEEN: Mutex<BTreeMap<PathBuf, Option<BTreeSet<String>>>> = Mutex::new(BTreeMap::new());
+
+fn unseen() -> MutexGuard<'static, BTreeMap<PathBuf, Option<BTreeSet<String>>>> {
+    UNSEEN.lock().unwrap_or_else(|broken| broken.into_inner())
+}
+
 /// Only where there is no file nothing was written. One that can't be read now is
 /// an error, never a reason to begin anew: the next write would take all of it
 /// along. What is broken for good, all of it or a part, is put aside as it was.
@@ -84,9 +93,12 @@ fn read(at: &Path) -> std::io::Result<Drafts> {
     if broken {
         let name = |n: usize| at.with_file_name(if n == 1 { "drafts-broken.json".into() } else { format!("drafts-broken-{n}.json") });
         let aside = (1..).map(name).find(|to| !to.exists()).expect("there is always a next number");
-        std::fs::rename(at, &aside)?;
+        // First what is good in it, whole and on the disk: if that can't be, all
+        // stays as it is.
+        let new = written(at, &good)?;
+        std::fs::copy(at, &aside)?;
+        std::fs::rename(new, at)?;
         ASIDE.lock().unwrap_or_else(|broken| broken.into_inner()).push(aside);
-        write(at, &good)?;
     }
     Ok(good)
 }
@@ -99,9 +111,14 @@ fn trouble(at: &Path) -> Option<String> {
     Some(format!("Corvy couldn’t read all of what you had written and not sent. As it was, it is in the file “{name}” in Corvy’s data folder."))
 }
 
-/// The old file stays until the new one is whole. One that Corvy didn't get to
-/// finish holds what was written too, so it goes with the next.
+/// The old file stays until the new one is whole.
 fn write(at: &Path, all: &Drafts) -> std::io::Result<()> {
+    std::fs::rename(written(at, all)?, at)
+}
+
+/// The new file, beside the old one. One that Corvy didn't get to finish holds
+/// what was written too, so it goes with the next.
+fn written(at: &Path, all: &Drafts) -> std::io::Result<PathBuf> {
     let new = at.with_extension("json.tmp");
     let _ = std::fs::remove_file(&new);
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?;
@@ -112,14 +129,17 @@ fn write(at: &Path, all: &Drafts) -> std::io::Result<()> {
     if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_BARRIERFSYNC) } == -1 {
         file.sync_all()?;
     }
-    std::fs::rename(new, at)
+    Ok(new)
 }
 
-fn change(at: &Path, chat: &str, how: impl FnOnce(&mut Draft)) -> std::io::Result<()> {
+/// `how` gets the chat's draft, and whether the window knows the text in it.
+fn change(at: &Path, chat: &str, how: impl FnOnce(&mut Draft, bool)) -> std::io::Result<()> {
     let _turn = my_turn();
     let mut all = read(at)?;
+    let texts = || all.iter().filter(|(_, d)| !d.text.is_empty()).map(|(chat, _)| chat.clone()).collect();
+    let known = unseen().get_mut(at).is_none_or(|chats| !chats.get_or_insert_with(texts).contains(chat));
     let mut draft = all.remove(chat).unwrap_or_default();
-    how(&mut draft);
+    how(&mut draft, known);
     if !draft.text.is_empty() || !draft.out.is_empty() {
         all.insert(chat.into(), draft);
     } else if !at.exists() {
@@ -181,7 +201,7 @@ impl Draft {
 #[tauri::command(async)]
 pub fn keep_draft(chat_id: String, text: String, reply_to: Option<String>) -> Res {
     if !outbox::tested() {
-        change(&path(), &chat_id, |draft| draft.put(text, reply_to)).map_err(crate::err)?;
+        change(&path(), &chat_id, |draft, known| if known { draft.put(text, reply_to) }).map_err(crate::err)?;
     }
     Ok(json!(trouble(&path())))
 }
@@ -190,10 +210,10 @@ pub fn keep_draft(chat_id: String, text: String, reply_to: Option<String>) -> Re
 /// that is neither couldn't be read when Corvy started: it stays. `posted`: the
 /// field is empty, as what stood there is one of them now.
 pub fn queue(at: &Path, chat: &str, out: &[Out], gone: &BTreeSet<String>, posted: bool) -> std::io::Result<()> {
-    change(at, chat, |draft| {
+    change(at, chat, |draft, known| {
         draft.out.retain(|o| !gone.contains(&o.id) && out.iter().all(|new| new.id != o.id));
         draft.out.extend(out.iter().cloned());
-        if posted {
+        if posted && known {
             draft.put(String::new(), None);
         }
     })
@@ -215,7 +235,9 @@ pub fn drafts() -> Res {
 fn waiting(message: impl Fn(&str, &str) -> Option<Value>) -> std::io::Result<Value> {
     let all = {
         let _turn = my_turn();
-        read(&path())?
+        let all = read(&path());
+        if all.is_ok() { unseen().remove(&path()) } else { unseen().insert(path(), None) };
+        all?
     };
     let one = |(chat, d): (String, Draft)| {
         let answers = d.reply_to.and_then(|id| message(&chat, &id));
@@ -249,7 +271,7 @@ mod tests {
     fn what_was_written_stays_until_it_is_sent_or_emptied() {
         let dir = tempfile::tempdir().unwrap();
         let at = dir.path().join("drafts.json");
-        let write = |chat: &str, text: &str, to: Option<&str>| change(&at, chat, |d| d.put(text.into(), to.map(str::to_string))).unwrap();
+        let write = |chat: &str, text: &str, to: Option<&str>| change(&at, chat, |d, _| d.put(text.into(), to.map(str::to_string))).unwrap();
         // Where nothing is written there is no file either.
         write("!ada:x", " \n", Some("$q"));
         assert!(!at.exists());
@@ -289,13 +311,44 @@ mod tests {
             assert_eq!(trouble(&at), None);
         }
         // It may be readable again in a moment: until then nothing is written.
-        change(&at, "!ben:x", |d| d.put("Hi".into(), None)).unwrap();
+        change(&at, "!ben:x", |d, _| d.put("Hi".into(), None)).unwrap();
         let may = |mode| std::fs::set_permissions(&at, std::fs::Permissions::from_mode(mode)).unwrap();
         may(0o000);
-        assert!(change(&at, "!ada:x", |d| d.put("Hello".into(), None)).is_err() && queued(&at).is_err());
+        assert!(change(&at, "!ada:x", |d, _| d.put("Hello".into(), None)).is_err() && queued(&at).is_err());
         may(0o600);
         assert_eq!(texts(&at), [hi]);
         assert_eq!(trouble(&at), None);
+        // While the good rest can't be written, the broken one stays where it is.
+        std::fs::write(&at, "{\"!ada:x\": {\"te").unwrap();
+        std::fs::create_dir(at.with_extension("json.tmp")).unwrap();
+        assert!(read(&at).is_err() && read(&at).is_err());
+        assert_eq!(std::fs::read_to_string(&at).unwrap(), "{\"!ada:x\": {\"te");
+        assert_eq!((trouble(&at), dir.path().join("drafts-broken-5.json").exists()), (None, false));
+    }
+
+    /// The window said that the text isn't lost: it stays until the next start.
+    #[test]
+    fn a_text_the_window_never_saw_stays() {
+        let (ada, ben, none) = ("!ada:x", "!ben:x", BTreeSet::new());
+        let keep = |chat: &str, text: &str| { keep_draft(chat.into(), text.into(), None).unwrap(); };
+        let may = |mode| std::fs::set_permissions(path(), std::fs::Permissions::from_mode(mode)).unwrap();
+        let there = || texts(&path()).into_iter().map(|(chat, text, _)| format!("{chat} {text}")).collect::<Vec<_>>();
+        keep(ada, "From yesterday");
+        may(0o000);
+        assert!(waiting(|_, _| None).is_err());
+        assert!(keep_draft(ada.into(), "Hi".into(), None).is_err());
+        may(0o600);
+        // It can be read again, but the window has another text in that field.
+        keep(ada, "Hi");
+        queue(&path(), ada, &[Out { id: "1".into(), text: "Hi".into(), ..Default::default() }], &none, true).unwrap();
+        keep(ada, "");
+        keep(ben, "New");
+        keep(ben, "Newer");
+        assert_eq!(there(), ["!ada:x From yesterday", "!ben:x Newer"]);
+        // At the next start the window has it, and it is a draft like any other.
+        assert_eq!(waiting(|_, _| None).unwrap()[ada]["text"], "From yesterday");
+        queue(&path(), ada, &[], &["1".to_string()].into(), true).unwrap();
+        assert_eq!(there(), ["!ben:x Newer"]);
     }
 
     #[test]

@@ -714,11 +714,15 @@ function toEnd(msgs) {
 async function refreshMessages() {
   const msgs = $('msgs'), id = state.shown;
   if (!msgs || state.chat !== id) return; // the next chat is on its way, with its own
-  const atBottom = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 40;
-  if (!atBottom) { state.behind = true; refreshReactions(); return; }
+  const atBottom = () => msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 40;
+  const later = () => { state.behind = true; refreshReactions(); };
+  if (!atBottom()) return later();
+  const from = msgs.scrollTop;
   state.fresh = state.behind = false;
   const data = await calmly(() => invoke('read_chat', { chatId: id, before: null }).catch(() => null));
   if (!data || state.chat !== id || $('msgs') !== msgs) return;
+  // You scrolled up meanwhile. That something above grew isn't that.
+  if (!atBottom() && (msgs.scrollTop < from || !state.stick)) return later();
   // What arrives while you look elsewhere is new; what you watch arrive isn't.
   if (data.chat.unread && !document.hasFocus()) state.newFrom = firstNew(data.messages, data.chat.unread);
   areThere(id, data.messages);
