@@ -80,14 +80,14 @@ function fit() {
 
 function composer(c) {
   const id = c.chat_id;
-  if (live && live.chat !== id) stopRecording(!live.id);
+  if (live && live.chat !== id) stopRecording();
   hush();
   const box = el('textarea', { id: 'reply', rows: 1, placeholder: 'Reply on ' + netName(c.network), 'aria-label': 'Reply on ' + netName(c.network), 'aria-keyshortcuts': spoken(COMMANDS.reply.key),
     oninput: () => { drafts.set(id, box.value); fit(); } });
   box.value = drafts.get(id) || '';
   const form = el('form', { class: 'compose', onsubmit: (e) => {
     e.preventDefault();
-    if (live?.chat === id && !live.off) { if (!live.id) return; stopRecording(); } // ↩ ends a recording and sends it
+    if (live?.chat === id) stopRecording(); // ↩ ends a recording and sends it
     sendNow(id, box.value);
   } },
   el('div', { id: 'quoted' }),
@@ -100,7 +100,7 @@ function composer(c) {
     // Held a little too long somewhere else, ↩ repeats here: that sends nothing.
     if (e.target === box && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (!e.repeat) form.requestSubmit(); }
     if (e.key !== 'Escape') return;
-    if (live?.chat === id && !live.off) { e.preventDefault(); stopRecording(true); } else if (quoted.has(id)) { e.preventDefault(); answerTo(null); }
+    if (live?.chat === id) { e.preventDefault(); stopRecording(true); } else if (quoted.has(id)) { e.preventDefault(); answerTo(null); }
   });
   // A click anywhere in the frame is a click into the field.
   form.addEventListener('pointerdown', (e) => { if (!e.target.closest('button, textarea')) { e.preventDefault(); box.focus(); } });

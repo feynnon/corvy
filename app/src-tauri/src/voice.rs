@@ -7,7 +7,8 @@
 //! the user to read, until it is sent or thrown away: `sound.wav`, `ready` (what
 //! will be sent) and `about.json`. While that says `"seconds":null` it is being
 //! recorded, or Corvy went down in the middle of it. Without that file nobody
-//! wants it any more, and the next start clears it away.
+//! wants it any more, and the next start clears it away. Nothing else is a reason
+//! to throw one away: if something goes wrong with it, it waits and says so.
 
 use anyhow::{anyhow, ensure, Context, Result};
 use inbox::config;
@@ -17,14 +18,16 @@ use inbox::store::Store;
 use inbox::voice::{Way, SHORTEST};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::btree_map::{BTreeMap, Entry};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
-use crate::{attach, err, outbox, recorder, Res};
+use crate::{attach, drafts, err, outbox, recorder, Res};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct About {
@@ -70,7 +73,9 @@ impl Recording {
     fn save(&self) -> Result<()> {
         let (new, path) = (self.folder().join("about.tmp"), self.folder().join("about.json"));
         let _ = std::fs::remove_file(&new);
-        std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?.write_all(&serde_json::to_vec(&self.about)?)?;
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?;
+        file.write_all(&serde_json::to_vec(&self.about)?)?;
+        drafts::before_its_name(&file)?;
         Ok(std::fs::rename(new, path)?)
     }
 
@@ -80,33 +85,42 @@ impl Recording {
     }
 
     /// Nothing listens any more, and its sound is whole. Whoever needs it first
-    /// sees to that: the window, or the message it goes with.
-    fn finish(self) -> Result<Recording> {
-        static TURN: Mutex<()> = Mutex::new(());
-        let _turn = TURN.lock().unwrap_or_else(|broken| broken.into_inner());
-        let mut now = Recording::load(self.id)?;
-        if now.about.seconds.is_none() {
-            recorder::stop_only(&now.id);
-            now.about.seconds = Some(match sound::mend(&now.sound()) {
-                Ok(()) => sound::measure(&now.sound())?.0,
-                Err(_) => 0.0, // not even its head was written
-            });
-            now.save()?;
+    /// sees to that: the window, or the message it goes with. If that fails it is
+    /// as it was, and the next one tries again.
+    fn finish(&mut self) -> Result<()> {
+        let _turn = my_turn();
+        recorder::stop_only(&self.id);
+        self.about = Recording::load(self.id.clone())?.about;
+        if self.about.seconds.is_none() {
+            let sound = self.sound();
+            self.about.seconds = Some(if sound::mend(&sound)? { sound::measure(&sound)?.0 } else { 0.0 });
+            // On a full disk, say. Then it is measured again the next time.
+            if let Err(e) = self.save() {
+                eprintln!("the length of a recording can't be written down: {e:#}");
+            }
         }
-        Ok(now)
+        Ok(())
     }
 
-    /// Else it was a slip of the finger.
+    /// Else it was a slip of the finger. One that can't be read now isn't one.
     fn meant(&self) -> bool {
-        self.about.seconds >= Some(SHORTEST)
+        self.about.seconds.is_none_or(|seconds| seconds >= SHORTEST)
     }
 
-    /// How it looks in the reply field. If it can't be sent it waits all the same,
-    /// with the reason (`trouble`): it can still be heard, and thrown away. The
-    /// window plays what was recorded, not what it became.
-    fn card(&self, ready: Result<Ready, String>) -> Value {
-        let mut card = json!({ "id": self.id, "name": "Voice message", "looks": "voice", "type": "audio/wav", "words": 0,
-            "duration": self.about.seconds.map(|s| (s * 1000.0).round()) });
+    /// How it looks in the reply field. The window plays what was recorded, not
+    /// what it became.
+    fn card(&self) -> Value {
+        let mut card = json!({ "id": self.id, "name": "Voice message", "looks": "voice", "type": "audio/wav", "words": 0 });
+        if let Some(seconds) = self.about.seconds {
+            card["duration"] = json!((seconds * 1000.0).round());
+        }
+        card
+    }
+
+    /// If it can't be sent it waits all the same, with the reason (`trouble`): it
+    /// can still be heard, thrown away, and tried again.
+    fn made(&self, ready: Result<Ready, String>) -> Value {
+        let mut card = self.card();
         match ready {
             Ok(ready) => card["size"] = json!(ready.size),
             Err(why) => card["trouble"] = json!(why),
@@ -115,10 +129,17 @@ impl Recording {
     }
 }
 
+/// What is thrown away must not be written down again by who still measures it.
+fn my_turn() -> MutexGuard<'static, ()> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    ONE_AT_A_TIME.lock().unwrap_or_else(|broken| broken.into_inner())
+}
+
 /// Makes the voice message out of the recording in this folder.
 pub fn ready(chat: &str, folder: &Path) -> Result<Ready> {
     let id = folder.file_name().and_then(|name| name.to_str()).context("a folder without a name")?;
-    let recording = Recording::load(id.into())?.finish()?;
+    let mut recording = Recording::load(id.into())?;
+    recording.finish().map_err(|e| anyhow!("The recording can’t be read: {e:#}."))?;
     ensure!(recording.meant(), "It was too short to keep.");
     let store = Store::open_read(&config::index_path())?;
     way(&store, chat)?.ready(&recording.sound(), folder).map_err(|e| anyhow!("The voice message can’t be made ready: {e:#}."))
@@ -138,7 +159,12 @@ pub fn done(folder: &Path) {
 /// At the start: what was recorded and didn't go before Corvy last ended. It is
 /// in its chat's reply field, or on its way (outbox.rs).
 pub fn restore() {
-    for folder in std::fs::read_dir(all()).into_iter().flatten().flatten().filter(|f| !waits(&f.path())) {
+    // Also if nobody can say any more which chat it was for.
+    let nobodys = |folder: &Path| match std::fs::read(folder.join("about.json")) {
+        Ok(about) => serde_json::from_slice::<About>(&about).is_err(),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    };
+    for folder in std::fs::read_dir(all()).into_iter().flatten().flatten().filter(|f| nobodys(&f.path())) {
         let _ = std::fs::remove_dir_all(folder.path());
     }
     left();
@@ -146,8 +172,13 @@ pub fn restore() {
 
 /// The recordings that wait, whole, and known to attach.rs.
 fn left() -> Vec<Recording> {
-    let all = recordings().into_iter().filter_map(|r| r.finish().ok());
-    let (meant, slips): (Vec<_>, Vec<_>) = all.partition(Recording::meant);
+    let mut all = recordings();
+    for one in &mut all {
+        if let Err(e) = one.finish() {
+            eprintln!("a recording can't be read now: {e:#}");
+        }
+    }
+    let (meant, slips): (Vec<_>, Vec<_>) = all.into_iter().partition(Recording::meant);
     meant.iter().chain(&slips).for_each(|r| attach::recorded(&r.id, &r.about.chat_id, r.folder()));
     slips.iter().for_each(|r| attach::remove(&r.id, Duration::ZERO));
     meant
@@ -168,22 +199,59 @@ fn recordings() -> Vec<Recording> {
 /// What the window says in its own words.
 const NO_PERMISSION: &str = "no-permission";
 
+/// How often the window went away.
+static AWAY: AtomicU64 = AtomicU64::new(0);
+/// Each press of the button by its name, and whether it still counts.
+static PRESSES: Mutex<BTreeMap<String, bool>> = Mutex::new(BTreeMap::new());
+
+fn presses() -> MutexGuard<'static, BTreeMap<String, bool>> {
+    PRESSES.lock().unwrap_or_else(|broken| broken.into_inner())
+}
+
+/// The window goes away, or its page: nothing listens where nobody sees it, also
+/// if it is only about to. What was recorded waits in its chat.
+pub fn out_of_sight() {
+    AWAY.fetch_add(1, Ordering::Relaxed);
+}
+
+/// The user thought better of it before Corvy listened. This may even be heard
+/// before the press itself is.
+#[tauri::command(async)]
+pub fn never_mind(press: String) {
+    presses().insert(press, false);
+}
+
+/// Whether the user still wants what they pressed the button for. Each press
+/// counts once: if the page is loaded anew while it waits for the answer, Tauri
+/// calls the command again, and nobody would see that recording.
+fn wanted(press: String) -> impl Fn() -> bool + Clone {
+    let away = AWAY.load(Ordering::Relaxed);
+    let new = match presses().entry(press.clone()) {
+        Entry::Vacant(first) => *first.insert(true),
+        Entry::Occupied(_) => false,
+    };
+    move || new && AWAY.load(Ordering::Relaxed) == away && presses().get(&press) == Some(&true)
+}
+
 /// Starts a recording for this chat and returns its number. The first time, macOS
 /// asks the user whether Corvy may listen, and this waits for the answer.
 #[tauri::command]
-pub async fn record(app: tauri::AppHandle, chat_id: String) -> Result<String, String> {
+pub async fn record(app: tauri::AppHandle, chat_id: String, press: String) -> Result<String, String> {
+    let wanted = wanted(press);
     tauri::async_runtime::spawn_blocking(move || {
         let store = Store::open_read(&config::index_path()).map_err(err)?;
         let way = way(&store, &chat_id).map_err(err)?;
-        if !recorder::allowed() {
+        let source = recorder::Source::now()?;
+        if !source.allowed() {
             return Err(NO_PERMISSION.into());
         }
         // Closed while macOS asked: nothing listens behind the user's back.
-        if !app.get_webview_window("main").is_some_and(|w| w.is_visible().unwrap_or(false)) {
-            return Err("The window was closed, so nothing was recorded.".into());
+        if !wanted() || !app.get_webview_window("main").is_some_and(|w| w.is_visible().unwrap_or(false)) {
+            return Err(recorder::NOT_WANTED.into());
         }
         let recording = Recording::begin(&chat_id).map_err(|e| format!("The recording can’t be kept: {e:#}."))?;
-        if let Err(e) = recorder::start(app, &recording.id, &recording.sound(), way.longest) {
+        let tell = move |what| { let _ = app.emit("recording", what); };
+        if let Err(e) = recorder::start(source, &recording.id, &recording.sound(), way.longest, wanted, tell) {
             let _ = std::fs::remove_dir_all(recording.folder());
             return Err(e);
         }
@@ -196,17 +264,19 @@ pub async fn record(app: tauri::AppHandle, chat_id: String) -> Result<String, St
     .map_err(err)?
 }
 
-/// Ends it and returns its card. Null if it was too short to be meant.
+/// Ends it, makes the voice message and returns its card. Null if it was too
+/// short to be meant.
 #[tauri::command]
 pub async fn recorded(app: tauri::AppHandle, id: String) -> Res {
     tauri::async_runtime::spawn_blocking(move || {
-        let found = recordings().into_iter().find(|r| r.id == id).context("The recording is gone.").map_err(err)?;
-        let done = found.finish().map_err(|e| format!("The recording can’t be read: {e:#}."))?;
-        if !done.meant() {
+        recorder::stop_only(&id); // whatever else is wrong with it
+        let mut found = recordings().into_iter().find(|r| r.id == id).context("The recording is gone.").map_err(err)?;
+        let _ = found.finish(); // if it can't be read, it can't be made ready either, and that is said
+        if !found.meant() {
             attach::remove(&id, Duration::ZERO);
             return Ok(Value::Null);
         }
-        Ok(done.card(attach::ready(&app, &done.about.chat_id, &id)))
+        Ok(found.made(attach::ready(&app, &found.about.chat_id, &id)))
     })
     .await
     .map_err(err)?
@@ -214,28 +284,29 @@ pub async fn recorded(app: tauri::AppHandle, id: String) -> Res {
 
 /// What waits in the reply fields since before the window was there: before Corvy
 /// last ended, or before the page was loaded anew. Then nothing shows that it
-/// still listens, so it stops.
+/// still listens, so it stops. They aren't made ready yet: that may take long.
 #[tauri::command]
-pub async fn recordings_left(app: tauri::AppHandle) -> Res {
+pub async fn recordings_left() -> Res {
     tauri::async_runtime::spawn_blocking(move || {
         if outbox::tested() && config::moved("LOCAL_INBOX_DATA").is_none() {
             return Ok(json!([])); // they belong to the Corvy that runs
         }
         recorder::stop();
-        let left = left().into_iter().filter(|r| !attach::goes(&r.id));
-        Ok(left.map(|r| json!({ "chat_id": r.about.chat_id, "card": r.card(attach::ready(&app, &r.about.chat_id, &r.id)) })).collect())
+        Ok(left().into_iter().filter(|r| !attach::goes(&r.id)).map(|r| json!({ "chat_id": r.about.chat_id, "card": r.card() })).collect())
     })
     .await
     .map_err(err)?
 }
 
-/// The user doesn't want it. For a moment that can be taken back (`back`), but if
-/// Corvy ends meanwhile it is gone.
+/// The user doesn't want it, also while it is still being recorded. For a moment
+/// that can be taken back (`back`), but if Corvy ends meanwhile it is gone.
 #[tauri::command(async)]
 pub fn discard(id: String, back: bool) {
     let Some(folder) = attach::sound(&id).and_then(|sound| Some(sound.parent()?.to_path_buf())) else { return };
+    let _turn = my_turn();
     let (kept, off) = (folder.join("about.json"), folder.join("discarded.json"));
     let _ = if back { std::fs::rename(off, kept) } else { std::fs::rename(kept, off) };
+    recorder::stop_only(&id);
 }
 
 /// Where the user can allow the microphone.
@@ -252,19 +323,87 @@ mod tests {
         std::fs::metadata(path).unwrap().permissions().mode() & 0o777
     }
 
+    fn record(seconds: f64) -> Recording {
+        let r = Recording::begin("!a:x").unwrap();
+        std::fs::write(r.sound(), sound::wav(&vec![0.1; (seconds * sound::RATE as f64) as usize])).unwrap();
+        std::thread::sleep(Duration::from_millis(1));
+        r
+    }
+
+    fn may(path: PathBuf, mode: u32) {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// The disk is full, or it can't be read for a moment.
+    #[test]
+    fn whatever_goes_wrong_a_recording_waits_and_can_be_tried_again() {
+        let (full, away, empty, odd) = (record(2.0), record(2.0), record(2.0), record(2.0));
+        may(full.folder(), 0o500); // nothing can be written there
+        may(away.sound(), 0o000);
+        std::fs::write(empty.sound(), []).unwrap();
+        std::fs::write(odd.folder().join("about.json"), []).unwrap();
+        restore();
+        assert!(!empty.folder().exists(), "nothing was heard");
+        assert!(!odd.folder().exists(), "nobody knows whose it was");
+        assert!([&full, &away].iter().all(|r| attach::sound(&r.id).is_some() && attach::outlasts(&r.id)));
+        let left = left();
+        assert_eq!(left.iter().map(|r| r.about.seconds).collect::<Vec<_>>(), [Some(2.0), None]);
+        assert_eq!((left[0].card()["duration"].clone(), left[1].card().get("duration")), (json!(2000.0), None), "the window goes by what it knows");
+        let why = ready("!a:x", &away.folder()).unwrap_err().to_string();
+        assert!(why.starts_with("The recording can’t be read: ") && why.ends_with('.'), "{why}");
+        // Later it goes.
+        may(full.folder(), 0o700);
+        may(away.sound(), 0o600);
+        restore();
+        assert!(recordings().iter().all(|r| r.about.seconds == Some(2.0)) && recordings().len() == 2);
+        for r in [full, away] {
+            attach::detach(r.id);
+        }
+    }
+
+    /// Esc, and Corvy ends in the same moment: it is gone, though nobody has
+    /// measured it yet, let alone made a message of it.
+    #[test]
+    fn what_is_discarded_is_gone_at_once() {
+        let one = record(2.0);
+        attach::recorded(&one.id, "!a:x", one.folder());
+        discard(one.id.clone(), false);
+        assert!(recordings().is_empty() && !attach::outlasts(&one.id));
+        // Who is still at it doesn't bring it back.
+        assert!(one.clone().finish().is_err() && recordings().is_empty());
+        discard(one.id.clone(), true);
+        assert_eq!(recordings().len(), 1);
+        discard(one.id.clone(), false);
+        restore();
+        assert!(!one.folder().exists());
+        attach::detach(one.id);
+    }
+
+    #[test]
+    fn a_press_counts_once_until_it_is_called_off_or_the_window_goes_away() {
+        let wanted = |press: &str| wanted(press.into());
+        let (first, second) = (wanted("a"), wanted("b"));
+        assert!(first() && second());
+        never_mind("a".into());
+        assert!(!first() && second(), "the next press is another one");
+        out_of_sight();
+        assert!(!second());
+        // The page was loaded anew, and Tauri calls the command again.
+        assert!(!wanted("b")() && !wanted("a")());
+        assert!(wanted("c")());
+        never_mind("d".into()); // heard first
+        assert!(!wanted("d")());
+    }
+
     #[test]
     fn a_recording_is_there_until_it_is_sent_or_thrown_away() {
-        let record = |seconds: f64| {
-            let r = Recording::begin("!a:x").unwrap();
-            std::fs::write(r.sound(), sound::wav(&vec![0.1; (seconds * sound::RATE as f64) as usize])).unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(1));
-            r
-        };
         let (one, slip, cut) = (record(1.0), record(0.3), record(2.0));
         assert_eq!((mode(all()), mode(one.folder()), mode(one.folder().join("about.json"))), (0o700, 0o700, 0o600));
         assert!(std::fs::read_to_string(one.folder().join("about.json")).unwrap().contains(r#""seconds":null"#), "swapping the app waits for that");
 
-        assert_eq!(one.clone().finish().unwrap().about.seconds, Some(1.0));
+        let mut whole = one.clone();
+        whole.finish().unwrap();
+        assert_eq!(whole.about.seconds, Some(1.0));
         assert!(ready("!a:x", &slip.folder()).unwrap_err().to_string().contains("too short"));
         // Corvy went down while this one was recorded: its head says nothing.
         let mut bytes = std::fs::read(cut.sound()).unwrap();
@@ -275,7 +414,7 @@ mod tests {
         let left = left();
         assert_eq!(left.iter().map(|r| r.about.seconds).collect::<Vec<_>>(), [Some(1.0), Some(2.0)]);
 
-        let card = left[1].card(Err("This chat takes no voice messages.".into()));
+        let card = left[1].made(Err("This chat takes no voice messages.".into()));
         assert_eq!((&card["looks"], &card["duration"], &card["trouble"]), (&json!("voice"), &json!(2000.0), &json!("This chat takes no voice messages.")));
 
         assert!(attach::sound(&cut.id).is_some_and(|f| f == cut.sound()), "it can be heard");

@@ -5,61 +5,81 @@
 // Loaded after files.js, before app.js.
 'use strict';
 
-// The one that is being recorded:
+// The one that is being recorded, and never without its line on the screen:
 //   chat     where it began; going to another one ends it
+//   press    which press it was, so that it can be called off before it has a number
 //   id       its number; none until the app listens
 //   levels   how loud it was every 50 ms, 0 to 100
-//   asks     macOS asks for the microphone; off: you don't want it any more
+//   asks     macOS asks for the microphone
 let live = null;
+let over = null; // the last one that ended by itself: that may be said before its number is known
 
 const takesVoice = () => !!here() && !!chat()?.voice;
 const NO_MICROPHONE = 'Corvy may not use the microphone. Allow it in System Settings under Privacy & Security, Microphone, then record again.';
 const TOO_SHORT = 'That was too short to keep. Press once to start and once to stop.';
+const ENDED = {
+  gone: 'The microphone was gone, so the recording ended there.',
+  slept: 'The Mac went to sleep, so the recording ended there.',
+  long: 'The recording ended there: a voice message can’t be longer in this chat.',
+};
 
 // The button and its key: starts, and ends what is running. You see it at once,
 // though it takes a moment until the app listens.
 async function recordVoice() {
-  if (live) { if (!live.off) stopRecording(); else if (live.chat === here()) { live.off = false; drawVoice(); } return; }
-  const chat = here(), it = live = { chat, seconds: 0, levels: [] };
+  if (live) { stopRecording(); return; }
+  const chat = here(), it = live = { chat, press: Math.random().toString(36).slice(2), seconds: 0, levels: [] };
   hush();
   trouble(chat);
   drawVoice();
   $('reply').focus({ preventScroll: true });
   setTimeout(() => { if (live === it && !it.id) { it.asks = true; drawFiles(); } }, SOON);
+  let id;
   try {
     await recordVoice.ready;
-    it.id = await invoke('record', { chatId: chat });
+    if (live !== it) return;
+    id = await invoke('record', { chatId: chat, press: it.press });
   } catch (e) {
+    if (live !== it) return;
     live = null;
     drawVoice();
-    if (!it.off) trouble(chat, e === 'no-permission' ? NO_MICROPHONE : String(e));
+    trouble(chat, e === 'no-permission' ? NO_MICROPHONE : String(e));
     return;
   }
-  it.asks = false;
-  // You went elsewhere or pressed esc meanwhile.
-  if (it.off || here() !== chat) stopRecording(true); else drawFiles();
+  // You thought better of it, and it began in the same moment.
+  if (live !== it) { invoke('discard', { id, back: false }).then(() => detach({ id }), () => {}); return; }
+  Object.assign(it, { id, asks: false });
+  drawFiles();
+  if (over === id || !inSight(it)) stopRecording();
 }
 recordVoice.ready = Promise.resolve(); // what is left from before is read first
 
 // It is a card in the field at once, and can be sent; the app makes the message out
-// of it meanwhile. `away`: you don't want it.
-function stopRecording(away) {
+// of it meanwhile. Before the app listens there is nothing to keep. `away`: you don't
+// want it; `why`: it ended by itself.
+function stopRecording(away, why) {
   const it = live;
   if (!it) return;
-  if (!it.id) { if (away) { it.off = true; drawVoice(); } return; }
   live = null;
-  const { chat, id, seconds, levels } = it;
-  const card = { id, name: 'Voice message', looks: 'voice', type: 'audio/wav', words: 0, duration: seconds * 1000, bars: inBars(levels) };
-  card.made = invoke('recorded', { id }).then((now) => { if (now) made(chat, card, now); else spoiled(chat, card, !away && TOO_SHORT); return !!now; },
-    (e) => { spoiled(chat, card, String(e)); return false; });
   drawVoice();
-  if (away) throwAway(chat, card); else addRecording(chat, card);
+  const { chat, press, id, seconds, levels } = it;
+  if (!id) { invoke('never_mind', { press }).catch(() => {}); return; }
+  const card = { id, name: 'Voice message', looks: 'voice', type: 'audio/wav', words: 0, duration: seconds * 1000, bars: inBars(levels) };
+  if (away) { throwAway(chat, card); return; }
+  make(chat, card, why);
+  addRecording(chat, card);
+  if (why) trouble(chat, why);
 }
 
+// The app makes the message out of it. If you threw it away meanwhile, what it says
+// about that no longer counts.
+function make(chat, card, short = TOO_SHORT) {
+  const mine = card.making = {}, does = (what) => (now) => { if (card.making === mine) what(now); };
+  invoke('recorded', { id: card.id }).then(does((now) => { if (now) made(chat, card, now); else spoiled(chat, card, short); }), does((e) => spoiled(chat, card, String(e))));
+}
 function made(chat, card, now) {
   Object.assign(card, now, { ready: true });
   const { audio } = recordingPlayer(card), wanted = !audio.paused; // you pressed play already
-  audio.setAttribute('src', recordingAt(card));
+  if (!audio.hasAttribute('src')) audio.setAttribute('src', recordingAt(card));
   if (wanted) audio.play().catch(() => {});
   if (!cardsOf(chat).includes(card)) { redrawSent(chat); return; }
   if (card.trouble) trouble(chat, card.trouble);
@@ -71,7 +91,7 @@ function spoiled(chat, card, why) {
   drop(chat, [card.id]);
   sent.forEach((o) => arrived.add(o.id)); // whatever Rust still says about it
   if (sent.length) takeBack(chat, sent);
-  if (why) trouble(chat, why);
+  trouble(chat, why);
 }
 
 function addRecording(chat, card) {
@@ -80,22 +100,32 @@ function addRecording(chat, card) {
   drawFiles();
 }
 
-// Off the screen at once. For a moment you can have it back, as there is no other
-// copy; then it is off the disk too, or as soon as Corvy ends.
-async function throwAway(chat, card) {
+// Off the screen, and if Corvy ends now it is gone, all in the same moment. For a
+// little while you can have it back, as there is no other copy.
+const SLIP = 700; // shorter than that it was never meant (inbox/src/voice.rs)
+function throwAway(chat, card) {
+  card.making = null;
   drop(chat, [card.id]);
   trouble(chat);
   if (here() === chat) $('reply').focus({ preventScroll: true });
-  if (card.made && !(await card.made)) return;
-  const discard = (back) => { inTurn('discard', { id: card.id, back }).catch(() => {}); };
+  const discard = (back) => (card.told = Promise.resolve(card.told).then(() => invoke('discard', { id: card.id, back })).catch(() => {}));
   discard(false);
+  if (card.duration < SLIP) { card.told.then(() => detach(card)); return; }
   const timer = setTimeout(() => detach(card), 6000);
-  toast('Recording discarded', () => { clearTimeout(timer); discard(true); addRecording(chat, card); });
+  toast('Recording discarded', () => {
+    clearTimeout(timer);
+    discard(true);
+    if (!card.ready) card.told.then(() => make(chat, card));
+    addRecording(chat, card);
+  });
 }
 
-function listened({ id, seconds, level, ended }) {
-  if (!live?.id || (id && id !== live.id)) return;
-  if (ended) { stopRecording(); return; } // the longest there can be, the window was closed, or the microphone is gone
+// Whatever took its line off the screen: nothing listens that you can't see and stop.
+const inSight = (it) => !!it.line?.getClientRects().length;
+function listened({ id, seconds, level, ended, why }) {
+  if (ended) over = id;
+  if (!live?.id || id !== live.id) return;
+  if (ended || !inSight(live)) { stopRecording(false, ENDED[why]); return; }
   live.seconds = seconds;
   live.levels.push(level);
   drawLevels(live);
@@ -106,19 +136,20 @@ function listened({ id, seconds, level, ended }) {
 const voiceButton = (c) => el('button', { type: 'button', id: 'voice', class: 'tool', hidden: !c.voice, onclick: () => run('voice') });
 
 function drawVoice() {
-  const b = $('voice'), on = !!live && !live.off && live.chat === here();
-  inMenu.voice?.setText(on ? 'Stop Recording' : COMMANDS.voice.menu);
+  const b = $('voice'), on = !!live && live.chat === here();
+  inMenu.voice?.setText(live ? 'Stop Recording' : COMMANDS.voice.menu);
   if (!b) return;
   const { key } = COMMANDS.voice, name = on ? 'Stop recording' : 'Record a voice message';
   for (const [k, v] of Object.entries({ 'aria-label': name, title: `${name} (${key})`, 'aria-keyshortcuts': spoken(key) })) b.setAttribute(k, v);
   b.replaceChildren(on ? el('span', { class: 'on' }) : drawing('audio'), el('span', { class: 'word', text: on ? 'Stop' : 'Voice' }), kbd(key));
   b.classList.toggle('listens', on);
+  b.hidden = !on && !takesVoice();
   drawFiles();
 }
 
 // Where its card will be, while it is recorded.
 function recordingLine(chat) {
-  const it = live?.chat === chat && !live.off ? live : null;
+  const it = live?.chat === chat ? live : null;
   if (!it) return null;
   if (it.asks) return el('div', { class: 'line', role: 'listitem' }, el('span', { class: 'how', role: 'status', text: 'Waiting for the microphone…' }));
   it.line ??= el('div', { class: 'line recording', role: 'listitem' }, el('span', { class: 'on', role: 'status', text: 'Recording' }), el('span', { class: 'time', role: 'timer', text: clock(0) }), levels(),
@@ -134,7 +165,7 @@ function recordingPlayer(card) {
   if (card.player) return card.player;
   if (card.bars) waves.set(recordingAt(card), { bars: card.bars, seconds: card.duration / 1000 });
   card.player = sound({ src: recordingAt(card), label: 'Voice message' });
-  if (!card.ready) card.player.audio.removeAttribute('src'); // there is nothing to play yet
+  if (!card.ready && !card.whole) card.player.audio.removeAttribute('src'); // there is nothing to play yet
   return card.player;
 }
 // As the wave of any other sound (sound.js): the loudest stretch is 1.
@@ -164,9 +195,21 @@ function drawLevels(it) {
   it.line.querySelector('path').setAttribute('d', bars.map((l, i) => { const h = 2 + l * 0.2; return `M${i * 4 + 2} ${12 - h / 2}v${h}`; }).join(''));
 }
 
+// What waits since before the window was there. You may not know any more where that
+// was, least of all after a crash, so it is said.
 function startVoice() {
   listen('recording', (e) => listened(e.payload));
   recordVoice.ready = invoke('recordings_left').catch(() => []).then((left) => {
-    for (const { chat_id, card } of left) addRecording(chat_id, { ...card, ready: true });
+    for (const { chat_id, card } of left) {
+      Object.assign(card, { whole: true });
+      make(chat_id, card);
+      addRecording(chat_id, card);
+    }
+    stillThere([...new Set(left.map((one) => one.chat_id))].filter((id) => id !== here()));
   });
+}
+async function stillThere(chats) {
+  if (!chats.length) return;
+  const names = await Promise.all(chats.map((chatId) => invoke('chat', { chatId }).then((c) => c.title, () => 'another chat')));
+  notice(`${new Intl.ListFormat('en').format(names)}: a voice message you recorded waits there. It isn’t sent.`);
 }

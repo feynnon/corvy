@@ -64,7 +64,10 @@ fn after_full_screen(app: tauri::AppHandle) {
             // From a thread, so that it comes after what the window itself
             // still does at the end of full screen.
             let app = app.clone();
-            std::thread::spawn(move || app.get_webview_window("main").map(|w| w.hide()));
+            std::thread::spawn(move || {
+                voice::out_of_sight();
+                app.get_webview_window("main").map(|w| w.hide())
+            });
         }
     });
     let name = NSString::from_str("NSWindowDidExitFullScreenNotification");
@@ -889,6 +892,7 @@ fn main() {
             outbox::take_back,
             outbox::outbox,
             voice::record,
+            voice::never_mind,
             voice::recorded,
             voice::recordings_left,
             voice::discard,
@@ -950,12 +954,14 @@ fn main() {
             self_check(app.handle().clone());
             Ok(())
         })
+        // macOS may end a page, and Tauri loads it again: what it showed is gone.
+        .on_page_load(|_, page| if page.event() == tauri::webview::PageLoadEvent::Started { voice::out_of_sight() })
         // As in other Mac apps, closing the window leaves the app running, and a
         // click in the Dock brings the window back.
         .on_window_event(|w, event| match event {
             tauri::WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
-                recorder::out_of_sight(w.app_handle());
+                voice::out_of_sight();
                 put_away(w);
             }
             tauri::WindowEvent::DragDrop(event) => attach::dragged(w, event),

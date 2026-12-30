@@ -2,7 +2,7 @@
 //! The encoders are the ones in macOS, so nothing has to be installed; Ogg,
 //! which macOS doesn't write in all its versions, is put together here.
 
-use anyhow::{Context, Result};
+use anyhow::{ensure, Result};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -96,22 +96,36 @@ pub fn encode(from: &Path, format: Format, to: &Path) -> Result<()> {
 
 /// Puts a recording right that wasn't finished, because the Mac or Corvy went
 /// down in the middle of it: its head doesn't say then how much there is. The
-/// sound is the last part of the file.
-pub fn mend(wav: &Path) -> Result<()> {
-    let mut file = std::fs::OpenOptions::new().read(true).write(true).open(wav)?;
+/// sound is the last part of the file. False if there is no sound in it; what
+/// can't be read, or not be written, is an error and may well have one.
+pub fn mend(wav: &Path) -> Result<bool> {
+    const HEAD: u64 = 64 << 10; // less than any recording that was meant
+    let file = match std::fs::File::open(wav) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        file => file?,
+    };
     let size = file.metadata()?.len();
     let mut start = Vec::new();
-    (&mut file).take(64 << 10).read_to_end(&mut start)?;
+    file.take(HEAD).read_to_end(&mut start)?;
+    let number = |at: usize| Some(u32::from_le_bytes(start.get(at..at + 4)?.try_into().ok()?));
     let mut at = 12;
-    while start.get(at..at + 4).context("this is no recording")? != b"data" {
-        let long: [u8; 4] = start.get(at + 4..at + 8).context("this is no recording")?.try_into()?;
-        at += 8 + (u32::from_le_bytes(long) as usize).next_multiple_of(2);
+    while start.get(at..at + 4).is_some_and(|name| name != b"data") {
+        at += 8 + (number(at + 4).unwrap_or(0) as usize).next_multiple_of(2);
     }
-    for (place, long) in [(4, size - 8), (at as u64 + 4, size.saturating_sub(at as u64 + 8))] {
-        file.seek(SeekFrom::Start(place))?;
-        file.write_all(&u32::try_from(long)?.to_le_bytes())?;
+    if number(at + 4).is_none() {
+        ensure!(size <= HEAD, "its beginning is damaged");
+        return Ok(false);
     }
-    Ok(())
+    for (place, long) in [(4, size - 8), (at + 4, size.saturating_sub(at as u64 + 8))] {
+        let long = u32::try_from(long)?;
+        // One that is right already needs no room on a full disk.
+        if number(place) != Some(long) {
+            let mut file = std::fs::OpenOptions::new().write(true).open(wav)?;
+            file.seek(SeekFrom::Start(place as u64))?;
+            file.write_all(&long.to_le_bytes())?;
+        }
+    }
+    Ok(true)
 }
 
 /// A sound file with one channel of 16-bit samples.
@@ -537,15 +551,24 @@ mod tests {
         bytes[4..8].fill(0);
         bytes[4048..4052].fill(0);
         std::fs::write(&file, &bytes).unwrap();
-        mend(&file).unwrap();
+        assert!(mend(&file).unwrap());
         assert_eq!(measure(&file).unwrap().0, 2.0);
         // One that is whole stays as it is.
         let mended = std::fs::read(&file).unwrap();
-        mend(&file).unwrap();
+        let may = |mode| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+        may(0o400);
+        assert!(mend(&file).unwrap(), "and nothing is written");
         assert!(std::fs::read(&file).unwrap() == mended && mended[4048..] == whole[4048..]);
+        // No sound in it: that is nothing. Anything else may well be a recording.
+        may(0o000);
+        assert!(mend(&file).is_err());
+        may(0o600);
         for odd in [&b""[..], b"RIFF", &bytes[..40], &[0; 200]] {
             std::fs::write(&file, odd).unwrap();
-            assert!(mend(&file).is_err());
+            assert!(!mend(&file).unwrap());
         }
+        std::fs::write(&file, vec![0; 200_000]).unwrap();
+        assert!(mend(&file).unwrap_err().to_string().contains("damaged"));
+        assert!(!mend(&dir.path().join("none.wav")).unwrap());
     }
 }

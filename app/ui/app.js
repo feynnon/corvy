@@ -658,6 +658,7 @@ async function openChat(id, focus, words) {
     if (state.chat !== id) return;
     state.shown = null;
     $('chat').replaceChildren(grip(), el('div', { class: 'error', text: String(e) }));
+    stopRecording();
     return;
   }
   if (settingsPage.isOpen()) return; // opened meanwhile

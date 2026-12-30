@@ -123,13 +123,18 @@ fn written(at: &Path, all: &Drafts) -> std::io::Result<PathBuf> {
     let _ = std::fs::remove_file(&new);
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?;
     file.write_all(&serde_json::to_vec(all)?)?;
-    // What is in it is on the disk before its name is, also if the power goes.
-    // This takes 0.7 ms, sync_all 5: that waits for the disk to have it all.
+    before_its_name(&file)?;
+    Ok(new)
+}
+
+/// What is in it is on the disk before the name it gets next, also if the power
+/// goes. This takes 0.7 ms, sync_all 5: that waits for the disk to have it all.
+pub fn before_its_name(file: &std::fs::File) -> std::io::Result<()> {
     // SAFETY: the descriptor is open, and this takes nothing else.
     if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_BARRIERFSYNC) } == -1 {
         file.sync_all()?;
     }
-    Ok(new)
+    Ok(())
 }
 
 /// `how` gets the chat's draft, and whether the window knows the text in it.

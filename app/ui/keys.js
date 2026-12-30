@@ -67,8 +67,8 @@ const kbd = (key, cls) => el('kbd', { class: cls || '', 'aria-hidden': 'true', t
 const spoken = (key) => key.replace('⌃', 'Control+').replace('⌥', 'Alt+').replace('⇧', 'Shift+').replace('⌘', 'Meta+').replace('↩', 'Enter').replace('⇥', 'Tab').replace('esc', 'Escape').replace('⌫', 'Backspace');
 
 function run(id) {
-  const c = COMMANDS[id];
-  if (document.querySelector('dialog[open]') || (c.can && !c.can())) return false;
+  const c = COMMANDS[id], ends = id === 'voice' && !!live; // that goes wherever you are, and whatever is on top
+  if (!ends && (document.querySelector('dialog[open]') || (c.can && !c.can()))) return false;
   c.run();
   return true;
 }
@@ -100,8 +100,8 @@ function onKey(e) {
     onKey.held = setTimeout(() => document.body.classList.add('keys'), 350);
     return;
   }
-  if (document.querySelector('.menu, dialog[open]')) return; // they have their own
   const pressed = chord(e);
+  if (document.querySelector('.menu, dialog[open]') && !(live && pressed === COMMANDS.voice.key)) return; // they have their own
   const typing = e.target.matches?.('input, textarea');
   if (pressed === '⌘Z') {
     // In a text with words in it, ⌘Z is about the words.
@@ -175,9 +175,9 @@ function menuFor(c) {
   for (const id of ['reply', 'earlier', 'later']) inMenu[id]?.setEnabled(!!c);
   inMenu.react?.setEnabled(!!c?.reactions);
   inMenu.attach?.setEnabled(!!c?.files);
-  inMenu.voice?.setEnabled(!!c?.voice);
+  inMenu.voice?.setEnabled(!!c?.voice || !!live);
   if ($('attach')) $('attach').hidden = !c?.files;
-  if ($('voice')) $('voice').hidden = !c?.voice;
+  if ($('voice')) $('voice').hidden = !c?.voice && !live;
 }
 
 function startKeys() {

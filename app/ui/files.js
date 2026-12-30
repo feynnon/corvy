@@ -106,7 +106,7 @@ function drawFiles() {
   const chat = here(), box = $('files');
   if (!box) return;
   // What stays as it is isn't drawn again: a click may be on its way to it.
-  const all = inOrder(cardsOf(chat)), listens = live?.chat === chat && [!!live.off, !!live.asks];
+  const all = inOrder(cardsOf(chat)), listens = live?.chat === chat && [live.press, !!live.asks];
   const sign = JSON.stringify([chat, all.map((f) => (isRecording(f) ? f.id : f)), coming.has(chat), listens]);
   if (box.sign === sign) return;
   box.sign = sign;

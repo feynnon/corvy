@@ -313,19 +313,30 @@ they were written, and one chat never waits for another.
   message whose file wasn't at the server yet says so. If there were words with it, the
   button says "Send only the words".
 
-**A voice message** is a file like the others, with four differences (`recorder.rs` and
+**A voice message** is a file like the others, with these differences (`recorder.rs` and
 `voice.rs` in the app, `voice.js` in the window):
 
 - **It is recorded here.** `record` asks macOS for the microphone at the first press, never
   before, and starts. A recording has a folder of its own, `recordings/ID` in the data
   folder, only for the user to read: `sound.wav`, `ready` (what will be sent) and
-  `about.json` with the chat and the length. It is gone once it is sent or thrown away;
-  that can be taken back for six seconds, unless Corvy ends meanwhile (`discard`).
-  Closing the window, going to another chat or the settings, and quitting end it.
-  `"seconds":null` in an `about.json` means that it is being recorded right now, or that
-  Corvy went down in the middle; then its head is mended at the next start
-  (`sound::mend`) and it waits in its chat with all that was said. An app can be swapped
-  while no `about.json` says so. What waits outlasts that.
+  `about.json` with the chat and the length. It is gone once it is sent or thrown away.
+  Throwing it away counts at once, before anything is measured or encoded (`discard`),
+  and can be taken back for six seconds, unless Corvy ends meanwhile.
+- **Nothing listens that you can't see and stop.** Each press has a name and counts once.
+  The listening thread asks every 50 ms whether that press is still wanted (`wanted`):
+  not if you called it off, closed the window, or the page was loaded anew. No lock is
+  involved, so nothing on the main thread waits for the microphone. The window ends a
+  recording whose line is no longer on the screen, whatever took it away (`inSight`), and
+  ⌘D ends it whatever lies on top. It also ends when the Mac has slept (`Instant` stands
+  still then, so two clocks are compared), when the time of the microphone stands still
+  for three seconds, and after the longest a chat takes; then the window says why.
+- **Nothing that was said is lost without a word.** `"seconds":null` in an `about.json`
+  means that it is being recorded right now, or that Corvy went down in the middle; then
+  its head is mended at the next start (`sound::mend`) and it waits in its chat with all
+  that was said, and a notice names the chat. An app can be swapped while no `about.json`
+  says so. Only a file without any sound, or with less than 0.7 seconds of it, is a slip
+  and goes. If it can't be read, or the disk is full, it waits with the reason, and the
+  next try may work.
 - **The bridge says what a voice message is.** The same state event as for files has an
   entry `org.matrix.msc3245.voice` with formats, size and length. Corvy takes the first of
   Opus in Ogg, AAC and AAC in MPEG-4 that the network keeps as it is (`Way` in
@@ -342,7 +353,8 @@ they were written, and one chat never waits for another.
 Only the window's program may use the microphone (`app/src-tauri/Corvy.entitlements`, given
 to it by `scripts/release.sh`); `scripts/check-app.sh` refuses an app where the server, a
 bridge or `inbox` may. `LOCAL_INBOX_MICROPHONE` names a sound file that is heard instead,
-or `denied`: no test listens. Details and sources:
+or `denied`. No test listens: under `LOCAL_INBOX_SELFTEST` the real one is refused, also
+because anyone with a shell can start a test, and it presses buttons. Details and sources:
 [research](research/2026-12-28-sending-voice-messages.md).
 
 **What was written** outlasts a restart (`drafts.rs`): the text in the field and the

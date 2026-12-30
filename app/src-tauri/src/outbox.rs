@@ -178,6 +178,12 @@ impl Chat {
         self.outs.iter_mut().find(|o| o.id == id)
     }
 
+    /// This very one. A recording that was taken back and sent again has the same
+    /// number (voice.rs), but may be another message by then.
+    fn same(&mut self, out: &Out) -> Option<&mut Out> {
+        self.outs.iter_mut().find(|o| o.id == out.id && o.since == out.since)
+    }
+
     fn place(&self, id: &str) -> Option<usize> {
         self.outs.iter().position(|o| o.id == id)
     }
@@ -443,12 +449,12 @@ impl Outbox {
         let content = match packed {
             Ok(Packed::Whole(content)) => content,
             Ok(Packed::Apart) => return self.apart(chat, &out.id),
-            Err(e) => return self.failed(chat, &out.id, &e),
+            Err(e) => return self.failed(chat, &out, &e),
         };
         // The last moment to take it back. What is written down now goes again if
         // Corvy ends before the answer is there.
         let goes = self.change(chat, false, |c| {
-            let Some(o) = c.find(&out.id) else { return false };
+            let Some(o) = c.same(&out) else { return false };
             o.content = Some(content.clone());
             if o.missed() >= self.pace.young {
                 return false; // the Mac slept while it was made ready: the next round says so
@@ -469,7 +475,7 @@ impl Outbox {
                     c.goes = None;
                     c.find(&out.id).into_iter().for_each(|o| o.unsure = unsure);
                 });
-                self.failed(chat, &out.id, &e);
+                self.failed(chat, &out, &e);
             }
         }
     }
@@ -495,11 +501,14 @@ impl Outbox {
 
     /// Waits a moment if it may work then. Else it stands there as not sent: that
     /// one alone after a no, all that wait if nobody is there.
-    fn failed(&self, chat: &str, id: &str, e: &anyhow::Error) {
+    fn failed(&self, chat: &str, out: &Out, e: &anyhow::Error) {
         let away = passes(e);
         {
             let mut chats = self.lock();
             let Some(c) = chats.get_mut(chat) else { return };
+            if c.same(out).is_none() {
+                return; // taken back meanwhile
+            }
             if away && c.hopes(&self.pace) {
                 let pause = self.pace.pause.saturating_mul(1 << c.tries.min(16)).min(self.pace.most);
                 c.tries += 1;
@@ -511,7 +520,7 @@ impl Outbox {
         }
         self.change(chat, false, |c| {
             c.tries = 0;
-            for o in c.outs.iter_mut().filter(|o| o.failed.is_none() && (o.id == id || (away && !o.waits))) {
+            for o in c.outs.iter_mut().filter(|o| o.failed.is_none() && ((o.id == out.id && o.since == out.since) || (away && !o.waits))) {
                 (o.failed, o.away) = (Some(reason(e)), away);
             }
         });
@@ -947,6 +956,28 @@ mod tests {
             all_done(&c);
         }
         assert_eq!((c.server.got(), c.stand().len()), (vec![" [Voice]".to_string()], 0));
+    }
+
+    /// Taken back while it is made ready, and sent again without the quote: what
+    /// comes of the first try is no longer meant, whether it worked or not.
+    #[test]
+    fn a_recording_goes_as_it_was_sent_last() {
+        for broken in [false, true] {
+            let c = Corvy::new();
+            let first = |mut out: Out| {
+                out.reply_to = Some("$q".into());
+                out.file.iter_mut().filter(|_| broken).for_each(|f| f.name = "broken".into());
+                out
+            };
+            let ready = c.server.packs.lock().unwrap();
+            c.outbox.post(CHAT, vec![first(recording("v1"))], None);
+            until("it is being made ready", || c.server.packing.load(Ordering::Relaxed));
+            c.outbox.take_back(CHAT, "v1").unwrap();
+            c.outbox.post(CHAT, vec![recording("v1")], None);
+            drop(ready);
+            all_done(&c);
+            assert_eq!((c.server.got(), c.stand()), (vec![" [Voice]".to_string()], vec![]), "{broken}");
+        }
     }
 
     #[test]
