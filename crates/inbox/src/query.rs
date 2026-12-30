@@ -642,7 +642,7 @@ impl<'a> Reader<'a> {
             &format!(
                 "SELECT e.sender, e.ts, e.kind, {BODY_SQL}, e.file_name, e.mimetype, e.reply_to, e.redacted,
                    {EDITED_SQL},
-                   (SELECT t.done FROM transcripts t WHERE t.event_id = e.event_id),
+                   (SELECT t.done FROM transcripts t WHERE t.event_id = e.event_id AND (t.done OR t.tries > 0)),
                    (SELECT t.tidied > 0 FROM transcripts t WHERE t.event_id = e.event_id AND t.raw != e.body),
                    (SELECT t.fixes FROM transcripts t WHERE t.event_id = e.event_id),
                    e.missing, e.info, e.media_url IS NOT NULL
@@ -718,8 +718,9 @@ impl<'a> Reader<'a> {
             m["transcript"] = json!(match heard {
                 Some(true) => "done",
                 Some(false) => "failed",
-                None if crate::config::Settings::load().voice_text && crate::sokki::transcriber().is_some() => "pending",
-                None => "none",
+                None if !crate::config::Settings::load().voice_text || crate::sokki::transcriber().is_none() => "none",
+                None if crate::sokki_failed(self.store) => "none",
+                None => "pending",
             });
             if tidied == Some(true) {
                 m["tidied"] = json!(true);

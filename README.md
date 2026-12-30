@@ -169,7 +169,12 @@ no button.
 the chat, in search and for agents. It uses the speech recognition of
 [Sokki](https://sokki.org) if that is installed. Another program works too: set
 `LOCAL_INBOX_TRANSCRIBER` to one that prints the text when called as
-`PROGRAM transcribe FILE`. Without either, voice messages stay sound files.
+`PROGRAM transcribe FILE`, and nothing if there are no words. Without either,
+voice messages stay sound files.
+
+While Sokki can't work, because it is still loading its speech model or the disk
+is full, messages wait, and the settings say so. Only one that can't be read
+although others can is given up, after five tries.
 
 A Sokki that has `sokki cleanup` also makes the text readable: fillers out,
 paragraphs and lists in. Words that were put right are underlined; a click on one

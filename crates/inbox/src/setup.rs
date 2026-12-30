@@ -18,6 +18,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::config::{self, Owner, BRIDGES};
+pub(crate) use takeover::free_space;
 
 mod takeover;
 pub use takeover::{connecting, copy_from_before, undo, Connecting};

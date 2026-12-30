@@ -323,18 +323,24 @@ The indexer has four more threads:
 
 - **Logins** (every 5 minutes): a notification when one has ended.
 - **Voice messages**: fetches the sound from the local server into a file only
-  the user can read, has it transcribed, deletes the file and stores the text
-  as the message's text (`events.body`), so search finds it. Failed ones are
-  tried five times. Then `sokki cleanup --json --local` makes the text readable,
-  if this Sokki has it, with the names of the people in the chat as a hint; the
-  words as heard stay in `transcripts.raw`, the words put right in
-  `transcripts.fixes`. A result with fewer than half the words is not taken.
-  With `ask_claude` in `settings.json` (the setting `voice-check`), it is `--web`
-  instead: the user's Claude Code checks the text. Chats and networks that are kept
-  from agents are left out of that and tidied here, and so is everything while
-  `agent-access.json` can't be read. Where the check fails, the message is tidied
-  here and checked later, up to three times and once more when Claude answers
-  again. Deleting a message deletes all of it.
+  the user can read, has it transcribed, deletes the file and stores the text as
+  the message's text (`events.body`), so search finds it. If one fails, Sokki
+  gets a second of a plain tone (`tests/tone.ogg`). If it can't do that either,
+  or less than 1 GB is free, nothing counts as a try: the settings say that Sokki
+  can't work, and it is tried again every 15 minutes, with another message, and
+  at once when Sokki is another version. If it can, the message is to blame and
+  is tried five times. Nothing counts while the server isn't well either. After
+  each one the thread rests as long as that took. Then
+  `sokki cleanup --json --local` makes the text readable, if this Sokki has it,
+  with the names of the people in the chat as a hint; the words as heard stay in
+  `transcripts.raw`, the words put right in `transcripts.fixes`. A result with fewer than half the words
+  is not taken. Without Sokki's language model that waits; every hour it is
+  looked for again. With `ask_claude` in `settings.json` (the setting
+  `voice-check`), it is `--web` instead: the user's Claude Code checks the text.
+  Chats and networks that are kept from agents are left out of that and tidied
+  here, and so is everything while `agent-access.json` can't be read. Where the
+  check fails, the message is tidied here and checked later, up to three times
+  and once more when Claude answers again. Deleting a message deletes all of it.
 - **Pictures** (JPEG, PNG, GIF, WebP, HEIC, told by their content): has Vision
   (`VNRecognizeTextRequest`, German and English) find the lines of text, joins
   the ones that were only wrapped and keeps the result in `picture_texts`, apart
@@ -344,7 +350,8 @@ The indexer has four more threads:
   from files, the network and other programs; that takes about a second on an
   M-series Mac. The indexer first reads a made-up picture that way. If that
   fails, it says so in its log and leaves pictures alone. Failed ones are tried
-  three times. Deleting a message deletes the text.
+  three times; it only counts if the server is well and the made-up picture can
+  still be read. Deleting a message deletes the text.
 - **Sorting** (hourly, only if there are new chats, no meeting is being recorded
   and a third of the memory is free): starts llama-server on a random local port
   for some seconds and asks it, for each unsorted chat, work or private. It sees

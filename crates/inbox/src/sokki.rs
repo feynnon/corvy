@@ -3,8 +3,9 @@
 //! voice messages stay sound files and nothing sorts new chats.
 //!
 //! LOCAL_INBOX_TRANSCRIBER: another program, called as `PROGRAM transcribe
-//! FILE`, that prints the text. If its `help` names `cleanup`, transcripts
-//! also go through `PROGRAM cleanup --json --local` (stdin to stdout).
+//! FILE`, that prints the text, and nothing for a sound without words. It fails
+//! (exit code) only if it can't do its work. If its `help` names `cleanup`,
+//! transcripts also go through `PROGRAM cleanup --json --local` (stdin to stdout).
 //! LOCAL_INBOX_LLAMA_SERVER and LOCAL_INBOX_MODEL: another llama-server and
 //! GGUF model.
 
@@ -17,7 +18,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 const APP: &str = "/Applications/Sokki.app/Contents/Resources/resources";
 
@@ -84,6 +85,25 @@ pub fn transcribe(program: &Path, file: &Path) -> Result<String> {
     Ok(text)
 }
 
+/// A second of a plain tone, Ogg/Opus as in a voice message.
+pub const TONE: &[u8] = include_bytes!("../tests/tone.ogg");
+
+/// Whether `program` can write down anything at all now. `tone`: a file with
+/// `TONE`. It has no words, so none need to come back. If not even that ends
+/// well, something is missing on this Mac, such as the speech model, and no
+/// message is to blame.
+pub fn check(program: &Path, tone: &Path) -> Result<()> {
+    // Loading a model for the first time takes a while.
+    const PATIENCE: Duration = Duration::from_secs(300);
+    run_for(PATIENCE, Command::new(program).arg("transcribe").arg(tone), "").map(drop)
+}
+
+/// Which version of `program` this is, told by when it was made.
+pub fn version(program: &Path) -> Option<String> {
+    let made = std::fs::metadata(program).and_then(|m| m.modified()).ok()?;
+    Some(jiff::Timestamp::try_from(made).ok()?.to_string())
+}
+
 /// The program that tidies transcripts: the first `sokki` that has `cleanup`.
 /// The last place is for one put there by hand while the installed Sokki
 /// doesn't have it yet; an update of Sokki then takes over by itself.
@@ -92,6 +112,12 @@ pub fn tidier() -> Option<PathBuf> {
         .into_iter()
         .chain([home().join(".local/bin/sokki"), crate::config::data_dir().join("bin/sokki")])
         .find(|p| can_tidy(p))
+}
+
+/// Whether what tidies on this Mac is all there. Sokki loads its language model
+/// only for those who want one; another program is taken at its word.
+pub fn can_tidy_here() -> bool {
+    std::env::var_os("LOCAL_INBOX_TRANSCRIBER").is_some() || Model::installed().is_some()
 }
 
 /// Whether `program` can tidy a transcript.
@@ -103,8 +129,8 @@ fn can_tidy(program: &Path) -> bool {
 /// worker looks every 5 seconds, and again if it didn't answer: during an update
 /// the program is there before it works.
 fn help(program: &Path) -> String {
-    static KNOWN: Mutex<BTreeMap<PathBuf, (SystemTime, String)>> = Mutex::new(BTreeMap::new());
-    let Ok(at) = std::fs::metadata(program).and_then(|m| m.modified()) else { return String::new() };
+    static KNOWN: Mutex<BTreeMap<PathBuf, (String, String)>> = Mutex::new(BTreeMap::new());
+    let Some(at) = version(program) else { return String::new() };
     let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
     match known.get(program) {
         Some((t, help)) if *t == at => help.clone(),
@@ -205,6 +231,10 @@ pub fn tidy(program: &Path, raw: &str, people: &[String], ask_claude: bool) -> R
 
 /// Runs a program with `input` on stdin and returns what it prints.
 fn run(command: &mut Command, input: &str) -> Result<String> {
+    run_for(TIMEOUT, command, input)
+}
+
+fn run_for(longest: Duration, command: &mut Command, input: &str) -> Result<String> {
     let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     // All three at once, so a full pipe can't stop it.
     let mut stdin = child.stdin.take().context("no stdin")?;
@@ -225,7 +255,7 @@ fn run(command: &mut Command, input: &str) -> Result<String> {
         if let Some(s) = child.try_wait()? {
             break s;
         }
-        if began.elapsed() > TIMEOUT {
+        if began.elapsed() > longest {
             let _ = child.kill();
             let _ = child.wait();
             bail!("took too long");
@@ -349,6 +379,8 @@ mod tests {
         assert_eq!(transcribe(&quiet, Path::new("a")).unwrap_err().to_string(), "no speech found");
         let broken = script(dir.path(), "echo one >&2; echo 'no model' >&2; exit 3");
         assert_eq!(transcribe(&broken, Path::new("a")).unwrap_err().to_string(), "no model");
+        assert_eq!(check(&broken, Path::new("tone")).unwrap_err().to_string(), "no model");
+        check(&script(dir.path(), "exit 0"), Path::new("tone")).expect("a tone has no words");
     }
 
     #[test]

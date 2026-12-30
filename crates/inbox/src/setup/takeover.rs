@@ -353,7 +353,7 @@ fn numbers(version: &str) -> Vec<u64> {
     word.split('.').map_while(|n| n.parse().ok()).collect()
 }
 
-fn free_space(dir: &Path) -> Option<u64> {
+pub(crate) fn free_space(dir: &Path) -> Option<u64> {
     let said = Command::new("/bin/df").arg("-k").arg(dir).stdin(Stdio::null()).output().ok()?;
     let text = String::from_utf8_lossy(&said.stdout).into_owned();
     Some(text.lines().nth(1)?.split_whitespace().nth(3)?.parse::<u64>().ok()? * 1024)

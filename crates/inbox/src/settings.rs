@@ -401,6 +401,10 @@ fn waits(name: &str, store: &Store) -> Option<(&'static str, &'static str)> {
         "voice-text" if sokki::transcriber().is_none() => {
             Some((if there { old } else { "Needs Sokki, a free app that writes down what is said on this Mac." }, get))
         }
+        "voice-text" if Settings::load().voice_text && crate::sokki_failed(store) => Some((
+            "Waits: Sokki can’t write anything down right now. Open it to see whether it needs an update or is still loading something. Corvy tries again every 15 minutes.",
+            "open-sokki",
+        )),
         "voice-check" if sokki::transcriber().is_none() => Some(("Needs Sokki, which writes the voice messages down first.", "")),
         "voice-check" if !Settings::load().voice_text => Some(("Voice messages aren’t written down now, so there is nothing to check.", "")),
         "voice-check" if sokki::tidier().is_none() => Some((old, "open-sokki")),

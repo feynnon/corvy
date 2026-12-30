@@ -118,8 +118,10 @@ CREATE INDEX IF NOT EXISTS events_audio ON events (ts) WHERE kind = 'audio';
 CREATE TABLE IF NOT EXISTS transcripts (
   event_id TEXT PRIMARY KEY,
   done INTEGER NOT NULL DEFAULT 0,
+  -- Only those the message itself is to blame for.
   tries INTEGER NOT NULL DEFAULT 0,
   error TEXT,
+  -- The last try. For one to tidy, not before then.
   at INTEGER NOT NULL,
   -- The words as they were heard. events.body has them too until they are
   -- tidied: then it has the readable version.
@@ -755,7 +757,7 @@ impl Store {
                    FROM transcripts t JOIN events e ON e.event_id = t.event_id LEFT JOIN rooms r ON r.room_id = e.room_id) t
                  JOIN events e ON e.event_id = t.event_id
                  WHERE t.done = 1 AND t.raw IS NOT NULL AND t.tidied < t.want AND e.redacted = 0
-                   AND t.tidy_tries < 3 AND (t.tidy_tries = 0 OR t.at < ?1 - 900 * t.tidy_tries)
+                   AND t.tidy_tries < 3 AND t.at <= ?1 - 900 * t.tidy_tries
                  ORDER BY e.ts DESC LIMIT 1",
                 params![now, claude.is_some(), list(&kept.chats)?, list(&kept.networks)?],
                 |r| {
@@ -794,6 +796,12 @@ impl Store {
     pub fn tidying_failed(&self, event_id: &str, now: i64) -> Result<()> {
         self.db
             .execute("UPDATE transcripts SET tidy_tries = tidy_tries + 1, at = ?2 WHERE event_id = ?1", params![event_id, now])?;
+        Ok(())
+    }
+
+    /// Nothing here can tidy it now. That is no try.
+    pub fn tidy_later(&self, event_id: &str, not_before: i64) -> Result<()> {
+        self.db.execute("UPDATE transcripts SET at = ?2 WHERE event_id = ?1", params![event_id, not_before])?;
         Ok(())
     }
 
@@ -874,6 +882,7 @@ impl Store {
 
     /// The next voice message without a transcript: its id and media address.
     /// Newest first; one that failed is tried again later, five times in all.
+    /// Those tried before come last, so that none is in the way of others.
     pub fn next_voice_message(&self, now: i64) -> Result<Option<(String, String)>> {
         Ok(self
             .db
@@ -882,8 +891,8 @@ impl Store {
                  JOIN rooms r ON r.room_id = e.room_id AND r.network IS NOT NULL
                  LEFT JOIN transcripts t ON t.event_id = e.event_id
                  WHERE e.kind = 'audio' AND e.media_url IS NOT NULL AND e.redacted = 0 AND e.replaces IS NULL
-                   AND (t.event_id IS NULL OR (t.done = 0 AND t.tries < 5 AND t.at < ?1 - 900 * t.tries))
-                 ORDER BY e.ts DESC LIMIT 1",
+                   AND (t.event_id IS NULL OR (t.done = 0 AND t.tries < 5 AND (t.tries = 0 OR t.at < ?1 - 900 * t.tries)))
+                 ORDER BY COALESCE(t.at, 0), e.ts DESC LIMIT 1",
                 [now],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -907,6 +916,34 @@ impl Store {
                 params![event_id, text],
             )?;
         }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// It couldn't be written down, and nothing could be. That is no try.
+    pub fn voice_message_waits(&self, event_id: &str, why: &str, now: i64) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO transcripts (event_id, error, at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(event_id) DO UPDATE SET error = excluded.error, at = excluded.at",
+            params![event_id, why, now],
+        )?;
+        Ok(())
+    }
+
+    /// At first, tries also counted when Sokki or this Mac was to blame, and
+    /// nobody can tell any more which ones. So all that failed starts anew, once.
+    pub fn forget_old_tries(&self) -> Result<()> {
+        const DONE: &str = "old_tries_forgotten";
+        if self.get_state(DONE)?.is_some() {
+            return Ok(());
+        }
+        let tx = self.db.unchecked_transaction()?;
+        tx.execute_batch(
+            "DELETE FROM transcripts WHERE done = 0;
+             DELETE FROM picture_texts WHERE done = 0;
+             UPDATE transcripts SET tidy_tries = 0 WHERE tidied = 0;",
+        )?;
+        self.set_state(DONE, "1")?;
         tx.commit()?;
         Ok(())
     }
@@ -1663,6 +1700,48 @@ mod tests {
             st.set_transcript("$v", Err("no speech"), i * 10_000).unwrap();
         }
         assert!(st.next_voice_message(i64::MAX).unwrap().is_none());
+    }
+
+    #[test]
+    fn what_was_given_up_before_starts_anew_once() {
+        let (_d, st) = store();
+        for (id, kind) in [("$v", "audio"), ("$done", "audio"), ("$p", "image")] {
+            let e = Event { mimetype: Some("image/png".into()), ..event(id, kind, "", Some("mxc://x/1"), None) };
+            st.insert_event(&e).unwrap();
+        }
+        st.set_transcript("$done", Ok("bis Donnerstag"), 0).unwrap();
+        let give_up = || {
+            for _ in 0..5 {
+                st.set_transcript("$v", Err("needs ffmpeg"), 0).unwrap();
+                st.set_picture_text("$p", Err("broken"), 0).unwrap();
+                st.tidying_failed("$done", 0).unwrap();
+            }
+        };
+        let due = || {
+            let found = [st.next_voice_message(9_000_000).unwrap().map(|m| m.0), st.next_picture(9_000_000).unwrap().map(|p| p.0)];
+            (found.map(|id| id.unwrap_or_default()), st.next_untidied(None, 9_000_000).unwrap().is_some())
+        };
+        let nothing = (["".to_string(), "".to_string()], false);
+        give_up();
+        assert_eq!(due(), nothing);
+        st.forget_old_tries().unwrap();
+        assert_eq!(due(), (["$v".to_string(), "$p".to_string()], true), "what is written down stays");
+        give_up();
+        st.forget_old_tries().unwrap();
+        assert_eq!(due(), nothing, "from now on only what counts was counted");
+    }
+
+    #[test]
+    fn a_transcript_nothing_here_can_tidy_waits_without_a_try() {
+        let (_d, st) = store();
+        st.insert_event(&event("$v", "audio", "", Some("mxc://x/1"), None)).unwrap();
+        st.set_transcript("$v", Ok("bis Donnerstag"), 1000).unwrap();
+        let due = |now| st.next_untidied(None, now).unwrap().is_some();
+        assert!(due(1000));
+        for later in [2000, 3000, 4000, 5000] {
+            st.tidy_later("$v", later).unwrap();
+            assert!(!due(later - 1) && due(later));
+        }
     }
 
     #[test]

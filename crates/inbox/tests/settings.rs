@@ -333,12 +333,30 @@ fn changes_at_the_same_moment_are_all_kept() {
     assert_eq!(notices(dir.path(), &store).len(), 4);
 }
 
-/// The real loops of the service that runs all the time. There is no server to
-/// get sounds and pictures from, so what they try shows as an error.
+/// A server that is well and has no files.
+fn an_empty_server() -> String {
+    use std::io::{BufRead, BufReader, Write};
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = format!("http://{}", server.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in server.incoming() {
+            let mut stream = stream.unwrap();
+            let asked: Vec<String> = BufReader::new(&stream).lines().map(Result::unwrap).take_while(|l| !l.is_empty()).collect();
+            let code = if asked[0].contains("/media/") { 404 } else { 200 };
+            write!(stream, "HTTP/1.1 {code} X\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}").unwrap();
+        }
+    });
+    at
+}
+
+/// The real loops of the service that runs all the time. The server doesn't
+/// have the sound and the picture, so what they try shows as an error.
 #[test]
 fn off_stops_the_work_and_on_starts_it_without_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let store = installed(dir.path());
+    let login = json!({"homeserver": an_empty_server(), "user_id": "@owner:x", "access_token": "made-up"});
+    std::fs::write(dir.path().join("owner.json"), login.to_string()).unwrap();
     let ix = inbox::sync::Indexer { store: &store, owner: "@owner:x".into() };
     let file = |id: &str, kind: &str, mime: &str| {
         json!({"type":"m.room.message","event_id":id,"sender":"@signal_ada:x","origin_server_ts":1_798_000_000_000_i64,

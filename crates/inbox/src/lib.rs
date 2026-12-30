@@ -211,9 +211,11 @@ fn unless_off(on: fn(&Settings) -> bool, next: impl FnOnce() -> anyhow::Result<b
 pub fn write_down_voice_messages() {
     let wait = |s| std::thread::sleep(std::time::Duration::from_secs(s));
     loop {
+        let began = std::time::Instant::now();
         // New ones first: their words matter more than their paragraphs.
-        match unless_off(|s| s.voice_text, || Ok(transcribe_next()? || tidy_next()?)) {
-            Ok(true) => {}
+        match unless_off(|s| s.voice_text, || Ok(transcribe_next(false)? || tidy_next()?)) {
+            // A rest as long as the work was: there may be hundreds waiting.
+            Ok(true) => std::thread::sleep(began.elapsed().min(std::time::Duration::from_secs(30))),
             Ok(false) => wait(5),
             Err(e) => {
                 eprintln!("voice messages: {e:#}");
@@ -226,7 +228,7 @@ pub fn write_down_voice_messages() {
 /// Does what is waiting now, then returns how many steps that took.
 pub fn write_down_waiting() -> anyhow::Result<usize> {
     let mut n = 0;
-    while transcribe_next()? || tidy_next()? {
+    while transcribe_next(true)? || tidy_next()? {
         n += 1;
     }
     Ok(n)
@@ -248,7 +250,14 @@ fn tidy_next() -> anyhow::Result<bool> {
     // Nobody knows what is kept from agents if the list is broken: then
     // nothing goes to Claude.
     let access = AgentAccess::load().ok().filter(|_| Settings::load().ask_claude);
-    let Some(t) = store.next_untidied(access.as_ref(), now())? else { return Ok(false) };
+    let t = loop {
+        let Some(t) = store.next_untidied(access.as_ref(), now())? else { return Ok(false) };
+        if t.by_claude || sokki::can_tidy_here() {
+            break t;
+        }
+        // Sokki's language model may come later.
+        store.tidy_later(&t.event_id, now() + 3600)?;
+    };
     let (ask_claude, want) = (t.by_claude, if t.by_claude { BY_CLAUDE } else { ON_THIS_MAC });
     let Some(program) = sokki::tidier() else { return Ok(false) };
     if sokki::in_meeting() || !sokki::memory_free() {
@@ -280,33 +289,86 @@ fn tidy_next() -> anyhow::Result<bool> {
     Ok(true)
 }
 
-/// Transcribes one voice message. False if there is none to do now.
-fn transcribe_next() -> anyhow::Result<bool> {
+/// When Sokki could write down nothing at all, not even a sound made to try it,
+/// and which version of it that was. Empty once it can. No message is tried
+/// then, except once in `SOKKI_AGAIN` seconds.
+const SOKKI_FAILED: &str = "sokki_failed";
+const SOKKI_AGAIN: i64 = 900;
+pub(crate) fn sokki_failed(store: &Store) -> bool {
+    store.get_state(SOKKI_FAILED).ok().flatten().is_some_and(|f| !f.is_empty())
+}
+
+/// Whether to leave Sokki alone for now. Another version is tried at once.
+fn sokki_rests(store: &Store, version: &str, now: i64) -> anyhow::Result<bool> {
+    let noted = store.get_state(SOKKI_FAILED)?.unwrap_or_default();
+    Ok(noted.split_once(' ').is_some_and(|(at, which)| {
+        which == version && at.parse().is_ok_and(|at: i64| (0..SOKKI_AGAIN).contains(&(now - at)))
+    }))
+}
+
+/// Gives a sound to `work` as a file only the user can read, and deletes it.
+fn as_file<T>(sound: &[u8], work: impl FnOnce(&std::path::Path) -> anyhow::Result<T>) -> anyhow::Result<T> {
+    let file = config::data_dir().join("voice.tmp");
+    let done = write_private(&file, sound).map_err(Into::into).and_then(|()| work(&file));
+    let _ = std::fs::remove_file(&file);
+    done
+}
+
+/// Whether voice messages can be written down on this Mac now. The error says
+/// what is missing.
+fn sokki_works(program: &std::path::Path) -> anyhow::Result<()> {
+    // It makes a much larger file of each message first.
+    let free = setup::free_space(&config::data_dir());
+    anyhow::ensure!(free.is_none_or(|f| f >= 1 << 30), "the disk is full");
+    as_file(sokki::TONE, |tone| sokki::check(program, tone))
+}
+
+/// The file behind a message. The outer error: the server isn't well, so
+/// everything waits. The inner one: it is, and only can't give this file.
+fn fetch(client: &Client, url: &str) -> anyhow::Result<anyhow::Result<Vec<u8>>> {
+    match client.download(url) {
+        Err(e) if client.push_rules().is_err() => Err(e),
+        file => Ok(file),
+    }
+}
+
+/// Transcribes one voice message. False if there is none to do now. `asked`:
+/// the user wants it done at once, or to hear why it can't be.
+fn transcribe_next(asked: bool) -> anyhow::Result<bool> {
     let store = Store::open(&config::index_path())?;
+    store.forget_old_tries()?;
     let now = || jiff::Timestamp::now().as_second();
     let Some((id, url)) = store.next_voice_message(now())? else { return Ok(false) };
     let Some(program) = sokki::transcriber() else { return Ok(false) };
+    let version = sokki::version(&program).unwrap_or_default();
     // Sokki would wait for the end of its meeting; so no message counts as
     // failed because of a long one.
-    if sokki::in_meeting() {
+    if sokki::in_meeting() || (!asked && sokki_rests(&store, &version, now())?) {
         return Ok(false);
     }
     let owner = Owner::load()?;
-    let sound = Client::new(&owner.homeserver, &owner.access_token).download(&url);
-    let text = sound.and_then(|bytes| {
-        anyhow::ensure!(kinds::is_sound(&bytes), "not a sound file");
-        let file = config::data_dir().join("voice.tmp");
-        write_private(&file, &bytes)?;
-        let text = sokki::transcribe(&program, &file);
-        let _ = std::fs::remove_file(&file);
-        text
-    });
-    match text {
-        Ok(t) => store.set_transcript(&id, Ok(&t), now())?,
-        Err(e) => {
-            eprintln!("a voice message could not be transcribed: {e:#}");
-            store.set_transcript(&id, Err(&format!("{e:#}")), now())?;
+    let text = match fetch(&Client::new(&owner.homeserver, &owner.access_token), &url)? {
+        Ok(sound) if kinds::is_sound(&sound) => as_file(&sound, |file| sokki::transcribe(&program, file)),
+        Ok(_) => Err(anyhow::anyhow!("not a sound file")),
+        Err(e) => Err(e),
+    };
+    let text = text.map_err(|e| format!("{e:#}"));
+    if let Err(why) = &text {
+        eprintln!("a voice message could not be transcribed: {why}");
+        if let Err(missing) = sokki_works(&program) {
+            store.voice_message_waits(&id, why, now())?;
+            store.set_state(SOKKI_FAILED, &format!("{} {version}", now()))?;
+            let missing = missing.context("no voice message can be written down now");
+            if asked {
+                return Err(missing);
+            }
+            eprintln!("{missing:#}");
+            return Ok(false);
         }
+    }
+    store.set_transcript(&id, text.as_deref().map_err(String::as_str), now())?;
+    if sokki_failed(&store) {
+        store.set_state(SOKKI_FAILED, "")?;
     }
     Ok(true)
 }
@@ -320,20 +382,21 @@ fn can_read_pictures() -> anyhow::Result<()> {
 /// Reads the text in pictures as they arrive, and in the ones already there.
 pub fn read_pictures() {
     let wait = |s| std::thread::sleep(std::time::Duration::from_secs(s));
-    while let Err(e) = can_read_pictures() {
-        eprintln!("pictures are not read: {e:#}");
-        wait(3600);
-    }
     loop {
-        match unless_off(|s| s.picture_text, read_next_picture) {
-            // Half a second of work each: leaves room for everything else.
-            Ok(true) => std::thread::sleep(std::time::Duration::from_millis(300)),
-            Ok(false) => wait(5),
-            Err(e) => {
-                eprintln!("pictures: {e:#}");
-                wait(60);
-            }
+        while let Err(e) = can_read_pictures() {
+            eprintln!("pictures are not read: {e:#}");
+            wait(3600);
         }
+        let e = loop {
+            match unless_off(|s| s.picture_text, read_next_picture) {
+                // Half a second of work each: leaves room for everything else.
+                Ok(true) => std::thread::sleep(std::time::Duration::from_millis(300)),
+                Ok(false) => wait(5),
+                Err(e) => break e,
+            }
+        };
+        eprintln!("pictures: {e:#}");
+        wait(60);
     }
 }
 
@@ -353,12 +416,16 @@ fn read_next_picture() -> anyhow::Result<bool> {
         return Ok(false);
     }
     let store = Store::open(&config::index_path())?;
+    store.forget_old_tries()?;
     let now = || jiff::Timestamp::now().as_second();
     let Some((id, url)) = store.next_picture(now())? else { return Ok(false) };
     let me = std::env::current_exe()?;
     let owner = Owner::load()?;
-    let text =
-        Client::new(&owner.homeserver, &owner.access_token).download(&url).and_then(|bytes| ocr::text_in(&me, &bytes));
+    let text = fetch(&Client::new(&owner.homeserver, &owner.access_token), &url)?.and_then(|picture| ocr::text_in(&me, &picture));
+    if text.is_err() {
+        // If none can be read now, this one isn't to blame.
+        can_read_pictures()?;
+    }
     match text {
         Ok(t) => store.set_picture_text(&id, Ok(&t), now())?,
         Err(e) => {
