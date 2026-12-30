@@ -15,7 +15,7 @@ import { webkit } from 'playwright-core';
 import { reactor, reacting } from './react.mjs';
 import { agentAccess, isOn, notices, setting, settingUp, switchTo } from './settings.mjs';
 import { locating, locations, mapsAreOn, mapSquare } from './location.mjs';
-import { hands } from './feel.mjs';
+import { feeling, felt, hands } from './feel.mjs';
 import { attaching, filing, waitingPicture } from './files.mjs';
 import { recording, recorder, SPEECH } from './voice.mjs';
 import { keeping, sharing, shared } from './album.mjs';
@@ -268,7 +268,7 @@ let failed = false;
 const check = (ok, what) => { console.log((ok ? 'ok   ' : 'FAIL ') + what); if (!ok) failed = true; };
 
 await page.addInitScript(remember);
-const pointer = pointing(page);
+const pointer = pointing(page), feel = feeling(page);
 
 // Nobody hears the tests: also what plays with its sound does so at volume 0.
 // Something that is loud all the same is an error of the page.
@@ -1015,6 +1015,7 @@ check(!wrong.size && Object.keys(COMMANDS).length > 25, `what the window asks fo
 const pointed = pointer();
 check(!pointed.wrong.length && pointed.kinds.length > 60, `over whatever can be clicked, ${pointed.kinds.length} kinds of it, the pointer is a hand` + pointed.wrong.map((x) => '\n     ' + x).join(''));
 check(!pointed.dull.length, 'and all of it changes its looks under the pointer' + pointed.dull.map((x) => '\n     ' + x).join(''));
+felt(feel(), check);
 check(errors.length === 0, 'no page errors' + (errors.length ? ': ' + errors.join('; ') : ''));
 
 await browser.close();

@@ -241,7 +241,7 @@ export async function written({ page, check, out, answers, family, open, find })
   await page.locator('[id="m-$lost"] .file').waitFor();
   const apart = await bubble('$lost').evaluate((b) => { const [f, s] = ['.file', '.textsign'].map((x) => b.querySelector(x).getBoundingClientRect()); return Math.round(s.left - f.right); });
   await signOf(bubble('$lost')).click();
-  check((await text.innerText()) === 'Closed on Monday' && apart === 12 && (await where()) === 'right', 'the text of a picture that is missing can still be read, with the sign beside its name');
+  check((await text.innerText()) === 'Closed on Monday' && apart === 8 && (await where()) === 'right', 'the text of a picture that is missing can still be read, with the sign beside its name');
 
   // --- an album
 

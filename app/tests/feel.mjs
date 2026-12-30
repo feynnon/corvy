@@ -1,6 +1,100 @@
-// The part of ui-smoke.mjs about how the window answers the hand: hints, presses, menus.
-// Why each of it: docs/research/2026-12-30-t3-code-design.md
+// The part of ui-smoke.mjs about how the window answers the hand: hints, presses, menus,
+// the place of the keyboard, what is large enough to hit. `feeling` looks at every view
+// the other tests take a picture of, so something new is looked at as soon as it is on
+// one. `hands` does it. Why each of it: docs/research/2026-12-30-t3-code-design.md
 import { join } from 'node:path';
+
+function look(known) {
+  // The rules for the keyboard's place and for a press, for attributes instead: nothing
+  // has to be focused or pressed, and no menu closes for it.
+  if (!document.getElementById('felt')) {
+    const rules = [...document.styleSheets].flatMap((s) => [...s.cssRules]).filter((r) => /:focus|:active/.test(r.selectorText || ''));
+    document.head.append(Object.assign(document.createElement('style'), { id: 'felt', textContent: rules.map((r) => r.cssText.replaceAll(':focus-within', '').replace(/:focus(-visible)?/g, '[data-keyed]').replaceAll(':active', '[data-down]')).join('\n') }));
+  }
+  const paint = (look.canvas ??= Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d', { willReadFrequently: true }));
+  // A colour on what lies under it, as red, green and blue.
+  const onto = (under, colour) => { paint.fillStyle = `rgb(${under})`; paint.fillRect(0, 0, 1, 1); paint.fillStyle = colour; paint.fillRect(0, 0, 1, 1); return [...paint.getImageData(0, 0, 1, 1).data].slice(0, 3); };
+  const ground = (e) => { const all = []; for (let up = e; up; up = up.parentElement) all.push(getComputedStyle(up).backgroundColor); return all.reverse().reduce(onto, [255, 255, 255]); };
+  const light = (c) => c.map((x) => x / 255).map((x) => (x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4)).reduce((sum, x, i) => sum + x * [0.2126, 0.7152, 0.0722][i], 0);
+  const contrast = (a, b) => { const [x, y] = [light(a), light(b)].sort((m, n) => n - m); return (x + 0.05) / (y + 0.05); };
+
+  const CLICKS = 'button, a[href], summary, select, [role=button], [role=menuitem], [role=switch], mark[tabindex]';
+  const PICTURE = '.enlarge, .tile, .look, .ground';
+  const APART = 'mark, .switch, .read'; // inside, the ring would lie on the text or the knob
+  const name = (e) => `${e.localName}${/^[a-z-]+$/i.test(e.id) ? '#' + e.id : ''}${[...e.classList].map((c) => '.' + c).join('')}`;
+  const out = { kinds: [], small: [], silent: [], ringless: [], still: [], fades: [] };
+  for (const e of document.querySelectorAll(CLICKS)) {
+    const kind = `${name(e.parentElement).split('.', 2).join('.')} > ${name(e)}`;
+    if (known.includes(kind) || out.kinds.includes(kind) || !e.checkVisibility({ visibilityProperty: true }) || e.closest('[inert]')) continue;
+    const r = e.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2;
+    const at = (dx, dy) => { const hit = document.elementFromPoint(x + dx, y + dy); return !!hit && e.contains(hit); };
+    const seen = r.width > 1 && at(0, 0);
+    // Out of sight or behind something, it is looked at in another view.
+    if (!seen && !e.closest('.acts')) continue;
+    out.kinds.push(kind);
+    const off = e.disabled || e.ariaDisabled === 'true';
+
+    // A word in a text is as high as the text. What is at the edge of what scrolls is cut off there.
+    const words = e.matches('mark'), fits = [[-11.5, 0], [11.5, 0], [0, -11.5], [0, 11.5]].every(([dx, dy]) => at(dx, dy));
+    if (seen && !words && !fits && Math.min(r.width, r.height) < 24) out.small.push(`${kind}: ${Math.round(r.width)} × ${Math.round(r.height)}`);
+
+    const own = [...e.childNodes].map((n) => (n.nodeName === 'KBD' ? '' : n.textContent)).join('').trim();
+    if (!own && !e.matches(PICTURE) && !e.matches('[role=switch]') && !hints.of(e)) out.silent.push(kind);
+
+    if (!off) {
+      e.setAttribute('data-keyed', '');
+      const s = getComputedStyle(e), after = getComputedStyle(e, '::after'), wide = parseFloat(s.outlineWidth);
+      const frame = after.content !== 'none' && parseFloat(after.borderTopWidth) >= 2; // a picture has it on top of it
+      const line = e.closest('.menu') && s.backgroundColor !== 'rgba(0, 0, 0, 0)'; // a line of a menu has a ground
+      const inner = [...e.children].some((c) => getComputedStyle(c).outlineStyle !== 'none' && getComputedStyle(c).outlineOffset === '-2px');
+      if (!frame && !line && !inner) {
+        if (s.outlineStyle === 'none' || wide < 2) out.ringless.push(`${kind}: none`);
+        else if (parseFloat(s.outlineOffset) > -wide && !e.matches(APART)) out.ringless.push(`${kind}: outside, where it is cut off`);
+        else { const on = ground(e.matches(APART) ? e.parentElement : e), c = contrast(onto(on, s.outlineColor), on); if (c < 3) out.ringless.push(`${kind}: ${c.toFixed(1)} to 1`); }
+      }
+      e.removeAttribute('data-keyed');
+    }
+
+    // What opens a menu has it with the press; a line of a menu, a picture and a word have
+    // the thing itself.
+    if (!off && !words && !e.closest('[aria-current=true]') && !e.matches(`[aria-haspopup], [role^=menuitem], [role=switch], ${PICTURE}`)) {
+      const near = [e, e.parentElement, ...e.children], looks = () => near.map((n) => { const s = getComputedStyle(n); return [s.scale, s.backgroundColor, s.textDecorationLine].join(); }).join();
+      const before = looks();
+      const downs = []; for (let up = e; up; up = up.parentElement) downs.push(up);
+      downs.forEach((d) => d.setAttribute('data-down', ''));
+      if (looks() === before) out.still.push(kind);
+      downs.forEach((d) => d.removeAttribute('data-down'));
+    }
+
+    // What the pointer and a press do shows in the same picture.
+    for (const part of [e, ...e.querySelectorAll('*')]) {
+      const s = getComputedStyle(part), times = s.transitionDuration.split(', ');
+      if (s.transitionProperty.split(', ').some((p, i) => /^(all|background|color|opacity|border|text)/.test(p) && parseFloat(times[i % times.length]) > 0)) { out.fades.push(`${kind}: ${s.transitionProperty}`); break; }
+    }
+  }
+  return out;
+}
+
+/** Looks at the page before each picture of it. What it found: `found()`. */
+export function feeling(page) {
+  const all = {}, shoot = page.screenshot.bind(page);
+  page.screenshot = async (...how) => {
+    for (const [what, list] of Object.entries(await page.evaluate(look, [...(all.kinds || [])]))) for (const x of list) (all[what] ??= new Set()).add(x);
+    return shoot(...how);
+  };
+  return () => Object.fromEntries(Object.entries(all).map(([k, v]) => [k, [...v]]));
+}
+
+export function felt(found, check) {
+  const { kinds = [], ...wrong } = found;
+  const says = (what, list) => { check(!list?.length, what); for (const x of list || []) console.log('     ' + x); };
+  check(kinds.length > 60, `${kinds.length} kinds of buttons were looked at for how they answer the hand`);
+  says('none is smaller than 24 to hit', wrong.small);
+  says('what is only a sign says what it does', wrong.silent);
+  says('each shows the place of the keyboard, inside its edge and at 3 to 1', wrong.ringless);
+  says('each answers a press', wrong.still);
+  says('and none fades', wrong.fades);
+}
 
 /** `chats`: the made-up ones, in the order of the list; `open` one by a part of its name. */
 export async function hands({ page, check, out, chats, calls, open }) {
@@ -42,6 +136,18 @@ export async function hands({ page, check, out, chats, calls, open }) {
   await page.waitForFunction(() => document.getElementById('hint').matches(':popover-open'));
   check((await hint()) === 'Attach files ⌘O', 'the keyboard gets it too');
   await page.keyboard.press('Alt+Shift+Tab');
+
+  // --- a press
+  const send = page.locator('.compose [type=submit]'), edge = await send.boundingBox();
+  await page.fill('#reply', '');
+  await page.evaluate(() => { window.pressedSend = 0; document.querySelector('.compose [type=submit]').addEventListener('click', () => { window.pressedSend++; }); });
+  for (const [x, y] of [[0.3, edge.height / 2], [edge.width - 0.4, edge.height / 2], [edge.width / 2, 0.3]]) { await page.mouse.move(edge.x + x, edge.y + y); await page.mouse.down(); await page.mouse.up(); }
+  await to(send);
+  await page.mouse.down();
+  const size = () => send.evaluate((b) => getComputedStyle(b).scale), down = await size();
+  await pause(250);
+  check(down === '0.97' && (await size()) === down && (await page.evaluate(() => window.pressedSend)) === 3, 'a button gives way at once and as long as it is held, and a click on its very edge still counts');
+  await page.mouse.up();
 
   // --- menus
   const lines = () => page.locator('.menu [role^=menuitem]').count();

@@ -3,9 +3,8 @@
 .map { position: relative; width: 100%; height: 100%; overflow: hidden; border-radius: var(--r-float); background: var(--map-land); color: var(--text); white-space: normal; user-select: none; contain: strict; }
 .map canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .map .by { position: absolute; right: 0; bottom: 0; padding: 0 6px; border-top-left-radius: var(--r-tag); background: color-mix(in srgb, var(--map-land) 82%, transparent); color: var(--muted); font-size: 9px; line-height: 16px; }
-.map .by button { all: unset; text-decoration: underline; }
+.map .by button { all: unset; margin: -4px; padding: 4px; text-decoration: underline; }
 .map .by button:hover { color: var(--text); }
-.map .by button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .map:not(.there) .by { display: none; }
 .map .trouble { position: absolute; left: 50%; bottom: 20px; translate: -50%; padding: 3px 10px; border: 1px solid var(--float-line); border-radius: var(--r-tag); background: var(--float); color: var(--text); font-size: var(--size-small); line-height: 18px; white-space: nowrap; }
 .map:not(.bare) .trouble, .map .trouble:empty { display: none; }
@@ -23,10 +22,9 @@
 
 /* In a message, 4 from its edges like a picture. */
 .msg:has(> .ground) { width: 372px; }
-.msg .ground { all: unset; display: block; width: calc(100% + 16px); height: 188px; margin: 4px -8px 6px; border-radius: var(--r-float); }
+.msg .ground { all: unset; position: relative; display: block; width: calc(100% + 16px); height: 188px; margin: 4px -8px 6px; border-radius: var(--r-float); }
 .msg > .ground:first-child { margin-top: -4px; }
 .msg .ground:hover .map::after { content: ''; position: absolute; inset: 0; background: color-mix(in srgb, var(--text) 8%, transparent); }
-.msg .ground:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 .msg .called { display: block; font-weight: 500; }
 .msg .quiet { color: var(--quiet); }
 
@@ -38,7 +36,6 @@
 .folk { position: absolute; left: 12px; bottom: 12px; display: grid; gap: 2px; width: 240px; max-height: calc(100% - 24px); overflow-y: auto; padding: 4px; border: 1px solid var(--float-line); border-radius: var(--r-float); background: var(--float); box-shadow: var(--shadow); }
 .folk button { all: unset; box-sizing: border-box; display: grid; padding: 5px 8px; border-radius: var(--r); line-height: 17px; }
 .folk button:hover { background: var(--hover); }
-.folk button[aria-current="true"] { background: var(--active); }
-.folk button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.folk button:is(:active, [aria-current="true"]) { background: var(--active); }
 .folk b { font-weight: 500; }
 .folk span { color: var(--muted); font-size: var(--size-small); }

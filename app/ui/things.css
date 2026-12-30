@@ -7,7 +7,7 @@
 .msg .thing .how { display: block; color: var(--quiet); font-size: var(--size-small); line-height: 16px; }
 .msg .thing .way { line-height: 18px; user-select: text; }
 .msg button.thing:hover .name { text-decoration: underline; text-underline-offset: 3px; }
-.msg button.thing:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; border-radius: var(--r); }
+.msg button.thing { max-width: calc(100% + 8px); margin: -2px -4px; padding: 4px; border-radius: var(--r); }
 .msg .thing:has(.way) { align-items: start; }
 /* The name of a sound; if it can't be played it is a file, which has its own. */
 .msg .title { font-weight: 500; }

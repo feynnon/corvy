@@ -1,11 +1,10 @@
 /* The settings (settings.js), the bar that opens them, and what is said about
    a change by command. Follows docs/design.md; colours, sizes and times come
    from tokens.css. */
-.bar { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 10px; width: 100%; height: 32px; padding: 0 7px 0 10px; border-radius: var(--r); color: var(--soft); font-weight: 500; transition: background var(--quick); }
+.bar { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 10px; width: 100%; height: 32px; padding: 0 7px 0 10px; border-radius: var(--r); color: var(--soft); font-weight: 500; }
 .bar kbd { margin-left: auto; }
 .bar:hover { background: var(--hover); color: var(--text); }
-.bar[aria-current="true"] { background: var(--active); color: var(--text); }
-.bar:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.bar:active, .bar[aria-current="true"] { background: var(--active); color: var(--text); }
 
 .chat > .page { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 24px 40px; outline: none; }
 .page .col { display: grid; gap: 24px; max-width: 640px; margin: 0 auto; }
@@ -28,18 +27,17 @@
 .page .btn:disabled { opacity: .5; }
 .changed { display: flex; align-items: center; gap: 8px; margin-top: 4px; color: var(--soft); font-size: var(--size-small); }
 .changed::before { content: ''; flex-shrink: 0; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
-.link { all: unset; color: var(--accent); font-weight: 500; }
+.link { all: unset; margin: -4px; padding: 4px; border-radius: var(--r-tag); color: var(--accent); font-weight: 500; }
 .link:hover { text-decoration: underline; text-underline-offset: 3px; }
-.link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-tag); }
 
-.switch { all: unset; box-sizing: border-box; flex-shrink: 0; position: relative; width: 28px; height: 16px; padding: 2px; border-radius: 999px; background: var(--edge); transition: background var(--quick); }
+.switch { all: unset; box-sizing: border-box; flex-shrink: 0; position: relative; width: 28px; height: 16px; padding: 2px; border-radius: 999px; background: var(--edge); }
 .switch i { display: block; width: 12px; height: 12px; border-radius: 50%; background: var(--me-text); transition: translate var(--quick); }
 /* By night --me is too close to the card, so the edge says where it ends. */
 .switch[aria-checked="true"] { background: var(--me); box-shadow: inset 0 0 0 1px var(--accent); }
 .switch[aria-checked="true"] i { translate: 12px; }
 .switch:hover:not(:disabled) { background: color-mix(in srgb, var(--text) 14%, var(--edge)); }
 .switch[aria-checked="true"]:hover:not(:disabled) { background: var(--me-over); }
-.switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.switch:focus-visible { outline-offset: 2px !important; } /* inside, it would lie on the knob */
 .switch:disabled { opacity: .45; }
 /* Easier to hit than it looks. */
 .switch::after { content: ''; position: absolute; inset: -8px; }
