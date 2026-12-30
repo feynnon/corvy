@@ -370,7 +370,7 @@ function chatRow(c, anywhere) {
     el('button', { class: 'main', type: 'button', onclick: () => openChat(c.chat_id) },
       el('div', { class: 'portrait' }, face('row ' + c.chat_id, c.title, c.picture), logo(c.network)),
       el('div', { class: 'body' },
-        el('div', { class: 'top' }, el('span', { class: 'name', text: c.title }),
+        el('div', { class: 'top' }, el('span', { class: 'name', title: c.title, text: c.title }),
           c.woke_at ? el('span', { class: 'tag', text: 'Snooze over' }) : null,
           !state.space && c.workspace !== 'private' ? el('span', { class: 'tag', text: spaceName(c.workspace) }) : null,
           away || c.state === 'pinned' ? drawing(away || 'pin') : null,

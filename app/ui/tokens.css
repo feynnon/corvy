@@ -72,6 +72,7 @@
   --r-float: 12px;      /* menus, the undo bar */
   --r-bubble: 16px;
   --shadow: 0 16px 40px -14px rgb(0 0 0 / .5);     /* under what floats */
+  --shadow-near: 0 2px 8px rgb(0 0 0 / .14);       /* under a hint, the way to the end */
 
   /* Times. */
   --quick: 120ms;       /* a button answers */

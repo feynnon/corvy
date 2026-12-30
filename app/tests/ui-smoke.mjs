@@ -15,6 +15,7 @@ import { webkit } from 'playwright-core';
 import { reactor, reacting } from './react.mjs';
 import { agentAccess, isOn, notices, setting, settingUp, switchTo } from './settings.mjs';
 import { locating, locations, mapsAreOn, mapSquare } from './location.mjs';
+import { hands } from './feel.mjs';
 import { attaching, filing, waitingPicture } from './files.mjs';
 import { recording, recorder, SPEECH } from './voice.mjs';
 import { keeping, sharing, shared } from './album.mjs';
@@ -735,6 +736,7 @@ if (!REAL) {
   await page.keyboard.press('Escape');
 
   const open = async (name) => { await page.locator('#chats .row', { hasText: name }).locator('.main').click(); await title(name); await page.waitForFunction((n) => state.info?.title.includes(n), name); };
+  await hands({ page, check, out, chats: CHATS, calls, open });
   await filing({ page, check, out, sent, open });
   await recording({ page, check, out, sent, open });
   await forget(page);

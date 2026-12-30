@@ -51,8 +51,8 @@ export function waitingPicture(path) {
 export async function filing({ page, check, out, sent, open }) {
   const tell = (payload) => page.evaluate((payload) => window.__heard.dragged({ payload }), payload);
   const asked = (cmd) => desk.asked.filter((a) => a.cmd === cmd);
-  const names = () => page.evaluate(() => [...document.querySelectorAll('#files [data-id]')].map((e) => e.title.split('\n')[0] + (/…|%/.test(e.querySelector('.how')?.textContent) ? ' …' : '')).join());
-  const settled = (want) => page.waitForFunction((want) => [...document.querySelectorAll('#files [data-id]')].map((e) => e.title.split('\n')[0] + (/…|%/.test(e.querySelector('.how')?.textContent) ? ' …' : '')).join() === want, want, { timeout: 3000 }).then(() => true, async () => { console.log('    there is', await names()); return false; });
+  const names = () => page.evaluate(() => [...document.querySelectorAll('#files [data-id]')].map((e) => (e.title || e.dataset.hint).split('\n')[0] + (/…|%/.test(e.querySelector('.how')?.textContent) ? ' …' : '')).join());
+  const settled = (want) => page.waitForFunction((want) => [...document.querySelectorAll('#files [data-id]')].map((e) => (e.title || e.dataset.hint).split('\n')[0] + (/…|%/.test(e.querySelector('.how')?.textContent) ? ' …' : '')).join() === want, want, { timeout: 3000 }).then(() => true, async () => { console.log('    there is', await names()); return false; });
   const wrong = () => page.locator('#unsent > div').innerText().catch(() => '');
   const card = (name) => page.locator('.compose').screenshot({ path: join(out, name) });
   const middle = async (s) => { const r = await page.locator(s).first().boundingBox(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; };

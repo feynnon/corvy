@@ -135,6 +135,7 @@ function copyButton(text, key) {
   const b = el('button', { class: 'act', type: 'button', 'data-key': key, 'aria-keyshortcuts': key && spoken(key), onclick: async () => {
     await navigator.clipboard.writeText(text);
     show('copied', 'Copied');
+    hints.say(b, 'Copied');
     clearTimeout(back);
     back = setTimeout(show, 1500, 'copy', 'Copy text');
   } }, drawing('copy'), key && kbd(key));

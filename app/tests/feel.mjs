@@ -1,0 +1,45 @@
+// The part of ui-smoke.mjs about how the window answers the hand: hints, presses, menus.
+// Why each of it: docs/research/2026-12-30-t3-code-design.md
+import { join } from 'node:path';
+
+/** `chats`: the made-up ones, in the order of the list; `open` one by a part of its name. */
+export async function hands({ page, check, out, chats, calls, open }) {
+  const pause = (ms) => page.waitForTimeout(ms);
+  const hint = () => page.evaluate(() => { const b = document.getElementById('hint'); return b?.matches(':popover-open') ? b.innerText.replace(/\s+/g, ' ').trim() : ''; });
+  const middle = async (s) => { const b = await (typeof s === 'string' ? page.locator(s) : s).boundingBox(); return [b.x + b.width / 2, b.y + b.height / 2]; };
+  const to = async (s) => page.mouse.move(...(await middle(s)));
+  const changed = () => page.evaluate(() => window.__heard['index-changed']({}));
+
+  // --- hints
+  await open('Lea');
+  await page.mouse.move(700, 300);
+  await pause(450);
+  await to('#filter');
+  await pause(350);
+  const early = await hint();
+  await page.waitForFunction(() => document.getElementById('hint')?.matches(':popover-open'));
+  const over = await page.evaluate(() => { const [h, b] = ['hint', 'filter'].map((id) => document.getElementById(id).getBoundingClientRect()); return Math.round(Math.max(h.top - b.bottom, b.top - h.bottom)); });
+  check(!early && (await hint()) === 'Filter ⇧⌘F' && (await page.locator('#hint kbd').innerText()) === '⇧⌘F' && over === 4, `a sign says what it does and its key once the pointer has rested on it, 4 beside it (${over})`);
+  check(!(await page.locator('#filter').getAttribute('title')), 'and the system’s own hint never comes');
+  await to('#sidebar');
+  await pause(60);
+  check((await hint()) === 'Show or hide the chats ⌘B', 'the next one is there at once: ' + (await hint()));
+  await page.screenshot({ path: join(out, 'h1-hint.png') });
+  await page.mouse.wheel(0, 5);
+  await pause(60);
+  check(!(await hint()), 'scrolling takes it away');
+  const row = page.locator('#chats .row', { hasText: 'Lea' });
+  await to(row);
+  await to(row.locator('[data-do=settle]'));
+  await page.waitForFunction(() => document.getElementById('hint').matches(':popover-open'));
+  check((await hint()) === 'Done for now. The next message brings it back.', 'it doesn’t repeat what is written there: ' + (await hint()));
+  await to('#chat .title');
+  await pause(700);
+  check(!(await hint()), 'nor the name of the chat, if all of it is there');
+  await page.locator('#reply').focus();
+  await page.mouse.move(700, 300);
+  await page.keyboard.press('Alt+Tab'); // ⇥ alone goes only to fields, unless macOS is told otherwise
+  await page.waitForFunction(() => document.getElementById('hint').matches(':popover-open'));
+  check((await hint()) === 'Attach files ⌘O', 'the keyboard gets it too');
+  await page.keyboard.press('Alt+Shift+Tab');
+}
