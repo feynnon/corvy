@@ -152,4 +152,26 @@ export async function hands({ page, check, out, chats, calls, open }) {
   chats.splice(0, chats.length, ...order);
   await changed();
   await page.waitForFunction((id) => document.querySelector('#chats .row').dataset.id === id, one);
+
+  // --- back to the end
+  await open('Jonas');
+  await page.setViewportSize({ width: 1280, height: 480 });
+  const end = page.locator('#toend button');
+  await page.evaluate(() => { const m = document.getElementById('msgs'); m.scrollTop = m.scrollHeight; });
+  await pause(100);
+  const none = await end.count();
+  await page.evaluate(() => { document.getElementById('msgs').scrollTop = 0; });
+  await end.waitFor();
+  check(!none && (await end.innerText()) === 'To the end', 'further up, a button leads back to the end');
+  const jonas = chats.find((c) => c.title.startsWith('Jonas'));
+  jonas.unread = 2;
+  await changed();
+  check(await page.locator('#toend .fresh', { hasText: '2 new' }).waitFor({ timeout: 3000 }).then(() => true, () => false), 'and says how much has come there');
+  await page.screenshot({ path: join(out, 'h2-end.png') });
+  await page.locator('#reply').focus();
+  await end.click();
+  jonas.unread = 0;
+  await page.waitForFunction(() => { const m = document.getElementById('msgs'); return !document.querySelector('#toend button') && m.scrollHeight - m.scrollTop - m.clientHeight < 2; });
+  check((await page.evaluate(() => document.activeElement.id)) === 'reply', 'a click goes there, and you can go on writing');
+  await page.setViewportSize({ width: 1280, height: 800 });
 }

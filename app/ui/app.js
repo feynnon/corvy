@@ -178,6 +178,7 @@ const DRAWINGS = {
   pause: 'M5.4 3.6v8.8M10.6 3.6v8.8',
   previous: 'M9.8 3.4L5.2 8l4.6 4.6',
   next: 'M6.2 3.4L10.8 8l-4.6 4.6',
+  down: 'M3.4 6.2L8 10.8l4.6-4.6',
 };
 function drawing(kind) {
   if (!DRAWINGS[kind]) return null;
@@ -675,7 +676,7 @@ async function openChat(id, focus, words) {
       el('div', { class: 'crumb' }, logo(c.network), el('span', { class: 'on', text: netName(c.network) }), el('span', { class: 'slash', text: '/', 'aria-hidden': 'true' }),
         el('span', { class: 'title', title: c.title, text: c.title }), el('span', { id: 'marks' }), el('span', { id: 'sub' })),
       el('button', { type: 'button', id: 'more', class: 'act', 'aria-label': 'More for this chat', title: 'More', ...opens((e) => chatMenu(state.info, e.currentTarget)) }, drawing('dots'))),
-    msgs, composer(c));
+    msgs, el('div', { id: 'toend' }), composer(c));
   Object.assign(state, { messages: data.messages, more: data.more_before });
   drawHead(c);
   state.fresh = !focus;
@@ -692,7 +693,9 @@ async function openChat(id, focus, words) {
   msgs.addEventListener('scroll', () => {
     state.stick = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 40;
     if (state.stick && state.behind) refreshMessages(); // what came while you read further up
+    drawToEnd();
   });
+  drawToEnd();
   const last = data.messages[data.messages.length - 1];
   if (last && c.unread) invoke('mark_read', { chatId: id, eventId: last.id }).catch(() => {});
   for (const r of document.querySelectorAll('.row')) r.setAttribute('aria-current', String(r.dataset.id === id));
@@ -708,6 +711,20 @@ function toEnd(msgs) {
   msgs.scrollTop = msgs.scrollHeight;
   const news = state.fresh && msgs.querySelector('.new');
   if (news && news.getBoundingClientRect().top < msgs.getBoundingClientRect().top + 16) news.scrollIntoView({ block: 'start' });
+}
+
+// While you read further up: the way back, and how much came there meanwhile. It stands
+// above the field you write in, which keeps the keyboard. The shape is T3 Code's.
+const FAR = 300; // less than that is in sight, more or less
+function drawToEnd() {
+  const msgs = $('msgs'), box = $('toend');
+  if (!box) return;
+  const news = state.behind && state.info?.state !== 'muted' ? state.info?.unread || 0 : 0;
+  const away = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight, sign = state.stick || away < (news ? 40 : FAR) ? '' : `at ${news}`;
+  if ((box.dataset.sign || '') === sign) return;
+  box.dataset.sign = sign;
+  box.replaceChildren(...(sign ? [el('button', { type: 'button', class: 'btn', onmousedown: (e) => e.preventDefault(), onclick: () => { state.fresh = false; msgs.scrollTop = msgs.scrollHeight; $('reply')?.focus({ preventScroll: true }); } },
+    drawing('down'), 'To the end', news ? el('span', { class: 'fresh' }, el('span', { class: 'eye' }), `${news} new`) : null)] : []));
 }
 
 // New messages while a chat is open: redraw the messages only, so a reply

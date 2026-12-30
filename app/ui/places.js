@@ -396,6 +396,7 @@ function drawHead(c) {
   const drawn = [people, where, c.snoozed_until, spaceName(c.workspace), kept(c), all, !!c.reactions, !!c.files].join();
   const same = state.info?.chat_id === c.chat_id && $('marks').dataset.drawn === drawn;
   state.info = c;
+  drawToEnd();
   if (same) return;
   $('marks').dataset.drawn = drawn;
   $('sub').textContent = people;
