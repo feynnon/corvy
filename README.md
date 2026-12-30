@@ -32,8 +32,8 @@ and sort chats yourself. Everything else is the same.
 - **Send pictures, videos and files:** drag them in, paste them, or pick them. The
   place a photo was taken doesn't go with it.
 - **Dictate instead of typing**, with Sokki.
-- **Text in pictures**, typed out by your Mac below the picture, so you and your
-  agents find it.
+- **Text in pictures**, typed out by your Mac: a click on the picture's sign shows
+  it, and you and your agents find it.
 - **Spaces for your chats.** Work and Private are there from the start, and you add
   your own: a club, a client, the family. With Sokki, what is work is sorted for you,
   on this Mac; you correct what is wrong with one click.
@@ -199,11 +199,13 @@ the buttons go to the next one: in an album through the album, else through all
 pictures of the chat. Another click shows it in its own size, right where you
 clicked; pinching zooms; Esc closes. A video plays there.
 
-What is written in a picture, such as a screenshot or a letter, stands below it.
+A sign in the corner of a picture says that something is written in it, such as in a
+screenshot or a letter. A click on it shows the text below the picture, another one
+takes it away; a right click on the picture copies it. In the large picture it is ⌘T.
 `inbox index` reads it with the text recognition that is part of macOS, so
-nothing leaves this Mac and nothing has to be installed. Search finds it, and
-agents get it as `picture_text` wherever they may read the chat. `inbox pictures`
-reads everything that is waiting at once.
+nothing leaves this Mac and nothing has to be installed. Search finds it, and then
+it is open, with the word marked. Agents always get it, as `picture_text`, wherever
+they may read the chat. `inbox pictures` reads everything that is waiting at once.
 
 Stickers and GIFs move by themselves, unless macOS is set to reduce motion. A contact
 shows its name and numbers; any other file has its name, kind and size, and a click

@@ -116,6 +116,7 @@ const DRAWINGS = {
   more: 'M8 3.2v9.6M3.2 8h9.6',
   copy: 'M6 5.6h6.4a1 1 0 0 1 1 1V13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6.6a1 1 0 0 1 1-1zM3.6 10.6H3.4a1 1 0 0 1-1-1V3.2a1 1 0 0 1 1-1h6.4a1 1 0 0 1 1 1v.2',
   copied: 'M3.2 8.6l3.1 3.1 6.5-7',
+  text: 'M2.2 5V3.2a1 1 0 0 1 1-1H5M11 2.2h1.8a1 1 0 0 1 1 1V5M13.8 11v1.8a1 1 0 0 1-1 1H11M5 13.8H3.2a1 1 0 0 1-1-1V11M5 5.8h6M5 8h6M5 10.2h3.4',
   save: 'M8 2.4v7.4M4.9 6.9L8 10l3.1-3.1M2.8 13.2h10.4',
   play: 'M5.4 3.4v9.2L12.8 8z',
   pause: 'M5.4 3.6v8.8M10.6 3.6v8.8',
@@ -360,7 +361,7 @@ function snippet(text) {
 }
 
 function hitRow(h) {
-  return el('div', { class: 'row' }, el('button', { class: 'main', type: 'button', onclick: () => openChat(h.chat_id, h.message_id) },
+  return el('div', { class: 'row' }, el('button', { class: 'main', type: 'button', onclick: () => openChat(h.chat_id, h.message_id, h.in_picture && foundBy(h.text)) },
     el('div', { class: 'portrait' }, face('hit ' + h.message_id, h.chat, h.picture), logo(h.network)),
     el('div', { class: 'body' },
       el('div', { class: 'top' }, el('span', { class: 'name', text: h.chat }), el('span', { class: 'time', text: when(h.at) })),
@@ -457,39 +458,6 @@ function attachment(m) {
   return open;
 }
 
-// Copies what is written in a picture; the sign is a tick for a moment.
-function copyButton(m, key) {
-  const show = (sign, label) => { b.firstChild.replaceWith(drawing(sign)); b.ariaLabel = b.title = label; };
-  let back;
-  const b = el('button', { class: 'act', type: 'button', 'data-key': key, 'aria-keyshortcuts': key && spoken(key), onclick: async () => {
-    await navigator.clipboard.writeText(m.picture_text);
-    show('copied', 'Copied');
-    clearTimeout(back);
-    back = setTimeout(show, 1500, 'copy', 'Copy text');
-  } }, drawing('copy'), key && kbd(key));
-  show('copy', 'Copy text');
-  return b;
-}
-
-// What is written in a picture, below it. Long texts start with six lines; a
-// word or two, as on a sign, needs no buttons.
-const unfolded = new Set();
-function pictureText(m) {
-  const text = el('div', { class: 'read', text: m.picture_text });
-  const long = m.picture_text.length > 320 || m.picture_text.split('\n').length > 6;
-  const fold = () => {
-    text.classList.toggle('folded', long && !unfolded.has(m.id));
-    if (more) more.textContent = unfolded.has(m.id) ? 'Show less' : 'Show all';
-  };
-  const more = long && el('button', { class: 'small', type: 'button', onclick: () => {
-    if (!unfolded.delete(m.id)) unfolded.add(m.id);
-    fold();
-  } });
-  fold();
-  if (m.picture_text.length < 20) return [text];
-  return [text, el('div', { class: 'under' }, more, copyButton(m))];
-}
-
 // Transcripts: the text with the words that were put right marked in it, and
 // the words as they were heard. A marked word opens and closes the list of
 // them, to take them back.
@@ -584,11 +552,10 @@ function bubble(m, goesOn, named, all = [m]) {
   if (m.deleted) b.append(el('span', { class: 'att', text: 'Message deleted' }));
   if (playable(m) && !isVoice(m)) b.append(el('div', { class: 'title', text: m.attachment.name }));
   if (isContact(m)) b.append(...contact(m));
-  else if (m.attachment) b.append(attachment(m));
+  else if (m.attachment) b.append(...withText(m, attachment(m)));
   if (m.place) b.append(...locations.parts(m));
   else if (text && m.transcript) b.append(...transcript(m));
   else if (text) b.append(m.attachment || absent(m) ? el('div', { text }) : document.createTextNode(text));
-  if (m.picture_text) b.append(...pictureText(m));
   const unheard = { pending: 'Transcribing…', failed: 'No transcript' }[m.transcript];
   if (unheard) b.append(el('div', { class: 'att', text: unheard }));
   b.append(reacts(m), timeOf(m));
@@ -630,12 +597,14 @@ function drawMessages() {
   pictures.clear();
   $('msgs').classList.toggle('faces', !onlyWriter(state.messages));
   $('msgs').replaceChildren(...(state.more ? [el('div', { class: 'more' }, el('button', { class: 'btn', type: 'button', text: 'Older messages', onclick: loadOlder }))] : []), ...withDays(state.messages));
+  textsInPlace();
   frameQuoted();
 }
 
 const grip = () => el('div', { class: 'grip', 'data-tauri-drag-region': true });
 
-async function openChat(id, focus) {
+// `focus`: the message to go to; `words`: found in the picture, whose text then shows.
+async function openChat(id, focus, words) {
   closeMenu(); // it was about the chat before
   settingsPage.close(id);
   state.chat = id;
@@ -653,7 +622,8 @@ async function openChat(id, focus) {
   const c = data.chat;
   state.isGroup = c.kind === 'group';
   if (state.shown !== id || c.unread) state.newFrom = firstNew(data.messages, c.unread);
-  if (state.shown !== id) looks.clear();
+  if (state.shown !== id) { looks.clear(); opened.clear(); }
+  if (words) opened.set(focus, { words });
   state.shown = id;
   const msgs = el('div', { class: 'msgs', id: 'msgs' });
   $('chat').replaceChildren(
@@ -683,6 +653,7 @@ async function openChat(id, focus) {
   // Write at once, unless a search is being read through.
   if (!focus && document.activeElement !== $('q')) $('reply').focus({ preventScroll: true });
   if (focus) await goTo(focus);
+  if (words) $('text-' + focus)?.querySelector('mark')?.scrollIntoView({ block: 'nearest' });
 }
 
 // To the last message. A chat just opened with more news than fit in the

@@ -709,7 +709,7 @@ fn self_check(app: tauri::AppHandle) {
               const large = viewer.box?.querySelector('.on img'); \
               JSON.stringify({ messages: document.querySelectorAll('.msg').length, \
               large: large && { picture: [large.offsetWidth, large.offsetHeight], room: [large.parentElement.clientWidth, large.parentElement.clientHeight], which: viewer.box.innerText.match(/\\d+ of \\d+/)?.[0] }, \
-              texts: document.querySelectorAll('.read').length, \
+              texts: document.querySelectorAll('.textsign').length, \
               pictures: [...document.querySelectorAll('img.pic')].map((i) => i.naturalWidth), \
               albums: [...document.querySelectorAll('.album')].map((a) => a.querySelectorAll('.tile').length + (a.querySelector('.rest')?.textContent || '')), \
               films: [...document.querySelectorAll('.film')].map((f) => f.querySelector('canvas')?.width || 0), \

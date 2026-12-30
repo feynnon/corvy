@@ -248,8 +248,6 @@ kbd.hold { display: none; }
 .msg .quote .kind { width: 13px; height: 13px; vertical-align: -2px; margin-right: 4px; }
 .msg .att { color: var(--quiet); }
 .msg .under { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 2px; user-select: none; }
-.msg .under .act { margin: -6px; color: var(--quiet); } /* the sign, not its 28, stands in the line */
-.msg.me .under .act:hover { background: rgb(0 0 0 / .16); }
 .msg .small { all: unset; font-size: var(--size-small); color: var(--quiet); text-decoration: underline; text-underline-offset: 3px; cursor: default; }
 .msg .small[aria-pressed="true"] { color: inherit; font-weight: 600; }
 .msg .small:focus-visible, .msg .quote:focus-visible, .enlarge:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
@@ -278,9 +276,10 @@ kbd.hold { display: none; }
 .msg:has(.reacts) { margin-bottom: 16px; }
 .pic { display: block; max-width: 100%; max-height: 320px; border-radius: var(--r-float); }
 /* 4 from the edge of the bubble, all around; what is said about it is no wider. */
-.msg:has(> .enlarge) { max-width: min(75%, 428px); }
-.enlarge { all: unset; display: block; width: fit-content; max-width: 420px; margin: 4px -8px; border-radius: var(--r-float); cursor: zoom-in; }
-.msg > .enlarge:first-child { margin-top: -4px; }
+.msg:has(> :is(.enlarge, .holds)) { max-width: min(75%, 428px); }
+.enlarge { all: unset; display: block; width: fit-content; max-width: 420px; border-radius: var(--r-float); cursor: zoom-in; }
+.msg > :is(.enlarge, .holds) { margin: 4px -8px; }
+.msg > :is(.enlarge, .holds):first-child { margin-top: -4px; }
 /* A video: its first picture with a triangle, and how long it is. */
 .film .plays { position: absolute; inset: 0; margin: auto; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; background: var(--shade); color: #fff; }
 .film .plays .kind { width: 18px; height: 18px; fill: currentColor; }
@@ -291,7 +290,7 @@ kbd.hold { display: none; }
 /* Several shared together: one square of up to four, 2 apart, as in WhatsApp. It has
    its size before the pictures are there, so nothing jumps. */
 .msg.album { width: 328px; box-sizing: border-box; padding-inline: 12px; }
-.album .tiles { display: grid; grid: 1fr 1fr / 1fr 1fr; gap: 2px; aspect-ratio: 1; margin: 4px -8px; border-radius: var(--r-float); overflow: hidden; white-space: normal; user-select: none; }
+.album .tiles { position: relative; display: grid; grid: 1fr 1fr / 1fr 1fr; gap: 2px; aspect-ratio: 1; margin: 4px -8px; border-radius: var(--r-float); overflow: hidden; white-space: normal; user-select: none; }
 .album .tiles:first-child { margin-top: -4px; }
 .album .tiles[data-n="2"] { grid: 1fr / 1fr 1fr; aspect-ratio: 2; }
 .album .tiles[data-n="3"] .tile:first-child { grid-row: span 2; }
@@ -302,9 +301,29 @@ kbd.hold { display: none; }
 .album .tile:has(.rest) :is(.plays, .how) { display: none; }
 /* The frame of one picture lies on it, over the others at its side. */
 .album .tile:is(:focus-visible, .quoted, .found, .framed)::after { content: ''; position: absolute; inset: 0; border: 3px solid var(--accent); box-shadow: inset 0 0 0 1px var(--pane); }
-.msg .read { max-width: 60ch; color: var(--soft); font-size: var(--size-small); }
-.msg.me .read { color: var(--me-soft); }
-.msg .read.folded { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden; }
+/* What is written in a picture (written.js): the sign on it, and below it a sheet as wide
+   as the bubble. That has twelve lines and a half: half a line says that it goes on. */
+.holds { position: relative; width: fit-content; max-width: 420px; }
+.textsign { all: unset; position: absolute; right: 4px; bottom: 4px; display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--r); background: var(--shade); color: #fff; cursor: default; transition: background var(--quick); }
+.textsign:hover { background: rgb(0 0 0 / .75); }
+.textsign[aria-expanded="true"] { background: #fff; color: #000; box-shadow: 0 0 0 1px var(--shade); }
+.textsign:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; box-shadow: 0 0 0 1px var(--pane); }
+.msg > .holds:has(> .file) { display: flex; align-items: center; gap: 12px; margin: 0; } /* the picture isn't there */
+.holds:has(> .file) > .textsign { position: static; flex-shrink: 0; }
+.written { contain: inline-size; min-width: 240px; padding: 2px 4px 8px 12px; border-radius: var(--r-float); background: var(--chip); font-size: var(--size-small); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.written[hidden] { display: none; }
+.written .head { display: flex; align-items: center; height: 28px; color: var(--soft); font-size: var(--size-tiny); font-weight: 500; user-select: none; }
+.written .head span { margin-right: auto; }
+.written .read { max-height: 12.5lh; padding-right: 8px; overflow-y: auto; color: var(--text); user-select: text; }
+.written .read:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; border-radius: var(--r-tag); }
+.msg .written { margin: -2px -8px 4px; }
+.msg > .holds:has(> .file) + .written { margin-top: 6px; }
+.written mark { border-radius: var(--r-tag); background: var(--hit); color: var(--text); text-decoration: none; }
+.msg.me .written { background: rgb(0 0 0 / .16); }
+.msg.me .written :is(.head, .act) { color: var(--me-soft); }
+.msg.me .written .act:hover { background: rgb(0 0 0 / .2); }
+.msg.me .written .read { color: var(--me-text); }
+.msg.me .written mark { background: var(--me-text); color: var(--me); }
 
 /* --- a sound, in a message or before it is sent (sound.js) ------------------------------ */
 .sound { --rest: var(--edge); display: flex; align-items: center; gap: 10px; width: fit-content; max-width: 100%; margin: 4px 0; padding: 5px 12px 5px 5px; border: 1px solid var(--line); border-radius: var(--r-float); background: var(--bubble); color: var(--text); white-space: normal; user-select: none; }
@@ -405,4 +424,8 @@ form.compose:focus-within { border-color: var(--accent); }
 .viewer .room img { cursor: zoom-in; -webkit-user-drag: none; }
 .viewer .room.near img { cursor: zoom-out; }
 .viewer .room .att { color: var(--soft); }
+/* What is written in it, below it (⌘T). */
+.viewer .written { display: none; flex-shrink: 0; align-self: center; box-sizing: border-box; width: min(72ch, 100% - 40px); margin-bottom: 16px; }
+.viewer .reads .written { display: block; }
+.viewer .written .read { max-height: 25vh; }
 .viewer .words { flex-shrink: 0; align-self: center; max-width: 72ch; max-height: 25vh; margin: 0 20px 16px; overflow-y: auto; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }

@@ -13,7 +13,7 @@ const pictures = new Map(); // every picture in the chat, in its order; app.js a
 
 const viewer = (() => {
   let box, stage, about, tools;
-  let all = [], at = 0, pinched, tidy;
+  let all = [], at = 0, pinched, tidy, reads = false; // reads: the texts in the pictures show below them
   const now = () => all[at];
 
   function make() {
@@ -29,7 +29,7 @@ const viewer = (() => {
     });
     stage.addEventListener('contextmenu', (e) => {
       const { m } = now();
-      if (m.waits || !quotable(m)) return;
+      if (m.waits || !quotable(m) || (selected && onSelected(e))) return;
       e.preventDefault();
       messageMenu(m, spot(e));
     });
@@ -45,7 +45,7 @@ const viewer = (() => {
   function slide(m, text) {
     const said = wordsIn(m);
     const room = el('div', { class: 'room', onclick: (e) => { if (e.target === room) box.close(); } });
-    return { m, room, fit: 1, scale: 1, box: el('div', { class: 'slide' }, room, said || text ? el('div', { class: 'words', text: said || text }) : null) };
+    return { m, room, fit: 1, scale: 1, box: el('div', { class: 'slide' }, room, m.picture_text ? written(m, textIn(m)) : null, said || text ? el('div', { class: 'words', text: said || text }) : null) };
   }
 
   // Only the one that shows and the two beside it are loaded.
@@ -94,6 +94,15 @@ const viewer = (() => {
     s.fit = Math.min(s.room.clientWidth / s.sides[0], s.room.clientHeight / s.sides[1], 2);
     draw(s, s.fit);
   }
+  function read(on) {
+    reads = on;
+    stage.classList.toggle('reads', on);
+    for (const s of all) { // what is near stays near
+      const seen = s.sides && near(s) ? [s.scale, ...middle(s)] : null;
+      whole(s);
+      if (seen) draw(s, ...seen);
+    }
+  }
 
   // --- going through them ---------------------------------------------------------------
 
@@ -136,6 +145,7 @@ const viewer = (() => {
     const had = tools.contains(document.activeElement) && document.activeElement.ariaLabel;
     tools.replaceChildren(...[
       many && step(-1, 'Previous', '←', 'previous'), many && step(1, 'Next', '→', 'next'),
+      m.picture_text && el('button', { type: 'button', class: 'act', 'data-key': '⌘T', 'aria-keyshortcuts': spoken('⌘T'), 'aria-label': textIn(m), title: textIn(m), 'aria-expanded': String(reads), onclick: () => { read(!reads); head(); } }, drawing('text'), kbd('⌘T')),
       m.picture_text && copyButton(m, '⌘C'),
       !m.waits && quotable(m) && $('reply') && el('button', { type: 'button', class: 'btn', 'data-key': COMMANDS.reply.key, 'aria-keyshortcuts': spoken(COMMANDS.reply.key), onclick: () => answerTo(m) }, 'Reply', kbd(COMMANDS.reply.key)),
       !m.waits && saveButton(m, 'btn', 'Save', '⌘S'),
@@ -152,6 +162,7 @@ const viewer = (() => {
     if (by) { e.preventDefault(); go(by); return; }
     if (e.key === ' ' && what.pause && !e.target.closest('button, video')) { e.preventDefault(); if (what.paused) what.play().catch(() => {}); else what.pause(); }
     const pressed = chord(e);
+    if (pressed === '⌘C' && String(getSelection()).trim() && box.contains(getSelection().anchorNode)) return; // only what is selected
     if (pressed === COMMANDS.react.key && !m.waits && reactable(m)) {
       e.preventDefault();
       const r = tools.getBoundingClientRect(), where = { right: r.right, top: r.bottom + 4 };
@@ -165,6 +176,7 @@ const viewer = (() => {
     if (!box) make();
     all = list.map((m) => slide(m, text));
     stage.replaceChildren(...all.map((s) => s.box));
+    read(false);
     box.showModal();
     box.focus(); // not a button, or the space bar would press it
     show(Math.max(0, all.findIndex((s) => s.m.id === id)));

@@ -90,11 +90,22 @@ function album(parts, goesOn, named) {
   // The ones behind the last tile, and the ones that are gone: a quote or the
   // search can still lead to them.
   tiles.at(-1).append(...all.slice(TILES).map((m) => el('span', { id: 'm-' + m.id })));
-  b.append(el('div', { class: 'tiles', 'data-n': tiles.length }, tiles));
+  // On each tile the sign that something is written in it, but not on the one that
+  // stands for more: the text of those shows when the search leads to it.
+  const signs = tiles.map((t, i) => all[i].picture_text && !t.querySelector('.rest') && inCorner(asks(textSign(all[i], all), all[i]), i, tiles.length));
+  b.append(el('div', { class: 'tiles', 'data-n': tiles.length }, tiles.map((t, i) => [t, signs[i]]).flat()),
+    ...all.filter((m, i) => m.picture_text && (signs[i] || opened.has(m.id))).map((m) => asks(textBelow(m, all, !signs[all.indexOf(m)]), m)));
   if (gone.length) b.append(el('div', { class: 'att' }, gone.map((m) => el('span', { id: 'm-' + m.id })), gone.length > 1 ? `${gone.length} deleted` : `${KINDS[gone[0].kind]} deleted`));
   for (const m of texts) b.append(asks(el('div', { class: 'words', id: onlyText(m) ? 'm-' + m.id : null, text: wordsIn(m) }), m));
   b.append(reacts(...albums.get(b)), timeOf({ at: all.at(-1).at, edited: parts.some((m) => m.edited) }));
   return answerable(b, first);
+}
+
+// The place of the tile in the square (style.css), for what lies on it.
+function inCorner(e, i, n) {
+  const column = n === 3 ? Math.min(i, 1) : i % 2;
+  e.style.gridArea = `${i < 2 ? 1 : 2} / ${column + 1} / span ${n === 3 && !i ? 2 : 1} / span 1`;
+  return e;
 }
 
 // What a tile shows, or a video on its own. The same element again when the chat

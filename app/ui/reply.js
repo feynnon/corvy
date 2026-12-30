@@ -201,6 +201,7 @@ function messageMenu(m, at) {
     reactable(m) && emojiBar(m, at),
     { text: 'Reply', key: COMMANDS.reply.key, sign: 'reply', run: () => answerTo(m) },
     wordsIn(m) && { text: 'Copy text', key: '⌘C', sign: 'copy', run: () => navigator.clipboard.writeText(wordsIn(m)).catch((x) => notice(String(x), true)) },
+    m.picture_text && { text: 'Copy text in picture', key: wordsIn(m) ? null : '⌘C', sign: 'text', run: () => navigator.clipboard.writeText(m.picture_text).catch((x) => notice(String(x), true)) },
     m.attachment && { text: 'Save', key: '⌘S', sign: 'save', run: async () => { try { await invoke('save_attachment', { messageId: m.id }); } catch (x) { notice(String(x), true); } } },
   ].filter(Boolean));
 }

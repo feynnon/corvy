@@ -20,6 +20,7 @@ import { attaching, filing, waitingPicture } from './files.mjs';
 import { sharing, shared } from './album.mjs';
 import { things } from './things.mjs';
 import { drafting, reloading, restarting } from './drafts.mjs';
+import { reading, tallOne, written } from './written.mjs';
 import { filtering, letThrough, sorted, space, spacesOf } from './spaces.mjs';
 
 const ui = join(dirname(fileURLToPath(import.meta.url)), '..', 'ui');
@@ -59,6 +60,7 @@ const FIXES = [
 ];
 const slowly = new Map(); // chat → an answer that comes later
 let loading = 0, lastLook = null;
+let found = null; // what the search finds instead of the words below
 const accounts = { linkedin: { connected: true }, whatsapp: { connected: true }, signal: { connected: null }, instagram: { connected: null }, telegram: { connected: false } };
 // What the first screen gets to hear; the test changes it.
 const first = { state: 'ready', setUp: async () => ({ ok: true }), connect: () => ({ ok: false, message: 'login window closed before the login finished' }), moved: false, newest: undefined };
@@ -95,7 +97,7 @@ function made(cmd, args) {
     });
     case 'put_back': args.before.forEach((b) => { const c = CHATS.find((x) => x.chat_id === b.chat_id); c.state = b.was.state; c.snoozed_until = b.was.snoozed_until; }); return null;
     case 'read_chat': return slowly.get(args.chatId)?.(args) || { chat: { ...sorted(CHATS.find((c) => c.chat_id === args.chatId)), members: ['Jonas Weber'] }, messages: args.chatId === '!fam:x' ? GROUP : MESSAGES, more_before: false };
-    case 'search': return [{ chat_id: '!jonas:x', message_id: '$3', chat: 'Jonas Weber', network: 'linkedin', from: 'Jonas Weber', at: ago(5), text: 'an invite for «Thursday» 15:00' },
+    case 'search': return found || [{ chat_id: '!jonas:x', message_id: '$3', chat: 'Jonas Weber', network: 'linkedin', from: 'Jonas Weber', at: ago(5), text: 'an invite for «Thursday» 15:00' },
       { chat_id: '!jonas:x', message_id: '$note', chat: 'Jonas Weber', network: 'linkedin', from: 'Jonas Weber', at: ago(19), text: 'open until «Thursday»', in_picture: true }]
       .filter((h) => h.text.replace(/[«»]/g, '').toLowerCase().includes(args.query.toLowerCase()) && letThrough(CHATS, args).some((c) => c.chat_id === h.chat_id));
     case 'set_fix': {
@@ -222,6 +224,7 @@ const server = createServer(async (req, res) => {
   }
   if (req.url.startsWith('/media/')) {
     if (await shared(decodeURIComponent(req.url.slice('/media/'.length)), req, res)) return;
+    if (decodeURIComponent(req.url).endsWith('$tall')) { res.setHeader('content-type', 'image/svg+xml'); return res.end(tallOne); }
     const png = { $pic: PIXEL, $note: SCREENSHOT }[decodeURIComponent(req.url.slice('/media/'.length))];
     if (!png) { res.statusCode = 404; return res.end(); }
     res.setHeader('content-type', 'image/png');
@@ -334,23 +337,7 @@ if (!REAL) {
   await page.waitForTimeout(300);
   check((await page.locator('img.pic').count()) === 2, 'pictures show inline; a missing one turns into a file');
   const note = page.locator('#m-\\$note');
-  const read = note.locator('.read');
-  const tall = await read.evaluate((e) => e.offsetHeight);
-  const frame = await note.evaluate((b) => { const r = b.getBoundingClientRect(), p = b.querySelector('.pic').getBoundingClientRect(); return [p.left - r.left, p.top - r.top, r.right - p.right].map(Math.round).join(); });
-  check(frame === '4,4,4', 'a picture fills its bubble but for 4 at the edges ' + frame);
-  check((await note.innerText()).includes('Your parcel arrives on Friday') && (await note.getByText('from the shop').count()) === 1, 'what is written in a picture shows below it, apart from the caption');
-  await note.getByText('Show all').click();
-  check((await read.evaluate((e) => e.offsetHeight)) > tall * 1.5, 'a long text unfolds');
-  await page.evaluate(() => refreshMessages());
-  await page.waitForTimeout(200);
-  check((await note.getByText('Show less').count()) === 1, 'and stays unfolded when a new message arrives');
-  await page.evaluate(() => { window.copied = []; Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (t) => { window.copied.push(t); } } }); });
-  const sign = note.locator('.under .act');
-  check((await sign.getAttribute('aria-label')) === 'Copy text' && (await sign.innerText()) === '' && (await sign.locator('[data-kind=copy]').count()) === 1, 'the button to copy it is a sign, with its name for VoiceOver');
-  await sign.click();
-  check((await page.evaluate(() => window.copied[0])).startsWith('Your parcel') && (await sign.locator('[data-kind=copied]').count()) === 1, 'it copies the text, and is a tick');
-  await sign.click();
-  check(await page.waitForFunction(() => document.querySelector('[id="m-$note"] .under [data-kind=copy]'), null, { timeout: 4000 }).then(() => true, () => false), 'for a moment, after a second click too');
+  await reading({ page, check, note });
   await note.locator('img.pic').click();
   const large = page.locator('.viewer .on img');
   const size = () => large.evaluate((i) => ({ w: i.offsetWidth, h: i.offsetHeight, stage: i.parentElement.clientHeight, left: i.parentElement.scrollLeft, top: i.parentElement.scrollTop }));
@@ -737,6 +724,7 @@ if (!REAL) {
   await filing({ page, check, out, sent, open });
   await sharing({ page, check, out, sent, answers: slowly, family: CHATS[1], open });
   await things({ page, check, out, sent, answers: slowly, family: CHATS[1], open });
+  await written({ page, check, out, answers: slowly, family: CHATS[1], open, find: (hits) => { found = hits; } });
 
   mapsAreOn(() => isOn('maps'));
   await locations({ page, check, out, chats: CHATS, slowly, switchMaps: (on) => switchTo('maps', on), open: async (name) => { await page.locator('#chats .row', { hasText: name }).locator('.main').click(); await title(name); } });
