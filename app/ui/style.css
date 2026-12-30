@@ -332,6 +332,9 @@ kbd.hold { display: none; }
 .written.over .head .act { margin-right: -8px; }
 .written .read { max-height: 12.5lh; padding-right: 8px; overflow-y: auto; overscroll-behavior: contain; color: var(--text); user-select: text; }
 .written .read:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; border-radius: var(--r-tag); }
+/* The words aren't here yet: as much room as those in the chat take. */
+.written .keeps { visibility: hidden; }
+.written .late { position: absolute; color: var(--soft); }
 .written mark { border-radius: var(--r-tag); background: var(--hit); color: var(--text); text-decoration: none; }
 /* The line above them is as long as the one above the text; the ground of a line is wider. */
 .written .fixes { max-height: 160px; margin: 8px 2px 0 -6px; padding: 7px 0 0; overflow-y: auto; background: linear-gradient(var(--line), var(--line)) 6px 0 / calc(100% - 12px) 1px no-repeat; list-style: none; white-space: normal; }

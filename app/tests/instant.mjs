@@ -191,6 +191,33 @@ const given = async () => {
 };
 await measure('a reaction', given, { whole: 'reaction' });
 
+// The card of a voice message, and a word taken back on it, while nothing answers.
+await start();
+await page.evaluate(() => {
+  const m = world.messages.at(-2);
+  waves.set(mediaUrl(m), { seconds: 9, bars: Array(44).fill(0.5) }); // there is no sound here
+  Object.assign(m, { from: 'Tom Berger', kind: 'audio', attachment: { name: 'voice.ogg', type: 'audio/ogg' }, transcript: 'done', tidied: true, text: 'We still need bread for the way there.', fixes: [{ heard: 'thread', meant: 'bread', state: 'done' }] });
+  return refreshMessages();
+});
+await page.evaluate(() => { world.silent = true; });
+const clicks = (what, seen, before = async () => {}) => async () => {
+  const all = [];
+  for (let i = 0; i < TIMES; i++) {
+    await before();
+    await page.evaluate((seen) => { const look = new Function(`return ${seen}`), was = look(); window.next = pressing.next('click', () => (look() !== was ? 'shown' : '')); }, seen);
+    await pause(20 + Math.random() * 60);
+    await page.locator(what).click();
+    all.push(await page.evaluate(() => window.next));
+  }
+  return all;
+};
+await measure('the words of a voice message as heard, while the index says nothing', clicks('.said .textsign', "document.querySelectorAll('.written.over .fixes li').length", () => page.keyboard.press('Escape')), { whole: 'shown' });
+const word = "['.transcript mark', '.written.over .fixes button'].map((x) => document.querySelector(x).textContent).join()";
+const saysNow = () => page.evaluate((word) => new Function(`return ${word}`)(), word), was = await saysNow();
+await page.locator('.written.over .fixes button').click();
+say(was === 'bread,Undo' && (await saysNow()) === 'thread,Redo', `a word in it is taken back in the chat and on the card: ${was} → ${await saysNow()}`);
+await measure('and that, too, while the index says nothing', clicks('.written.over .fixes button', word), { whole: 'shown' });
+
 // It would notice: work that takes three pictures, and one that waits for an answer.
 await start();
 await page.evaluate(() => { const quick = sendNow; sendNow = (...a) => { const t = performance.now(); while (performance.now() - t < 50); quick(...a); }; });

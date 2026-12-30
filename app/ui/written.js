@@ -83,11 +83,13 @@ const textCard = (() => {
 // `more`: what stands below the text.
 const onCard = (name, text, { words, more } = {}) => written(text, name, { props: { class: 'written over', role: 'dialog', tabindex: '-1' }, words, more, button: copyButton(text) });
 
+// It may scroll, then the keyboard can do it too.
+const scrolls = (text) => text.length > 400 || text.split('\n').length > 12;
+
 function written(text, name, { props, words, more, button } = {}) {
-  const scrolls = text.length > 400 || text.split('\n').length > 12; // it may, then the keyboard can do it too
   return el('div', { class: 'written', role: 'group', 'aria-label': name, ...props },
     el('div', { class: 'head' }, el('span', { 'aria-hidden': 'true', text: name }), button),
-    el('div', { class: 'read', tabindex: scrolls ? '0' : null }, words?.length ? lit(text, words) : text), more);
+    el('div', { class: 'read', tabindex: scrolls(text) ? '0' : null }, words?.length ? lit(text, words) : text), more);
 }
 
 const signKey = (m) => `${m.id} sign`;
@@ -144,44 +146,82 @@ function copyButton(text, key) {
 
 const HEARD = 'As it was heard';
 
+// What was clicked shows at once; the index may take a moment. A message → its text and
+// its words put right as they are once that has arrived.
+const corrected = new Map();
+const saidIn = (m) => corrected.get(m.id) || latest(m);
+
+// One after the other, in the order of the clicks.
+let lastFix = Promise.resolve();
+async function setFix(m, index, on) {
+  const { text, fixes } = saidIn(m), f = fixes[index], [from, to] = on ? [f.heard, f.meant] : [f.meant, f.heard];
+  const now = { text: wholeWords(text, from).reverse().reduce((t, i) => t.slice(0, i) + to + t.slice(i + from.length), text),
+    fixes: fixes.map((x) => (x === f ? { ...f, state: on ? 'done' : 'undone' } : x)) };
+  corrected.set(m.id, now);
+  drawSaid(m);
+  const set = lastFix.then(() => invoke('set_fix', { messageId: m.id, index, on }));
+  lastFix = set.catch(() => {});
+  try { Object.assign(latest(m), await set); } catch (e) { notice(String(e), true); }
+  if (corrected.get(m.id) !== now) return; // another click is on its way
+  corrected.delete(m.id);
+  const known = saidIn(m);
+  if (JSON.stringify([known.text, known.fixes]) !== JSON.stringify([now.text, now.fixes])) drawSaid(m);
+}
+// Of the chat only its words are drawn anew.
+let drawFixes; // those on the card
+function drawSaid(m) {
+  standsAt(m.id)?.querySelector('.transcript')?.replaceWith(transcript(latest(m)));
+  drawFixes?.();
+  textCard.follow();
+}
+
 // The words as they were heard, before they were tidied, and the ones that were put
 // right, to take them back. `at`: the sign or the word it was opened with, `fix` that one.
 async function showHeard(m, at, { fix, keyboard } = {}) {
-  let text;
-  try { text = await invoke('heard', { messageId: m.id }) || m.text; } catch (e) { notice(String(e), true); return; }
-  let fixes = m.fixes || [];
-  const list = fixes.length ? el('ul', { class: 'fixes' }) : null;
-  async function change(i, on) {
-    let now;
-    try { now = await invoke('set_fix', { messageId: m.id, index: i, on }); } catch (e) { notice(String(e), true); return; }
-    fixes = now.fixes;
-    draw(i);
-    // Only its words are drawn anew. The chat may have it from the index again by now.
-    for (const x of [m, ...state.messages.filter((x) => x.id === m.id)]) Object.assign(x, now);
-    standsAt(m.id)?.querySelector('.transcript')?.replaceWith(transcript(m));
-    textCard.follow();
-  }
-  function draw(changed) {
-    const had = list.contains(document.activeElement);
-    list.replaceChildren(...fixes.map((f, i) => el('li', { class: [f.state, i === fix && 'on'].filter(Boolean).join(' ') },
+  const list = saidIn(m).fixes?.length ? el('ul', { class: 'fixes' }) : null;
+  drawFixes = list && (() => {
+    const had = [...list.children].findIndex((l) => l.contains(document.activeElement));
+    list.replaceChildren(...saidIn(m).fixes.map((f, i) => el('li', { class: [f.state, i === fix && 'on'].filter(Boolean).join(' ') },
       el('span', {}, el('span', { class: 'was', text: f.heard }), ' → ', el('span', { text: f.meant + (f.state === 'maybe' ? '?' : '') }),
         f.searched ? el('span', { class: 'web', text: 'looked up' }) : null),
-      el('button', { type: 'button', text: { done: 'Undo', maybe: 'Use', undone: 'Redo' }[f.state], onclick: () => change(i, f.state !== 'done') }))));
-    if (had) list.children[changed].querySelector('button').focus();
-  }
-  if (list) draw();
-  textCard.show(m, at, onCard(HEARD, text, { more: list }), { keyboard, on: fix === undefined ? ['right', 'above', 'left', 'below'] : ['below', 'above'] });
+      el('button', { type: 'button', text: { done: 'Undo', maybe: 'Use', undone: 'Redo' }[f.state], onclick: () => setFix(m, i, f.state !== 'done') }))));
+    list.children[had]?.querySelector('button').focus();
+  });
+  drawFixes?.();
+  // The words are in the index. Until they are here, those in the chat keep their room.
+  const card = onCard(HEARD, wordsIn(saidIn(m)), { more: list }), [read, copy] = ['.read', '.act'].map((x) => card.querySelector(x));
+  read.replaceChildren(el('span', { class: 'keeps', 'aria-hidden': 'true', text: read.textContent }));
+  read.ariaBusy = 'true';
+  copy.disabled = true;
+  textCard.show(m, at, card, { keyboard, on: fix === undefined ? ['right', 'above', 'left', 'below'] : ['below', 'above'] });
+  const late = setTimeout(() => read.prepend(el('span', { class: 'late', text: 'Getting the words…' })), 400);
+  let text;
+  try { text = await invoke('heard', { messageId: m.id }) || m.text; } catch (e) {
+    if (card.isConnected) textCard.close();
+    notice(String(e), true);
+    return;
+  } finally { clearTimeout(late); }
+  read.replaceChildren(text);
+  read.ariaBusy = null;
+  if (scrolls(text)) read.tabIndex = 0; else if (read !== document.activeElement) read.removeAttribute('tabindex');
+  copy.replaceWith(copyButton(text));
+  if (card.isConnected) textCard.follow();
+}
+
+// Where a word stands in a text. Whole words only, as in the index.
+function wholeWords(text, word) {
+  const letter = (c) => !!c && /[\p{L}\p{N}]/u.test(c), all = [];
+  for (let i = word ? text.indexOf(word) : -1; i >= 0; i = text.indexOf(word, i + word.length)) if (!letter(text[i - 1]) && !letter(text[i + word.length])) all.push(i);
+  return all;
 }
 
 // What was said, with each word that was put right (or might be wrong, or was taken back)
-// marked. Whole words only, as in the index. A click on one shows what was heard.
+// marked. A click on one shows what was heard.
 function transcript(m) {
-  const text = wordsIn(m), spots = [];
-  (m.fixes || []).forEach((f, fix) => {
+  const now = corrected.get(m.id) || m, text = wordsIn(now), spots = [];
+  (now.fixes || []).forEach((f, fix) => {
     const word = f.state === 'done' ? f.meant : f.heard;
-    for (let i = word ? text.indexOf(word) : -1; i >= 0; i = text.indexOf(word, i + word.length)) {
-      const letter = (c) => !!c && /[\p{L}\p{N}]/u.test(c);
-      if (letter(text[i - 1]) || letter(text[i + word.length])) continue;
+    for (const i of wholeWords(text, word)) {
       if (!spots.some((s) => i < s.to && i + word.length > s.from)) spots.push({ from: i, to: i + word.length, f, fix });
     }
   });

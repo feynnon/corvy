@@ -139,6 +139,41 @@ export async function hearing({ page, check, out, voice }) {
   }
   check(above.every((side) => ['below', 'above'].includes(side)), 'and goes with the word when something above it gets another size: ' + above);
   await page.keyboard.press('Escape');
+
+  // --- the index is busy: what you do shows all the same
+
+  await page.evaluate(() => {
+    const { core } = window.__TAURI__, was = core.invoke;
+    window.stuck = [];
+    core.invoke = (cmd, args) => (['heard', 'set_fix'].includes(cmd) ? new Promise((done, not) => stuck.push({ cmd, go: () => was(cmd, args).then(done, not), not })) : was(cmd, args));
+    window.noMore = () => { core.invoke = was; };
+  });
+  const words = () => voice.locator('mark').allInnerTexts().then((t) => t.join()), buttons = () => card.locator('.fixes button').allInnerTexts().then((t) => t.join());
+  // What is there right after a click, before anything can have answered.
+  const after = async (e, look) => { await e.scrollIntoViewIfNeeded(); await page.waitForTimeout(50); return e.evaluate((b, look) => { b.click(); return new Function('return ' + look)(); }, look); };
+  const at = await after(sign, "[document.querySelectorAll('.written.over .fixes li').length, document.querySelector('.written.over .act').disabled, document.querySelector('.written.over .read').innerText.trim()].join()");
+  check(at === '2,true,', 'the card is there at once, with what was put right: ' + at);
+  const room = await card.evaluate((c) => c.offsetHeight);
+  await card.getByText('Getting the words…').waitFor();
+  const side = await sideOf(page);
+  await page.evaluate(() => stuck.shift().go());
+  await page.waitForFunction(() => document.querySelector('.written.over .read').innerText === 'um hi just calling about Thursday');
+  check(side === 'right' && (await sideOf(page)) === 'right' && !(await card.locator('.act').isDisabled()) && room >= (await card.evaluate((c) => c.offsetHeight)), 'the words come when they are read; if that takes long it says so');
+
+  const undone = await after(card.locator('.fixes button').nth(1), "document.querySelector('.written.over .fixes').innerText.match(/Undo|Use|Redo/g).join() + ' ' + [...document.querySelectorAll('[id=\"m-$voice\"] mark')].map((e) => e.textContent).join()");
+  check(undone === 'Redo,Redo Thirsty,agenda', 'a word taken back is so at once, in the chat too: ' + undone);
+  await page.evaluate(() => refreshMessages());
+  await page.waitForTimeout(100);
+  check((await words()) === 'Thirsty,agenda', 'also when the chat is read again meanwhile');
+  await card.locator('.fixes button').nth(0).click();
+  check((await words()) === 'Thursday,agenda' && (await page.evaluate(() => stuck.length)) === 1, 'the next click waits for the first, without you');
+  await page.evaluate(() => stuck.shift().go());
+  await page.waitForFunction(() => stuck.length === 1);
+  check((await words()) === 'Thursday,agenda' && (await buttons()) === 'Undo,Redo', 'whose answer doesn’t take it back');
+  await page.evaluate(() => stuck.shift().not('The index is busy.'));
+  check((await marks('Thirsty,agenda')) && (await buttons()) === 'Redo,Redo' && (await page.locator('body').innerText()).includes('The index is busy.'), 'if one fails, it is as it was and says why');
+  await page.evaluate(() => noMore());
+  await page.keyboard.press('Escape');
 }
 
 export async function written({ page, check, out, answers, family, open, find }) {

@@ -67,6 +67,7 @@ if the first is just missed. People begin to notice a delay at 0.1 seconds (2).
 | `app/tests/instant.mjs` | Half of the presses | Nine in ten |
 |---|---|---|
 | ↩ and reactions, also while the server is silent for ten seconds and while the index changes | 33 ms | 100 ms |
+| the card of a voice message and a word taken back on it, while the index says nothing | 33 ms | 100 ms |
 | ↩ with 3,000 messages loaded | 100 ms | 150 ms |
 | what someone else wrote | 100 ms | 150 ms |
 | the same while the index changes thirty times a second | 600 ms | 900 ms |
