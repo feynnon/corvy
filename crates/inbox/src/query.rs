@@ -742,7 +742,7 @@ impl<'a> Reader<'a> {
                 Some(false) => "failed",
                 None if !crate::config::Settings::load().voice_text => "none",
                 None => match crate::speech(self.store) {
-                    crate::Speech::Works | crate::Speech::Loading(_, _, false) => "pending",
+                    crate::Speech::Works | crate::Speech::Loading(_, _, None) => "pending",
                     _ => "none",
                 },
             });

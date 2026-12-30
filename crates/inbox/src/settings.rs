@@ -23,7 +23,7 @@ use crate::query::{time, Reader};
 use crate::sokki;
 use crate::speech::megabytes;
 use crate::store::{Store, PRIVATE};
-use crate::Speech;
+use crate::{Pause, Speech};
 
 pub struct Switch {
     /// What it is called on the command line.
@@ -57,7 +57,7 @@ pub const SWITCHES: [Switch; 7] = [
         name: "voice-text",
         part: MESSAGES,
         title: "Write down voice messages",
-        about: "On this Mac. The words stand below the sound, and search finds them. What it takes to understand speech is loaded once, 550 MB from GitHub, for dictating too; not if Sokki is there.",
+        about: "On this Mac. The words stand below the sound, and search finds them. What it takes to understand speech is loaded once, 550 MB from GitHub, for dictating too, unless Sokki does it.",
         field: |s| &mut s.voice_text,
         guard: None,
     },
@@ -413,19 +413,28 @@ fn waits(name: &str, store: &Store) -> Option<(Cow<'static, str>, &'static str)>
     match name {
         "voice-text" if on.voice_text => match crate::speech(store) {
             Speech::Works => None,
-            Speech::Loading(have, all, false) => {
-                Some((format!("Loads what it takes to understand speech, once: {} of {} MB are here.", have / 1_000_000, megabytes(all)).into(), ""))
-            }
-            Speech::Loading(_, _, true) if !crate::speech::fits() => {
-                says("Waits: the disk is too full for what it takes to understand speech, 550 MB. Corvy tries again every 15 minutes.", "")
-            }
-            Speech::Loading(_, _, true) => {
-                says("Waits: what it takes to understand speech couldn’t be loaded from GitHub. Corvy tries again every 15 minutes and goes on where it stopped.", "")
-            }
-            Speech::Stuck if there => says(
+            // First of all what the user can do something about.
+            Speech::Loading(have, all, None) if sokki::transcriber().is_some() => Some((
+                format!("Sokki can’t write anything down right now. Open it to see whether it needs an update or is still loading something. Meanwhile Corvy loads what it takes to do it itself, once: {} of {} MB are here.", have / 1_000_000, megabytes(all)).into(),
+                "open-sokki",
+            )),
+            Speech::Loading(..) | Speech::Stuck if sokki::transcriber().is_some() => says(
                 "Waits: Sokki can’t write anything down right now. Open it to see whether it needs an update or is still loading something. Corvy tries again every 15 minutes.",
                 "open-sokki",
             ),
+            Speech::Loading(have, all, None) => {
+                Some((format!("Loads what it takes to understand speech, once: {} of {} MB are here.", have / 1_000_000, megabytes(all)).into(), ""))
+            }
+            Speech::Loading(_, _, Some(Pause::Metered)) => says(
+                "Waits for the next Wi-Fi: what it takes to understand speech has 550 MB, too much for a phone’s hotspot or Low Data Mode. Corvy then loads it by itself. `corvy voice --load` does it now.",
+                "",
+            ),
+            Speech::Loading(..) if !crate::speech::fits() => {
+                says("Waits: the disk is too full for what it takes to understand speech, 550 MB. Corvy tries again every 15 minutes.", "")
+            }
+            Speech::Loading(..) => {
+                says("Waits: what it takes to understand speech couldn’t be loaded from GitHub. Corvy tries again every 15 minutes and goes on where it stopped.", "")
+            }
             Speech::Stuck => says("Waits: nothing can be written down right now. Maybe the disk is full. Corvy tries again every 15 minutes.", ""),
             Speech::Nobody => says(if there { old } else { "Needs Sokki, a free app that writes down what is said on this Mac." }, get),
         },

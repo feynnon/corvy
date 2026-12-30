@@ -211,7 +211,9 @@ itself which one is spoken.
 - **What it takes is loaded once:** a speech model of 550 MB, from Corvy's page on GitHub,
   as soon as your first chats are there. GitHub sees that request like any other visit;
   nothing about you or your chats goes along. Corvy takes the file only if it is exactly
-  the right one, and goes on where it stopped if the connection breaks. To load nothing,
+  the right one, and goes on where it stopped if the connection breaks. Over a phone's
+  hotspot, or a network for which you turned on Low Data Mode, it waits for another one;
+  `corvy voice --load` loads it all the same. To load nothing,
   turn **Write down voice messages** off in the [settings](#settings); without the model
   and without Sokki you can't dictate either.
 - **If you have [Sokki](https://sokki.org)**, Corvy uses the speech recognition you chose
@@ -243,7 +245,7 @@ you keep from agents don't either. What Claude isn't sure of stays as heard, wit
 wavy line, until you decide.
 
 `corvy voice` does everything that is waiting at once, and `corvy voice FILE` writes down
-what is said in a sound file.
+what is said in a sound file, up to two hours of it.
 
 ## Pictures
 
@@ -337,7 +339,7 @@ corvy settings --json               # for programs
 
 | | What | Usually |
 |---|---|---|
-| `voice-text` | Write down voice messages; without Sokki, loads 550 MB from GitHub once | on |
+| `voice-text` | Write down voice messages; loads 550 MB from GitHub once, unless Sokki does it | on |
 | `voice-check` | Check voice messages with Claude; their text then leaves this Mac | off |
 | `voice-record` | Record voice messages, not only dictate | off |
 | `picture-text` | Read the text in pictures | on |
@@ -443,7 +445,7 @@ Signal doesn't ring for notes to yourself: they come from your own account
   telemetry, no URL previews, no crash reporting. Corvy itself asks the internet for
   three things: once a day whether there is a new version, the
   [map around a place](#places) in a chat you look at, and once the
-  [speech model](#voice-messages), if Sokki isn't there. You can turn off all three. Reach it
+  [speech model](#voice-messages), unless Sokki does it. You can turn off all three. Reach it
   from elsewhere only through your own Tailscale, if you want to.
 - **Upstream unchanged.** Tuwunel and the bridges are pinned to release tags in
   [`versions.env`](versions.env) and built from those tags as they are.

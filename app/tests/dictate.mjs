@@ -163,6 +163,11 @@ export async function dictating({ page, check, out, open }) {
   await page.getByRole('button', { name: 'Try again' }).click();
   check((await until(async () => (await field()) === 'At last')) && !(await wrong()) && !(await lines()) && await until(() => gone(last())), 'another try can work');
   await page.fill('#reply', '');
+  mic.words = () => { throw 'no-model'; };
+  await say();
+  await press();
+  check(await until(async () => (await wrong()).startsWith('Dictating needs a speech model, 550 MB')) && await page.getByRole('button', { name: 'Open the Setting' }).isVisible(), 'if what it takes went away in between, it says how to get it back');
+  await page.getByRole('button', { name: 'Discard what you said' }).click();
   mic.words = () => { throw 'It couldn’t be written down.'; };
   await say();
   await open('Family');
@@ -178,6 +183,10 @@ export async function dictating({ page, check, out, open }) {
   await press();
   check((await until(async () => (await wrong()) === mic.fails)) && !(await lines()) && (await button()) === 'Dictate ⌘D', 'while the speech model isn’t there yet it says so, and doesn’t listen');
   await page.screenshot({ path: join(out, 'd6-loading-window.png') });
+  mic.fails = 'You can’t dictate yet: it takes a speech model of 550 MB, too much for a phone’s hotspot or Low Data Mode. Corvy loads it by itself on the next Wi-Fi.';
+  await press();
+  check((await until(async () => (await wrong()) === mic.fails)) && !(await lines()), 'over a phone’s hotspot it says when it will work');
+  await page.screenshot({ path: join(out, 'd6-hotspot-window.png') });
   mic.fails = 'no-model';
   await press();
   await until(async () => (await wrong()).startsWith('Dictating needs a speech model, 550 MB'));

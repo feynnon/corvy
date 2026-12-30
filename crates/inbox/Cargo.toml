@@ -27,7 +27,9 @@ ureq = { version = "2", default-features = false, features = ["json"] }
 
 # Reads the text in pictures (Vision), makes them ready to be sent (ImageIO, Core
 # Graphics) and encodes voice messages (AudioToolbox): all part of macOS.
+# Whether the network is a phone's (Network) needs a block.
 [target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
 objc2 = "0.6"
 objc2-audio-toolbox = { version = "0.3", default-features = false, features = ["std", "AudioConverter", "AudioFile", "ExtendedAudioFile", "objc2-core-audio-types", "objc2-core-foundation"] }
 objc2-core-audio-types = { version = "0.3", default-features = false, features = ["std", "CoreAudioBaseTypes"] }

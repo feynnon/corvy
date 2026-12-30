@@ -158,7 +158,7 @@ fn row(id: &str, done: i64, tries: i64) -> (String, i64, i64) {
 fn two_at_once_each_get_their_own_words() {
     let mac = Mac::new();
     mac.sokki("#!/bin/sh\nsleep 1\ncat \"$2\"\n");
-    let all: Vec<_> = ["bis Donnerstag", "bis Freitag"].iter().enumerate().map(|(i, words)| {
+    let all: Vec<_> = ["OggS bis Donnerstag", "OggS bis Freitag"].iter().enumerate().map(|(i, words)| {
         let file = mac.at(&format!("{i}.ogg"));
         std::fs::write(&file, words).unwrap();
         (words, mac.command(&["voice", file.to_str().unwrap()]).stdout(std::process::Stdio::piped()).spawn().unwrap())

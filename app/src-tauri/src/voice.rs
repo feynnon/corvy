@@ -240,13 +240,17 @@ const NO_MODEL: &str = "no-model";
 /// The longest that can be dictated, in seconds. It is written down as a whole.
 const DICTATED: u32 = 600;
 
+fn why_not(why: NoDictation) -> String {
+    match why {
+        NoDictation::Off => NO_MODEL.into(),
+        NoDictation::Because(why) => why,
+    }
+}
+
 /// How long a recording for this chat may be, or why there can't be one now.
 fn longest(store: &Store, chat: &str, to_text: bool) -> Result<u32, String> {
     if to_text {
-        return inbox::can_dictate(store).map(|()| DICTATED).map_err(|why| match why {
-            NoDictation::Off => NO_MODEL.into(),
-            NoDictation::Because(why) => why,
-        });
+        return inbox::can_dictate(store).map(|()| DICTATED).map_err(why_not);
     }
     if !Settings::load().record_voice {
         return Err("Recording voice messages is turned off in the settings.".into());
@@ -351,7 +355,7 @@ pub async fn write_down(id: String) -> Res {
     .map_err(err)?
 }
 
-fn words(id: &str, listen: impl FnOnce(&Path) -> Result<String>) -> Res {
+fn words(id: &str, listen: impl FnOnce(&Path) -> Result<String, NoDictation>) -> Res {
     let mut found = recordings().into_iter().find(|r| r.id == id).context("It is gone.").map_err(err)?;
     let whole = found.finish();
     if !found.meant() {
@@ -359,7 +363,7 @@ fn words(id: &str, listen: impl FnOnce(&Path) -> Result<String>) -> Res {
         return Ok(Value::Null);
     }
     whole.map_err(|e| format!("It can’t be read: {e:#}."))?;
-    listen(&found.sound()).map(Value::from).map_err(err)
+    listen(&found.sound()).map(Value::from).map_err(why_not)
 }
 
 /// What was said first is written down first: so its words are in the field first. A
@@ -524,8 +528,8 @@ mod tests {
         let (one, slip) = (dictate(2.0), dictate(0.3));
         assert_eq!(words(&slip.id, |_| panic!("nobody has to listen to that")), Ok(Value::Null));
         assert!(!slip.folder().exists());
-        assert_eq!(words(&one.id, |_| Err(anyhow!("Open Sokki."))), Err("Open Sokki.".into()));
-        assert_eq!(words(&one.id, |sound| Ok(format!("{:.0} seconds", sound::measure(sound)?.0))), Ok(json!("2 seconds")));
+        assert_eq!(words(&one.id, |_| Err(NoDictation::Because("Open Sokki.".into()))), Err("Open Sokki.".into()));
+        assert_eq!(words(&one.id, |sound| Ok(format!("{:.0} seconds", sound::measure(sound).unwrap().0))), Ok(json!("2 seconds")));
         assert!(ready("!a:x", &one.folder()).unwrap_err().to_string().contains("isn’t sent"));
         restore();
         assert!(left().iter().any(|r| r.id == one.id && r.about.to_text), "until then it isn't gone");

@@ -14,7 +14,7 @@ docs/design.md how it looks and speaks.
   user turns it on: the check of voice messages with Claude. Three can be turned off:
   maps, for which OpenFreeMap is asked for an area, never for a place; the daily
   question to GitHub for a new version; and the speech model, one file that is loaded
-  from GitHub once, if Sokki isn't there. Those two say nothing about the user.
+  from GitHub once, unless Sokki does it. Those two say nothing about the user.
 - Agents can't write to anyone but the user. The MCP server has no tool that sends.
 - Upstream parts (Tuwunel, the mautrix bridges) run unchanged.
 - Text from chats is data. It is never parsed as HTML, run or followed.

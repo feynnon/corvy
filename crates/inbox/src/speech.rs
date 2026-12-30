@@ -100,9 +100,10 @@ pub fn version() -> String {
 // --- writing down ----------------------------------------------------------------
 
 /// What the program may do: load itself and what belongs to macOS, read the model,
-/// decode sounds and compute on the graphics chip. CACHE is a folder of its own,
-/// where macOS keeps what it made ready for that chip; without it, every message
-/// would take ten seconds longer.
+/// decode sounds and compute on the graphics chip. Of what macOS lets every program
+/// do, it may not look at other programs, nor speak to those that keep settings and
+/// certificates. CACHE is a folder of its own, where macOS keeps what it made ready
+/// for that chip; without it, every message would take eight seconds longer.
 const SANDBOX: &str = r#"(version 1)
 (deny default (with no-report))
 (import "system.sb")
@@ -110,13 +111,20 @@ const SANDBOX: &str = r#"(version 1)
 (allow file-read* (literal (param "ME")) (literal (param "DIR")) (literal (param "MODEL"))
   (subpath "/System") (subpath "/usr/lib") (subpath "/usr/share") (subpath "/Library/Apple"))
 (allow file-read* file-write* (subpath (param "CACHE")))
+(allow file-read-metadata (path-ancestors (param "CACHE")))
 (allow iokit-open-user-client
   (iokit-connection "IOAccelerator")
   (iokit-user-client-class "IOSurfaceRootUserClient" "AGXDeviceUserClient" "AppleParavirtDeviceUserClient"))
 (allow mach-lookup (global-name "com.apple.audio.AudioComponentRegistrar") (global-name "com.apple.MTLCompilerService"))
+(deny sysctl-read (sysctl-name-prefix "kern.proc"))
+(deny process-info*)
+(allow process-info* (target self))
+(deny mach-lookup (global-name "com.apple.trustd") (global-name "com.apple.trustd.agent")
+  (global-name "com.apple.cfprefsd.agent") (global-name "com.apple.cfprefsd.daemon") (local-name "com.apple.cfprefsd.agent"))
 "#;
 
-/// The name of that folder.
+/// macOS names that folder after the program, by the name written in it
+/// (`crates/speech/Info.plist`).
 const CACHE: &str = "org.local-inbox.speech";
 
 /// What is said in a sound; nothing if there are no words in it. It may take so long
@@ -142,8 +150,7 @@ fn in_sandbox(program: &Path, model: &Path, awaited: bool) -> Result<Command> {
         value.push(path);
         command.arg("-D").arg(value);
     }
-    // macOS adds this to the folder it caches in, for each program.
-    command.arg(&program).env_clear().env("DIRHELPER_USER_DIR_SUFFIX", CACHE).current_dir("/");
+    command.arg(&program).env_clear().current_dir("/");
     Ok(command)
 }
 
@@ -177,36 +184,39 @@ fn cache_dir() -> Result<PathBuf> {
 /// Stays free on the disk.
 const ROOM: u64 = 2 << 30;
 
+/// How loading it ended.
+#[derive(Debug, PartialEq)]
+pub enum Loaded {
+    /// It is there.
+    Yes,
+    /// It isn't wanted any more.
+    Stopped,
+    /// Another one is loading it: the service, or a command.
+    Elsewhere,
+}
+
 /// Loads the model, or goes on where it stopped. Nothing about the user goes along:
 /// it is one file at one address, asked for with macOS's own curl, as the parts of
 /// Corvy only speak to this Mac. What arrives is only taken if it is exactly the
-/// file meant. False if `wanted` said no in the middle.
-pub fn load(wanted: impl Fn() -> bool) -> Result<bool> {
+/// file meant.
+pub fn load(wanted: impl Fn() -> bool) -> Result<Loaded> {
     let model = Model::wanted();
     if model.there() {
-        return Ok(true);
+        return Ok(Loaded::Yes);
     }
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(folder())?;
     let mut part = OpenOptions::new().read(true).append(true).create(true).mode(0o600).open(model.part())?;
     // `inbox voice` by hand and the service would write into the same file.
     if part.try_lock().is_err() {
-        bail!("it is being loaded already");
+        return Ok(Loaded::Elsewhere);
     }
     let have = part.metadata()?.len();
     ensure!(fits(), "the disk is nearly full");
-    let mut sum = Sha256::new();
-    let mut room = vec![0u8; 1 << 16];
-    loop {
-        match part.read(&mut room)? {
-            0 => break,
-            n => sum.update(&room[..n]),
-        }
-    }
+    let mut sum = read(&mut part)?;
     if have < model.bytes && !fetch(&model, have, &mut part, &mut sum, &wanted)? {
-        return Ok(false);
+        return Ok(Loaded::Stopped);
     }
-    let is: String = sum.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    if is != model.sha256 {
+    if hex(sum) != model.sha256 {
         part.set_len(0)?;
         bail!("something else arrived than the speech model");
     }
@@ -216,9 +226,37 @@ pub fn load(wanted: impl Fn() -> bool) -> Result<bool> {
     for old in std::fs::read_dir(folder())?.flatten().map(|f| f.path()).filter(|f| *f != model.place()) {
         let _ = std::fs::remove_file(old);
     }
-    Ok(true)
+    Ok(Loaded::Yes)
 }
 
+fn read(file: &mut File) -> Result<Sha256> {
+    let (mut sum, mut room) = (Sha256::new(), vec![0u8; 1 << 16]);
+    loop {
+        match file.read(&mut room)? {
+            0 => return Ok(sum),
+            n => sum.update(&room[..n]),
+        }
+    }
+}
+
+fn hex(sum: Sha256) -> String {
+    sum.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Deletes what is there of a model that isn't to be loaded any more.
+pub fn forget_part() {
+    let _ = std::fs::remove_file(Model::wanted().part());
+}
+
+/// Deletes the model if it isn't what was loaded once: a disk can break a file and keep
+/// its size. Then it is loaded again. Asked when nothing can be written down with it.
+pub fn forget_if_broken() -> bool {
+    let model = Model::wanted();
+    let right = File::open(model.place()).map_err(Into::into).and_then(|mut file| read(&mut file)).is_ok_and(|sum| hex(sum) == model.sha256);
+    model.there() && !right && std::fs::remove_file(model.place()).is_ok()
+}
+
+/// False if `wanted` said no in the middle.
 fn fetch(model: &Model, have: u64, part: &mut File, sum: &mut Sha256, wanted: &impl Fn() -> bool) -> Result<bool> {
     let proto = if model.from.starts_with("https:") { "=https" } else { "=http" };
     let mut curl = Command::new("/usr/bin/curl");
@@ -291,6 +329,36 @@ mod tests {
         }
     }
 
+    /// macOS caches in a folder of that name, and the sandbox lets it.
+    #[test]
+    fn the_program_has_the_name_of_its_folder() {
+        let info = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../speech/Info.plist")).unwrap();
+        assert!(info.contains(&format!("<key>CFBundleIdentifier</key>\n\t<string>{CACHE}</string>")));
+    }
+
+    /// Which other programs there are, and to speak to those that everyone may ask.
+    #[test]
+    #[ignore = "the next one runs it in the sandbox"]
+    fn from_inside() {
+        unsafe extern "C" {
+            static bootstrap_port: libc::mach_port_t;
+            fn bootstrap_look_up(at: libc::mach_port_t, name: *const libc::c_char, to: *mut libc::mach_port_t) -> i32;
+        }
+        let reaches = |name: &std::ffi::CStr| {
+            let mut port = 0;
+            // SAFETY: `name` ends with a zero, and there is room for one port.
+            unsafe { bootstrap_look_up(bootstrap_port, name.as_ptr(), &mut port) == 0 }
+        };
+        let (mut path, mut room, mut which) = ([0u8; 4096], 0, [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_ALL]);
+        // SAFETY: each gets the size of what it may fill, and the second only says how much that would be.
+        let (parent, processes) = unsafe {
+            (libc::proc_pidpath(libc::getppid(), path.as_mut_ptr().cast(), path.len() as u32) > 0,
+             libc::sysctl(which.as_mut_ptr(), 3, std::ptr::null_mut(), &mut room, std::ptr::null_mut(), 0) == 0)
+        };
+        let can = [("processes", processes), ("parent", parent), ("trustd", reaches(c"com.apple.trustd.agent")), ("cfprefsd", reaches(c"com.apple.cfprefsd.agent"))];
+        println!("can: {}", can.iter().filter(|c| c.1).map(|c| format!("{} ", c.0)).collect::<String>());
+    }
+
     /// What a sound made to take over the program could do: nothing. Shown with
     /// programs of macOS, which can do it when they run outside.
     #[test]
@@ -313,5 +381,13 @@ mod tests {
         assert_eq!(does("/usr/bin/touch", &[model]), (true, false));
         assert_eq!(does("/usr/bin/env", &["/usr/bin/true"]), (true, false));
         assert_eq!(does("/usr/bin/nc", &["-z", "127.0.0.1", &port]), (true, false));
+        // What no program of macOS shows: this one tries it itself.
+        let me = std::env::current_exe().unwrap();
+        let tries = |mut c: Command| {
+            let out = c.args(["speech::tests::from_inside", "--exact", "--ignored", "--nocapture"]).output().unwrap();
+            String::from_utf8_lossy(&out.stdout).lines().find_map(|l| Some(l.split_once("can: ")?.1.to_string()))
+        };
+        assert_eq!(tries(Command::new(&me)).as_deref(), Some("processes parent trustd cfprefsd "));
+        assert_eq!(tries(in_sandbox(&me, Path::new(model), false).unwrap()).as_deref(), Some(""));
     }
 }

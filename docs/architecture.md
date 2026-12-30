@@ -145,7 +145,7 @@ installation next to the real one (`tests/setup.sh`): all five or none.
 | `~/Library/Application Support/local-inbox/index.sqlite` | the search index (WAL), and what only you can say: your spaces (`spaces`), which chat is in which (`workspaces`) and which are settled, snoozed, muted or pinned (`places`). A new sync can't bring those three tables back |
 | `~/Library/Application Support/local-inbox/settings.json`, `agent-access.json` | what the user has set, and what agents may not read |
 | `~/Library/Application Support/local-inbox/drafts.json` (600) | what was written and not sent yet, by chat. Only the window reads it |
-| `~/Library/Application Support/local-inbox/speech/` (700) | the speech model, 550 MB, named after its checksum; `.part` while it is loaded. Not there if Sokki writes voice messages down |
+| `~/Library/Application Support/local-inbox/speech/` (700) | the speech model, 550 MB, named after its checksum; `.part` while it is loaded, gone when `voice-text` is turned off. Not there if Sokki writes voice messages down |
 | `~/Library/Application Support/local-inbox/maps/` (700) | only with `maps` on: the squares of the map that were loaded, 300 MB at most; deleted when it is turned off |
 | `~/.config/local-inbox/` (700) | owner password and access token, registration token, double-puppet token; `work.md`: what counts as work for you |
 | `~/Library/Logs/local-inbox/` | logs |
@@ -462,7 +462,11 @@ The indexer has four more threads:
   - **`corvy-speech`** (`crates/speech`) is a program of its own, because it opens what
     strangers sent. `sandbox-exec` lets it read the model and macOS's own parts, use the
     graphics chip and write into one cache folder: no other file, no network, no second
-    program (a test tries each). The sound comes through a pipe. It opens Ogg itself, as
+    program, no look at what else runs (a test tries each). In that folder macOS keeps what
+    it made ready for the graphics chip, which takes eight seconds; it finds it by the
+    `CFBundleIdentifier` that `build.rs` puts into the program, as nothing from outside
+    counts for a signed one. Of a sound it takes two hours, and no less than 4000 samples a
+    second, so that a small file can't become a huge one; of any answer, 1 MB. The sound comes through a pipe. It opens Ogg itself, as
     macOS 15 may not, has AudioToolbox decode it to 16 kHz, and runs Parakeet Ultra with
     [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp), on the graphics
     chip or, on an Intel Mac, on the processor. It has at most four threads and a low
@@ -470,7 +474,10 @@ The indexer has four more threads:
   - **The speech model** is loaded when there are chats, `voice-text` is on and nobody
     else can write: one file at one address on GitHub, by macOS's `curl` without any
     settings and with nothing that says who asks. It goes on where it stopped, leaves
-    2 GB free on the disk, and is taken only if its SHA-256 is the one in `speech.rs`.
+    2 GB free on the disk, and is taken only if its SHA-256 is the one in `speech.rs`; that
+    is looked at again if nothing can be written down with it. It stops when Sokki can do it
+    or `voice-text` is turned off, and doesn't begin over a phone's network or one that
+    saves data (`network.rs`, by macOS's `nw_path`), unless by `inbox voice --load`.
     While it can't be loaded (no network, no such file, a full disk) messages wait, none
     counts as a try, the settings say why, and it is tried again every 15 minutes.
     Why this model, and what else was tried:

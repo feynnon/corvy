@@ -34,6 +34,7 @@ Set up and keep running:
   inbox index                  Keep the index in sync (launchd runs this)
   inbox index --once           One sync pass, then exit
   inbox voice [FILE]           Write down waiting voice messages now, or what is said in a file
+  inbox voice --load           Load the speech model now, over whatever network this is
   inbox pictures               Read the text in waiting pictures now
   inbox sort [N]               Sort chats nobody has sorted, with a local model
 ";
@@ -109,6 +110,11 @@ fn run() -> Result<()> {
             Ok(())
         }
         "voice" => {
+            if args.get(1).is_some_and(|a| a == "--load") {
+                inbox::load_speech_model_now()?;
+                println!("What it takes to understand speech is there.");
+                return Ok(());
+            }
             if let Some(file) = args.get(1) {
                 println!("{}", inbox::write_down(&std::fs::read(file).with_context(|| format!("reading {file}"))?)?);
                 return Ok(());

@@ -15,6 +15,8 @@ struct Server {
     model: Vec<u8>,
     /// So many bytes, then the line is cut.
     cut: Option<usize>,
+    /// The second half has to wait.
+    slow: bool,
     code: Option<u16>,
     asked: Vec<String>,
 }
@@ -33,7 +35,7 @@ impl Mac {
         let dir = tempfile::tempdir().unwrap();
         let model: Vec<u8> = (0..SIZE).map(|i| (i * 7 % 251) as u8).collect();
         let sha256 = Sha256::digest(&model).iter().map(|b| format!("{b:02x}")).collect();
-        let server = Arc::new(Mutex::new(Server { model, cut: None, code: None, asked: vec![] }));
+        let server = Arc::new(Mutex::new(Server { model, cut: None, slow: false, code: None, asked: vec![] }));
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}", l.local_addr().unwrap());
         let login = json!({"homeserver": address, "user_id": "@owner:x", "access_token": "made-up"});
@@ -70,7 +72,7 @@ impl Mac {
         c.env_remove("LOCAL_INBOX_TRANSCRIBER").env("LOCAL_INBOX_SOKKI", self.at("Sokki.app"));
         // Any program does: what it says about this model is the same.
         c.env("LOCAL_INBOX_SPEECH", env!("CARGO_BIN_EXE_inbox"));
-        c.env("LOCAL_INBOX_SPEECH_MODEL", format!("{}/speech/model.gguf {SIZE} {}", self.address, self.sha256));
+        c.env("LOCAL_INBOX_SPEECH_MODEL", format!("{}/speech/model.gguf {SIZE} {}", self.address, self.sha256)).env("LOCAL_INBOX_METERED", "0");
         c.args(args);
         c
     }
@@ -98,12 +100,45 @@ impl Mac {
 
     /// A Sokki that can write everything down, or nothing.
     fn sokki(&self, works: bool) {
+        self.sokki_is(if works { "echo bis Donnerstag" } else { "echo no ffmpeg >&2; exit 1" });
+    }
+
+    fn sokki_is(&self, script: &str) {
         use std::os::unix::fs::PermissionsExt;
         let bin = self.at("Sokki.app/Contents/Resources/resources/bin");
         std::fs::create_dir_all(&bin).unwrap();
-        std::fs::write(bin.join("sokki"), if works { "#!/bin/sh\necho bis Donnerstag\n" } else { "#!/bin/sh\necho no ffmpeg >&2\nexit 1\n" }).unwrap();
+        std::fs::write(bin.join("sokki"), format!("#!/bin/sh\n{script}\n")).unwrap();
         std::fs::set_permissions(bin.join("sokki"), std::fs::Permissions::from_mode(0o755)).unwrap();
     }
+
+    /// The service that runs all the time, until this is dropped.
+    fn service(&self) -> Stopped {
+        self.service_over("0")
+    }
+
+    fn service_over(&self, metered: &str) -> Stopped {
+        let log = std::fs::File::create(self.at("log")).unwrap();
+        Stopped(self.command(&["index"]).env("LOCAL_INBOX_METERED", metered).stderr(log).spawn().unwrap())
+    }
+}
+
+struct Stopped(std::process::Child);
+impl Drop for Stopped {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn within(seconds: u64, what: impl Fn() -> bool) -> bool {
+    let began = std::time::Instant::now();
+    while !what() {
+        if began.elapsed().as_secs() >= seconds {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    true
 }
 
 fn answer(conn: std::net::TcpStream, has: &Mutex<Server>) {
@@ -117,26 +152,38 @@ fn answer(conn: std::net::TcpStream, has: &Mutex<Server>) {
     let conn = conn.get_mut();
     let mut give = |head: &str, body: &[u8], size: usize| {
         write!(conn, "HTTP/1.1 {head}\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n").unwrap();
-        let _ = conn.write_all(body);
+        let (now, later) = body.split_at(body.len() / 2);
+        let _ = conn.write_all(now);
+        while asked.starts_with("GET /speech/") && has.lock().unwrap().slow {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let _ = conn.write_all(later);
     };
     if !asked.starts_with("GET /speech/") {
         let sound = if asked.contains("/media/") { inbox::sokki::TONE } else { b"{}" };
         return give("200 OK", sound, sound.len());
     }
-    let mut has = has.lock().unwrap();
-    has.asked.push(asked.clone());
-    if let Some(code) = has.code {
+    let (model, cut, code) = {
+        let mut has = has.lock().unwrap();
+        has.asked.push(asked.clone());
+        (has.model.clone(), has.cut, has.code)
+    };
+    if let Some(code) = code {
         return give(&format!("{code} X"), b"", 0);
     }
     let from: usize = asked.lines().find_map(|l| l.strip_prefix("Range: bytes=")?.strip_suffix('-')?.parse().ok()).unwrap_or(0);
-    let rest = &has.model[from..];
-    let head = if from == 0 { "200 OK".into() } else { format!("206 Partial Content\r\nContent-Range: bytes {from}-{}/{}", has.model.len() - 1, has.model.len()) };
-    give(&head, &rest[..has.cut.unwrap_or(rest.len()).min(rest.len())], rest.len());
+    let rest = &model[from..];
+    let head = if from == 0 { "200 OK".into() } else { format!("206 Partial Content\r\nContent-Range: bytes {from}-{}/{}", model.len() - 1, model.len()) };
+    give(&head, &rest[..cut.unwrap_or(rest.len()).min(rest.len())], rest.len());
 }
 
 #[test]
 fn the_model_is_loaded_once_and_nothing_about_the_user_goes_along() {
     let mac = Mac::new();
+    // Sokki was here once, and its last meeting never ended: nobody waits for that.
+    let meetings = mac.at("Library/Application Support/org.sokki.app/meetings");
+    std::fs::create_dir_all(&meetings).unwrap();
+    std::fs::write(meetings.join("index.json"), r#"[{"status":{"kind":"processing"}}]"#).unwrap();
     assert!(mac.settings().contains("Loads what it takes to understand speech, once: 0 of 0 MB"), "{}", mac.settings());
     for _ in 0..2 {
         // The stand-in for the program can't write anything down.
@@ -206,13 +253,6 @@ fn what_cannot_be_loaded_now_waits() {
 
 #[test]
 fn nothing_is_loaded_while_sokki_writes_or_it_is_off() {
-    struct Stopped(std::process::Child);
-    impl Drop for Stopped {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
     let mac = Mac::new();
     mac.sokki(true);
     assert_eq!(mac.run(&["voice"]).unwrap(), "1 steps done");
@@ -221,16 +261,92 @@ fn nothing_is_loaded_while_sokki_writes_or_it_is_off() {
     // Turned off: the service that runs all the time leaves it alone too.
     let mac = Mac::new();
     mac.run(&["settings", "voice-text", "off"]).unwrap();
-    let log = std::fs::File::create(mac.at("log")).unwrap();
-    let _index = Stopped(mac.command(&["index"]).stderr(log).spawn().unwrap());
+    let _index = mac.service();
     std::thread::sleep(std::time::Duration::from_secs(7));
     assert!(mac.asked().is_empty());
-    mac.run(&["settings", "voice-text", "on"]).unwrap();
-    let began = std::time::Instant::now();
-    while mac.here().0.is_none() && began.elapsed().as_secs() < 30 {
-        std::thread::sleep(std::time::Duration::from_millis(100));
+    // By hand it says why, and nobody loads half a gigabyte for one file either.
+    let file = mac.at("memo.ogg");
+    std::fs::write(&file, inbox::sokki::TONE).unwrap();
+    for ask in [&["voice"][..], &["voice", "--load"], &["voice", file.to_str().unwrap()]] {
+        let why = mac.run(ask).unwrap_err();
+        assert!(why.contains("is turned off") && why.contains("settings voice-text on"), "{why}");
     }
-    assert_eq!(mac.here(), (Some(SIZE as u64), None), "and by itself, once it is on");
+    assert!(mac.asked().is_empty() && mac.here() == (None, None));
+    mac.run(&["settings", "voice-text", "on"]).unwrap();
+    assert!(within(30, || mac.here() == (Some(SIZE as u64), None)), "and by itself, once it is on");
+}
+
+/// Loading takes minutes. Sokki may come meanwhile, or the user turns it off.
+#[test]
+fn it_stops_loading_what_nobody_needs_any_more() {
+    let mac = Mac::new();
+    mac.server.lock().unwrap().slow = true;
+    let index = mac.service();
+    let some = |mac: &Mac| matches!(mac.here(), (None, Some(1..)));
+    assert!(within(20, || some(&mac)));
+    // Another one doesn't write into the same file, and that is no failure.
+    let why = mac.run(&["voice"]).unwrap_err();
+    assert!(why.contains("being loaded already, 0 of 0 MB are here"), "{why}");
+    assert!(mac.settings().contains("Loads what it takes"), "{}", mac.settings());
+
+    mac.run(&["settings", "voice-text", "off"]).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(2)); // it looks once a second
+    mac.server.lock().unwrap().slow = false;
+    assert!(within(20, || mac.here() == (None, None)), "half of it is good for nothing: {:?}", mac.here());
+    drop(index);
+
+    let mac = Mac::new();
+    mac.server.lock().unwrap().slow = true;
+    let _index = mac.service();
+    assert!(within(20, || some(&mac)));
+    mac.sokki(true);
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    mac.server.lock().unwrap().slow = false;
+    let written = || mac.run(&["search", "Donnerstag"]).unwrap_or_default().contains("Donnerstag");
+    assert!(within(20, written), "Sokki writes it down");
+    assert!(some(&mac), "{:?}", mac.here());
+}
+
+/// Half a gigabyte over a phone costs money, or all the user has for a month.
+#[test]
+fn over_a_phone_it_is_loaded_only_if_the_user_says_so() {
+    let mac = Mac::new();
+    let run = |args: &[&str]| {
+        let out = mac.command(args).env("LOCAL_INBOX_METERED", "1").output().unwrap();
+        String::from_utf8([out.stdout, out.stderr].concat()).unwrap()
+    };
+    let why = run(&["voice"]);
+    assert!(why.contains("the network is a phone’s or saves data") && why.contains("voice --load"), "{why}");
+    assert!(run(&["settings", "voice-text"]).contains("Waits for the next Wi-Fi"));
+    assert!(mac.asked().is_empty());
+    assert!(run(&["voice", "--load"]).contains("is there"));
+    assert_eq!(mac.here(), (Some(SIZE as u64), None));
+    assert!(!run(&["settings", "voice-text"]).contains("Wi-Fi"));
+    // Over another network it goes by itself, and nothing is left of that.
+    let mac = Mac::new();
+    let index = mac.service_over("1");
+    assert!(within(20, || mac.settings().contains("Waits for the next Wi-Fi")));
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert!(mac.asked().is_empty() && mac.here() == (None, None));
+    drop(index);
+    let _index = mac.service();
+    assert!(within(20, || mac.here().0.is_some()));
+}
+
+/// A disk can break a file and keep its size. Then nothing could be written down for ever.
+#[test]
+fn a_broken_model_is_loaded_again() {
+    let mac = Mac::new();
+    mac.run(&["voice", "--load"]).unwrap();
+    let model = mac.at("speech").join(format!("{}.gguf", &mac.sha256[..16]));
+    let mut broken = std::fs::read(&model).unwrap();
+    broken[7] ^= 1;
+    std::fs::write(&model, broken).unwrap();
+    let why = mac.run(&["voice"]).unwrap_err();
+    assert!(why.contains("was broken") && !model.exists(), "{why}");
+    mac.run(&["voice", "--load"]).unwrap();
+    assert_eq!(std::fs::read(&model).unwrap(), mac.server.lock().unwrap().model);
+    assert!(!mac.settings().contains("Waits"), "the new one isn't blamed: {}", mac.settings());
 }
 
 /// Sokki is there and can't: then Corvy gets ready to do it.
@@ -244,6 +360,22 @@ fn corvy_steps_in_for_a_sokki_that_cannot() {
     assert_eq!(mac.here(), (Some(SIZE as u64), None));
 }
 
+/// The model can't be loaded, and there is a Sokki that failed: it is asked again, and is
+/// what the user hears of, as they can do something about it.
+#[test]
+fn a_sokki_that_failed_is_not_forgotten_over_that() {
+    let mac = Mac::new();
+    mac.server.lock().unwrap().code = Some(404);
+    mac.sokki(false);
+    mac.run(&["voice"]).unwrap_err();
+    let why = mac.run(&["voice"]).unwrap_err();
+    assert!(why.contains("404") && why.contains("no ffmpeg"), "both reasons: {why}");
+    let all: serde_json::Value = serde_json::from_str(&mac.run(&["settings", "voice-text", "--json"]).unwrap()).unwrap();
+    assert!(all.to_string().contains("Waits: Sokki can’t write anything down right now") && all.to_string().contains("open-sokki"), "{all}");
+    mac.sokki(true);
+    assert_eq!(mac.run(&["voice"]).unwrap(), "1 steps done");
+}
+
 #[test]
 fn any_sound_file_can_be_written_down() {
     let mac = Mac::new();
@@ -252,6 +384,18 @@ fn any_sound_file_can_be_written_down() {
     let ask = ["voice", file.to_str().unwrap()];
     mac.sokki(true);
     assert_eq!(mac.run(&ask).unwrap(), "bis Donnerstag");
+    // Nobody's fault but the file's: no words in it, nothing Sokki can read, no sound.
+    mac.sokki_is("exit 0");
+    assert_eq!(mac.run(&ask).unwrap(), "");
+    std::fs::write(&file, [inbox::sokki::TONE, b"broken"].concat()).unwrap();
+    mac.sokki_is("grep -q broken \"$2\" && { echo could not read audio >&2; exit 1; }; exit 0");
+    assert!(mac.run(&ask).unwrap_err().contains("could not read audio"));
+    let letter = mac.at("letter.txt");
+    std::fs::write(&letter, "Dear Ada").unwrap();
+    for sokki in ["exit 0", "exit 1"] {
+        mac.sokki_is(sokki);
+        assert!(mac.run(&["voice", letter.to_str().unwrap()]).unwrap_err().contains("no sound Corvy knows"));
+    }
     assert!(mac.asked().is_empty());
     // Sokki can't: the model is loaded for it, at once.
     mac.sokki(false);
@@ -281,6 +425,17 @@ fn a_voice_message_becomes_text() {
     std::fs::create_dir_all(&folder).unwrap();
     std::os::unix::fs::symlink(&model, folder.join("0000000000000000.gguf")).unwrap();
     let transcribe = |sound: &[u8]| inbox::speech::transcribe(sound, inbox::sokki::TIMEOUT, true);
+    // As it is in a release: signed so that macOS ignores what comes from outside. What it
+    // made ready for the graphics chip must be there the second time all the same.
+    let release = inbox::config::data_dir().join("corvy-speech");
+    std::fs::copy(std::env::var("CORVY_SPEECH").unwrap(), &release).unwrap();
+    assert!(Command::new("codesign").args(["--force", "--options", "runtime", "--sign", "-"]).arg(&release).status().unwrap().success());
+    // SAFETY: as above.
+    unsafe { std::env::set_var("LOCAL_INBOX_SPEECH", &release) };
+    transcribe(inbox::sokki::TONE).unwrap();
+    let began = std::time::Instant::now();
+    transcribe(inbox::sokki::TONE).unwrap();
+    assert!(began.elapsed().as_secs() < 3, "every message takes {:?}", began.elapsed());
     assert_eq!(transcribe(inbox::sokki::TONE).unwrap(), "", "a sound without words is no failure");
     let began = std::time::Instant::now();
     let text = transcribe(&std::fs::read(sound).unwrap()).unwrap();

@@ -19,8 +19,13 @@ mod os {
     use std::ffi::c_void;
     use std::ptr::{null_mut, NonNull};
 
-    /// A day of sound: whoever sends more has something else in mind.
-    const LONGEST: usize = 24 * 3600 * crate::RATE;
+    /// Two hours, for which 460 MB are needed. What comes after them isn't written down:
+    /// a small file can say that it lasts for days.
+    pub(super) const LONGEST: usize = 2 * 3600 * crate::RATE;
+
+    /// Samples a second: a telephone has 8000. With fewer, a small file would become a
+    /// very large sound.
+    const RATES: std::ops::RangeInclusive<f64> = 4_000.0..=400_000.0;
 
     fn check(status: i32, what: &str) -> Result<()> {
         match status {
@@ -82,6 +87,7 @@ mod os {
         // All channels, or macOS would leave out all but the first.
         let channels = is.mChannelsPerFrame as usize;
         ensure!((1..=8).contains(&channels), "a sound with {channels} channels");
+        ensure!(RATES.contains(&is.mSampleRate), "a sound with {} samples a second", is.mSampleRate);
         let frame = 4 * channels as u32;
         let want = AudioStreamBasicDescription {
             mSampleRate: crate::RATE as f64,
@@ -99,7 +105,7 @@ mod os {
 
         let mut some = vec![0f32; crate::RATE * channels];
         let mut all = Vec::new();
-        loop {
+        while all.len() < LONGEST {
             let mut n = crate::RATE as u32;
             let mut list = AudioBufferList {
                 mNumberBuffers: 1,
@@ -116,7 +122,6 @@ mod os {
                 break;
             }
             all.extend(some[..n as usize * channels].chunks_exact(channels).map(|f| f.iter().sum::<f32>() / channels as f32));
-            ensure!(all.len() <= LONGEST, "the sound is too long");
         }
         Ok(all)
     }
@@ -145,23 +150,40 @@ mod tests {
         assert!((0.01..1.0).contains(&power), "{power}");
     }
 
+    /// `bytes`: a sample has one or two.
+    fn wav(rate: u32, channels: u16, bytes: u16, data: &[u8]) -> Vec<u8> {
+        let mut wav = b"RIFF".to_vec();
+        wav.extend((data.len() as u32 + 36).to_le_bytes());
+        wav.extend(b"WAVEfmt \x10\0\0\0\x01\0");
+        wav.extend(channels.to_le_bytes());
+        wav.extend(rate.to_le_bytes());
+        wav.extend((rate * u32::from(channels * bytes)).to_le_bytes());
+        wav.extend((channels * bytes).to_le_bytes());
+        wav.extend((bytes * 8).to_le_bytes());
+        wav.extend(b"data");
+        wav.extend((data.len() as u32).to_le_bytes());
+        wav.extend(data);
+        wav
+    }
+
     // Silence on the left, sound on the right: it must be heard.
     #[test]
     fn both_channels_count() {
-        let mut wav = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x02\0".to_vec();
-        wav.extend((RATE as u32).to_le_bytes());
-        wav.extend((RATE as u32 * 4).to_le_bytes());
-        wav.extend(b"\x04\0\x10\0data");
-        wav.extend((RATE as u32 * 4).to_le_bytes());
-        for i in 0..RATE {
-            wav.extend(0i16.to_le_bytes());
-            wav.extend((((i as f32 * 0.2).sin() * 16000.0) as i16).to_le_bytes());
-        }
-        let size = (wav.len() - 8) as u32;
-        wav[4..8].copy_from_slice(&size.to_le_bytes());
-        let all = samples(&wav).unwrap();
+        let data: Vec<u8> = (0..RATE).flat_map(|i| [0, ((i as f32 * 0.2).sin() * 16000.0) as i16]).flat_map(i16::to_le_bytes).collect();
+        let all = samples(&wav(RATE as u32, 2, 2, &data)).unwrap();
         assert_eq!(all.len(), RATE);
         assert!(all.iter().any(|s| s.abs() > 0.2));
+    }
+
+    /// With 8 samples a second, 29 KB would be an hour of sound, and 5 GB on the way there.
+    #[test]
+    fn a_small_file_cannot_become_a_huge_sound() {
+        let why = samples(&wav(8, 1, 1, &[128; 29_000])).unwrap_err().to_string();
+        assert!(why.contains("8 samples a second"), "{why}");
+        assert_eq!(samples(&wav(8_000, 1, 1, &[128; 8_000])).unwrap().len().div_ceil(RATE), 1, "a telephone has so many");
+        // Three hours: the first two are written down.
+        let long = samples(&wav(4_000, 1, 1, &vec![128; 3 * 3600 * 4_000])).unwrap();
+        assert!((os::LONGEST..=os::LONGEST + RATE).contains(&long.len()), "{}", long.len());
     }
 
     #[test]

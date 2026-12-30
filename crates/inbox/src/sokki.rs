@@ -10,7 +10,7 @@
 //! GGUF model.
 
 use crate::store::{Fix, FixState};
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -63,8 +63,11 @@ pub fn app_there() -> bool {
 }
 
 /// Whether Sokki is recording or processing a meeting. Heavy work waits then:
-/// both need the same chip.
+/// both need the same chip. Of a Sokki that is gone, a meeting may stay there forever.
 pub fn in_meeting() -> bool {
+    if !app_there() {
+        return false;
+    }
     let list: Value = std::fs::read_to_string(sokki_data().join("meetings/index.json"))
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
@@ -193,21 +196,29 @@ fn run(command: &mut Command, input: &str) -> Result<String> {
     run_for(TIMEOUT, command, input.as_bytes())
 }
 
+/// More text than this comes out of nothing it is asked for.
+const MOST: u64 = 1 << 20;
+
 pub(crate) fn run_for(longest: Duration, command: &mut Command, input: &[u8]) -> Result<String> {
     let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     // All three at once, so a full pipe can't stop it.
     let mut stdin = child.stdin.take().context("no stdin")?;
     let input = input.to_vec();
     std::thread::spawn(move || stdin.write_all(&input));
-    let mut out = child.stdout.take().context("no stdout")?;
+    let out = child.stdout.take().context("no stdout")?;
     let mut err = child.stderr.take().context("no stderr")?;
     let out = std::thread::spawn(move || {
-        let mut s = String::new();
-        out.read_to_string(&mut s).map(|_| s)
+        let mut all = Vec::new();
+        out.take(MOST + 1).read_to_end(&mut all).map(|_| all)
     });
     let err = std::thread::spawn(move || {
-        let mut s = String::new();
-        err.read_to_string(&mut s).map(|_| s)
+        // The end of it is what counts, however much came before.
+        let (mut end, mut room) = (Vec::new(), [0; 1 << 12]);
+        while let Ok(n @ 1..) = err.read(&mut room) {
+            end.extend(&room[..n]);
+            end.drain(..end.len().saturating_sub(room.len()));
+        }
+        String::from_utf8_lossy(&end).into_owned()
     });
     let began = Instant::now();
     let status = loop {
@@ -222,11 +233,12 @@ pub(crate) fn run_for(longest: Duration, command: &mut Command, input: &[u8]) ->
         std::thread::sleep(Duration::from_millis(100));
     };
     let text = out.join().map_err(|_| anyhow!("reading the answer failed"))??;
+    ensure!(text.len() as u64 <= MOST, "it answered with more text than there can be");
     if !status.success() {
-        let why = err.join().ok().and_then(|r| r.ok()).unwrap_or_default();
+        let why = err.join().unwrap_or_default();
         bail!("{}", why.lines().last().unwrap_or("it failed without saying why"));
     }
-    Ok(text.trim().to_string())
+    Ok(String::from_utf8(text).context("the answer is no text")?.trim().to_string())
 }
 
 /// A language model on this Mac. Dropping it stops the server and frees its
@@ -340,6 +352,11 @@ mod tests {
         assert_eq!(transcribe(&broken, Path::new("a"), TIMEOUT).unwrap_err().to_string(), "no model");
         assert_eq!(check(&broken, Path::new("tone")).unwrap_err().to_string(), "no model");
         check(&script(dir.path(), "exit 0"), Path::new("tone")).expect("a tone has no words");
+        // Whatever a sound made it do: no index takes a hundred megabytes.
+        let endless = script(dir.path(), "yes; exit 0");
+        assert!(transcribe(&endless, Path::new("a"), TIMEOUT).unwrap_err().to_string().contains("more text than there can be"));
+        let loud = script(dir.path(), "yes noise | head -c 3000000 >&2; echo 'the end' >&2; exit 1");
+        assert_eq!(transcribe(&loud, Path::new("a"), TIMEOUT).unwrap_err().to_string(), "the end");
     }
 
     #[test]

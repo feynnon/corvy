@@ -27,7 +27,7 @@ async function writeDown(chat, it, why) {
   try {
     await it.told; // it was thrown away, and you took that back
     words = await invoke('write_down', { id: it.id });
-  } catch (e) { wrong = String(e); }
+  } catch (e) { wrong = e === 'no-model' ? NO_MODEL : String(e); }
   if (it.making !== mine) return; // thrown away meanwhile
   if (words) {
     notInTheField(chat, it);

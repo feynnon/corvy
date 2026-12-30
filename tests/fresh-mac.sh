@@ -67,6 +67,9 @@ say -v Samantha -o "$seen/said.wav" --data-format=LEI16@22050 "Please bring two 
 said="$(corvy voice "$seen/said.wav" 2>"$seen/voice.log")" || { cat "$seen/voice.log" >&2; fail "nothing can be written down"; }
 [[ "$said" == *[Bb]read*Thursday* ]] && ok "what is said is written down" || fail "it heard: $said"
 is "… a sound without words is empty and no failure" "" "$(corvy voice "$here/crates/inbox/tests/tone.ogg")"
+if [[ "$(uname -m)" == arm64 ]]; then
+  [[ -d "$(getconf DARWIN_USER_CACHE_DIR)org.local-inbox.speech/com.apple.metal" ]] && ok "macOS keeps what it made ready for the graphics chip" || fail "every voice message takes seconds longer: nothing is kept for the graphics chip"
+fi
 within 90 "the window has seen enough" test -s "$seen/window.json"
 [[ "$(jq -r .page.start "$seen/window.json")" == *"Linked devices"* ]] && ok "it says where to find the code scanner" || fail "the window says: $(jq -r .page.start "$seen/window.json")"
 pkill -x inbox-login-window || true
