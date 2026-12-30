@@ -730,7 +730,10 @@ async function refreshMessages() {
   cutBack();
   msgs.scrollTop = msgs.scrollHeight;
   const last = data.messages[data.messages.length - 1];
-  if (last && last.from !== 'me' && document.hasFocus()) invoke('mark_read', { chatId: id, eventId: last.id }).catch(() => {});
+  if (last && last.from !== 'me' && last.id !== state.seen && document.hasFocus()) {
+    state.seen = last.id; // once, not with every change of the index
+    invoke('mark_read', { chatId: id, eventId: last.id }).catch(() => { state.seen = null; });
+  }
 }
 
 // Back at the end, what was loaded far above goes again: every message there makes
@@ -821,16 +824,27 @@ $('q').addEventListener('input', (e) => {
   timer = setTimeout(() => { state.query = e.target.value.trim(); renderList(); }, 200);
 });
 
-// While history loads, the index changes every second: redraw at most every
-// two seconds, and never twice at once.
-let busy = false, again = false;
+// What is new shows at once. After that the window rests nine times as long as it
+// took, so that a slow Mac isn't kept busy. While history loads the index changes
+// all the time: then it rests longer each time, until it draws about twice a second.
+// What nobody sees can wait.
+const REST = 100, STEADY = 400, SELDOM = 2000, UNSEEN = 10e3;
+let busy = false, again = false, resting = null, inARow = 0;
 async function changed() {
   if (busy) { again = true; return; }
-  busy = true;
-  await refresh();
-  await Promise.all([refreshHead(), refreshMessages(), settingsPage.refresh()]);
-  setTimeout(() => { busy = false; if (again) { again = false; changed(); } }, 2000);
+  [busy, again] = [true, false];
+  const from = performance.now();
+  await Promise.allSettled([refreshMessages(), refresh(), refreshHead(), settingsPage.refresh()]);
+  const rest = Math.max(REST, 9 * (performance.now() - from));
+  resting = setTimeout(rested, document.hidden ? UNSEEN : Math.min(SELDOM, Math.max(rest, Math.min(STEADY, rest * ++inARow))));
 }
+function rested() {
+  if (!resting) return; // it is still being drawn
+  clearTimeout(resting);
+  [resting, busy] = [null, false];
+  if (again) changed(); else inARow = 0;
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) rested(); });
 listen('index-changed', changed);
 startKeys();
 addEventListener('resize', fit);

@@ -28,6 +28,7 @@ pub mod store;
 pub mod sync;
 pub mod terminal;
 pub mod video;
+pub mod watch;
 
 use serde_json::{json, Value};
 

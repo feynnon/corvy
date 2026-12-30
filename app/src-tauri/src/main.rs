@@ -642,26 +642,9 @@ fn save(dir: &Path, name: &str, bytes: &[u8]) -> anyhow::Result<PathBuf> {
 
 /// Tells the window when the indexer has written something new.
 fn watch(app: tauri::AppHandle) {
-    std::thread::spawn(move || {
-        let mut last = -1i64;
-        loop {
-            if let Ok(store) = Store::open_read(&config::index_path()) {
-                loop {
-                    let v: i64 = match store.db.query_row("PRAGMA data_version", [], |r| r.get(0)) {
-                        Ok(v) => v,
-                        Err(_) => break,
-                    };
-                    if v != last {
-                        if last >= 0 {
-                            let _ = app.emit("index-changed", ());
-                        }
-                        last = v;
-                    }
-                    std::thread::sleep(Duration::from_millis(1000));
-                }
-            }
-            std::thread::sleep(Duration::from_secs(5));
-        }
+    std::thread::spawn(move || loop {
+        let _ = inbox::watch::each_change(&config::index_path(), || app.emit("index-changed", ()).is_ok());
+        std::thread::sleep(Duration::from_secs(5)); // there is none yet
     });
 }
 

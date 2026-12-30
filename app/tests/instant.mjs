@@ -26,7 +26,7 @@ function app() {
     unread: i % 9 ? 0 : 2, ts: now - i * 7 * MINUTE, last_activity: iso(now - i * 7 * MINUTE), last_message: { from: people[i % 4], text: text(i) }, state: i > 200 ? 'settled' : 'active', reactions: { each: 1, only: null }, files: true }));
   const messages = Array.from({ length: 3000 }, (_, i) => ({ id: `$${i}`, from: i % 3 ? people[i % 4] : 'me', at: iso(now - (3000 - i) * 9 * MINUTE), ts: now - (3000 - i) * 9 * MINUTE, text: text(i),
     ...(i % 11 ? {} : { reply_to: { id: `$${i - 3}`, from: people[1], text: text(i - 3) } }), ...(i % 13 ? {} : { reactions: [{ emoji: '👍', from: people[2] }] }) }));
-  const world = window.world = { silent: false, long: false, posts: [], messages, chats, n: 0 };
+  const world = window.world = { silent: false, long: false, posts: [], messages, chats, n: 0, asked: {} };
   const boat = chats[0];
   const answers = {
     list_chats: () => [9, () => world.chats.map((c) => ({ ...c }))],
@@ -41,11 +41,26 @@ function app() {
   const heard = window.heard = {};
   window.__TAURI__ = {
     core: { invoke: (cmd, args = {}) => new Promise((done) => {
+      world.asked[cmd] = (world.asked[cmd] || 0) + 1;
       const [ms, make] = answers[cmd]?.(args) || [2, () => null];
       if (!world.silent) setTimeout(() => done(make()), ms);
     }) },
     event: { listen: async (name, f) => { (heard[name] ||= []).push(f); return () => {}; } },
   };
+  // Somebody writes in the open chat: from the moment the index has it to the
+  // picture that shows it.
+  world.arrives = () => new Promise((done) => {
+    const t = Date.now(), from = performance.now(), text = `Hello ${world.n} ${Math.random().toString(36).slice(2, 8)}`;
+    world.messages.push({ id: `$new${world.n++}`, from: people[1], at: iso(t), ts: t, text });
+    const eye = new MutationObserver(() => {
+      if (![...document.querySelectorAll('#msgs .msg.them')].some((b) => b.textContent.includes(text))) return;
+      eye.disconnect();
+      requestAnimationFrame(() => { const c = new MessageChannel(); c.port1.onmessage = () => done({ seen: 'bubble', ms: performance.now() - from }); c.port2.postMessage(0); });
+    });
+    eye.observe(document.getElementById('msgs'), { childList: true, subtree: true });
+    setTimeout(() => done({ seen: 'nothing', ms: 10e3 }), 10e3);
+    heard['index-changed'].forEach((f) => f({}));
+  });
   // Someone else writes, or old messages arrive: the list and the chat are others.
   world.change = () => {
     const i = 1 + (world.n++ * 37) % 250, t = Date.now();
@@ -102,9 +117,9 @@ async function presses(times = TIMES, before = async () => {}) {
   }
   return all;
 }
-async function judge(all, how) {
+async function judge(all, how = {}) {
   const { ok, at_once, ...says } = await page.evaluate(([all, how]) => pressing.judge(all, how), [all, how]);
-  return { ok, at_once, says: `in the next picture ${says.in_the_next_picture} of ${says.times} times, half within ${says.half_within_ms} ms, nine in ten within ${says.nine_in_ten_within_ms} ms${says.once_only ? `; once only: ${says.once_only}` : ''}` };
+  return { ok, at_once, says: `${how.whole === 'bubble' ? 'shown' : 'in the next picture'} ${says.in_the_next_picture} of ${says.times} times, half within ${says.half_within_ms} ms, nine in ten within ${says.nine_in_ten_within_ms} ms${says.once_only ? `; once only: ${says.once_only}` : ''}` };
 }
 // Something else may keep the Mac busy for a moment: too slow is only what is so
 // twice. What isn't in the next picture has no excuse.
@@ -115,6 +130,7 @@ async function measure(name, press, how) {
 }
 
 await start();
+const NOTICED = await page.evaluate(() => pressing.NOTICED);
 await presses(3); // WebKit compiles what runs often
 await measure('↩', () => presses());
 
@@ -135,7 +151,7 @@ await start({ long: true });
 const loaded = async () => { await page.evaluate(() => openChat('!c0:x')); if ((await page.locator('.msg').count()) < 3000) throw new Error('the chat isn’t long'); await pause(200); };
 await presses(2, loaded);
 // Nobody scrolls back that far and then writes at once: here it may be noticed, just.
-await measure('↩ with 3,000 messages loaded', () => presses(TIMES / 2, loaded), { limit: await page.evaluate(() => pressing.NOTICED) });
+await measure('↩ with 3,000 messages loaded', () => presses(TIMES / 2, loaded), { limit: NOTICED });
 await pause(500);
 await page.evaluate(() => refreshMessages());
 await page.waitForFunction(() => document.querySelectorAll('.msg').length < 200);
@@ -146,7 +162,18 @@ await start();
 await page.evaluate(() => { world.busy = setInterval(world.change, 33); });
 await pause(1000);
 await measure('↩ while the index changes all the time', () => presses(TIMES * 2));
-await page.evaluate(() => clearInterval(world.busy));
+await start();
+await page.evaluate(() => { world.busy = setInterval(world.change, 33); });
+
+// What others write takes longer, as it has to be read first. Now, too, it comes
+// while the window rests from all those changes: that is what keeps it from
+// taking a whole processor.
+const arrive = async () => { const all = []; for (let i = 0; i < TIMES; i++) { all.push(await page.evaluate(() => world.arrives())); await pause(300 + Math.random() * 300); } return all; };
+await measure('a message from someone else while the index changes all the time', arrive, { whole: 'bubble', limit: 600 });
+const read = await page.evaluate(async () => { const n = world.asked.read_chat; await new Promise((r) => setTimeout(r, 3000)); return (world.asked.read_chat - n) / 3; });
+say(read < 6, `and the window doesn’t draw all of it: ${read.toFixed(1)} times a second, for thirty changes`);
+await start();
+await measure('a message from someone else', arrive, { whole: 'bubble', limit: NOTICED });
 
 // A reaction, with the emoji's number in the bar.
 await start();
