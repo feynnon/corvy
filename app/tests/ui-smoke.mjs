@@ -75,6 +75,8 @@ const MESSAGES = [
   { id: '$new', from: 'Jonas Weber', at: ago(11), kind: 'audio', attachment: { name: 'Voice message.ogg', type: 'audio/ogg; codecs=opus' }, transcript: 'pending' },
   { id: '$3', from: 'Jonas Weber', at: ago(5), text: "Perfect, I'll send an invite for Thursday 15:00.", reactions: [{ emoji: '👍', from: 'me' }] },
 ];
+let sawChats;
+const seen = new Promise((r) => { sawChats = r; }); // also on a busy Mac the bridges don't answer before the test has looked
 function made(cmd, args) {
   switch (cmd) {
     case 'status': return {
@@ -83,7 +85,7 @@ function made(cmd, args) {
       last_sync: lastLook ?? ago(0), agent_access: { networks: [...agentAccess(), ...keptNetworks], chats: [...kept] }, notices: notices(), maps: isOn('maps'),
     };
     // Slower than anything else, as when the bridges have just started.
-    case 'accounts': return new Promise((r) => setTimeout(r, 1500, accounts));
+    case 'accounts': return Promise.all([seen, new Promise((r) => setTimeout(r, 1500))]).then(() => accounts);
     case 'set_workspace': { const c = CHATS.find((x) => x.chat_id === args.chatId); c.workspace = args.workspace; delete c.sorted_by_agent; return null; }
     case 'confirm_workspaces': args.chatIds.forEach((id) => { delete CHATS.find((x) => x.chat_id === id).sorted_by_agent; }); return null;
     case 'list_chats': return letThrough(CHATS, args).filter((c) => !args.query || c.title.toLowerCase().includes(args.query.toLowerCase()));
@@ -277,6 +279,7 @@ await page.addInitScript(() => {
 await page.goto(url);
 await page.waitForSelector('.row', { timeout: 10000 });
 check(await page.evaluate(() => !Object.keys(state.accounts).length), 'chats show before the bridges have answered');
+sawChats();
 const rows = await page.locator('.row').count();
 check(rows > 0, `chat list shows ${rows} chats`);
 if (!REAL) {
@@ -317,7 +320,7 @@ if (!REAL) {
 }
 
 await page.locator('.row').first().click();
-await page.waitForSelector('.msg');
+await page.waitForFunction(() => state.shown === state.chat && document.querySelector('.msg')); // not those of the chat before
 check((await page.locator('.msg').count()) > 0, 'opening a chat shows its messages');
 check((await page.locator('.msgs b').count()) === 0, 'message text is never parsed as HTML');
 if (!REAL) {

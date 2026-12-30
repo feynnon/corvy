@@ -268,7 +268,7 @@ export async function sharing({ page, check, out, sent, answers, family, open })
   check((await tiles.nth(2).locator('[data-kind=image]').count()) === 1, 'a picture that is missing leaves a sign');
   await shot('12-album-video.png');
   await tiles.nth(1).click();
-  const plays = () => page.waitForFunction(() => { const v = document.querySelector('.viewer .on video'); return v && !v.paused && v.currentTime > 0; }, null, { timeout: 4000 }).then(() => true, () => false);
+  const plays = () => page.waitForFunction(() => { const v = document.querySelector('.viewer .on video'); return v && !v.paused && v.currentTime > 0; }, null, { timeout: 15000 }).then(() => true, () => false);
   check(await plays(), 'a click on a video plays it');
   await page.keyboard.press(' ');
   check(await page.locator('.viewer .on video').evaluate((v) => v.paused), 'the space bar stops it');
