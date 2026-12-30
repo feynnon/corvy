@@ -87,7 +87,6 @@ const DRAWINGS = {
   image: 'M3 4.8h2l1-1.6h4l1 1.6h2a1.2 1.2 0 0 1 1.2 1.2v5.6a1.2 1.2 0 0 1-1.2 1.2H3a1.2 1.2 0 0 1-1.2-1.2V6A1.2 1.2 0 0 1 3 4.8zM8 6.2a2.4 2.4 0 1 0 0 4.8 2.4 2.4 0 0 0 0-4.8z',
   video: 'M2.8 4.2h6.4a1.2 1.2 0 0 1 1.2 1.2v5.2a1.2 1.2 0 0 1-1.2 1.2H2.8a1.2 1.2 0 0 1-1.2-1.2V5.4a1.2 1.2 0 0 1 1.2-1.2zM10.4 7l4-2.2v6.4l-4-2.2',
   audio: 'M8 1.8a2 2 0 0 1 2 2v4a2 2 0 0 1-4 0v-4a2 2 0 0 1 2-2zM3.8 7.6a4.2 4.2 0 0 0 8.4 0M8 11.8v2.4',
-  dictate: 'M4.6 2.2a1.7 1.7 0 0 1 1.7 1.7v3.4a1.7 1.7 0 0 1-3.4 0V3.9a1.7 1.7 0 0 1 1.7-1.7zM1.2 7.3a3.4 3.4 0 0 0 6.8 0M4.6 10.7v2.5M9.6 4h5M10.6 7.4h4M8.6 10.8h6',
   sticker: 'M3.6 2.4h8.8a1.2 1.2 0 0 1 1.2 1.2v5.6l-4.4 4.4H3.6a1.2 1.2 0 0 1-1.2-1.2V3.6a1.2 1.2 0 0 1 1.2-1.2zM13.6 9.2h-3.2a1.2 1.2 0 0 0-1.2 1.2v3.2',
   location: 'M8 14.2s4.4-4.2 4.4-7.8a4.4 4.4 0 0 0-8.8 0c0 3.6 4.4 7.8 4.4 7.8zM8 4.8a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2z',
   file: 'M4 1.8h5L12.2 5v9.2H4zM9 1.8V5h3.2',
@@ -643,7 +642,6 @@ async function openChat(id, focus, words) {
   drawFiles();
   drawTrouble();
   drawSending();
-  drawDictation();
   if (!focus) toEnd(msgs);
   state.stick = !focus && msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 40;
   msgs.addEventListener('scroll', () => { state.stick = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 40; });

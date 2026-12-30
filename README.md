@@ -16,9 +16,9 @@ readable by you and by your AI agents. Nothing passes through anyone else's clou
 
 For macOS 15 or later. Everything it needs is in the app; [more on installing](#installing-updating-uninstalling).
 
-**Better with [Sokki](https://sokki.org), but it works without.** Four things need
-that app beside Corvy: dictating (⌘D), voice messages as text, tidying that text up,
-and sorting new chats into Work and Private. Without Sokki you play voice messages
+**Better with [Sokki](https://sokki.org), but it works without.** Three things need
+that app beside Corvy: voice messages as text, tidying that text up, and sorting new
+chats into Work and Private. Without Sokki you play voice messages
 and sort chats yourself. Everything else is the same.
 
 ## What it does
@@ -31,7 +31,6 @@ and sort chats yourself. Everything else is the same.
   written down on this Mac.
 - **Send pictures, videos and files:** drag them in, paste them, or pick them. The
   place a photo was taken doesn't go with it.
-- **Dictate instead of typing**, with Sokki.
 - **Text in pictures**, typed out by your Mac: a click on the picture's sign shows
   it, and you and your agents find it.
 - **Spaces for your chats.** Work and Private are there from the start, and you add
@@ -77,7 +76,6 @@ numbers of the first nine chats.
 | Write | ⌘R |
 | Send, new line | ↩, ⇧↩ |
 | Attach files | ⌘O, or ⌘V for what you copied |
-| Dictate, and stop | ⌘D |
 | Answer an earlier message, a later one, none | ⌘↑, ⌘↓, esc |
 | React to the last message, or to the one you went up to; take it back in the list of who reacted | ⇧⌘E, ⌫ |
 | All chats, Needs reply, Unread, Official mail | ⇧⌘A, ⇧⌘R, ⇧⌘U, ⇧⌘O |
@@ -150,18 +148,6 @@ Nothing you do here reaches the network: nobody's phone changes, not even yours.
 
 The idea and most of the rules come from the threads in
 [T3 Code](https://github.com/pingdotgg/t3code) (MIT).
-
-## Dictating
-
-**Dictate** (⌘D) has [Sokki](https://sokki.org) listen. It shows your words while you
-speak; ⌘D or ↩ ends it, esc throws them away, and they go where the cursor is. Sokki's
-own key does the same. Nothing is sent until you send it, and if you go to another
-chat meanwhile, the words wait in the one you spoke them for.
-
-Corvy only starts and stops Sokki and never hears you. Sokki's settings apply, as in any
-other app: which microphone it uses, what it keeps, and whether a model on this Mac or
-Claude tidies the text (`sokki docs privacy` says what is set). Without Sokki, there is
-no button.
 
 ## Voice messages
 

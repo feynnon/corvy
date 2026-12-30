@@ -87,7 +87,6 @@ const forgetText = (chat) => { invoke('forget_text', { chatId: chat }).catch(() 
 
 function composer(c) {
   const id = c.chat_id;
-  if (dictation && dictation.chat !== id) endDictation();
   hush();
   const box = el('textarea', { id: 'reply', rows: 1, placeholder: 'Reply on ' + netName(c.network), 'aria-label': 'Reply on ' + netName(c.network), 'aria-keyshortcuts': spoken(COMMANDS.reply.key),
     // Written over as a whole, it was emptied as well.
@@ -97,13 +96,13 @@ function composer(c) {
   const form = el('form', { class: 'compose', onsubmit: (e) => {
     e.preventDefault();
     const text = box.value;
-    if (wordsFirst(id) || sending.has(id) || !(text.trim() || cardsOf(id).length || coming.has(id))) return;
+    if (sending.has(id) || !(text.trim() || cardsOf(id).length || coming.has(id))) return;
     sendAll(id, text, quoted.get(id));
   } },
   el('div', { id: 'quoted' }),
   el('div', { id: 'files', role: 'list', 'aria-label': 'Attached files' }),
   box,
-  el('div', { class: 'row2' }, attachButton(c), dictateButton(),
+  el('div', { class: 'row2' }, attachButton(c),
     el('button', { type: 'submit', title: 'Send (↩), new line (⇧↩)', 'aria-keyshortcuts': 'Enter' }, el('span', { text: 'Send' }), kbd('↩', 'fill'))));
   form.addEventListener('keydown', (e) => {
     if (e.isComposing) return;

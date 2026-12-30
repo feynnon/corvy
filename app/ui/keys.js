@@ -30,7 +30,6 @@ const COMMANDS = {
   earlier: { key: '⌘↑', menu: 'Quote Earlier Message', can: () => !!$('reply'), run: () => quoteStep(-1) },
   later: { key: '⌘↓', menu: 'Quote Later Message', can: () => quoted.has(here()), run: () => quoteStep(1) },
   attach: { key: '⌘O', menu: 'Attach Files…', can: () => takesFiles() && !sending.has(here()), run: () => attach(here(), 'pick') },
-  dictate: { key: '⌘D', menu: 'Dictate', can: () => dictates && !!$('reply'), run: () => dictate() },
   settle: { key: '⌘E', menu: 'Settle', ...onChat('⌘E') },
   snooze: { key: '⌘S', menu: 'Snooze…', ...onChat('⌘S') },
   mute: { key: '⇧⌘M', menu: 'Mute', ...onChat('⇧⌘M') },
@@ -150,7 +149,7 @@ async function menuBar() {
     sub('File', 'CloseWindow'),
     sub('Edit', 'Undo', 'Redo', 'Separator', 'Cut', 'Copy', 'Paste', 'SelectAll', 'Separator', 'search'),
     sub('View', 'all', 'toreply', 'unread', 'official', 'filter', 'Separator', 'space-all', ...spaces().slice(0, 8).map((_, i) => `space-${i + 1}`), 'Separator', 'sidebar', 'Fullscreen'),
-    sub('Chat', 'reply', 'react', 'earlier', 'later', 'attach', 'Separator', ...(dictates ? ['dictate', 'Separator'] : []), 'settle', 'snooze', 'mute', 'pin', 'move', 'agents', 'Separator', 'next', 'previous'),
+    sub('Chat', 'reply', 'react', 'earlier', 'later', 'attach', 'Separator', 'settle', 'snooze', 'mute', 'pin', 'move', 'agents', 'Separator', 'next', 'previous'),
     windows,
   ]) });
   await bar.setAsAppMenu();
@@ -171,7 +170,7 @@ function menuFor(c) {
   say('move', 'Move to…');
   say('agents', c && kept(c) ? 'Let Agents Read It' : 'Keep from Agents');
   inMenu.agents?.setEnabled(COMMANDS.agents.can());
-  for (const id of ['reply', 'earlier', 'later', 'dictate']) inMenu[id]?.setEnabled(!!c);
+  for (const id of ['reply', 'earlier', 'later']) inMenu[id]?.setEnabled(!!c);
   inMenu.react?.setEnabled(!!c?.reactions);
   inMenu.attach?.setEnabled(!!c?.files);
   if ($('attach')) $('attach').hidden = !c?.files;
@@ -186,7 +185,6 @@ function startKeys() {
   if (remembered('sidebar')) document.querySelector('.app').classList.add('narrow');
   menuBar.again();
   menuBar.drawn.then(() => { menuBar.ready = true; });
-  startDictating();
   startFiles();
   startDrafts();
 }

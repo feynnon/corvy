@@ -105,7 +105,7 @@ async function sendAll(chat, text, to) {
   const { title } = state.info;
   const press = `${Date.now()}-${Math.random()}`; // this ↩ and no other: nothing goes twice for it
   let left = { sent: [], text_sent: false, error: null }, all = cardsOf(chat);
-  drafts.set(chat, text); // as the field has it; what is added to it comes after
+  drafts.set(chat, text); // as the field has it
   const late = (coming.get(chat) || []).map((one) => one.cards);
   trouble(chat);
   try {
@@ -130,13 +130,9 @@ async function sendAll(chat, text, to) {
     const what = all.filter((f) => left.sent.includes(f.id) && !cardsOf(chat).includes(f)).map((f) => `“${f.name}” was already sent when you removed it.`);
     if (left.error) what.push(left.error);
     if (left.sent.length) drop(chat, left.sent);
-    if (left.text_sent) {
-      // Words that were dictated meanwhile stay for the next message.
-      const now = drafts.get(chat) || '', more = now.startsWith(text) ? now.slice(text.length).trim() : now;
-      if (more) drafts.set(chat, more); else drafts.delete(chat);
-    }
+    if (left.text_sent) drafts.delete(chat);
     if ((left.sent.length || (left.text_sent && text.trim())) && quoted.get(chat) === to) quoted.delete(chat);
-    keep(chat); // sending wrote down what went, not what was added to it since
+    keep(chat);
     if (what.length) trouble(chat, ...what);
     // Elsewhere you don't see it. Also if it never came to sending: why is
     // above that field already.

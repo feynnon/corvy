@@ -12,7 +12,6 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateSync, crc32 } from 'node:zlib';
 import { webkit } from 'playwright-core';
-import { dictating, dictate } from './dictate.mjs';
 import { reactor, reacting } from './react.mjs';
 import { agentAccess, isOn, notices, setting, settingUp, switchTo } from './settings.mjs';
 import { locating, locations, mapsAreOn, mapSquare } from './location.mjs';
@@ -118,7 +117,7 @@ function made(cmd, args) {
     case 'newest_version': return { version: first.newest, this: '0.1.0' };
     case 'connect': return first.connect(args.bridge);
     case 'react': case 'reactions': return reactor(cmd, args, GROUP);
-    default: return setting(cmd, args) ?? locating(cmd, args) ?? dictating(cmd, args) ?? attaching(cmd, args) ?? drafting(cmd, args) ?? space(cmd, args, CHATS) ?? {};
+    default: return setting(cmd, args) ?? locating(cmd, args) ?? attaching(cmd, args) ?? drafting(cmd, args) ?? space(cmd, args, CHATS) ?? {};
   }
 }
 const REAL = process.env.REAL === '1';
@@ -491,7 +490,7 @@ if (!REAL) {
   const item = (n) => page.getByRole('menuitem', { name: n }).click();
   const focus = () => page.evaluate(() => document.activeElement.id);
   check((await page.locator('#chat header button').count()) === 1 && !(await page.locator('#chat header kbd').count()), 'the header has one button and no keys');
-  check((await page.locator('.compose button').evaluateAll((all) => all.map((b) => b.id || b.type).join())) === 'attach,dictate,submit', 'where you write there is only what is about the message');
+  check((await page.locator('.compose button').evaluateAll((all) => all.map((b) => b.id || b.type).join())) === 'attach,submit', 'where you write there is only what is about the message');
   await more.click();
   const all = await lines();
   check(all.join() === 'Pin ⇧⌘P,Mute ⇧⌘M,Snooze… ⌘S,Settle ⌘E,Move to… In Work ⌥⌘M,Keep from agents They may read' && (await more.getAttribute('aria-expanded')) === 'true', 'it opens the chat’s menu, which says how things are: ' + all);
@@ -595,7 +594,7 @@ if (!REAL) {
   const keysOf = (s) => page.evaluate((x) => [...document.querySelectorAll(x)].map((k) => k.textContent).join(' '), s);
   await page.locator('#filter').click();
   const shown = await keysOf('.menu kbd, .compose kbd');
-  check(shown === '⌘O ⌘D ↩ ⇧⌘A ⌥⌘2 ⌥⌘3 ⌥⌘4 ⇧⌘R ⇧⌘U ⇧⌘O', 'the buttons and menus show their keys: ' + shown);
+  check(shown === '⌘O ↩ ⇧⌘A ⌥⌘2 ⌥⌘3 ⌥⌘4 ⇧⌘R ⇧⌘U ⇧⌘O', 'the buttons and menus show their keys: ' + shown);
   await page.keyboard.press('Escape');
   await page.keyboard.press('Meta+2');
   check(await title('Family'), '⌘2 opens the second chat');
@@ -664,8 +663,6 @@ if (!REAL) {
   check((await box()).h <= 800 / 3 + 1, 'up to a third of the window');
   await page.fill('#reply', '');
   check((await box()).h === one.h, 'and is small again when empty');
-
-  await dictate({ page, check, out, sent, open: async (name) => { await page.locator('#chats .row', { hasText: name }).locator('.main').click(); await title(name); } });
 
   // A chat that takes long to load, and another one clicked meanwhile.
   const click = (name) => page.locator('#chats .row', { hasText: name }).locator('.main').click();

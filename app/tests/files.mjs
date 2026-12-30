@@ -246,23 +246,13 @@ export async function filing({ page, check, out, sent, open }) {
     await page.locator('#unsent .act').click();
   }
 
-  // Dictated while they go: the words are for the next message.
-  await dropped([['Left.jpg', 1000, 'picture']]);
-  await settled('Left.jpg');
-  await page.fill('#reply', 'One thing');
-  go = hold('sending');
-  await page.keyboard.press('Enter');
-  await page.waitForFunction(() => document.getElementById('reply').disabled);
-  await page.evaluate(() => {
-    for (const on of [true, false]) window.__heard.dictation({ payload: on });
+  // Sokki and other programs that write what you say paste it, as they do in any app.
+  const taken = await page.evaluate(() => {
     const clipboardData = new DataTransfer();
-    clipboardData.setData('text/plain', 'And another');
-    document.body.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+    clipboardData.setData('text/plain', 'What I said');
+    return ['reply', 'q'].map((id) => !document.getElementById(id).dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true })));
   });
-  go();
-  check((await free()) && asked('send_files').at(-1).text === 'One thing' && (await page.inputValue('#reply')) === 'And another', 'what is dictated while they go stays for the next message');
-  await page.fill('#reply', '');
-  await page.waitForTimeout(600); // so long ↩ waits after dictated words
+  check(taken.join() === 'false,false', 'pasted words go where the cursor is, whoever pastes them');
 
   // With line breaks as Windows writes them; the field makes its own of them.
   await page.evaluate(() => { drafts.set('!lea:x', 'One\r\nTwo'); });
@@ -324,7 +314,7 @@ export async function filing({ page, check, out, sent, open }) {
   await open('Family');
   go();
   await page.locator('#notice .notice').waitFor();
-  check((await page.locator('#notice').innerText()).includes('Lea Krause: “Two.pdf” wasn’t sent') && !(await page.locator('#unsent').count()), 'if you are elsewhere by then, it says which chat it was');
+  check((await page.locator('#notice').innerText()).includes('Lea Krause: “Two.pdf” wasn’t sent') && !(await page.locator('#unsent', { hasText: 'Two.pdf' }).count()), 'if you are elsewhere by then, it says which chat it was');
   await page.locator('#notice .act').click();
   await open('Lea');
   check(await settled('Two.pdf') && (await page.inputValue('#reply')) === '' && (await wrong()).startsWith('“Two.pdf”'), 'only what wasn’t sent is left');

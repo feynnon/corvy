@@ -357,11 +357,7 @@ form.compose:focus-within { border-color: var(--accent); }
 .compose .tool { all: unset; box-sizing: border-box; flex-shrink: 0; display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 5px 0 6px; border-radius: var(--r); color: var(--soft); font-size: var(--size-small); white-space: nowrap; cursor: default; transition: background var(--quick); }
 .compose .tool:hover { background: var(--hover); color: var(--text); }
 .compose .tool .kind { width: 16px; height: 16px; margin: 0; }
-.compose .tool.listens { background: var(--chip); color: var(--text); }
 .compose .tool[hidden] { display: none; }
-/* Sokki listens, or its words are on their way: ↩ sends nothing now. */
-.compose .tool .on { width: 8px; height: 8px; margin: 4px; border-radius: 50%; background: var(--alert); }
-.compose.waits [type="submit"] { opacity: .4; }
 #quoted:not(:empty) { display: flex; align-items: center; gap: 8px; margin: -4px 0 10px; padding: 0 0 6px 8px; border-bottom: 1px solid var(--line); cursor: default; }
 #quoted .quote { flex: 1; min-width: 0; padding-left: 8px; border-left: 2px solid var(--accent); font-size: var(--size-small); color: var(--soft); }
 #quoted .quote b { display: block; color: var(--text); font-weight: 600; }

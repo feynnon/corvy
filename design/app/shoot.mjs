@@ -31,7 +31,6 @@ const answers = {
   accounts: () => ({ whatsapp: { connected: true }, signal: { connected: true }, slack: { connected: true }, facebook: { connected: false }, instagram: { connected: false } }),
   list_chats: ({ workspace, network, view }) => CHATS.filter((c) => (!workspace || c.workspace === workspace) && (!network || c.network === network) && (view !== 'unread' || c.unread)),
   search: () => [],
-  can_dictate: () => true,
   chat: ({ chatId }) => ({ ...CHATS.find((c) => c.chat_id === chatId), members: MEMBERS[chatId] || [] }),
   read_chat: (a) => ({ chat: answers.chat(a), messages: MESSAGES[a.chatId] || [], more_before: false }),
 };

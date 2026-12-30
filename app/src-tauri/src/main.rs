@@ -24,7 +24,6 @@ use inbox::matrix::Client;
 use inbox::query::{ChatFilter, Reader, SearchFilter};
 use inbox::react::Reacting;
 use inbox::setup;
-use inbox::sokki;
 use inbox::store::{Before, Label, Put, Store};
 
 mod attach;
@@ -240,20 +239,6 @@ fn mark_read(chat_id: String, event_id: String) -> Res {
     client.mark_read(&chat_id, &event_id).map_err(err)
 }
 
-/// Whether dictating works here at all. Until it does, the window shows nothing
-/// of it and asks again now and then.
-#[tauri::command(async)]
-fn can_dictate() -> bool {
-    sokki::can_dictate()
-}
-
-/// Has Sokki start or stop listening. That it does comes as the event `dictation`.
-#[tauri::command(async)]
-fn dictate(on: bool) -> Res {
-    sokki::dictate(&sokki::socket(), on).map_err(err)?;
-    Ok(Value::Null)
-}
-
 /// Has the map around a place loaded, unless the user turned maps off. The service
 /// is asked for the whole area, never for the place (inbox::map).
 #[tauri::command]
@@ -286,15 +271,6 @@ fn open(what: &[&str], trouble: &str) -> Res {
     let quiet: &[&str] = if std::env::var_os("LOCAL_INBOX_SELFTEST").is_some() { &["-g", "-j"] } else { &[] };
     let done = Command::new("/usr/bin/open").args(quiet).args(what).status().map_err(err)?;
     if done.success() { Ok(Value::Null) } else { Err(trouble.into()) }
-}
-
-/// Tells the window when Sokki listens, also if its own key started it. For as
-/// long as Corvy runs: Sokki quits and comes back, for an update for example.
-fn follow_dictation(app: tauri::AppHandle) {
-    std::thread::spawn(move || loop {
-        sokki::follow_dictation(&sokki::socket(), |on| { let _ = app.emit("dictation", on); });
-        std::thread::sleep(Duration::from_secs(3));
-    });
 }
 
 /// Shares (or stops sharing) a chat or a whole network with agents.
@@ -727,7 +703,7 @@ fn self_check(app: tauri::AppHandle) {
               settings: Object.fromEntries([...document.querySelectorAll('.srow')].map((r) => [r.dataset.id, r.querySelector('.switch')?.ariaChecked ?? r.querySelector('.btn')?.innerText])), \
               command: document.querySelector('.say')?.innerText, changed: document.querySelectorAll('.changed').length, told: document.querySelectorAll('.told').length, \
               start: document.getElementById('start')?.innerText, update: document.getElementById('update')?.innerText, \
-              size: [innerWidth, innerHeight], visible: document.visibilityState, dictate: document.getElementById('dictate')?.innerText, \
+              size: [innerWidth, innerHeight], visible: document.visibilityState, \
               maps: [...document.querySelectorAll('.map')].map((m) => m.classList.contains('there')) }) }"
         .replace("OPEN", &open.to_string());
     // On a copy of the index it may also change something: it snoozes a chat,
@@ -825,8 +801,6 @@ fn main() {
             confirm_workspaces,
             status,
             accounts,
-            can_dictate,
-            dictate,
             load_map,
             open_place,
             open_licence,
@@ -894,7 +868,6 @@ fn main() {
                 }
             });
             watch(app.handle().clone());
-            follow_dictation(app.handle().clone());
             if let Some(w) = app.get_webview_window("main") {
                 // Tests (backstage) put the window on a hidden display before
                 // it is ever shown: LOCAL_INBOX_WINDOW_AT=x,y.
