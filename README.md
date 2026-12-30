@@ -136,7 +136,8 @@ as a file, and what you wrote beside it goes as a message of its own before it.
 The first time, macOS asks whether Corvy may use the microphone. Corvy listens only while
 the button says Stop; macOS shows its orange dot meanwhile. If you close the window, lock
 the screen, the Mac goes to sleep or the microphone is unplugged, the recording ends there,
-and what you said until then is kept. A recording stays on this Mac, readable only by you,
+and what you said until then is kept. While you record, the screen doesn't go dark by
+itself, for the first ten minutes. A recording stays on this Mac, readable only by you,
 until you send it or throw it away. After a restart or a crash it is still there, and
 Corvy says in which chat. If it can't be sent, it stays in the chat as not sent, and you
 can still hear it.

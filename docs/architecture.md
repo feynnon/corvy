@@ -330,7 +330,9 @@ they were written, and one chat never waits for another.
   Corvy ends meanwhile. Quitting waits two seconds at most for the microphone to stop.
 - **Nothing listens once its line is gone from the window, or the screen is locked.** While
   the window is minimised, covered or in another Space the recording goes on, and macOS
-  shows its orange dot. Each press has a name and counts once.
+  shows its orange dot. For its first ten minutes the screen doesn't go dark by itself
+  (`Awake`, `pmset -g assertions` shows it): while you speak you touch nothing, and the lock
+  would cut you off. Each press has a name and counts once.
   The listening thread asks every 50 ms whether that press is still wanted (`wanted`):
   not if you called it off, closed the window, or the page was loaded anew. No lock is
   involved, so nothing on the main thread waits for the microphone. The window ends a

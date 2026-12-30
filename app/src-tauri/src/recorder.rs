@@ -92,7 +92,9 @@ pub fn start(source: Source, id: &str, file: &Path, longest: u32, wanted: impl F
             };
             let _ = started.send(Ok(()));
             let goes_on = || !stop.load(Ordering::Relaxed) && wanted();
+            let awake = os::Awake::begin(AWAKE, AWAKE_FOR);
             let why = listen(&*mic, longest, goes_on, asleep, |seconds, level| tell(json!({ "id": id, "seconds": seconds, "level": level })));
+            drop(awake); // first: macOS may hang with the microphone
             drop(mic);
             if !stop.load(Ordering::Relaxed) {
                 tell(json!({ "id": id, "ended": true, "why": why }));
@@ -103,6 +105,11 @@ pub fn start(source: Source, id: &str, file: &Path, longest: u32, wanted: impl F
     *live = Some(Live { id: id.into(), stop, thread });
     Ok(())
 }
+
+/// While you speak you touch nothing. The screen would go dark, be locked, and end the
+/// recording. After this long it may: one that was forgotten doesn't keep it open.
+const AWAKE_FOR: Duration = Duration::from_secs(600);
+const AWAKE: &str = "Corvy is recording a voice message";
 
 pub const NOT_WANTED: &str = "The window was closed, so nothing was recorded.";
 
@@ -264,6 +271,7 @@ mod os {
     use objc2_foundation::{ns_string, NSDictionary, NSNumber, NSString, NSURL};
     use std::path::Path;
     use std::ptr::NonNull;
+    use std::time::Duration;
 
     /// The question shows the text in Info.plist. Corvy.entitlements lets it be
     /// asked at all: without that, the answer is always no.
@@ -306,6 +314,34 @@ mod os {
             let says = |key: &NSString| session.objectForKey(key).and_then(|v| Some(v.downcast_ref::<NSNumber>()?.boolValue()));
             says(ns_string!("CGSSessionScreenIsLocked")) == Some(true) || says(ns_string!("kCGSSessionOnConsoleKey")) == Some(false)
         })
+    }
+
+    #[link(name = "IOKit", kind = "framework")]
+    unsafe extern "C" {
+        fn IOPMAssertionCreateWithDescription(kind: &NSString, name: &NSString, details: Option<&NSString>, reason: Option<&NSString>, bundle: Option<&NSString>, seconds: f64, then: &NSString, id: &mut u32) -> i32;
+        fn IOPMAssertionRelease(id: u32) -> i32;
+    }
+
+    /// The screen doesn't go dark by itself until this is dropped, or for so long at
+    /// most: macOS sees to that, also if Corvy hangs or is killed. `pmset -g assertions`
+    /// shows it by its name. Without it a recording works, too.
+    pub struct Awake(Option<u32>);
+
+    impl Awake {
+        pub fn begin(name: &str, longest: Duration) -> Awake {
+            let (kind, then) = (ns_string!("PreventUserIdleDisplaySleep"), ns_string!("TimeoutActionRelease"));
+            let mut id = 0;
+            // SAFETY: an NSString is a CFString, and all are there for the call.
+            let failed = unsafe { IOPMAssertionCreateWithDescription(kind, &NSString::from_str(name), None, None, None, longest.as_secs_f64(), then, &mut id) };
+            Awake((failed == 0).then_some(id))
+        }
+    }
+
+    impl Drop for Awake {
+        fn drop(&mut self) {
+            // SAFETY: ours, and given back once. macOS doesn't mind if its time was over.
+            self.0.into_iter().for_each(|id| unsafe { IOPMAssertionRelease(id); });
+        }
     }
 
     struct Recorder(Retained<AVAudioRecorder>);
@@ -375,6 +411,12 @@ mod os {
     pub fn start(_: &std::path::Path) -> anyhow::Result<Box<dyn super::Microphone>> {
         anyhow::bail!("recording needs macOS")
     }
+    pub struct Awake;
+    impl Awake {
+        pub fn begin(_: &str, _: std::time::Duration) -> Awake {
+            Awake
+        }
+    }
 }
 
 #[cfg(test)]
@@ -409,6 +451,28 @@ mod tests {
         assert!(!Source::File("denied".into()).allowed());
     }
 
+    /// How often this program keeps the screen on under that name, as macOS sees it.
+    fn awake(name: &str) -> usize {
+        let all = std::process::Command::new("/usr/bin/pmset").args(["-g", "assertions"]).output().unwrap().stdout;
+        let mine = format!("pid {}(", std::process::id());
+        String::from_utf8_lossy(&all).lines().filter(|l| l.contains(&mine) && l.contains(" PreventUserIdleDisplaySleep ") && l.contains(name)).count()
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_forgotten_recording_does_not_keep_the_screen_on() {
+        const NAME: &str = "Corvy is being tested";
+        let mine = os::Awake::begin(NAME, Duration::from_secs(1));
+        assert_eq!(awake(NAME), 1);
+        let began = Instant::now();
+        while awake(NAME) > 0 {
+            assert!(began.elapsed() < Duration::from_secs(20), "macOS ends it");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        drop(mine);
+        assert!(AWAKE_FOR <= Duration::from_secs(600));
+    }
+
     /// LIVE is one for all, so this is one test.
     #[test]
     fn it_listens_only_as_long_as_it_is_wanted() {
@@ -433,13 +497,16 @@ mod tests {
         wanted.store(true, Ordering::Relaxed);
         let heard = start("v2", 60, &wanted).unwrap();
         std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(awake(AWAKE), 1, "the screen stays on meanwhile");
         wanted.store(false, Ordering::Relaxed);
         assert_eq!(ended(&heard), json!({ "id": "v2", "ended": true, "why": null }));
+        assert_eq!(awake(AWAKE), 0, "and no longer");
         assert!(sound::measure(&to).unwrap().0 > 0.2);
         // The longest there can be, and a microphone that is gone.
         wanted.store(true, Ordering::Relaxed);
         assert_eq!(ended(&start("v3", 1, &wanted).unwrap())["why"], "long");
         assert_eq!(ended(&start("v4", 60, &wanted).unwrap())["why"], "gone");
+        assert_eq!(awake(AWAKE), 0);
         // Stopped, it says nothing: whoever stopped it knows.
         let heard = start("v5", 60, &wanted).unwrap();
         stop_only("v4");
@@ -450,6 +517,7 @@ mod tests {
         assert!(LIVE.lock().unwrap().as_ref().is_some_and(|live| live.id == "v5"), "it goes on");
         stop_only("v5");
         assert!(LIVE.lock().unwrap().is_none() && heard.iter().all(|what| what["ended"].is_null()));
+        assert_eq!(awake(AWAKE), 0);
 
         // Corvy ends: what was heard is whole, ...
         let heard = start("v7", 60, &wanted).unwrap();
