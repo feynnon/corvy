@@ -68,4 +68,18 @@ export async function hands({ page, check, out, chats, calls, open }) {
   check(!(await lines()) && (await page.locator('.toast', { hasText: 'Pinned' }).waitFor({ timeout: 3000 }).then(() => true, () => false)), 'whoever presses, moves to a line and lets go has chosen it');
   await page.keyboard.press('Meta+z');
   await page.waitForFunction(() => !document.querySelector('.row[data-state=pinned]'));
+
+  // --- Undo
+  await page.evaluate(() => { window.real = window.setTimeout; window.setTimeout = (f, ms, ...a) => window.real(f, ms === 5000 ? 300 : ms, ...a); });
+  await page.keyboard.press('Shift+Meta+p');
+  await page.locator('.toast').waitFor();
+  await to('.toast');
+  await pause(500);
+  const waits = await page.locator('.toast').count();
+  await page.mouse.move(700, 300);
+  await pause(500);
+  check(waits === 1 && !(await page.locator('.toast').count()), 'Undo stays while the pointer is on it, and then as long as ever');
+  await page.evaluate(() => { window.setTimeout = window.real; });
+  await page.keyboard.press('Shift+Meta+p');
+  await page.waitForFunction(() => !document.querySelector('.row[data-state=pinned]'));
 }
