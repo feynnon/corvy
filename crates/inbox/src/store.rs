@@ -838,7 +838,9 @@ impl Store {
 
     /// The user takes a fix back, or takes one the model wasn't sure of.
     pub fn set_fix(&self, event_id: &str, index: usize, on: bool) -> Result<()> {
-        let tx = self.db.unchecked_transaction()?;
+        // It reads before it writes: begun without the right to write, SQLite would
+        // refuse it at once, instead of waiting, while something else is written.
+        let tx = rusqlite::Transaction::new_unchecked(&self.db, rusqlite::TransactionBehavior::Immediate)?;
         let mut fixes = self.fixes(event_id)?;
         let Some(f) = fixes.get_mut(index) else { anyhow::bail!("no such fix") };
         if on == (f.state == FixState::Done) {
@@ -1350,7 +1352,8 @@ impl Store {
     /// Puts chats somewhere in the list. Returns where they were, for
     /// `put_back`. `now` in ms.
     pub fn put(&self, rooms: &[String], how: Put, now: i64) -> Result<Vec<Before>> {
-        let tx = self.db.unchecked_transaction()?;
+        // As in `set_fix`.
+        let tx = rusqlite::Transaction::new_unchecked(&self.db, rusqlite::TransactionBehavior::Immediate)?;
         let mut before = Vec::new();
         for room in rooms {
             let last: Option<i64> =
@@ -2092,6 +2095,35 @@ mod tests {
         renaming.commit().unwrap();
         assert!(other.join().unwrap().unwrap_err().to_string().contains("no space"));
         assert_eq!(st.db.query_row("SELECT count(*) FROM workspaces", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }
+
+    /// While old messages are loaded, something is written all the time.
+    #[test]
+    fn what_the_user_does_waits_until_the_index_is_free() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("i.sqlite");
+        let st = Store::open(&path).unwrap();
+        st.ensure_room("!a:x", "join").unwrap();
+        st.set_transcript("$v", Ok("bis Freitag"), 1).unwrap();
+        st.set_tidied("$v", "bis Montag", &[fix("Freitag", "Montag", FixState::Done)], 1, 1).unwrap();
+        let before = st.put(&["!a:x".into()], Put::Pin, 1).unwrap();
+        type Does = Box<dyn FnOnce(&Store) -> Result<()> + Send>;
+        let all: [(&str, Does); 3] = [
+            ("takes a word back", Box::new(|st| st.set_fix("$v", 0, false))),
+            ("settles a chat", Box::new(|st| st.put(&["!a:x".into()], Put::Settle, 2).map(|_| ()))),
+            ("takes that back", Box::new(move |st| st.put_back(&before))),
+        ];
+        for (what, does) in all {
+            let mine = Store::open(&path).unwrap();
+            let writing = rusqlite::Transaction::new_unchecked(&st.db, rusqlite::TransactionBehavior::Immediate).unwrap();
+            writing.execute("INSERT OR REPLACE INTO state (key, value) VALUES ('test', ?1)", [what]).unwrap();
+            let user = std::thread::spawn(move || does(&mine));
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            writing.commit().unwrap();
+            let done = user.join().unwrap();
+            assert!(done.is_ok(), "{what}: {done:?}");
+        }
+        assert_eq!(st.fixes("$v").unwrap()[0].state, FixState::Undone);
     }
 
     /// Someone may go back to the Corvy they had: it doesn't know the user's
