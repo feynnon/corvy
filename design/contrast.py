@@ -12,7 +12,7 @@ PAIRS = [  # ink, grounds, needs
     ('text', GROUNDS + ['bubble', 'float', 'chip', 'chip-on', 'hit'], 4.5),
     ('soft', GROUNDS + ['bubble', 'float', 'chip'] + CAPS, 4.5),
     ('muted', GROUNDS + ['bubble', 'float'], 4.5),
-    ('accent', GROUNDS + ['bubble'], 4.5),
+    ('accent', GROUNDS + ['bubble', 'float', 'chip'], 4.5),
     ('alert', ['bg', 'side', 'pane', 'bubble'], 4.5),
     ('me-text', ['edge'], 3),  # a switch that is off
     ('me-text', ['me'], 4.5),

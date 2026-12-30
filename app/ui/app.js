@@ -457,74 +457,6 @@ function attachment(m) {
   return open;
 }
 
-// Transcripts: the text with the words that were put right marked in it, and
-// the words as they were heard. A marked word opens and closes the list of
-// them, to take them back.
-function transcript(m) {
-  const fixes = m.fixes || [];
-  const text = el('div');
-  const list = el('ul', { class: 'fixes', hidden: true });
-  const original = el('button', { class: 'small', type: 'button', text: 'Original', title: 'The words as they were heard', onclick: async () => {
-    try { heard ??= await invoke('heard', { messageId: m.id }) || m.text; } catch (e) { list.after(el('div', { class: 'att', text: String(e) })); return; }
-    asHeard = !asHeard;
-    draw();
-  } });
-  let heard, asHeard = false;
-
-  const flip = () => {
-    list.hidden = !list.hidden;
-    for (const word of text.querySelectorAll('mark')) word.ariaExpanded = String(!list.hidden);
-  };
-
-  async function change(i, on) {
-    try {
-      const now = await invoke('set_fix', { messageId: m.id, index: i, on });
-      m.text = now.text;
-      fixes.splice(0, fixes.length, ...now.fixes);
-    } catch (e) { list.after(el('div', { class: 'att', text: String(e) })); }
-    draw();
-  }
-
-  function draw() {
-    text.replaceChildren(...(asHeard ? [heard] : marked(wordsIn(m), fixes, !list.hidden, flip)));
-    original.ariaPressed = String(asHeard);
-    list.replaceChildren(...fixes.map((f, i) => el('li', { class: f.state },
-      el('span', { class: 'was', text: f.heard }), ' → ', el('span', { text: f.meant + (f.state === 'maybe' ? '?' : '') }),
-      f.searched ? el('span', { class: 'web', text: 'looked up' }) : null,
-      el('button', { class: 'small', type: 'button', text: { done: 'Undo', maybe: 'Use', undone: 'Redo' }[f.state], onclick: () => change(i, f.state !== 'done') }))));
-  }
-  draw();
-  return [text, list, ...(m.tidied ? [el('div', { class: 'under' }, original)] : [])];
-}
-
-// `text` as nodes, with each word that was put right (or might be wrong, or
-// was taken back) marked. Whole words only, as in the index.
-function marked(text, fixes, open, onclick) {
-  const spots = [];
-  for (const f of fixes) {
-    const word = f.state === 'done' ? f.meant : f.heard;
-    for (let i = word ? text.indexOf(word) : -1; i >= 0; i = text.indexOf(word, i + word.length)) {
-      const letter = (c) => !!c && /[\p{L}\p{N}]/u.test(c);
-      if (letter(text[i - 1]) || letter(text[i + word.length])) continue;
-      if (!spots.some((s) => i < s.to && i + word.length > s.from)) spots.push({ from: i, to: i + word.length, f });
-    }
-  }
-  spots.sort((a, b) => a.from - b.from);
-  const out = [];
-  let at = 0;
-  for (const s of spots) {
-    out.push(text.slice(at, s.from), el('mark', { class: s.f.state, role: 'button', tabindex: '0', 'aria-expanded': String(open), title: { done: `Heard: ${s.f.heard}`, maybe: `Maybe: ${s.f.meant}`, undone: `Taken back: ${s.f.meant}` }[s.f.state], text: text.slice(s.from, s.to), onclick, onkeydown: (e) => {
-      if (e.key !== 'Enter' && e.key !== ' ') return;
-      e.preventDefault();
-      e.stopPropagation();
-      onclick();
-    } }));
-    at = s.to;
-  }
-  out.push(text.slice(at));
-  return out.filter(Boolean);
-}
-
 function quote(q) {
   const text = q.deleted ? 'Message deleted' : q.text;
   const from = q.from === 'me' ? 'You' : q.from || '';
@@ -553,7 +485,7 @@ function bubble(m, goesOn, named, all = [m]) {
   if (isContact(m)) b.append(...contact(m));
   else if (m.attachment) b.append(withSign(m, attachment(m)));
   if (m.place) b.append(...locations.parts(m));
-  else if (text && m.transcript) b.append(...transcript(m));
+  else if (text && m.transcript) b.append(transcript(m));
   else if (text) b.append(m.attachment || absent(m) ? el('div', { text }) : document.createTextNode(text));
   const unheard = { pending: 'Transcribing…', failed: 'No transcript' }[m.transcript];
   if (unheard) b.append(el('div', { class: 'att', text: unheard }));

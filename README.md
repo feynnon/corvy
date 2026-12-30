@@ -163,10 +163,10 @@ is full, messages wait, and the settings say so. Only one that can't be read
 although others can is given up, after five tries.
 
 A Sokki that has `sokki cleanup` also makes the text readable: fillers out,
-paragraphs and lists in. Words that were put right are underlined; a click on one
-shows what was heard and lets you take it back. **Original** shows all
-the words as heard, and the player above plays the voice. Messages written down
-before are tidied once your Sokki can do it.
+paragraphs and lists in. Words that were put right are underlined. The sign beside
+the player shows all the words as they were heard, on a card over the chat, and
+below them what was put right, to take it back; a click on an underlined word shows
+it right there. Messages written down before are tidied once your Sokki can do it.
 
 This happens on this Mac, whatever Sokki uses for your dictations. The model
 here misses most misheard names, though. **Check voice messages with Claude** (in

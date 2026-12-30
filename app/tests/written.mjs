@@ -1,5 +1,5 @@
-// The part of ui-smoke.mjs about what is written in pictures: a sign on the picture
-// says so, a click shows it on a card over the chat and takes it away again.
+// The part of ui-smoke.mjs about what is written in pictures and was heard in voice
+// messages: a sign says so, a click shows it on a card over the chat and takes it away again.
 import { join } from 'node:path';
 
 /** A made-up screenshot of a phone: much higher than wide. */
@@ -8,6 +8,15 @@ export const tallOne = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 590
 const signOf = (b) => b.locator('.textsign');
 const cardOf = (page) => page.locator('.written.over');
 
+// On which side of what was clicked the card is, 4 from it; and that it is all there, off the field you write in.
+const sideOf = (page) => page.evaluate(() => {
+  const by = document.querySelector('[data-card][aria-expanded="true"]');
+  const [c, s, v] = [document.querySelector('.written.over'), by, $('msgs')].map((x) => x.getBoundingClientRect());
+  const off = { right: c.left - s.right, below: c.top - s.bottom, above: s.top - c.bottom, left: s.left - c.right };
+  const level = c.top <= s.top && c.bottom >= s.bottom, flush = Math.abs(by.matches('mark') ? c.left - s.left : c.right - s.right) < 1;
+  const at = Object.keys(off).find((x) => Math.abs(off[x] - 4) < 1 && (x === 'below' || x === 'above' ? flush : level));
+  return `${at || 'elsewhere'}${c.top >= 8 && c.bottom <= v.bottom && c.left >= 8 && c.right <= innerWidth - 8 ? '' : ', not in the window'}`;
+});
 const copying = (page) => page.evaluate(() => { window.copied = []; Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (t) => { window.copied.push(t); } } }); });
 
 /** The picture with the words "from the shop" below it, in the chat with Jonas. */
@@ -78,6 +87,58 @@ export async function reading({ page, check, note }) {
   check(lines.join() === 'Reply,Copy text,Copy text in picture,Save' && (await page.evaluate(() => window.copied.at(-1))).startsWith('Your parcel') && !(await card.count()), 'a right click copies it without showing it, beside what someone wrote ' + lines);
 }
 
+/** The voice message in the chat with Jonas: tidied, one word put right, one that may be wrong. */
+export async function hearing({ page, check, out, voice }) {
+  const sign = signOf(voice), card = cardOf(page), word = (state) => voice.locator('mark.' + state);
+  const size = () => voice.evaluate((b) => [b.offsetWidth, b.offsetHeight].join());
+  const said = await voice.innerText(), was = await size();
+  check(said.includes('- the agenda\n- the room') && !said.includes('Original') && (await page.locator('.msg').getByText('Save', { exact: true }).count()) === 0, 'what was said stands in the chat, tidied and with its list, and nothing else');
+  check((await word('done').innerText()) === 'Thursday' && (await word('maybe').innerText()) === 'agenda', 'words put right and unsure ones are marked');
+  const apart = await voice.evaluate((b) => { const [p, s] = ['.sound', '.textsign'].map((x) => b.querySelector(x).getBoundingClientRect()); return [s.left - p.right, (s.top + s.bottom - p.top - p.bottom) / 2].map(Math.round).join(); });
+  check(apart === '8,0' && (await sign.getAttribute('aria-label')) === 'As it was heard' && (await page.locator('[id="m-$new"] .textsign').count()) === 0, 'beside the player is the sign for the words as they were heard, once there are any ' + apart);
+
+  await sign.click();
+  await card.waitFor();
+  check((await card.locator('.read').innerText()) === 'um hi just calling about Thursday' && (await card.locator('.head').innerText()) === 'As it was heard' && (await size()) === was && (await sideOf(page)) === 'right', 'a click shows them on the card, right beside the sign, and the message stays as it is: ' + await sideOf(page));
+  const lines = await card.locator('.fixes li').evaluateAll((all) => all.map((l) => l.textContent));
+  check(lines.join() === 'Thirsty → ThursdayUndo,agenda → addenda?looked upUse', 'below them what was put right: ' + lines);
+  await page.screenshot({ path: join(out, '6-heard.png') });
+  await sign.click();
+  check(!(await card.count()), 'another click takes it away');
+
+  await word('maybe').click();
+  await card.waitFor();
+  check((await sideOf(page)) === 'below' && (await card.locator('li.on').innerText()).startsWith('agenda') && (await word('maybe').getAttribute('aria-expanded')) === 'true', 'a click on a marked word shows it right there, with that word’s line marked: ' + await sideOf(page));
+  await page.screenshot({ path: join(out, '6-fixes.png') });
+  await page.keyboard.press('Escape');
+  const ringed = await word('maybe').evaluate((w) => w.matches(':focus'));
+  await word('maybe').click();
+  await card.waitFor();
+  await word('maybe').click();
+  const closed = !(await card.count()) && !ringed;
+  await word('done').press('Enter');
+  await card.waitFor();
+  const inCard = await card.evaluate((c) => c.contains(document.activeElement));
+  await page.keyboard.press('Escape');
+  check(closed && inCard && !(await card.count()) && (await word('done').evaluate((w) => w === document.activeElement)), 'and takes it away, as does esc; with a key it opens too, and the keyboard goes there and back');
+
+  await word('done').click();
+  await card.getByText('Undo').click();
+  const marks = (t) => page.waitForFunction((x) => [...document.querySelectorAll('[id="m-$voice"] mark')].map((e) => e.textContent).join() === x, t, { timeout: 5000 }).then(() => true, () => false);
+  const back = await marks('Thirsty,agenda');
+  await card.getByText('Use', { exact: true }).click();
+  check(back && (await marks('Thirsty,addenda')) && (await voice.innerText()).includes('Thirsty'), 'one is taken back, the other one taken');
+  check((await card.locator('.fixes button').allInnerTexts()).join() === 'Redo,Undo' && (await sideOf(page)) === 'below', 'the card stays there meanwhile and says how it is now: ' + await sideOf(page));
+  await page.evaluate(() => { document.querySelector('#msgs .msg').style.height = '700px'; });
+  await page.waitForTimeout(100);
+  await voice.evaluate((b) => b.scrollIntoView({ block: 'center' }));
+  await page.evaluate(() => { document.querySelector('#msgs .msg').style.height = '660px'; });
+  await page.waitForTimeout(100);
+  check(['below', 'above'].includes(await sideOf(page)), 'and goes with the word when something above it gets another size: ' + await sideOf(page));
+  await page.evaluate(() => { document.querySelector('#msgs .msg').style.height = ''; });
+  await page.keyboard.press('Escape');
+}
+
 export async function written({ page, check, out, answers, family, open, find }) {
   const start = new Date(Date.now() - 36e5).setMilliseconds(0);
   const at = (s, more) => ({ at: new Date(start + s * 1000).toISOString(), ts: start + s * 1000, ...more });
@@ -96,13 +157,7 @@ export async function written({ page, check, out, answers, family, open, find })
   };
   const bubble = (id) => page.locator(`[id="m-${id}"]`);
   const card = cardOf(page), text = card.locator('.read');
-  // On which side of its sign the card is, 4 from it; and that it is all there, off the field you write in.
-  const where = () => page.evaluate(() => {
-    const [c, s, v] = ['.written.over', '[data-text][aria-expanded="true"]', '#msgs'].map((x) => document.querySelector(x).getBoundingClientRect());
-    const by = { right: c.left - s.right, below: c.top - s.bottom, left: s.left - c.right };
-    const level = c.top <= s.top && c.bottom >= s.bottom, at = Object.keys(by).find((x) => Math.round(by[x]) === 4 && (x === 'below' ? Math.round(c.right - s.right) === 0 : level));
-    return `${at || 'elsewhere'}${c.top >= 8 && c.bottom <= v.bottom && c.left >= 8 && c.right <= innerWidth - 8 ? '' : ', not in the window'}`;
-  });
+  const where = () => sideOf(page);
   const gone = () => page.waitForFunction(() => !document.querySelector('.written.over'), null, { timeout: 2000 }).then(() => true, () => false);
 
   await copying(page);

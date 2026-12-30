@@ -45,7 +45,7 @@ const viewer = (() => {
   function slide(m, text) {
     const said = wordsIn(m);
     const room = el('div', { class: 'room', onclick: (e) => { if (e.target === room) box.close(); } });
-    return { m, room, fit: 1, scale: 1, box: el('div', { class: 'slide' }, room, m.picture_text ? written(m, textIn(m)) : null, said || text ? el('div', { class: 'words', text: said || text }) : null) };
+    return { m, room, fit: 1, scale: 1, box: el('div', { class: 'slide' }, room, m.picture_text ? written(m.picture_text, textIn(m)) : null, said || text ? el('div', { class: 'words', text: said || text }) : null) };
   }
 
   // Only the one that shows and the two beside it are loaded.
@@ -146,7 +146,7 @@ const viewer = (() => {
     tools.replaceChildren(...[
       many && step(-1, 'Previous', '←', 'previous'), many && step(1, 'Next', '→', 'next'),
       m.picture_text && el('button', { type: 'button', class: 'act', 'data-key': '⌘T', 'aria-keyshortcuts': spoken('⌘T'), 'aria-label': textIn(m), title: textIn(m), 'aria-expanded': String(reads), onclick: () => { read(!reads); head(); } }, drawing('text'), kbd('⌘T')),
-      m.picture_text && copyButton(m, '⌘C'),
+      m.picture_text && copyButton(m.picture_text, '⌘C'),
       !m.waits && quotable(m) && $('reply') && el('button', { type: 'button', class: 'btn', 'data-key': COMMANDS.reply.key, 'aria-keyshortcuts': spoken(COMMANDS.reply.key), onclick: () => answerTo(m) }, 'Reply', kbd(COMMANDS.reply.key)),
       !m.waits && saveButton(m, 'btn', 'Save', '⌘S'),
       el('button', { class: 'act', type: 'button', 'aria-label': 'Close', 'aria-keyshortcuts': 'Escape', onclick: () => box.close() }, drawing('close'), kbd('esc')),

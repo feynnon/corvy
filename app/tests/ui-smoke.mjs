@@ -19,7 +19,7 @@ import { attaching, filing, waitingPicture } from './files.mjs';
 import { sharing, shared } from './album.mjs';
 import { things } from './things.mjs';
 import { drafting, reloading, restarting } from './drafts.mjs';
-import { reading, tallOne, written } from './written.mjs';
+import { hearing, reading, tallOne, written } from './written.mjs';
 import { filtering, letThrough, sorted, space, spacesOf } from './spaces.mjs';
 
 const ui = join(dirname(fileURLToPath(import.meta.url)), '..', 'ui');
@@ -398,26 +398,7 @@ if (!REAL) {
     return { alone, quiet, drawn };
   });
   check(other.alone && other.quiet && other.drawn === 44, 'a recording plays in the same way, one sound at a time');
-  await voice.getByText('Original').click();
-  await page.waitForFunction(() => document.getElementById('m-$voice').innerText.includes('um hi'));
-  check(!(await voice.innerText()).includes('the agenda'), 'a tidied voice message can show the words as heard');
-  await voice.getByText('Original').click();
-  check((await voice.innerText()).includes('- the agenda\n- the room'), 'and goes back to the tidied text with its list');
-  check((await voice.locator('mark.done').innerText()) === 'Thursday' && (await voice.locator('mark.maybe').innerText()) === 'agenda', 'words put right and unsure ones are marked');
-  check((await voice.locator('.under').innerText()) === 'Original' && (await page.locator('.msg').getByText('Save', { exact: true }).count()) === 0, 'below it stands only Original');
-  const list = voice.locator('.fixes');
-  await voice.locator('mark.done').click();
-  const opened = await list.isVisible();
-  await voice.locator('mark.done').press('Enter');
-  const closed = !(await list.isVisible());
-  await voice.locator('mark.maybe').press('Space');
-  check(opened && closed && (await list.isVisible()) && (await voice.locator('mark[aria-expanded=true]').count()) === 2, 'a marked word opens and closes what was put right, with a click or a key');
-  await page.screenshot({ path: join(out, '6-fixes.png') });
-  await voice.getByText('Undo').click();
-  const marks = (t) => page.waitForFunction((x) => [...document.querySelectorAll('[id="m-$voice"] mark')].map((e) => e.textContent).join() === x, t, { timeout: 5000 }).then(() => true, () => false);
-  await marks('Thirsty,agenda');
-  await voice.getByText('Use', { exact: true }).click();
-  check((await marks('Thirsty,addenda')) && (await voice.innerText()).includes('Thirsty'), 'one is taken back, the other one taken');
+  await hearing({ page, check, out, voice });
   // What is said about how messages get here.
   const looked = () => page.evaluate(() => refreshStatus()).then(() => page.evaluate(() => ['stopped', 'loading'].map((id) => document.getElementById(id).innerText)));
   const minuteLater = () => page.evaluate(() => { stale.since -= 61e3; });

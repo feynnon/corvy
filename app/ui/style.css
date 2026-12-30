@@ -249,16 +249,7 @@ kbd.hold { display: none; }
 .msg .att { color: var(--quiet); }
 .msg .under { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 2px; user-select: none; }
 .msg .small { all: unset; font-size: var(--size-small); color: var(--quiet); text-decoration: underline; text-underline-offset: 3px; cursor: default; }
-.msg .small[aria-pressed="true"] { color: inherit; font-weight: 600; }
 .msg .small:focus-visible, .msg .quote:focus-visible, .enlarge:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
-.msg .fixes { list-style: none; margin: 8px 0 0; padding: 8px 0 0; border-top: 1px solid var(--line); font-size: var(--size-small); display: grid; gap: 4px; }
-.msg.me .fixes { border-color: var(--me-soft); }
-.msg .fixes[hidden] { display: none; }
-.msg .fixes .was { text-decoration: line-through; color: var(--quiet); }
-.msg .fixes .maybe .was, .msg .fixes .undone .was { text-decoration: none; color: inherit; }
-.msg .fixes .undone span:not(.was) { color: var(--quiet); }
-.msg .fixes .web { margin-left: 8px; font-size: var(--size-tiny); color: var(--quiet); }
-.msg .fixes .small { margin-left: 8px; }
 .msg mark { background: none; color: inherit; text-decoration: underline dotted; text-underline-offset: 3px; cursor: default; }
 .msg mark:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; border-radius: 2px; }
 .msg mark.undone { text-decoration: none; }
@@ -301,7 +292,8 @@ kbd.hold { display: none; }
 .album .tile:has(.rest) :is(.plays, .how) { display: none; }
 /* The frame of one picture lies on it, over the others at its side. */
 .album .tile:is(:focus-visible, .quoted, .found, .framed)::after { content: ''; position: absolute; inset: 0; border: 3px solid var(--accent); box-shadow: inset 0 0 0 1px var(--pane); }
-/* What is written in a picture (written.js): the sign on it, and the card over the chat.
+/* What is written in a picture (written.js): the sign on it, and the card over the chat,
+   which voice messages have too.
    That has twelve lines and a half: half a line says that it goes on. */
 .holds { position: relative; width: fit-content; max-width: 420px; }
 .textsign { all: unset; position: absolute; right: 4px; bottom: 4px; display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--r); background: var(--shade); color: #fff; cursor: default; transition: background var(--quick); }
@@ -310,6 +302,14 @@ kbd.hold { display: none; }
 .textsign:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; box-shadow: 0 0 0 1px var(--pane); }
 .msg > .holds:has(> .file) { display: flex; align-items: center; gap: 12px; margin: 0; } /* the picture isn't there */
 .holds:has(> .file) > .textsign { position: static; flex-shrink: 0; }
+/* Of a voice message it stands beside the player. */
+.said { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
+.said > * { min-width: 0; margin: 0 !important; }
+.said .textsign { position: static; flex-shrink: 0; background: var(--chip); color: var(--soft); }
+.said .textsign:hover { background: var(--chip); color: var(--text); }
+.said .textsign[aria-expanded="true"] { background: var(--me); color: var(--me-text); box-shadow: none; transition: none; }
+.msg.me .said .textsign { background: rgb(0 0 0 / .2); color: var(--me-text); }
+.msg.me .said .textsign[aria-expanded="true"] { background: var(--me-text); color: var(--me); }
 .written { padding: 2px 4px 8px 12px; border-radius: var(--r-float); background: var(--chip); font-size: var(--size-small); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .written.over { position: fixed; z-index: 5; box-sizing: border-box; width: max-content; min-width: 200px; max-width: 340px; border: 1px solid var(--float-line); background: var(--float); box-shadow: var(--shadow); outline: none; }
 .written .head { display: flex; align-items: center; height: 28px; color: var(--soft); font-size: var(--size-tiny); font-weight: 500; user-select: none; }
@@ -319,6 +319,17 @@ kbd.hold { display: none; }
 .written .read { max-height: 12.5lh; padding-right: 8px; overflow-y: auto; overscroll-behavior: contain; color: var(--text); user-select: text; }
 .written .read:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; border-radius: var(--r-tag); }
 .written mark { border-radius: var(--r-tag); background: var(--hit); color: var(--text); text-decoration: none; }
+/* The line above them is as long as the one above the text; the ground of a line is wider. */
+.written .fixes { max-height: 160px; margin: 8px 2px 0 -6px; padding: 7px 0 0; overflow-y: auto; background: linear-gradient(var(--line), var(--line)) 6px 0 / calc(100% - 12px) 1px no-repeat; list-style: none; white-space: normal; }
+.written .fixes li { display: flex; align-items: baseline; gap: 8px; padding: 2px 6px; border-radius: var(--r-tag); }
+.written .fixes li.on { background: var(--chip); }
+.written .fixes .was { color: var(--soft); text-decoration: line-through; }
+.written .fixes :is(.maybe, .undone) .was { color: inherit; text-decoration: none; }
+.written .fixes .undone .was + span { color: var(--soft); }
+.written .fixes .web { margin-left: 8px; color: var(--soft); font-size: var(--size-tiny); }
+.written .fixes button { all: unset; flex-shrink: 0; margin-left: auto; color: var(--accent); font-weight: 500; cursor: default; }
+.written .fixes button:hover { text-decoration: underline; text-underline-offset: 3px; }
+.written .fixes button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-tag); }
 
 /* --- a sound, in a message or before it is sent (sound.js) ------------------------------ */
 .sound { --rest: var(--edge); display: flex; align-items: center; gap: 10px; width: fit-content; max-width: 100%; margin: 4px 0; padding: 5px 12px 5px 5px; border: 1px solid var(--line); border-radius: var(--r-float); background: var(--bubble); color: var(--text); white-space: normal; user-select: none; }

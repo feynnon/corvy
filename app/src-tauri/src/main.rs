@@ -677,7 +677,8 @@ fn self_check(app: tauri::AppHandle) {
     let js = "{ if (OPEN === 'settings') { if (!settingsPage.isOpen()) settingsPage.open(); } \
               else if (!document.querySelector('.msg')) { const c = OPEN; c ? openChat(c) : document.querySelector('.row .main')?.click(); } \
               for (const a of document.querySelectorAll('audio')) if (a.paused && !a.currentTime) { a.muted = true; a.play().catch(() => {}); } \
-              document.querySelector('.small[aria-pressed=false]')?.click(); \
+              const said = !document.querySelector('.written.over') && document.querySelector('.said .textsign'); \
+              if (said) { said.scrollIntoView({ block: 'center' }); said.click(); } \
               const film0 = () => { const f = document.querySelector('.film'); if (!f || window.filmTried) return window.filmTried; \
                 const v = window.filmTried = el('video', { src: mediaUrl(toRead.get(f)) }); v.muted = true; \
                 v.addEventListener('loadedmetadata', () => { v.currentTime = v.duration * 0.6; }); v.addEventListener('seeked', () => { v.wound = true; v.play(); }, { once: true }); return v; }; \
@@ -692,7 +693,7 @@ fn self_check(app: tauri::AppHandle) {
               film: ((v) => v && ({ seconds: Math.round(v.duration), at: Math.round(v.currentTime), wound: v.wound, ready: v.readyState, net: v.networkState, error: v.error?.code }))(film0()), \
               sounds: [...document.querySelectorAll('audio')].map((a) => ({ seconds: Math.round(a.duration), played: a.currentTime > 0, error: a.error?.code })), \
               waves: [...document.querySelectorAll('.sound audio')].map((a) => wave(a.getAttribute('src')).bars?.length), \
-              originals: document.querySelectorAll('.small[aria-pressed=true]').length, \
+              originals: document.querySelectorAll('.said .textsign').length, cards: document.querySelectorAll('.written.over').length, \
               files: document.querySelectorAll('.file').length, missing: document.querySelectorAll('.absent').length, contacts: document.querySelectorAll('.thing:has(.way)').length, \
               stickers: [...document.querySelectorAll('.sticks')].map((e) => e.naturalWidth || e.videoWidth), moving: [...document.querySelectorAll('.msg video')].map((v) => !v.paused && v.currentTime > 0), spaces: (state.status?.workspaces || []).map((s) => s.chats), chips: document.querySelectorAll('.chip').length, \
               networks: (state.status?.networks || []).map((n) => n.network + ' ' + n.chats), ended: document.querySelectorAll('#ended .notice').length, \
