@@ -31,6 +31,8 @@ const answers = {
   accounts: () => ({ whatsapp: { connected: true }, signal: { connected: true }, slack: { connected: true }, facebook: { connected: false }, instagram: { connected: false } }),
   list_chats: ({ workspace, network, view }) => CHATS.filter((c) => (!workspace || c.workspace === workspace) && (!network || c.network === network) && (view !== 'unread' || c.unread)),
   search: () => [],
+  recordings_left: () => [],
+  drafts: () => ({}),
   chat: ({ chatId }) => ({ ...CHATS.find((c) => c.chat_id === chatId), members: MEMBERS[chatId] || [] }),
   read_chat: (a) => ({ chat: answers.chat(a), messages: MESSAGES[a.chatId] || [], more_before: false }),
 };
@@ -54,7 +56,7 @@ const server = createServer(async (req, res) => {
   if (url.startsWith('/media/picture/')) { res.setHeader('content-type', 'image/svg+xml'); return res.end(PICTURES[url.slice(15)]); }
   if (url.startsWith('/media/')) {
     const m = Object.values(MESSAGES).flat().find((x) => x.id === url.slice(7));
-    if (m.kind === 'image') { res.setHeader('content-type', 'image/svg+xml'); return res.end(PICTURES.note); }
+    if (m?.kind === 'image') { res.setHeader('content-type', 'image/svg+xml'); return res.end(PICTURES.note); }
     const [from, to] = (req.headers.range || 'bytes=0-').slice(6).split('-').map((n) => (n ? Number(n) : voice.length - 1));
     res.writeHead(206, { 'content-type': 'audio/wav', 'accept-ranges': 'bytes', 'content-range': `bytes ${from}-${to}/${voice.length}` });
     return res.end(voice.subarray(from, to + 1));

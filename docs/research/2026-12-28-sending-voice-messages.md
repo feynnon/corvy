@@ -1,7 +1,9 @@
 # Sending voice messages (2026-12-28)
 
-**Not in Corvy.** It was built and taken out again a day later: dictating is enough, and
-the window stays simpler. The code this note names is in commit 10f0f5b.
+**In Corvy since 2026-12-30,** in a smaller form: the recording goes without its text, and
+what a network takes is no longer a table in Corvy but asked from its bridge
+([how](../architecture.md)). What this note says about text in the same message was tried
+in a first version (commit 10f0f5b) and is not used.
 
 **Question:** What must Corvy hand to each bridge so that a recording arrives as
 a voice message, with a play button, its length and its waveform, and where does
@@ -11,8 +13,10 @@ the text of it show? Without ffmpeg: the bridges run with
 **Result:** An `m.audio` message with `org.matrix.msc3245.voice`, the length in
 milliseconds and 64 bars in `org.matrix.msc1767.audio`, in the format the network
 itself uses. macOS encodes all three formats; only the Ogg pages are put together
-in Corvy (`sound.rs`). The table is `way()` in
-`voice.rs`.
+in Corvy (`sound.rs`). The bridges name the format and the longest themselves, in the
+state event `com.beeper.room_features` under `file` → `org.matrix.msc3245.voice`; `Way`
+in `crates/inbox/src/voice.rs` reads it. One thing they don't say: Messenger and
+Instagram count the bars to 255.
 
 | Network | Format | Text in the same message | Longest |
 |---|---|---|---|
@@ -23,7 +27,7 @@ in Corvy (`sound.rs`). The table is `way()` in
 | LinkedIn | the same | no | |
 | Telegram | as WhatsApp | yes | |
 
-Where the text can't be in the same message, it follows as an answer to it.
+Where the text can't be in the same message, the first version sent it as an answer to it.
 
 - **WhatsApp:** the marker makes it a voice message (PTT). Length and bars are
   taken over as they are; bars must not be over 255.

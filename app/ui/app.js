@@ -685,6 +685,7 @@ async function openChat(id, focus, words) {
   drawQuoted();
   drawFiles();
   drawTrouble();
+  drawVoice();
   if (!focus) toEnd(msgs);
   state.stick = !focus && msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 40;
   state.behind = false;

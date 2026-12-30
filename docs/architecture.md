@@ -313,6 +313,38 @@ they were written, and one chat never waits for another.
   message whose file wasn't at the server yet says so. If there were words with it, the
   button says "Send only the words".
 
+**A voice message** is a file like the others, with four differences (`recorder.rs` and
+`voice.rs` in the app, `voice.js` in the window):
+
+- **It is recorded here.** `record` asks macOS for the microphone at the first press, never
+  before, and starts. A recording has a folder of its own, `recordings/ID` in the data
+  folder, only for the user to read: `sound.wav`, `ready` (what will be sent) and
+  `about.json` with the chat and the length. It is gone once it is sent or thrown away;
+  that can be taken back for six seconds, unless Corvy ends meanwhile (`discard`).
+  Closing the window, going to another chat or the settings, and quitting end it.
+  `"seconds":null` in an `about.json` means that it is being recorded right now, or that
+  Corvy went down in the middle; then its head is mended at the next start
+  (`sound::mend`) and it waits in its chat with all that was said. An app can be swapped
+  while no `about.json` says so. What waits outlasts that.
+- **The bridge says what a voice message is.** The same state event as for files has an
+  entry `org.matrix.msc3245.voice` with formats, size and length. Corvy takes the first of
+  Opus in Ogg, AAC and AAC in MPEG-4 that the network keeps as it is (`Way` in
+  `crates/inbox/src/voice.rs`), and macOS encodes it (`sound.rs`); no ffmpeg. Without the
+  entry there is no button.
+- **It is a file from its first moment**, under one number for good. So it can be sent
+  before it is ready, also in the middle of recording: whoever needs it whole first, the
+  window or its message, ends it (`Recording::finish`). The number is also that of the
+  message and its transaction. Whatever happens on the way, it arrives once, and as there
+  is no other copy, a message that is taken back leaves it in the field.
+- **It goes without a caption.** Words beside it are a message of their own, before it.
+  What was said in it is written down like in any other voice message, for the user alone.
+
+Only the window's program may use the microphone (`app/src-tauri/Corvy.entitlements`, given
+to it by `scripts/release.sh`); `scripts/check-app.sh` refuses an app where the server, a
+bridge or `inbox` may. `LOCAL_INBOX_MICROPHONE` names a sound file that is heard instead,
+or `denied`: no test listens. Details and sources:
+[research](research/2026-12-28-sending-voice-messages.md).
+
 **What was written** outlasts a restart (`drafts.rs`): the text in the field and the
 id of the message it answers, written down at most 200 ms after the last letter. Files
 that wait in the field aren't kept. The file is on the disk before it takes the place of

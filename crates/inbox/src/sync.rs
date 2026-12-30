@@ -445,10 +445,11 @@ impl<'a> Indexer<'a> {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Which reactions and files each chat takes, once: after that only changes
+    /// Which reactions, files and voice messages each chat takes, once (`files_taken`
+    /// was that without the last): after that only changes
     /// are sent. All rooms together take about a second.
     fn fill_features(&self, client: &Client) -> Result<()> {
-        if self.store.get_state("files_taken")?.is_some() {
+        if self.store.get_state("voice_taken")?.is_some() {
             return Ok(());
         }
         self.each_chat("the reactions and files", |room| {
@@ -459,7 +460,7 @@ impl<'a> Indexer<'a> {
             }
             Ok(())
         })?;
-        self.store.set_state("files_taken", "1")
+        self.store.set_state("voice_taken", "1")
     }
 
     /// Which chats are muted, once: after that only changes are sent.
@@ -786,7 +787,7 @@ mod tests {
 
         let gone = Client::new("http://127.0.0.1:1", "token");
         assert!(ix.fill_features(&gone).is_err() && ix.fill_pictures(&gone).is_err());
-        assert_eq!((st.get_state("files_taken").unwrap(), st.get_state("member_pictures").unwrap()), (None, None), "again in the next round");
+        assert_eq!((st.get_state("voice_taken").unwrap(), st.get_state("member_pictures").unwrap()), (None, None), "again in the next round");
 
         ix.fill_features(&client).unwrap();
         ix.fill_pictures(&client).unwrap();
@@ -794,7 +795,7 @@ mod tests {
         assert_eq!((st.files_taken("!a:x").unwrap(), st.files_taken("!b:x").unwrap().is_some()), (None, true));
         let faces: i64 = st.db.query_row("SELECT count(*) FROM members WHERE room_id = '!b:x' AND avatar IS NOT NULL", [], |r| r.get(0)).unwrap();
         assert_eq!(faces, 1);
-        assert!(st.get_state("files_taken").unwrap().is_some() && st.get_state("member_pictures").unwrap().is_some());
+        assert!(st.get_state("voice_taken").unwrap().is_some() && st.get_state("member_pictures").unwrap().is_some());
     }
 
     /// The server tells a chat's history backwards; pictures sent together,

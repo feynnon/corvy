@@ -28,7 +28,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::Emitter;
 
-use crate::{attach, drafts, Res};
+use crate::{attach, drafts, voice, Res};
 
 /// One message on its way: a text, or a file with or without one.
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -122,6 +122,8 @@ pub trait Way: Send + Sync {
     fn pack(&self, chat: &str, out: &Out) -> anyhow::Result<Packed>;
     /// Returns what the server calls it.
     fn send(&self, chat: &str, content: &Value, id: &str) -> anyhow::Result<String>;
+    /// After a restart: whether this file is still there for its message.
+    fn still(&self, chat: &str, file: &str, message: &str) -> bool;
     /// This file has gone, or was taken back.
     fn done(&self, file: &str, went: bool);
     fn tell(&self, what: &Value);
@@ -229,7 +231,7 @@ impl Outbox {
             vec![] // it stays as it is (drafts::queue), for the next start
         });
         for (chat, outs) in left {
-            let outs: Vec<Out> = outs.into_iter().map(|o| after_a_restart(o, &pace)).collect();
+            let outs: Vec<Out> = outs.into_iter().map(|o| after_a_restart(o, &pace, |file, id| way.still(&chat, file, id))).collect();
             let known = outs.iter().map(|o| o.id.clone()).collect();
             chats.insert(chat, Chat { outs, known, ..Default::default() });
         }
@@ -332,7 +334,12 @@ impl Outbox {
             }
             let place = c.place(id).ok_or("It has been sent already.")?;
             c.stirred += 1;
-            Ok(c.outs.remove(place))
+            let gone = c.outs.remove(place);
+            // Its number is that of its file (voice.rs), which can be sent again.
+            if gone.file.as_ref().is_some_and(|f| f.id == id) {
+                c.known.retain(|known| known != id);
+            }
+            Ok(gone)
         })?;
         let unsure = gone.unsure;
         if let Some(file) = gone.file {
@@ -523,12 +530,13 @@ fn said(chat: &str, out: &Value) -> Value {
 }
 
 /// What becomes of a message that was on its way when Corvy ended. Its file is
-/// gone, unless the server has it already; a text never is. Nothing goes without
-/// a word: if there is nothing left to send, it says so.
-fn after_a_restart(mut o: Out, pace: &Pace) -> Out {
+/// gone, unless the server has it already or `still` knows better; a text never
+/// is. Nothing goes without a word: if there is nothing left to send, it says so.
+fn after_a_restart(mut o: Out, pace: &Pace, still: impl Fn(&str, &str) -> bool) -> Out {
     (o.since, o.here) = (Some(Instant::now()), Some(Instant::now()));
     let gone = match &mut o.file {
         _ if o.waits => Some("Corvy was closed before its files were here.".to_string()),
+        Some(file) if still(&file.id, &o.id) => None,
         Some(file) => {
             file.id.clear(); // the next file gets that number
             o.content.is_none().then(|| format!("“{}” was still being prepared when Corvy was closed.", file.name))
@@ -570,9 +578,13 @@ impl Way for ToServer {
         Client::new(&owner.homeserver, &owner.access_token).send_message(chat, content, id)
     }
 
+    fn still(&self, chat: &str, file: &str, message: &str) -> bool {
+        attach::claim(chat, file, message).is_ok()
+    }
+
     fn done(&self, file: &str, went: bool) {
         // The window shows its picture until the message is there from the index.
-        attach::remove(file, if went { RECENT } else { Duration::ZERO });
+        if went { attach::remove(file, RECENT) } else { attach::give_back(file) }
     }
 
     fn tell(&self, what: &Value) {
@@ -590,6 +602,7 @@ pub fn tested() -> bool {
 /// outbox: a second Corvy may be running, and what waits is for that one to send.
 pub fn start(app: &tauri::AppHandle) {
     if !tested() {
+        voice::restore();
         OUTBOX.get_or_init(|| Outbox::open(drafts::path(), Box::new(ToServer(app.clone())), PACE)).start();
     }
 }
@@ -728,6 +741,10 @@ mod tests {
             Ok(format!("${id}"))
         }
 
+        fn still(&self, _: &str, file: &str, _: &str) -> bool {
+            file.starts_with('v')
+        }
+
         fn done(&self, file: &str, went: bool) {
             self.done.lock().unwrap().push((file.into(), went));
         }
@@ -814,6 +831,10 @@ mod tests {
 
     fn file(id: &str, name: &str, looks: &str, text: &str) -> Out {
         Out { file: Some(File { id: format!("f-{id}"), name: name.into(), looks: looks.into(), ..Default::default() }), ..out(id, text) }
+    }
+
+    fn recording(id: &str) -> Out {
+        Out { file: Some(File { id: id.into(), name: "Voice".into(), looks: "voice".into(), ..Default::default() }), ..out(id, "") }
     }
 
     fn until(what: &str, is: impl Fn() -> bool) {
@@ -911,6 +932,21 @@ mod tests {
         all_done(&c);
         assert_eq!(c.server.got(), ["4", "1", "3"]);
         assert!(c.stand().is_empty() && c.written().is_empty());
+    }
+
+    /// It has one number for good, so it never arrives twice.
+    #[test]
+    fn a_recording_that_was_taken_back_can_go_again() {
+        let c = Corvy::new();
+        c.server.moods(&[Refuses]);
+        c.outbox.post(CHAT, vec![recording("v1")], None);
+        all_done(&c);
+        c.outbox.take_back(CHAT, "v1").unwrap();
+        for _ in 0..2 {
+            c.outbox.post(CHAT, vec![recording("v1")], None);
+            all_done(&c);
+        }
+        assert_eq!((c.server.got(), c.stand().len()), (vec![" [Voice]".to_string()], 0));
     }
 
     #[test]
@@ -1096,6 +1132,8 @@ mod tests {
         c.outbox.post(CHAT, vec![file("1", "a.jpg", "picture", "Look"), file("2", "b.jpg", "picture", "")], None);
         c.outbox.post(CHAT, vec![Out { waits: true, ..out("3", "And these") }], None);
         c.outbox.post(CHAT, vec![Out { waits: true, ..out("4", "") }], None);
+        // One the user recorded outlasts Corvy, so it just goes.
+        c.outbox.post(CHAT, vec![recording("v5")], None);
         let written = std::fs::read(c.dir.path().join("drafts.json")).unwrap();
         drop(hangs);
         until("it has gone", || c.server.got().len() == 3);
@@ -1117,7 +1155,8 @@ mod tests {
             c.outbox.again(CHAT, id);
         }
         all_done(&c);
-        assert_eq!(c.server.got(), ["First", "Look", "And these"]);
+        assert_eq!(c.server.got(), ["First", " [Voice]", "Look", "And these"]);
+        assert_eq!(*c.server.done.lock().unwrap(), [("v5".to_string(), true)]);
         assert_eq!(c.stand().len(), 2, "files without a text can only be deleted");
     }
 

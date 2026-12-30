@@ -30,6 +30,7 @@ const COMMANDS = {
   earlier: { key: '⌘↑', menu: 'Quote Earlier Message', can: () => !!$('reply'), run: () => quoteStep(-1) },
   later: { key: '⌘↓', menu: 'Quote Later Message', can: () => quoted.has(here()), run: () => quoteStep(1) },
   attach: { key: '⌘O', menu: 'Attach Files…', can: () => takesFiles(), run: () => attach(here(), 'pick') },
+  voice: { key: '⌘D', menu: 'Record Voice Message', can: () => takesVoice(), run: () => recordVoice() },
   settle: { key: '⌘E', menu: 'Settle', ...onChat('⌘E') },
   snooze: { key: '⌘S', menu: 'Snooze…', ...onChat('⌘S') },
   mute: { key: '⇧⌘M', menu: 'Mute', ...onChat('⇧⌘M') },
@@ -112,6 +113,7 @@ function onKey(e) {
   if (pressed === 'esc' && settingsPage.isOpen() && !(typing && e.target.value)) { e.preventDefault(); settingsPage.close(); return; }
   if (pressed === '⌘F') { e.preventDefault(); run('search'); return; } // what other apps call it
   const id = Object.keys(COMMANDS).find((k) => COMMANDS[k].key === pressed);
+  if (id === 'voice' && e.repeat) { e.preventDefault(); return; } // held too long, it would start and stop
   if (id && !(id === 'confirm' && typing)) { if (run(id)) e.preventDefault(); return; }
   // In the list: up and down, and from the search into it.
   const rows = listed().map((r) => r.querySelector('.main, .open'));
@@ -149,7 +151,7 @@ async function menuBar() {
     sub('File', 'CloseWindow'),
     sub('Edit', 'Undo', 'Redo', 'Separator', 'Cut', 'Copy', 'Paste', 'SelectAll', 'Separator', 'search'),
     sub('View', 'all', 'toreply', 'unread', 'official', 'filter', 'Separator', 'space-all', ...spaces().slice(0, 8).map((_, i) => `space-${i + 1}`), 'Separator', 'sidebar', 'Fullscreen'),
-    sub('Chat', 'reply', 'react', 'earlier', 'later', 'attach', 'Separator', 'settle', 'snooze', 'mute', 'pin', 'move', 'agents', 'Separator', 'next', 'previous'),
+    sub('Chat', 'reply', 'react', 'earlier', 'later', 'attach', 'voice', 'Separator', 'settle', 'snooze', 'mute', 'pin', 'move', 'agents', 'Separator', 'next', 'previous'),
     windows,
   ]) });
   await bar.setAsAppMenu();
@@ -173,7 +175,9 @@ function menuFor(c) {
   for (const id of ['reply', 'earlier', 'later']) inMenu[id]?.setEnabled(!!c);
   inMenu.react?.setEnabled(!!c?.reactions);
   inMenu.attach?.setEnabled(!!c?.files);
+  inMenu.voice?.setEnabled(!!c?.voice);
   if ($('attach')) $('attach').hidden = !c?.files;
+  if ($('voice')) $('voice').hidden = !c?.voice;
 }
 
 function startKeys() {
@@ -186,5 +190,6 @@ function startKeys() {
   menuBar.again();
   menuBar.drawn.then(() => { menuBar.ready = true; });
   startFiles();
+  startVoice();
   startOutbox(startDrafts());
 }

@@ -380,7 +380,9 @@ form.compose:focus-within { border-color: var(--accent); }
 .compose .tool { all: unset; box-sizing: border-box; flex-shrink: 0; display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 5px 0 6px; border-radius: var(--r); color: var(--soft); font-size: var(--size-small); white-space: nowrap; cursor: default; transition: background var(--quick); }
 .compose .tool:hover { background: var(--hover); color: var(--text); }
 .compose .tool .kind { width: 16px; height: 16px; margin: 0; }
+.compose .tool.listens { background: var(--chip); color: var(--text); }
 .compose .tool[hidden] { display: none; }
+.compose .tool .on { width: 8px; height: 8px; margin: 4px; border-radius: 50%; background: var(--alert); }
 #quoted:not(:empty) { display: flex; align-items: center; gap: 8px; margin: -4px 0 10px; padding: 0 0 6px 8px; border-bottom: 1px solid var(--line); cursor: default; }
 #quoted .quote { flex: 1; min-width: 0; padding-left: 8px; border-left: 2px solid var(--accent); font-size: var(--size-small); color: var(--soft); }
 #quoted .quote b { display: block; color: var(--text); font-weight: 600; }
@@ -403,6 +405,15 @@ form.compose:focus-within { border-color: var(--accent); }
 #files .line .kind { color: var(--soft); }
 #files .line .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #files .line .how { flex-shrink: 0; margin-right: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
+/* A voice message, while it is recorded and until it is sent (voice.js). */
+#files .line:is(.recording, .voice) { height: 38px; }
+#files .recording .on { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+#files .recording .on::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--alert); }
+#files .recording .time { min-width: 28px; color: var(--soft); font-variant-numeric: tabular-nums; }
+#files .recording .levels { flex: 1; min-width: 0; height: 24px; fill: none; stroke: var(--soft); stroke-width: 2.5; stroke-linecap: round; }
+#files .recording .levels path { vector-effect: non-scaling-stroke; }
+#files .voice { padding-left: 4px; }
+#files .voice .sound { margin: 0 auto 0 0; padding: 0; border: 0; background: none; min-width: 0; }
 #files .away { all: unset; display: grid; place-items: center; flex-shrink: 0; width: 24px; height: 24px; border-radius: var(--r-in); color: var(--soft); cursor: default; }
 #files .away:hover { background: var(--chip); color: var(--text); }
 #files .away:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }

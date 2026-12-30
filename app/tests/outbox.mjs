@@ -28,11 +28,11 @@ function go(chat, o) {
   if (server.mood === 'away') Object.assign(o, { failed: server.reason || 'Corvy’s server isn’t running right now.' });
   if (server.mood === 'refuses') Object.assign(o, { failed: server.reason || 'Corvy’s server refused it (too large).' });
 }
-const KINDS = { picture: 'image', video: 'video', sound: 'audio' };
+const KINDS = { picture: 'image', video: 'video', sound: 'audio', voice: 'audio' };
 function asIndexed(o) {
   const f = o.file, now = Date.now();
   return { id: '$' + o.id, txn: o.id, from: 'me', at: new Date(now).toISOString(), ts: now, ...(o.text ? { text: o.text } : {}), ...(o.quote ? { reply_to: o.quote } : {}),
-    ...(f ? { kind: KINDS[f.looks] || 'file', attachment: { name: f.name, size: f.size, type: f.type, w: f.w, h: f.h, duration: f.duration } } : {}) };
+    ...(f ? { kind: KINDS[f.looks] || 'file', attachment: { name: f.name, size: f.size, type: f.type, w: f.w, h: f.h, duration: f.duration, voice: f.looks === 'voice' } } : {}) };
 }
 
 export function posting(cmd, args, sent) {
@@ -57,6 +57,8 @@ export function posting(cmd, args, sent) {
       const it = outsOf(chat).find((o) => o.id === args.id);
       if (!it || it.event_id) throw 'It has been sent already.';
       server.taken.push(args.id);
+      // A recording has one number for good, and may go again.
+      if (it?.file?.id === args.id && server.known.delete(args.id)) sent.splice(sent.findLastIndex((s) => s.id === args.id), 1);
       server.outs.set(chat, outsOf(chat).filter((o) => o !== it));
       return { unsure: !!(it.unsure || it.tried) };
     }

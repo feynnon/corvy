@@ -29,6 +29,8 @@ use inbox::store::{Before, Label, Put, Store};
 mod attach;
 mod drafts;
 mod outbox;
+mod recorder;
+mod voice;
 
 // Commands are `async` so they run off the main thread: a slow bridge or a
 // busy disk must not freeze the window.
@@ -533,6 +535,9 @@ fn media(path: &str, range: Option<&str>) -> tauri::http::Response<Vec<u8>> {
         }
         .unwrap_or_default();
     }
+    if let Some(sound) = id.strip_prefix("attached/").and_then(|id| attach::sound(id.trim_end_matches("/large"))) {
+        return recording(&sound, range).unwrap_or_else(|| tauri::http::Response::builder().status(404).body(Vec::new()).unwrap_or_default());
+    }
     if let Some(id) = id.strip_prefix("attached/") {
         return shown(attach::picture(id).map(|(bytes, mime)| (Arc::new(bytes), mime)), range, "no-store");
     }
@@ -566,6 +571,26 @@ fn shown(found: Option<(Arc<Vec<u8>>, &'static str)>, range: Option<&str>, keep:
         Some(None) => reply.status(416).header("Content-Range", format!("bytes */{}", bytes.len())).body(Vec::new()),
     }
     .unwrap_or_default()
+}
+
+/// A recording that waits to be sent, as the player asks for it. An hour of it is
+/// large, so only that part is read.
+fn recording(sound: &Path, range: Option<&str>) -> Option<tauri::http::Response<Vec<u8>>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(sound).ok()?;
+    let size = file.metadata().ok()?.len() as usize;
+    let asked = range.and_then(|r| part(r, size));
+    let (from, to) = asked.unwrap_or((0, size.checked_sub(1)?));
+    let mut bytes = Vec::new();
+    file.seek(SeekFrom::Start(from as u64)).ok()?;
+    file.take((to - from + 1) as u64).read_to_end(&mut bytes).ok()?;
+    let reply = tauri::http::Response::builder()
+        .header("Content-Type", "audio/wav")
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Cache-Control", "no-store")
+        .header("Accept-Ranges", "bytes");
+    let reply = if asked.is_some() { reply.status(206).header("Content-Range", format!("bytes {from}-{to}/{size}")) } else { reply };
+    reply.body(bytes).ok()
 }
 
 /// First and last byte of a `Range` header ("bytes=0-1", "bytes=500-",
@@ -671,7 +696,7 @@ fn self_check(app: tauri::AppHandle) {
         include_str!("../../tests/press.js"),
         "pressing.run().catch((e) => ({ ok: false, error: String(e) })).then((r) => { window.pressed_ = r; }); 0"
     );
-    let js = "{ for (const a of document.querySelectorAll('audio')) if (a.paused && !a.currentTime) { a.muted = true; a.play().catch(() => {}); } \
+    let js = "{ if (!window.voice?.plays) for (const a of document.querySelectorAll('.msg audio')) if (a.paused && !a.currentTime) { a.muted = true; a.play().catch(() => {}); } \
               const said = !document.querySelector('.written.over') && document.querySelector('.said .textsign'); \
               if (said) { said.scrollIntoView({ block: 'center' }); said.click(); } \
               const film0 = () => { const f = document.querySelector('.film'); if (!f || window.filmTried) return window.filmTried; \
@@ -699,7 +724,7 @@ fn self_check(app: tauri::AppHandle) {
               settings: Object.fromEntries([...document.querySelectorAll('.srow')].map((r) => [r.dataset.id, r.querySelector('.switch')?.ariaChecked ?? r.querySelector('.btn')?.innerText])), \
               command: document.querySelector('.say')?.innerText, changed: document.querySelectorAll('.changed').length, told: document.querySelectorAll('.told').length, \
               start: document.getElementById('start')?.innerText, update: document.getElementById('update')?.innerText, \
-              size: [innerWidth, innerHeight], visible: document.visibilityState, \
+              voice: window.voice, size: [innerWidth, innerHeight], visible: document.visibilityState, \
               maps: [...document.querySelectorAll('.map')].map((m) => m.classList.contains('there')) }) }";
     let js = format!("{opened} {js}");
     // On a copy of the index it may also change something: it snoozes a chat,
@@ -715,6 +740,19 @@ fn self_check(app: tauri::AppHandle) {
              else if (!document.querySelector('.checkhead')) b('#review button', 'Check sorting')?.click(); \
              else if (!document.querySelector('.decided')) (document.querySelector('.menu [aria-checked=false]') || document.querySelector('.row.check .where'))?.click(); \
              else document.querySelector('.checkhead .btn')?.click(); }} {js}"
+        )
+    } else {
+        js
+    };
+    // With a sound file for a microphone, and on a copy: records two seconds of it where the chat takes
+    // that, plays them muted and throws them away.
+    let js = if std::env::var_os("LOCAL_INBOX_MICROPHONE").is_some() && inbox::config::moved("LOCAL_INBOX_DATA").is_some() {
+        format!(
+            "{{ const v = window.voice ||= {{}}, card = document.querySelector('#files .voice'), wait = (ms) => new Promise((r) => setTimeout(r, ms)); \
+             if (takesVoice() && !v.began) {{ v.began = true; recordVoice().then(() => wait(2000)).then(() => {{ v.bars = live?.levels.length; v.said = troubles.get(here()); recordVoice(); }}); }} \
+             const a = card?.querySelector('audio'); \
+             if (a && !v.kept && cardsOf(here())[0].ready) {{ v.kept = v.plays = true; v.waves = card.querySelector('.wave path').getAttribute('d').length; a.muted = true; \
+               a.play().then(() => wait(700)).then(() => {{ v.seconds = a.duration; v.played = a.currentTime; card.querySelector('.away').click(); }}, (e) => {{ v.error = String(e); }}).then(() => {{ v.plays = false; }}); }} }} {js}"
         )
     } else {
         js
@@ -849,7 +887,12 @@ fn main() {
             outbox::post,
             outbox::again,
             outbox::take_back,
-            outbox::outbox
+            outbox::outbox,
+            voice::record,
+            voice::recorded,
+            voice::recordings_left,
+            voice::discard,
+            voice::microphone_settings
         ])
         .register_asynchronous_uri_scheme_protocol("media", |_ctx, req, responder| {
             let path = req.uri().path().to_string();
@@ -912,6 +955,7 @@ fn main() {
         .on_window_event(|w, event| match event {
             tauri::WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
+                recorder::out_of_sight(w.app_handle());
                 put_away(w);
             }
             tauri::WindowEvent::DragDrop(event) => attach::dragged(w, event),
@@ -921,6 +965,7 @@ fn main() {
         .expect("the inbox window failed to start")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
+                recorder::stop();
                 outbox::finish();
                 setup::stop_between();
                 attach::leave();

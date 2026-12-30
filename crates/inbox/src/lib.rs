@@ -24,10 +24,12 @@ pub mod settings;
 pub mod setup;
 pub mod sokki;
 pub mod sorter;
+pub mod sound;
 pub mod store;
 pub mod sync;
 pub mod terminal;
 pub mod video;
+pub mod voice;
 pub mod watch;
 
 use serde_json::{json, Value};

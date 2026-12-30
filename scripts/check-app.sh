@@ -32,7 +32,12 @@ for f in "${programs[@]}"; do
   grep -q 'flags=.*runtime' <<<"$how" || no "$n has no hardened runtime"
   rights="$(codesign -d --entitlements - --xml "$f" 2>/dev/null || true)"
   [[ "$rights" != *get-task-allow* ]] || no "$n lets a debugger in"
-  [[ "$rights" != *audio-input* ]] || no "$n may use the microphone"
+  # Voice messages: without this right macOS doesn't even ask. Only the window records.
+  if [[ "$f" == "$main" ]]; then
+    [[ "$rights" == *audio-input* ]] || no "$n can't record: it isn't signed with app/src-tauri/Corvy.entitlements"
+  else
+    [[ "$rights" != *audio-input* ]] || no "$n may use the microphone"
+  fi
   if ! grep -q 'Signature=adhoc' <<<"$how"; then
     grep -q '^Authority=Developer ID Application' <<<"$how" || no "$n isn't signed with a Developer ID"
     grep -q '^Timestamp=' <<<"$how" || no "$n has no timestamp"
@@ -44,6 +49,7 @@ done
 for f in README AGPL-3.0 Libraries; do
   [[ -s "$app/Contents/Resources/Licenses/$f.txt" ]] || no "Licenses/$f.txt is missing"
 done
+info NSMicrophoneUsageDescription >/dev/null 2>&1 || no "the app doesn't say what it wants the microphone for; macOS would end it"
 codesign --verify --deep --strict "$app" || no "the signature doesn't hold"
 [[ $bad -eq 0 ]] && echo "app check: ${#programs[@]} programs for $arch, macOS $oldest or later"
 exit $bad

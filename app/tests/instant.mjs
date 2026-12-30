@@ -23,7 +23,7 @@ function app() {
   const text = (n) => Array.from({ length: 3 + (n * 7) % 22 }, (_, i) => words[(n * 5 + i * 3) % words.length]).join(' ');
   const people = ['Mira Sommer', 'Tom Berger', 'Nadia Vogt', 'Ben Weber'];
   const chats = Array.from({ length: 300 }, (_, i) => ({ chat_id: `!c${i}:x`, title: i ? `${people[i % 4]} ${i}` : 'The boat', network: ['whatsapp', 'signal', 'telegram'][i % 3], workspace: 'private', kind: i % 5 ? 'direct' : 'group',
-    unread: i % 9 ? 0 : 2, ts: now - i * 7 * MINUTE, last_activity: iso(now - i * 7 * MINUTE), last_message: { from: people[i % 4], text: text(i) }, state: i > 200 ? 'settled' : 'active', reactions: { each: 1, only: null }, files: true }));
+    unread: i % 9 ? 0 : 2, ts: now - i * 7 * MINUTE, last_activity: iso(now - i * 7 * MINUTE), last_message: { from: people[i % 4], text: text(i) }, state: i > 200 ? 'settled' : 'active', reactions: { each: 1, only: null }, files: true, voice: true }));
   const messages = Array.from({ length: 3000 }, (_, i) => ({ id: `$${i}`, from: i % 3 ? people[i % 4] : 'me', at: iso(now - (3000 - i) * 9 * MINUTE), ts: now - (3000 - i) * 9 * MINUTE, text: text(i),
     ...(i % 11 ? {} : { reply_to: { id: `$${i - 3}`, from: people[1], text: text(i - 3) } }), ...(i % 13 ? {} : { reactions: [{ emoji: '👍', from: people[2] }] }) }));
   const world = window.world = { silent: false, long: false, posts: [], messages, chats, n: 0, asked: {} };
@@ -36,6 +36,7 @@ function app() {
     reactions: () => [4, () => ({ reactions: {}, failed: [] })],
     react: ({ emoji }) => [40, () => [{ emoji, from: 'me' }]],
     post: ({ chatId, parts }) => { world.posts.push(...parts); return [3, () => ({ chat_id: chatId, n: ++world.n, out: world.posts.map((p) => ({ ...p, event_id: null })) })]; },
+    record: () => [120, () => `v${++world.n}`], recorded: ({ id }) => [80, () => ({ id, duration: 1000, size: 9000 })], recordings_left: () => [3, () => []],
     accounts: () => [30, () => ({})], drafts: () => [3, () => ({})], outbox: () => [3, () => []], updates: () => [3, () => ({})], setup_state: () => [3, () => 'ready'], settings: () => [3, () => ({ settings: [] })],
   };
   const heard = window.heard = {};
@@ -217,6 +218,31 @@ const saysNow = () => page.evaluate((word) => new Function(`return ${word}`)(), 
 await page.locator('.written.over .fixes button').click();
 say(was === 'bread,Undo' && (await saysNow()) === 'thread,Redo', `a word in it is taken back in the chat and on the card: ${was} → ${await saysNow()}`);
 await measure('and that, too, while the index says nothing', clicks('.written.over .fixes button', word), { whole: 'shown' });
+
+// A voice message: it is being recorded, it waits in the field, it stands in the
+// chat, each with its key. The microphone and the message take longer.
+await start();
+const spoken = async () => {
+  const all = [];
+  const step = async (key, seen) => {
+    if (key === 'd') await page.keyboard.down('Meta');
+    await page.evaluate((seen) => { window.next = pressing.next('keydown', new Function(`return (${seen}) ? 'seen' : ''`)); }, seen);
+    await pause(20 + Math.random() * 60);
+    await page.keyboard.press(key);
+    all.push(await page.evaluate(() => window.next));
+    await page.keyboard.up('Meta');
+  };
+  for (let i = 0; i < TIMES / 2; i++) {
+    await page.focus('#reply');
+    await step('d', "document.querySelector('#files .recording') && document.getElementById('voice').textContent.startsWith('Stop')");
+    await page.waitForFunction(() => live?.id);
+    await page.evaluate(() => { for (let t = 0; t < 1; t += 0.05) listened({ id: live.id, seconds: t, level: 60 }); window.had = document.querySelectorAll('#msgs .sound').length; });
+    await step('d', "document.querySelector('#files .voice .wave path') && !live");
+    await step('Enter', "document.querySelectorAll('#msgs .sound').length === window.had + 1 && !document.getElementById('files').firstChild");
+  }
+  return all;
+};
+await measure('a voice message: recording, listening, sending', spoken, { whole: 'seen' });
 
 // It would notice: work that takes three pictures, and one that waits for an answer.
 await start();

@@ -202,6 +202,7 @@ const settingsPage = (() => {
   // `at`: the setting it is about.
   function open(at) {
     closeMenu();
+    stopRecording();
     hush();
     // Without an open chat its keys do nothing, and nothing counts as read.
     Object.assign(now, { open: true, at, loaded: false, back: state.chat, list: [], rows: new Map(), cards: new Map(), wrong: new Map() });

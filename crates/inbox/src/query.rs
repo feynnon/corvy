@@ -13,6 +13,7 @@ use crate::files::Taken;
 use crate::kinds::file_name;
 use crate::place;
 use crate::store::{Space, Store, NEWS_SQL, PRIVATE, WORK};
+use crate::voice::Way;
 
 /// A moment (epoch milliseconds) as local time with its offset. A chat snoozed
 /// "until I wake it" waits until a day jiff can't show: that is its last one.
@@ -529,6 +530,7 @@ impl<'a> Reader<'a> {
         }
         if self.pictures {
             info["files"] = json!(Taken::of(self.store, room)?.is_some());
+            info["voice"] = json!(Way::of(self.store, room)?.is_some());
         }
         Ok(info)
     }
@@ -1615,6 +1617,9 @@ mod tests {
         st.set_files_taken("!li:x", Some(r#"{"m.file":{"mime_types":{"*/*":2}}}"#)).unwrap();
         assert_eq!(r(false).chat_info("!li:x").unwrap()["files"], Value::Null, "nor how to send files");
         assert_eq!((&r(true).chat_info("!li:x").unwrap()["files"], &r(true).chat_info("!wa:x").unwrap()["files"]), (&json!(true), &json!(false)));
+        assert_eq!(r(true).chat_info("!li:x").unwrap()["voice"], json!(false), "files, but no voice messages");
+        st.set_files_taken("!li:x", Some(r#"{"m.file":{"mime_types":{"*/*":2}},"org.matrix.msc3245.voice":{"mime_types":{"audio/mp4":2}}}"#)).unwrap();
+        assert_eq!((&r(true).chat_info("!li:x").unwrap()["voice"], &r(false).chat_info("!li:x").unwrap()["voice"]), (&json!(true), &Value::Null));
         let since = |ts| r(true).reactions_since("!li:x", ts, 0).unwrap()["reactions"].clone();
         assert_eq!(since(0)["$linkedin"].as_array().unwrap().len(), 3);
         assert_eq!(since(3), json!({}));

@@ -14,7 +14,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tauri::Emitter;
 
-use crate::{err, Res};
+use crate::{err, voice, Res};
 use inbox::config::{self, Owner};
 use inbox::files::{self, Preparing, Ready, Taken};
 use inbox::matrix::Client;
@@ -36,6 +36,20 @@ struct Item {
     /// The message it goes with, once ↩ was pressed.
     with: Option<String>,
     stop: Arc<AtomicBool>,
+    /// The user's own words (voice.rs): there is no other copy of them.
+    recorded: bool,
+}
+
+impl Item {
+    /// Whether it is still there when Corvy starts again.
+    fn outlasts(&self) -> bool {
+        self.recorded && voice::waits(&self.folder)
+    }
+}
+
+#[cfg(test)]
+pub fn outlasts(id: &str) -> bool {
+    items().get(id).is_some_and(Item::outlasts)
 }
 
 impl Drop for Item {
@@ -88,9 +102,9 @@ pub fn sweep() {
     }
 }
 
-/// At the end: nothing of what waited stays.
+/// At the end: nothing of what waited stays, but recordings that weren't sent.
 pub fn leave() {
-    items().clear();
+    items().retain(|_, item| item.outlasts());
     let _ = std::fs::remove_dir_all(waiting());
 }
 
@@ -165,7 +179,7 @@ fn put_in(chat: &str, came: Came, words: impl Fn(&str) -> u64) -> Res {
             Ok((name, size)) => {
                 let (id, folder) = new_folder().map_err(err)?;
                 put.push(json!({ "id": id, "name": name, "size": size, "looks": looks(&name), "words": words(looks(&name)) }));
-                let item = Item { chat: chat.into(), folder, from: Some(file), ready: None, with: None, stop: Default::default() };
+                let item = Item { chat: chat.into(), folder, from: Some(file), ready: None, with: None, stop: Default::default(), recorded: false };
                 items().insert(id, item);
             }
         }
@@ -174,6 +188,23 @@ fn put_in(chat: &str, came: Came, words: impl Fn(&str) -> u64) -> Res {
         errors.push(format!("Only {MOST} files go at once, so some were left out."));
     }
     Ok(json!({ "files": put, "errors": errors }))
+}
+
+/// A recording is a file from its first moment (voice.rs), under the number it has
+/// for good: also after a restart the server knows whether it already got it.
+pub fn recorded(id: &str, chat: &str, folder: PathBuf) {
+    let from = Some(folder.join("sound.wav"));
+    items().entry(id.into()).or_insert_with(|| Item { chat: chat.into(), folder, from, ready: None, with: None, stop: Default::default(), recorded: true });
+}
+
+/// Whether it left the reply field: it belongs to a message now.
+pub fn goes(id: &str) -> bool {
+    items().get(id).is_some_and(|item| item.with.is_some())
+}
+
+/// The sound of a recording that waits.
+pub fn sound(id: &str) -> Option<PathBuf> {
+    items().get(id).filter(|item| item.recorded).map(|item| item.folder.join("sound.wav"))
 }
 
 /// Files that were let go where nothing takes them.
@@ -220,6 +251,9 @@ fn about(id: &str, ready: &Ready, taken: Option<Taken>) -> Value {
 const GONE: &str = "The file was taken away.";
 
 fn make(app: &tauri::AppHandle, id: &str) {
+    if sound(id).is_some() {
+        return prepare(id, |chat, _, folder, _| voice::ready(chat, folder));
+    }
     let percent = |n: u8| { let _ = app.emit("getting-ready", json!({ "id": id, "percent": n })); };
     prepare(id, |chat, from, folder, stop| {
         let store = Store::open_read(&config::index_path())?;
@@ -235,15 +269,23 @@ fn make(app: &tauri::AppHandle, id: &str) {
 /// nothing of it stays but the reason. Whoever comes second finds nothing to do.
 fn prepare(id: &str, work: impl FnOnce(&str, &Path, &Path, &AtomicBool) -> anyhow::Result<Ready>) {
     // One after the other, so that thirty photos don't stop the Mac. They don't
-    // wait for a long video.
+    // wait for a long video, and what you just said waits for neither.
     static VIDEOS: Mutex<()> = Mutex::new(());
+    static VOICES: Mutex<()> = Mutex::new(());
     static OTHERS: Mutex<()> = Mutex::new(());
-    let Some(video) = items().get(id).and_then(|i| Some(looks(&i.from.as_ref()?.to_string_lossy()) == "video")) else { return };
-    let turn = if video { &VIDEOS } else { &OTHERS }.lock().unwrap_or_else(|broken| broken.into_inner());
+    let turn_of = |item: &Item| match &item.from {
+        None => None,
+        Some(_) if item.recorded => Some(&VOICES),
+        Some(from) if looks(&from.to_string_lossy()) == "video" => Some(&VIDEOS),
+        Some(_) => Some(&OTHERS),
+    };
+    let Some(turn) = items().get(id).and_then(turn_of) else { return };
+    let turn = turn.lock().unwrap_or_else(|broken| broken.into_inner());
     let (chat, folder, from, stop) = {
         let mut items = items();
         let Some(item) = items.get_mut(id) else { return };
         let Some(from) = item.from.take() else { return };
+        item.ready = None;
         (item.chat.clone(), item.folder.clone(), from, item.stop.clone())
     };
     let ready = work(&chat, &from, &folder, &stop);
@@ -252,8 +294,10 @@ fn prepare(id: &str, work: impl FnOnce(&str, &Path, &Path, &AtomicBool) -> anyho
     let mut items = items();
     match items.get_mut(id) {
         Some(item) => {
-            if ready.is_err() {
-                let _ = std::fs::remove_dir_all(&folder);
+            match &ready {
+                Err(_) if item.recorded => item.from = Some(from), // there is no other copy, so it can be tried again
+                Err(_) => { let _ = std::fs::remove_dir_all(&folder); }
+                Ok(_) => {}
             }
             item.ready = Some(ready.map_err(|e| e.to_string()));
         }
@@ -306,8 +350,21 @@ pub fn detach(id: String) {
     }
 }
 
+/// Its message was taken back. A recording is in the reply field again: there is
+/// no other copy, so only the user throws it away (voice.rs).
+pub fn give_back(id: &str) {
+    if let Some(item) = items().get_mut(id).filter(|item| item.recorded) {
+        item.with = None;
+        return;
+    }
+    remove(id, Duration::ZERO);
+}
+
 /// It isn't needed any more, after a while.
 pub fn remove(id: &str, after: Duration) {
+    if let Some(item) = items().get(id).filter(|item| item.recorded) {
+        voice::done(&item.folder);
+    }
     let id = id.to_string();
     let gone = move || {
         let gone = items().remove(&id);

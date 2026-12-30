@@ -7,7 +7,10 @@ import { server, tell as tellSent } from './outbox.mjs';
 // wanted. A file waits to be ready for as long as `hold` has its name.
 const desk = { next: [], errors: [], asked: [], hold: new Map(), broken: {}, here: new Map(), last: 0 };
 const LONGEST = 1000; // so many letters go along with a file here
-const TYPES = { picture: 'image/jpeg', video: 'video/mp4', file: 'application/pdf' };
+const TYPES = { picture: 'image/jpeg', video: 'video/mp4', file: 'application/pdf', voice: 'audio/wav' };
+// A recording is a file from its first moment (voice.mjs), whole once `ready` is there.
+export const recordingWaits = (id, ready) => desk.here.set(id, { id, name: 'Voice message', looks: 'voice', size: 40_000, ready });
+export const askedFor = (cmd) => desk.asked.filter((a) => a.cmd === cmd);
 export function attaching(cmd, args) {
   if (!['attach', 'make_ready', 'detach', 'forget_drop'].includes(cmd)) return undefined;
   desk.asked.push({ cmd, ...args });
@@ -30,7 +33,8 @@ export function attaching(cmd, args) {
     default: return null;
   }
 }
-const about = (f) => ({ id: f.id, name: f.now || f.name, size: f.size, looks: f.looks, picture: f.looks !== 'file', type: TYPES[f.looks], words: LONGEST, ...(f.looks === 'file' ? {} : { w: 1200, h: 900 }), ...(f.looks === 'video' ? { duration: 83_000 } : {}) });
+const flat = (f) => ['picture', 'video'].includes(f.looks);
+const about = (f) => ({ id: f.id, name: f.now || f.name, size: f.size, looks: f.looks, picture: flat(f), type: TYPES[f.looks], words: f.looks === 'voice' ? 0 : LONGEST, ...(!flat(f) ? {} : { w: 1200, h: 900 }), ...(f.looks === 'video' ? { duration: 83_000 } : {}) });
 // A message waits for its file, as in Rust.
 server.pack = async ({ id }) => { const f = desk.here.get(id); await f?.ready; if (desk.broken[f?.name]) throw desk.broken[f.name]; return about(f); };
 const hold = (name) => { let let_go; const wait = new Promise((r) => { let_go = r; }); desk.hold.set(name, { wait }); return () => { desk.hold.delete(name); let_go(); }; };

@@ -144,7 +144,9 @@ for arch in "${archs[@]}"; do
   echo "— $name $version"
   # From the inside out: the app's own signature seals the others.
   for h in "$app"/Contents/Helpers/*; do sign "org.local-inbox.$(basename "$h")" "$h"; done
-  sign org.local-inbox.inbox "$app"
+  # The window alone may ask for the microphone. (No comments in that file: macOS
+  # can't read rights with comments in them.)
+  sign org.local-inbox.inbox "$app" --entitlements app/src-tauri/Corvy.entitlements
   # What was built here is only for trying out.
   if (( ${#apps[@]} )); then BUILDER="$USER" scripts/check-app.sh "$app"; else scripts/check-app.sh "$app"; fi
   if $official; then

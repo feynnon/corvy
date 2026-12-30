@@ -31,9 +31,13 @@ const onItsWay = (o) => !o.failed && !o.event_id;
 // kind of file take it, else before it. If Rust sees that otherwise, it says so.
 function inParts(press, at, text, cards, to) {
   const [first] = cards, together = first && [...text].length <= (first.words ?? 0) && text !== first.name;
-  const parts = [...(text && !together ? [{ text }] : []), ...cards.map((file, i) => ({ text: i || !together ? '' : text, file }))];
+  const parts = [...(text && !together ? [{ text }] : []), ...cards.map((file, i) => ({ text: i || !together ? '' : text, file, ...(isRecording(file) ? { id: file.id, box: recordingPlayer(file) } : {}) }))];
   return parts.map((p, i) => ({ id: `${press}-${i + 1}`, at: at + i, to: i ? null : to, ...p }));
 }
+
+// A recording has one number for good (voice.js): whatever happens on the way, it is
+// the same message. And there is no other copy: taken back, it is in the field again.
+const isRecording = (f) => f?.looks === 'voice';
 
 // Everything you see happens in here, without waiting for anything.
 function sendNow(chat, typed) {
@@ -43,6 +47,7 @@ function sendNow(chat, typed) {
   // The place for files that aren't here yet: Photos may fetch one first.
   const outs = late.length ? [{ id: press, at, text, to, cards, late, waits: true }] : inParts(press, at, text, cards, to);
   for (const f of cards) f.img = document.querySelector(`#files [data-id="${f.id}"] img`);
+  for (const f of cards) if (f.player) Object.assign(f.player.audio, { currentTime: 0 }).pause();
   for (const one of late) one.taken = true;
   setGoing(chat, [...goingIn(chat), ...outs]);
   lastSent.set(chat, outs.at(-1));
@@ -198,8 +203,9 @@ async function takeBack(chat, all, keep) {
       maybe ||= !!it?.unsure;
     } else if (known(o)) ask(o).then((it) => { if (it?.unsure && !maybe) say(); }, () => {});
     setGoing(chat, goingIn(chat).filter((x) => x.id !== o.id));
+    if (!keep && isRecording(o.file) && !o.lost) throwAway(chat, o.file);
     if (!keep) continue;
-    const now = drafts.get(chat) || '', cards = (o.cards || []).filter((f) => !f.broken);
+    const now = drafts.get(chat) || '', cards = (isRecording(o.file) ? [o.file] : o.cards || []).filter((f) => !f.broken);
     if (o.text) drafts.set(chat, now.trim() ? `${o.text}\n${now}` : o.text);
     if (o.to && !quoted.has(chat)) quoted.set(chat, o.to);
     if (cards.length) attached.set(chat, [...cards, ...cardsOf(chat)]);

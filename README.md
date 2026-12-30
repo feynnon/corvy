@@ -31,6 +31,8 @@ and sort chats yourself. Everything else is the same.
   written down on this Mac.
 - **Send pictures, videos and files:** drag them in, paste them, or pick them. The
   place a photo was taken doesn't go with it.
+- **Record voice messages** (⌘D), listen to them before they go, and send them. That
+  needs nothing but Corvy.
 - **Text in pictures**, typed out by your Mac: a click on the picture's sign shows
   it, and you and your agents find it.
 - **Spaces for your chats.** Work and Private are there from the start, and you add
@@ -76,6 +78,7 @@ numbers of the first nine chats.
 | Write | ⌘R |
 | Send, new line | ↩, ⇧↩ |
 | Attach files | ⌘O, or ⌘V for what you copied |
+| Record a voice message, and stop; discard it | ⌘D, esc |
 | Answer an earlier message, a later one, none | ⌘↑, ⌘↓, esc |
 | React to the last message, or to the one you went up to; take it back in the list of who reacted | ⇧⌘E, ⌫ |
 | All chats, Needs reply, Unread, Official mail | ⇧⌘A, ⇧⌘R, ⇧⌘U, ⇧⌘O |
@@ -121,6 +124,27 @@ are still there after a restart, files are not.
   ready and sent; Cancel stops that and puts the words back into the field, or Corvy says
   that it was too late.
 - 200 MB is the most for one file, less where the network takes less (Signal 100 MB).
+
+## Recording voice messages
+
+Press **Voice** (⌘D) and speak; ⌘D again ends it. The recording then waits above your
+words: play it, send it with ↩, or throw it away with the cross. ↩ while you record ends
+it and sends it at once, and esc discards it, with a few seconds to take that back. Going
+to another chat ends it too, and it waits where you began. It arrives as a voice message, not
+as a file, and what you wrote beside it goes as a message of its own before it.
+
+The first time, macOS asks whether Corvy may use the microphone. Corvy listens only while
+the button says Stop; macOS shows its orange dot meanwhile. A recording stays on this Mac,
+readable only by you, until you send it or throw it away, also over a restart. If it can't
+be sent, it stays in the chat as not sent, and you can still hear it.
+
+Where a chat takes no voice messages, there is no button. The longest is what the network
+allows: five minutes on Slack, one minute on LinkedIn, an hour elsewhere. What was said is
+written down for you [as with those you get](#voice-messages); the others get only the
+recording.
+
+To dictate a text instead, use any program for that: what it types or pastes goes into the
+field, as in every app.
 
 ## Reacting with an emoji
 

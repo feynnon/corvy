@@ -16,6 +16,7 @@ import { reactor, reacting } from './react.mjs';
 import { agentAccess, isOn, notices, setting, settingUp, switchTo } from './settings.mjs';
 import { locating, locations, mapsAreOn, mapSquare } from './location.mjs';
 import { attaching, filing, waitingPicture } from './files.mjs';
+import { recording, recorder, SPEECH } from './voice.mjs';
 import { sharing, shared } from './album.mjs';
 import { things } from './things.mjs';
 import { drafting, reloading, restarting } from './drafts.mjs';
@@ -42,6 +43,7 @@ Object.assign(CHATS[1].last_message, { from: 'Paula Weber', kind: 'image', text:
 CHATS[2].picture = 'mxc://x/lost';
 CHATS[1].reactions = CHATS[2].reactions = { each: 1, only: null }; // WhatsApp and Signal; LinkedIn here takes none
 CHATS[1].files = CHATS[2].files = true; // nor files
+CHATS[1].voice = CHATS[2].voice = true; // nor voice messages
 const GROUP = [
   { id: '$g1', from: 'Paula Weber', picture: 'mxc://x/2', at: ago(200), text: 'Who is coming on Sunday?' },
   { id: '$g2', from: 'Paula Weber', picture: 'mxc://x/2', at: ago(199), text: '1 pm at ours' },
@@ -124,7 +126,7 @@ function made(cmd, args) {
     case 'newest_version': return { version: first.newest, this: '0.1.0' };
     case 'connect': return first.connect(args.bridge);
     case 'react': case 'reactions': return reactor(cmd, args, GROUP);
-    default: return drafting(cmd, args) ?? posting(cmd, args, sent) ?? setting(cmd, args) ?? locating(cmd, args) ?? attaching(cmd, args) ?? space(cmd, args, CHATS) ?? {};
+    default: return drafting(cmd, args) ?? posting(cmd, args, sent) ?? setting(cmd, args) ?? locating(cmd, args) ?? attaching(cmd, args) ?? recorder(cmd, args) ?? space(cmd, args, CHATS) ?? {};
   }
 }
 const REAL = process.env.REAL === '1';
@@ -165,7 +167,7 @@ SOUND.writeUInt16LE(1, 32); SOUND.writeUInt16LE(8, 34); SOUND.write('data', 36);
 // Each call has to fit its command in the app: the name, no argument it doesn't
 // know, none missing. Tauri says so only when the button is pressed.
 const src = join(ui, '..', 'src-tauri', 'src');
-const rust = (await Promise.all(['main.rs', 'settings.rs', 'attach.rs', 'drafts.rs', 'outbox.rs', 'updates.rs'].map((f) => readFile(join(src, f), 'utf8')))).join('\n');
+const rust = (await Promise.all(['main.rs', 'settings.rs', 'attach.rs', 'drafts.rs', 'outbox.rs', 'voice.rs', 'updates.rs'].map((f) => readFile(join(src, f), 'utf8')))).join('\n');
 const listed = rust.slice(rust.indexOf('generate_handler!['), rust.indexOf('])', rust.indexOf('generate_handler![')));
 const COMMANDS = Object.fromEntries([...rust.matchAll(/#\[tauri::command[^\]]*\]\s*(?:pub )?(?:async )?fn (\w+)\(([^)]*)\)/g)]
   .filter(([, name]) => new RegExp(`\\b${name}\\b`).test(listed))
@@ -190,6 +192,7 @@ function answer(cmd, args) {
     case 'list_chats': return cli('chats', '--include-hidden', ...(args.network ? [args.network] : [])).chats;
     case 'read_chat': return cli('read', args.chatId, '80', '--include-hidden');
     case 'search': return cli('search', '--include-hidden', ...args.query.split(/\s+/)).hits;
+    case 'recordings_left': return [];
     default: return {}; // post, mark_read, set_agent_access, connect: recorded only
   }
 }
@@ -208,10 +211,11 @@ const server = createServer(async (req, res) => {
     try { res.end(JSON.stringify(await answer(cmd, args))); } catch (e) { res.statusCode = 500; res.end(JSON.stringify({ error: String(e) })); }
     return;
   }
-  if (req.url.endsWith(encodeURIComponent('$voice'))) {
-    const [from, to] = (req.headers.range || 'bytes=0-').slice(6).split('-').map((n) => (n ? Number(n) : SOUND.length - 1));
-    res.writeHead(206, { 'content-type': 'audio/wav', 'accept-ranges': 'bytes', 'content-range': `bytes ${from}-${to}/${SOUND.length}` });
-    return res.end(SOUND.subarray(from, to + 1));
+  const heard = req.url.endsWith(encodeURIComponent('$voice')) ? SOUND : /(attached%2F|%24)v1\d{3}(%2Flarge)?$/.test(req.url) && SPEECH;
+  if (heard) {
+    const [from, to] = (req.headers.range || 'bytes=0-').slice(6).split('-').map((n) => (n ? Number(n) : heard.length - 1));
+    res.writeHead(206, { 'content-type': 'audio/wav', 'accept-ranges': 'bytes', 'content-range': `bytes ${from}-${to}/${heard.length}` });
+    return res.end(heard.subarray(from, to + 1));
   }
   if (req.url.startsWith('/media/picture')) {
     const mxc = decodeURIComponent(req.url.slice('/media/'.length)).slice('picture/'.length);
@@ -498,7 +502,7 @@ if (!REAL) {
   const item = (n) => page.getByRole('menuitem', { name: n }).click();
   const focus = () => page.evaluate(() => document.activeElement.id);
   check((await page.locator('#chat header button').count()) === 1 && !(await page.locator('#chat header kbd').count()), 'the header has one button and no keys');
-  check((await page.locator('.compose button').evaluateAll((all) => all.map((b) => b.id || b.type).join())) === 'attach,submit', 'where you write there is only what is about the message');
+  check((await page.locator('.compose button').evaluateAll((all) => all.map((b) => b.id || b.type).join())) === 'attach,voice,submit', 'where you write there is only what is about the message');
   await more.click();
   const all = await lines();
   check(all.join() === 'Pin ⇧⌘P,Mute ⇧⌘M,Snooze… ⌘S,Settle ⌘E,Move to… In Work ⌥⌘M,Keep from agents They may read' && (await more.getAttribute('aria-expanded')) === 'true', 'it opens the chat’s menu, which says how things are: ' + all);
@@ -602,7 +606,7 @@ if (!REAL) {
   const keysOf = (s) => page.evaluate((x) => [...document.querySelectorAll(x)].map((k) => k.textContent).join(' '), s);
   await page.locator('#filter').click();
   const shown = await keysOf('.menu kbd, .compose kbd');
-  check(shown === '⌘O ↩ ⇧⌘A ⌥⌘2 ⌥⌘3 ⌥⌘4 ⇧⌘R ⇧⌘U ⇧⌘O', 'the buttons and menus show their keys: ' + shown);
+  check(shown === '⌘O ⌘D ↩ ⇧⌘A ⌥⌘2 ⌥⌘3 ⌥⌘4 ⇧⌘R ⇧⌘U ⇧⌘O', 'the buttons and menus show their keys: ' + shown);
   await page.keyboard.press('Escape');
   await page.keyboard.press('Meta+2');
   check(await title('Family'), '⌘2 opens the second chat');
@@ -728,6 +732,7 @@ if (!REAL) {
 
   const open = async (name) => { await page.locator('#chats .row', { hasText: name }).locator('.main').click(); await title(name); await page.waitForFunction((n) => state.info?.title.includes(n), name); };
   await filing({ page, check, out, sent, open });
+  await recording({ page, check, out, sent, open });
   await forget(page);
   await sharing({ page, check, out, sent, answers: slowly, family: CHATS[1], open });
   await things({ page, check, out, sent, answers: slowly, family: CHATS[1], open });

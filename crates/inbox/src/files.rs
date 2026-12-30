@@ -17,6 +17,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use crate::matrix::{answer_to, Client};
+use crate::sound::Format;
 use crate::store::Store;
 use crate::{kinds, moving, picture, video};
 
@@ -24,6 +25,8 @@ const PICTURE: &str = "m.image";
 const VIDEO: &str = "m.video";
 const SOUND: &str = "m.audio";
 const FILE: &str = "m.file";
+/// What the user recorded: sent as `m.audio`, but a bridge says apart how it wants it.
+const VOICE: &str = "org.matrix.msc3245.voice";
 
 /// Signal takes no larger pictures, and WhatsApp makes them smaller itself.
 const LONGEST: u32 = 4096;
@@ -41,11 +44,11 @@ pub struct Taken(Map<String, Value>);
 /// What of `com.beeper.room_features` is kept for that; None: no files.
 pub(crate) fn taken_in(features: &Value) -> Option<String> {
     let all = features["file"].as_object()?;
-    let kept: Map<String, Value> = [PICTURE, VIDEO, SOUND, FILE]
+    let kept: Map<String, Value> = [PICTURE, VIDEO, SOUND, FILE, VOICE]
         .into_iter()
         .filter_map(|kind| {
             let mut one = Map::new();
-            for key in ["mime_types", "caption", "max_caption_length", "max_size"] {
+            for key in ["mime_types", "caption", "max_caption_length", "max_size", "max_duration"] {
                 if let Some(v) = all.get(kind)?.get(key) {
                     one.insert(key.into(), v.clone());
                 }
@@ -66,7 +69,15 @@ impl Taken {
     }
 
     fn any(&self) -> bool {
-        self.0.values().any(|kind| kind["mime_types"].as_object().is_some_and(|m| m.values().any(|l| l.as_i64() > Some(0))))
+        self.0.iter().any(|(name, kind)| name != VOICE && kind["mime_types"].as_object().is_some_and(|m| m.values().any(|l| l.as_i64() > Some(0))))
+    }
+
+    /// The first of these formats that arrives as a voice message, not as a file
+    /// with a sound in it; with the largest size in bytes and the length in
+    /// seconds, if the bridge says one. None: the chat takes no voice messages.
+    pub(crate) fn voice(&self, formats: &[Format]) -> Option<(Format, u64, Option<u64>)> {
+        let format = *formats.iter().find(|f| self.level(VOICE, f.mime()) > 1)?;
+        Some((format, self.most(VOICE, u64::MAX), self.0[VOICE]["max_duration"].as_u64().filter(|s| *s > 0)))
     }
 
     /// The bridge looks a format up in the same order.
@@ -101,6 +112,7 @@ impl Taken {
             "picture" => PICTURE,
             "video" => VIDEO,
             "sound" => SOUND,
+            "voice" => return 0,
             _ => FILE,
         })
     }
@@ -118,18 +130,29 @@ pub struct Ready {
     pub ms: Option<u64>,
     /// A small picture of it, and what it is (image/jpeg or image/png).
     pub small: Option<(Vec<u8>, String, (u32, u32))>,
+    /// Only of a voice message: how loud it is from start to end (voice.rs).
+    pub wave: Option<Vec<u32>>,
 }
 
 impl Ready {
     /// A plain file, as it is.
     pub fn file(name: &str, mime: &str, path: PathBuf) -> Ready {
         let size = std::fs::metadata(&path).map_or(0, |m| m.len());
-        Ready { kind: FILE, name: name.into(), mime: mime.into(), path, size, sides: None, ms: None, small: None }
+        Ready { kind: FILE, name: name.into(), mime: mime.into(), path, size, sides: None, ms: None, small: None, wave: None }
     }
 
-    /// How the window shows it: picture, video, sound or file.
+    pub fn voice(name: &str, mime: &str, path: PathBuf, ms: u64, wave: Vec<u32>) -> Ready {
+        Ready { kind: SOUND, ms: Some(ms), wave: Some(wave), ..Ready::file(name, mime, path) }
+    }
+
+    fn called(&self) -> String {
+        if self.wave.is_some() { "The voice message".into() } else { format!("“{}”", self.name) }
+    }
+
+    /// How the window shows it: picture, video, voice, sound or file.
     pub fn looks(&self) -> &'static str {
         match self.kind {
+            _ if self.wave.is_some() => "voice",
             PICTURE => "picture",
             VIDEO => "video",
             SOUND => "sound",
@@ -420,7 +443,7 @@ impl Packing<'_> {
     /// its own; so does one that is the file's name, because the network would
     /// take it for just that.
     pub fn together(&self, room: &str, file: &Ready, text: &str) -> Result<bool> {
-        Ok(text.is_empty() || (self.taken(room)?.caption(file.kind, text) && text != file.name))
+        Ok(text.is_empty() || (file.wave.is_none() && self.taken(room)?.caption(file.kind, text) && text != file.name))
     }
 
     /// Puts the file onto the local server and returns the message with it.
@@ -429,7 +452,7 @@ impl Packing<'_> {
         let network: Option<String> =
             self.store.db.query_row("SELECT network FROM rooms WHERE room_id = ?1", [room], |r| r.get(0)).optional()?.flatten();
         network.map_or(Ok(()), |n| (self.ready)(&n))?;
-        let bytes = std::fs::File::open(&file.path).with_context(|| format!("“{}” isn’t on this Mac any more", file.name))?;
+        let bytes = std::fs::File::open(&file.path).with_context(|| format!("{} isn’t on this Mac any more", file.called()))?;
         // Only a video needs the small one: the bridges can't make it here.
         let small = match &file.small {
             Some((bytes, mime, _)) if file.kind == VIDEO => Some(self.client.upload(&bytes[..], bytes.len() as u64, mime)?),
@@ -460,6 +483,10 @@ fn content_of(file: &Ready, url: &str, small: Option<&str>, text: &str, reply_to
     }
     let body = if text.is_empty() { &file.name } else { text };
     let mut content = json!({ "msgtype": file.kind, "body": body, "filename": file.name, "url": url, "info": info });
+    if let Some(wave) = &file.wave {
+        content["org.matrix.msc3245.voice"] = json!({});
+        content["org.matrix.msc1767.audio"] = json!({ "duration": file.ms, "waveform": wave });
+    }
     if let Some(id) = reply_to {
         content["m.relates_to"] = answer_to(id);
     }
@@ -537,7 +564,7 @@ mod tests {
             std::fs::write(&path, name).unwrap();
             let small = (kind == VIDEO).then(|| (b"still".to_vec(), "image/jpeg".to_string(), (256, 144)));
             let (sides, ms) = ((kind != FILE).then_some((1920, 1080)), (kind == VIDEO).then_some(12_500));
-            Ready { kind, name: name.into(), mime: mime.into(), path, size: name.len() as u64, sides, ms, small }
+            Ready { kind, name: name.into(), mime: mime.into(), path, size: name.len() as u64, sides, ms, small, wave: None }
         }
 
         fn packing<T>(&self, client: &Client, how: impl FnOnce(&Packing) -> T) -> T {
@@ -587,6 +614,23 @@ mod tests {
         let uploads = c.uploads.lock().unwrap();
         let types: Vec<_> = uploads.iter().map(|(mime, bytes)| (mime.as_str(), bytes.as_slice())).collect();
         assert_eq!(types, [("image/jpeg", &b"a.jpg"[..]), ("image/jpeg", b"still"), ("video/mp4", b"b.mp4")]);
+    }
+
+    /// What was recorded is a voice message for every bridge, and nothing goes
+    /// along with it: the words in the field are a message of their own.
+    #[test]
+    fn a_voice_message_is_one_and_goes_alone() {
+        let c = Chat::new();
+        let path = c.dir.path().join("ready");
+        std::fs::write(&path, "opus").unwrap();
+        let ready = Ready::voice("Voice message.ogg", "audio/ogg; codecs=opus", path, 12_346, vec![0, 50, 100]);
+        assert!(!c.packing(&c.client, |p| p.together("!r:x", &ready, "Listen")).unwrap());
+        assert_eq!(c.pack(&ready, "", None).unwrap(), json!({
+            "msgtype": "m.audio", "body": "Voice message.ogg", "filename": "Voice message.ogg", "url": "mxc://x/1",
+            "info": { "mimetype": "audio/ogg; codecs=opus", "size": 4, "duration": 12_346 },
+            "org.matrix.msc3245.voice": {},
+            "org.matrix.msc1767.audio": { "duration": 12_346, "waveform": [0, 50, 100] },
+        }));
     }
 
     #[test]

@@ -88,6 +88,7 @@ function drop(chat, ids) {
 }
 
 function takeAway(chat, f) {
+  if (f.looks === 'voice') { throwAway(chat, f); return; }
   drop(chat, [f.id]);
   trouble(chat);
   detach(f);
@@ -105,7 +106,8 @@ function drawFiles() {
   const chat = here(), box = $('files');
   if (!box) return;
   // What stays as it is isn't drawn again: a click may be on its way to it.
-  const all = inOrder(cardsOf(chat)), sign = JSON.stringify([chat, all, coming.has(chat)]);
+  const all = inOrder(cardsOf(chat)), listens = live?.chat === chat && [!!live.off, !!live.asks];
+  const sign = JSON.stringify([chat, all.map((f) => (isRecording(f) ? f.id : f)), coming.has(chat), listens]);
   if (box.sign === sign) return;
   box.sign = sign;
   const away = (f) => el('button', { type: 'button', class: 'away', 'aria-label': `Remove ${f.name}`, title: 'Remove', onclick: () => takeAway(chat, f) }, drawing('close'));
@@ -122,7 +124,7 @@ function drawFiles() {
   const line = (f) => el('div', { class: 'line', role: 'listitem', 'data-id': f.id, title: f.name },
     drawing('file'), el('span', { class: 'name', text: f.name }), el('span', { class: 'how', text: how(f) || size(f.size) }), away(f));
   const tiles = all.filter(flat), lines = all.filter((f) => !flat(f));
-  box.replaceChildren(...[tiles.length && el('div', { class: 'tiles' }, tiles.map(tile)), ...lines.map(line),
+  box.replaceChildren(...[tiles.length && el('div', { class: 'tiles' }, tiles.map(tile)), ...lines.map((f) => (f.looks === 'voice' ? recordingCard(f, away(f)) : line(f))), recordingLine(chat),
     coming.has(chat) && el('div', { class: 'line', role: 'listitem' }, el('span', { class: 'how', role: 'status', text: 'Getting the files…' }),
       el('button', { type: 'button', class: 'away', 'aria-label': 'Stop getting the files', title: 'Stop', onclick: () => callOff(chat) }, drawing('close')))].filter(Boolean));
   fit();
@@ -135,6 +137,7 @@ function drawTrouble() {
   if (!what || !$('reply')) return;
   $('reply').form.before(el('div', { class: 'error', id: 'unsent', role: 'alert' },
     el('div', {}, what.map((w) => el('div', { text: w }))),
+    what.includes(NO_MICROPHONE) && el('button', { type: 'button', class: 'btn', text: 'Open System Settings', onclick: () => invoke('microphone_settings').catch((e) => notice(String(e), true)) }),
     el('button', { type: 'button', class: 'act', 'aria-label': 'Dismiss', title: 'Dismiss', onclick: () => trouble(chat) }, drawing('close'))));
   fit();
 }

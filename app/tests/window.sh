@@ -15,6 +15,9 @@
 # rest, all through the real window.
 # X,Y places the window, for example on a hidden display.
 # OPEN=CHAT_ID opens that chat instead of the first; its sounds play muted.
+# MICROPHONE=FILE records two seconds of that sound file (never the real microphone),
+# plays them muted and discards them; only with --review, in a chat that takes voice
+# messages.
 # OPEN=settings opens the settings and prints how each is set.
 set -euo pipefail
 here="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -31,7 +34,7 @@ if $slow; then
   trap 'pkill -CONT -f "$bridges" || true' EXIT
   pkill -STOP -f "$bridges"
 fi
-open -g -n -W ${1:+--env "LOCAL_INBOX_WINDOW_AT=$1"} ${copy:+--env "LOCAL_INBOX_DATA=$copy"} ${OPEN:+--env "LOCAL_INBOX_OPEN=$OPEN"} --env "LOCAL_INBOX_SELFTEST=$out" "$app"
+open -g -n -W ${1:+--env "LOCAL_INBOX_WINDOW_AT=$1"} ${copy:+--env "LOCAL_INBOX_DATA=$copy"} ${OPEN:+--env "LOCAL_INBOX_OPEN=$OPEN"} ${MICROPHONE:+--env "LOCAL_INBOX_MICROPHONE=$MICROPHONE"} --env "LOCAL_INBOX_SELFTEST=$out" "$app"
 jq . "$out"
 jq -e '.ms_until_shown | .networks < 3000 and .list < 3000' "$out" >/dev/null || { echo "FAIL: the window stayed empty too long" >&2; exit 1; }
 if [[ "${OPEN:-}" != settings ]]; then
