@@ -215,17 +215,17 @@ whether your phone still has it. Agents get the same as `missing`.
 
 ## Places
 
-A place someone sends shows with its name and address. A click offers to open it in the
-Maps app; Apple then learns exactly where it is. Of a live location WhatsApp passes on only where it began, so Corvy shows that and
-says when it was; to follow someone, take your phone.
+A place someone sends shows on a map in the message, with its name and address. A click
+opens the map large, with everyone in the chat who began to share where they are within
+eight hours. From there **Open in Maps** shows it in the Maps app; Apple then learns
+exactly where it is. Of a live location WhatsApp passes on only where it began, so Corvy
+shows that and says when it was; to follow someone, take your phone.
 
-**Show places on a map** (in the [settings](#settings), off unless you turn it on)
-draws a map into the message. A click opens it large, with everyone in the chat who
-began to share where they are within eight hours. The map comes from
+The map comes from
 [OpenFreeMap](https://openfreemap.org), a free service with the data of
 [OpenStreetMap](https://www.openstreetmap.org/copyright), when the message comes into
-sight. For a city that is 10 to 15 MB, once; 300 MB at most stay on this Mac, and
-turning it off deletes them.
+sight. For a city that is 10 to 15 MB, once; 300 MB at most stay on this Mac. This is
+what others learn from it:
 
 - **The service learns** your internet address and the area: always a whole block, 12
   kilometres across in the middle of Europe, 20 at the equator and 4 far in the north.
@@ -234,6 +234,9 @@ turning it off deletes them.
 - **Whoever sent the place** can find out that someone looked at it, and near which large
   city: they can ask the same service whether that area was asked for shortly before. In
   a city others ask for it all the time, out in the country hardly anyone does.
+
+If you don't want that, turn off **Show places on a map** in the [settings](#settings):
+then nobody is asked, the maps on this Mac are deleted, and a place is its name and address.
 
 ## Spaces
 
@@ -279,7 +282,7 @@ corvy settings --json               # for programs
 | `voice-check` | Check voice messages with Claude; their text then leaves this Mac | off |
 | `picture-text` | Read the text in pictures | on |
 | `sort-chats` | Sort new chats into Work and Private | on |
-| `maps` | Show places on a map; OpenFreeMap then learns their area | off |
+| `maps` | Show places on a map; OpenFreeMap then learns their area | on |
 | `updates` | Look for a new version every day | on |
 | `agents.NETWORK` | Agents may read this network, for example `agents.signal` | on |
 
@@ -378,9 +381,9 @@ Signal doesn't ring for notes to yourself: they come from your own account
 
 - **Local only.** Every process binds to `127.0.0.1`. Federation is off. No
   telemetry, no URL previews, no crash reporting. Corvy itself asks the internet for
-  two things: once a day whether there is a new version, which you can turn off, and
-  maps, which are off unless you turn them on. Reach it from elsewhere only through
-  your own Tailscale, if you want to.
+  two things: once a day whether there is a new version, and the
+  [map around a place](#places) in a chat you look at. You can turn off both. Reach it
+  from elsewhere only through your own Tailscale, if you want to.
 - **Upstream unchanged.** Tuwunel and the bridges are pinned to release tags in
   [`versions.env`](versions.env) and built from those tags as they are.
   `scripts/update.sh` moves the pins. Fixes go upstream as pull requests; this

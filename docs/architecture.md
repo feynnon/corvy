@@ -219,8 +219,8 @@ as `place` wherever they may read the chat. WhatsApp's bridge says only where a 
 location began, never where it went, so the window says "was here at", never "is"
 ([what the networks pass on](research/live-location-2026-12.md)).
 
-The **map** behind it is the one thing besides Claude that asks someone outside, and
-only with the setting `maps` on (`map.rs`). The window says which place it shows; Rust
+The **map** behind it asks someone outside, unless the user turns the setting `maps` off
+(`map.rs`). The window says which place it shows; Rust
 works out the block of 12 × 12 squares of a fixed grid it is in and loads all of it,
 in a fixed order, from `tiles.openfreemap.org`. So the service learns an area 4 to 20
 kilometres across, depending on how far north it is, and the Mac's internet address.

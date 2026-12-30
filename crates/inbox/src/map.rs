@@ -1,5 +1,5 @@
 //! Maps for the places in chats, from OpenFreeMap: OpenStreetMap's data, no
-//! account. Off until the user turns `maps` on, and only the window asks.
+//! account. Only the window asks, and nobody once the user has turned `maps` off.
 //!
 //! The service must not learn a place, only its area. So whatever is looked at,
 //! the same whole block of a fixed grid is loaded, in a fixed order: someone

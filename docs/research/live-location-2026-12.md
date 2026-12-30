@@ -79,8 +79,11 @@ WhatsApp group can be on one map today, without moving.
 
 ## What was built (2026-12-29)
 
-- Places with a map in the message, and all starts of a chat on one large map, with OpenFreeMap as in the table; off
-  until it is turned on ([architecture](../architecture.md)).
+- Places with a map in the message, and all starts of a chat on one large map, with OpenFreeMap as in the table
+  ([architecture](../architecture.md)).
+- Maps are on from the start (decided by the owner on 2026-12-30, knowing the last point of this list): off, hardly
+  anyone would find them. The README and the setting say who learns what, and the setting turns them off. If a command
+  turns them on again after that, the window says so.
 - Not with the picture in the message: counted, hardly any location has one (100 × 100 where it does).
 - Not with MapLibre: Corvy needs a tenth of it. Its own drawing (`app/ui/map.js`) is some 420 lines and takes 17 ms for
   a move in a full window. The fullest square of a city centre had 800 kB, 10,000 shapes and 70,000 corners.

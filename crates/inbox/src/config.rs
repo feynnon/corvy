@@ -144,8 +144,9 @@ pub struct Settings {
     pub picture_text: bool,
     /// Sorts new chats into Work and Private.
     pub sort_chats: bool,
-    /// Shows places on a map. OpenFreeMap then learns their area (map.rs), so
-    /// it is off unless the user turns it on.
+    /// Shows places on a map. OpenFreeMap then learns their area (map.rs), not
+    /// the place. On unless the user turns it off: without it a place is only
+    /// a name.
     pub maps: bool,
     /// Asks GitHub once a day whether there is a new version.
     pub look_for_updates: bool,
@@ -153,7 +154,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { voice_text: true, ask_claude: false, picture_text: true, sort_chats: true, maps: false, look_for_updates: true }
+        Settings { voice_text: true, ask_claude: false, picture_text: true, sort_chats: true, maps: true, look_for_updates: true }
     }
 }
 

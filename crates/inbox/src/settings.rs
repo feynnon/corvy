@@ -433,7 +433,7 @@ pub fn list(r: &Reader) -> Result<(Vec<Value>, Vec<String>)> {
     let noted = |what: &What| Ok::<_, anyhow::Error>(what.note(r.store)?.filter(|n| n.until.is_none()));
     let mut usual = Settings::default();
     match Settings::load_strictly() {
-        Err(e) => trouble.push(format!("{e:#}. Until then voice messages and pictures aren’t read, and new chats aren’t sorted.")),
+        Err(e) => trouble.push(format!("{e:#}. Until then voice messages and pictures aren’t read, new chats aren’t sorted, and places have no map.")),
         Ok(mut settings) => {
             for s in &SWITCHES {
                 let waits = waits(s.name, r.store);
@@ -520,12 +520,10 @@ mod tests {
     }
 
     #[test]
-    fn what_protects_the_user_is_off_until_they_say_so() {
+    fn of_what_leaves_the_mac_only_maps_are_on_from_the_start() {
         let mut usual = Settings::default();
-        for s in SWITCHES.iter().filter(|s| s.guard.is_some()) {
-            assert!(!*(s.field)(&mut usual), "{}", s.name);
-        }
-        assert!(SWITCHES.iter().any(|s| s.name == "voice-check" && s.guard.is_some()));
+        let guarded: Vec<_> = SWITCHES.iter().filter(|s| s.guard.is_some()).map(|s| (s.name, *(s.field)(&mut usual))).collect();
+        assert_eq!(guarded, [("voice-check", false), ("maps", true)]);
     }
 
     #[test]

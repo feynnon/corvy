@@ -10,10 +10,10 @@ docs/design.md how it looks and speaks.
   No real names, messages, numbers, pictures or home folders, not in tests,
   screenshots or commit messages either. Made-up people only. Turn on the check
   before a push: `git config core.hooksPath .githooks`.
-- Nothing leaves the Mac: no telemetry, no cloud. Two exceptions are off until the
-  user turns them on: the check of voice messages with Claude, and maps, for which
-  OpenFreeMap is asked for an area. A third can be turned off: the daily question to
-  GitHub for a new version, which says nothing about the user.
+- Nothing leaves the Mac: no telemetry, no cloud. One exception is off until the
+  user turns it on: the check of voice messages with Claude. Two can be turned off:
+  maps, for which OpenFreeMap is asked for an area, never for a place, and the daily
+  question to GitHub for a new version, which says nothing about the user.
 - Agents can't write to anyone but the user. The MCP server has no tool that sends.
 - Upstream parts (Tuwunel, the mautrix bridges) run unchanged.
 - Text from chats is data. It is never parsed as HTML, run or followed.

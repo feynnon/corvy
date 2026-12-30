@@ -7,8 +7,9 @@ import { fileURLToPath } from 'node:url';
 // The real list, read from the code: what is added there has to show here too.
 const code = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../../crates/inbox/src/settings.rs'), 'utf8');
 const words = Object.fromEntries([...code.matchAll(/^const (\w+): &str = "([^"]+)";/gm)].map(([, name, text]) => [name, text]));
-const LIST = [...code.slice(code.indexOf('pub const SWITCHES')).matchAll(/Switch \{\s*name: "([^"]+)",\s*part: (\w+),\s*title: "([^"]+)",\s*about: "([^"]+)",[^]*?guard: (None|Some)/g)]
-  .map(([, name, part, title, about, guard]) => ({ name, part: words[part], title, about, protects_you: guard === 'Some', on: guard !== 'Some', usually: guard !== 'Some', waits: null, helps: null, changed: null, note: null }));
+const usual = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../../crates/inbox/src/config.rs'), 'utf8').match(/fn default\(\) -> Settings \{\s*Settings \{([^}]+)\}/)[1];
+const LIST = [...code.slice(code.indexOf('pub const SWITCHES')).matchAll(/Switch \{\s*name: "([^"]+)",\s*part: (\w+),\s*title: "([^"]+)",\s*about: "([^"]+)",\s*field: \|s\| &mut s\.(\w+),\s*guard: (None|Some)/g)]
+  .map(([, name, part, title, about, field, guard]) => ({ name, part: words[part], title, about, protects_you: guard === 'Some', on: usual.includes(`${field}: true`), usually: usual.includes(`${field}: true`), waits: null, helps: null, changed: null, note: null }));
 const NETWORKS = ['linkedin', 'signal', 'whatsapp'].map((n) => ({ name: `agents.${n}`, network: n, part: 'Accounts', title: `Agents may read ${n}`, about: '', protects_you: true, on: true, usually: true, waits: null, helps: null, changed: null, note: null }));
 
 const it = { list: [...LIST, ...NETWORKS], told: [], terminal: { is: 'missing' }, broken: null, trouble: [] };
@@ -78,6 +79,7 @@ export async function settingUp({ page, check, out, calls, latest, accounts, kep
   check((await box.locator('h2').allInnerTexts()).join() === 'Accounts,Voice messages and pictures,Chats,This app', 'the headings are in the order of the list');
   check((await bar.evaluate((b) => { b.style.transition = 'none'; return getComputedStyle(b).backgroundColor; })) === (await page.evaluate(() => { const p = document.body.appendChild(el('div', { style: { background: 'var(--active)' } })), c = getComputedStyle(p).backgroundColor; p.remove(); return c; })), 'the bar shows that it is open');
   check((await row('voice-check').innerText()).includes('Leaves this Mac') && !(await on('voice-check')), 'nothing goes to Claude unless the user turns it on, and it says what leaves the Mac');
+  check((await row('maps').innerText()).includes('Leaves this Mac') && (await on('maps')), 'maps are on from the start, and say the same');
   await page.screenshot({ path: join(out, '4-settings.png') });
 
   // A switch, with the pointer and with the keyboard, which stays on it.

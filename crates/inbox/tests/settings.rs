@@ -134,14 +134,22 @@ fn turning_maps_off_deletes_them_whoever_does_it() {
         std::fs::write(maps.join("14-8186-5448.pbf"), "made-up").unwrap();
     };
     let tile = inbox::map::Tile::parse("14/8186/5448").unwrap();
-    // Off from the start: nothing is shown, and nobody is asked.
+    // On from the start, also with a file from before there were maps.
+    std::fs::write(dir.path().join("settings.json"), r#"{ "sort_chats": true }"#).unwrap();
     area();
+    assert_eq!(in_window(dir.path(), || inbox::map::tile(tile)).unwrap(), b"made-up");
+    assert!(notices(dir.path(), &store).is_empty());
+    // Off: nothing is shown, whatever still lies there, and nobody is asked.
     in_window(dir.path(), || {
+        settings::set(&store, &What::from_key("maps").unwrap(), false, By::Window).unwrap();
+        assert!(!maps.exists());
+        area();
         assert!(!Settings::load().maps && inbox::map::tile(tile).is_none());
         assert!(!inbox::map::load(40.0, -30.0).unwrap());
     });
+    // That was the user's word. A command turns it on again, so they are told,
+    // and who learns what.
     shell(dir.path(), &["settings", "maps", "on"]).unwrap();
-    // A command did that, so the user is told, and who learns what.
     let told = notices(dir.path(), &store);
     assert_eq!((told.len(), told[0]["title"].as_str()), (1, Some("Places are now shown on a map")));
     assert!(told[0].to_string().contains("OpenFreeMap learns"), "{told:?}");

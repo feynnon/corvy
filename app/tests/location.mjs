@@ -75,11 +75,21 @@ export async function locations({ page, check, out, chats, slowly, switchMaps, o
   }
   add(TRIP.chat_id, TRIP.title, MESSAGES);
   const by = (a, b) => a.every((n, i) => Math.abs(n - b[i]) < 0.002);
+  // From the start, without having set anything.
+  it.here = [at(0, 0)];
   await page.evaluate(() => refresh());
   await open('Weekend');
-  await settled();
+  await page.waitForFunction(() => document.querySelector('.map.there'));
+  check(it.on() && it.asked.length > 0, 'a place is on a map without turning anything on');
 
-  // Off, as it is from the start.
+  // Off.
+  await switchMaps(false);
+  await page.evaluate(() => refreshStatus());
+  await page.waitForFunction(() => !document.querySelector('.map'));
+  await page.evaluate(() => map.forget());
+  Object.assign(it, { here: [], asked: [], squares: [], had: new Set() });
+  await open('Weekend');
+  await settled();
   check((await page.locator('.map').count()) === 0 && it.squares.length === 0 && it.asked.length === 0, 'without maps nobody is asked for one, and none is drawn');
   const said = (await card('$mia').innerText()).replace(/\s+/g, ' ');
   check(said.includes('Live location') && /Mia was here at \d.*\. Follow it in WhatsApp on your phone\./.test(said) && !/40\.|google|https/.test(said), 'a live location says who was where it begins and when, without numbers and links: ' + said);
@@ -372,8 +382,6 @@ export async function locations({ page, check, out, chats, slowly, switchMaps, o
   await ground('$mia').waitFor();
   await settled();
   check((await page.locator('.map').count()) > 0 && (await page.locator('.map.there').count()) === 0, 'nothing of the old maps stayed in the window');
-  await switchMaps(false);
-  await page.evaluate(() => refreshStatus());
   it.fails = false;
   for (const chat of made) { chats.splice(chats.indexOf(chat), 1); slowly.delete(chat.chat_id); }
   await page.evaluate(() => refresh());

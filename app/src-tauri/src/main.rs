@@ -254,7 +254,7 @@ fn dictate(on: bool) -> Res {
     Ok(Value::Null)
 }
 
-/// Has the map around a place loaded, if the user turned maps on. The service
+/// Has the map around a place loaded, unless the user turned maps off. The service
 /// is asked for the whole area, never for the place (inbox::map).
 #[tauri::command]
 async fn load_map(lat: f64, long: f64) -> Res {
