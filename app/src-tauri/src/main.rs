@@ -693,6 +693,19 @@ fn watch(app: tauri::AppHandle) {
     });
 }
 
+/// Tests: as with every key, which nobody presses here. It ends what one ⌘Z takes back.
+fn an_event_goes_by() {
+    #[cfg(target_os = "macos")]
+    if let Some(main) = objc2::MainThreadMarker::new() {
+        use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType};
+        let zero = objc2_foundation::NSPoint::ZERO;
+        let event = NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(
+            NSEventType::ApplicationDefined, zero, NSEventModifierFlags::empty(), 0.0, 0, None, 0, 0, 0,
+        );
+        event.into_iter().for_each(|e| NSApplication::sharedApplication(main).postEvent_atStart(&e, false));
+    }
+}
+
 /// Tests: LOCAL_INBOX_SELFTEST=FILE writes what the real window shows, how long
 /// after the start it first showed it, and how long a message takes from ↩ to the
 /// chat, to FILE and quits. Nothing is sent: outbox::tested.
@@ -771,10 +784,12 @@ fn self_check(app: tauri::AppHandle) {
     } else {
         js
     };
-    // With a sound file for a microphone, and on a copy: dictates two seconds of it, counts the words
-    // that come into the field and takes them out again with ⌘Z, which leaves what was written before. If voice messages are on and the chat takes
-    // them, it records two seconds, plays them muted and throws them away.
-    let js = if std::env::var_os("LOCAL_INBOX_MICROPHONE").is_some() && inbox::config::moved("LOCAL_INBOX_DATA").is_some() {
+    // With a sound file for a microphone, and on a copy: dictates two seconds of it, counts
+    // the words that come into the field, and takes them back, which leaves what was written
+    // before; the rest waits, for it clicks on other things. If voice messages are on and the
+    // chat takes them, it records two seconds, plays them muted and throws them away.
+    let dictates = std::env::var_os("LOCAL_INBOX_MICROPHONE").is_some() && inbox::config::moved("LOCAL_INBOX_DATA").is_some();
+    let js = if dictates {
         format!(
             "{{ const v = window.voice ||= {{}}, card = document.querySelector('#files .voice'), wait = (ms) => new Promise((r) => setTimeout(r, ms)); \
              if (here() && !v.dictates) {{ v.dictates = 'listens'; $('reply').focus(); document.execCommand('insertText', false, 'Before'); record(true).then(() => wait(2000)).then(() => {{ v.heard = live?.levels.length; record(); v.from = Date.now(); v.dictates = 'writes'; }}); }} \
@@ -783,7 +798,8 @@ fn self_check(app: tauri::AppHandle) {
              if ('undone' in v && takesVoice() && !v.began) {{ v.began = true; record(false).then(() => wait(2000)).then(() => {{ v.bars = live?.levels.length; v.said = troubles.get(here()); record(); }}); }} \
              const a = card?.querySelector('audio'); \
              if (a && !v.kept && cardsOf(here())[0].ready) {{ v.kept = v.plays = true; v.waves = card.querySelector('.wave path').getAttribute('d').length; a.muted = true; \
-               a.play().then(() => wait(700)).then(() => {{ v.seconds = a.duration; v.played = a.currentTime; card.querySelector('.away').click(); }}, (e) => {{ v.error = String(e); }}).then(() => {{ v.plays = false; }}); }} }} {js}"
+               a.play().then(() => wait(700)).then(() => {{ v.seconds = a.duration; v.played = a.currentTime; card.querySelector('.away').click(); }}, (e) => {{ v.error = String(e); }}).then(() => {{ v.plays = false; }}); }} }} \
+             if (here() && !('undone' in window.voice)) JSON.stringify({{ voice: window.voice }}); else {{ {js} }}"
         )
     } else {
         js
@@ -806,6 +822,9 @@ fn self_check(app: tauri::AppHandle) {
         // Settings have no field to write in, and some chats have no messages.
         let mut pressing = (open != "settings").then_some(None::<std::time::Instant>);
         while std::time::Instant::now() < end {
+            if dictates {
+                let _ = app.run_on_main_thread(an_event_goes_by);
+            }
             let script = if pressing.is_some() { &first } else { &js };
             let (tx, rx) = std::sync::mpsc::channel();
             if let Some(w) = app.get_webview_window("main") {

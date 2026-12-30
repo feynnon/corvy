@@ -15,9 +15,10 @@
 # rest, all through the real window.
 # X,Y places the window, for example on a hidden display.
 # OPEN=CHAT_ID opens that chat instead of the first; its sounds play muted.
-# MICROPHONE=FILE records two seconds of that sound file (never the real microphone),
-# plays them muted and discards them; only with --review, in a chat that takes voice
-# messages.
+# MICROPHONE=FILE dictates two seconds of that sound file (never the real microphone) and
+# takes the words back; only with --review. It needs Sokki, or the speech model in the
+# copy's folder `speech`. With voice messages turned on in the copy's settings, and in a
+# chat that takes them, it also records one, plays it muted and discards it.
 # OPEN=settings opens the settings and prints how each is set.
 set -euo pipefail
 here="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -42,6 +43,9 @@ if [[ "${OPEN:-}" != settings ]]; then
 fi
 # How much there is to see on the first picture of each video; 0 is an empty one.
 jq -e '.page | ((.films // []) | all(. > 0)) and .film_click != false' "$out" >/dev/null || { echo "FAIL: a video shows no picture, or a click doesn't play it: $(jq -c '.page | [.films, .film_click]' "$out")" >&2; exit 1; }
+if [[ -n "${MICROPHONE:-}" ]]; then
+  jq -e '.page.voice | .words > 0 and .undone' "$out" >/dev/null || { echo "FAIL: dictating brings no words, or they can’t be taken back: $(jq -c .page.voice "$out")" >&2; exit 1; }
+fi
 if [[ -n "$copy" ]]; then
   sqlite3 "$copy/index.sqlite" "SELECT 'put away: ' || group_concat(place) FROM places;
     SELECT count(*) || ' corrected by hand' FROM workspaces WHERE by = 'you';
