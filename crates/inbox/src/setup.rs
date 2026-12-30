@@ -348,6 +348,7 @@ fn not_from_elsewhere() -> Result<()> {
 fn alone() -> Result<fs::File> {
     let lock = fs::File::create(config::data_dir().join("setup.lock"))?;
     lock.try_lock().map_err(|_| anyhow!("Corvy is being set up already"))?;
+    takeover::no_way_back();
     Ok(lock)
 }
 
@@ -699,7 +700,11 @@ fn server_url() -> String {
 
 fn server_answers() -> bool {
     let url = format!("{}/_matrix/client/versions", server_url());
-    ureq::get(&url).timeout(Duration::from_secs(5)).call().is_ok()
+    let answers = ureq::get(&url).timeout(Duration::from_secs(5)).call().is_ok();
+    if answers {
+        takeover::no_way_back();
+    }
+    answers
 }
 
 /// The server hasn't answered, not even once in all that time.

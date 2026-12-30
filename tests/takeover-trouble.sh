@@ -9,7 +9,7 @@
 #   WINDOW_AT=X,Y tests/takeover-trouble.sh Corvy.app [NAME…]
 #
 # NAME: only these of the cases below; each starts with a fresh copy of the old
-# installation. KEEP_GOING=1 goes through all, whatever fails. Takes two hours.
+# installation. KEEP_GOING=1 goes through all, whatever fails. Takes three hours.
 set -euo pipefail
 source "$(dirname "$0")/old-installation.sh"
 shift
@@ -67,17 +67,26 @@ END
 # that works and leaves it when it ends.
 current="$data/tuwunel/db/CURRENT"
 server_that_fails() { instead_of tuwunel 99.1 <<<"echo changed > '$current'; exit 1"; }
-newer_server() {
+newer_server() {  # [WHAT IT DOES FIRST]
   instead_of tuwunel 99.1 <<END
+${1:-}
 [ ! -e '$data/tuwunel/current' ] || mv '$data/tuwunel/current' '$current'
 "$programs/real-tuwunel" "\$@" &
 trap 'kill \$!; wait; mv "$current" "$data/tuwunel/current"; echo changed > "$current"; exit' TERM
 wait
 END
 }
+# A new version, whose server can read what the last one has left.
+server_that_reads_it() {
+  repaired tuwunel; newer_server
+  cp "$kept/data/tuwunel/db/CURRENT" "$data/tuwunel/current"
+  touch "$programs/inbox"
+}
+# As after a restart of the Mac, whatever the cut has left.
+server_starts() { launchctl bootstrap "gui/$uid" "$agents/$labels.tuwunel.plist" 2>/dev/null || true; }
 runs_from() { grep -q "<string>$2" "$agents/$labels.$1.plist"; }  # SERVICE FOLDER
 moves_to() {  # SERVICE FOLDER: waits for the moment when it does
-  local end=$((SECONDS + 120))
+  local end=$((SECONDS + 200))
   until runs_from "$1" "$2"; do (( SECONDS < end )) || fail "$1 never moved"; sleep 0.05; done
 }
 cut_off_when() {  # SERVICE: setup, until it has moved
@@ -86,6 +95,7 @@ cut_off_when() {  # SERVICE: setup, until it has moved
   moves_to "$1" "$mine/"
   cut_off "$programs/inbox setup"; wait $setup || true
 }
+stage() { jq -r .stage "$kept/stage.json"; }
 cut_off() {  # PROGRAM: as when the power goes
   pkill -9 -f "$1" || fail "it was over before the cut"
   within 5 "… and it is cut off" bash -c "! pgrep -f '$1'"
@@ -96,10 +106,11 @@ refused() {  # WORDS COMMAND…: it fails and says so
   grep -qF "$words" "$top/said" || fail "it says: $(cat "$top/said")"
   ok "it says: $words"
 }
+stays() { is "$1" "going_back $all 7" "$(stage) $(services) $(from "$data/bin/")"; }  # WHAT: with the old ones, although not all run
 all_from_the_app() { is "it is the app after all, for all of them" "$all 7" "$(services) $(from "$mine/")"; }
-put_right() {
-  open_app 60
-  is "$1" "moved $all 7" "$(jq -r .stage "$kept/stage.json") $(services) $(from "$mine/")"
+put_right() {  # WHAT [SECONDS]
+  open_app "${2:-60}"
+  is "$1" "moved $all 7" "$(stage) $(services) $(from "$mine/")"
   within 30 "… and they run" all_up
 }
 # What came since the app: it must not go when something else fails.
@@ -314,20 +325,131 @@ server_migrated_and_failed() {
   is "… and what the copy took the place of is still there" changed "$(cat "$kept"/replaced/*/tuwunel/db/CURRENT)"
 }
 
-# The same, but the power goes in between. Launchd has started the new server again
-# since; for all we know it has answered, and there are messages that aren't in the
-# copy.
+# The same, but the power goes in between, and the server of the next version doesn't
+# run either. Launchd has started the first one again since; for all we know it has
+# answered. So the old one only gets a copy from right before the second, and the one
+# from before the app stays the way out that somebody can take by hand.
 server_nobody_watched() {
   server_that_fails
-  cut_off_when tuwunel
-  refused "the local server did not start" inbox setup
-  grep -q "Nothing is lost, and a newer version of Corvy may put it right. A copy of everything from before is in $kept/data" "$top/said" || fail "it says: $(cat "$top/said")"
-  ok "… and where the copy is"
-  is "… which is there, and wasn't used" "yes changed" "$([[ "$(cat "$kept/data/tuwunel/db/CURRENT")" == MANIFEST* && ! -e "$kept/replaced" ]] && echo yes) $(cat "$current")"
-  is "… and all are there and wait for a new version" "$all moving true" "$(services) $(jq -r '"\(.stage) \(.only_on)"' "$kept/stage.json")"
-  repaired tuwunel; newer_server; cp "$kept/data/tuwunel/db/CURRENT" "$data/tuwunel/current"; touch "$programs/inbox"
-  put_right "one that can read the data puts it right"
+  cut_off_when tuwunel; server_starts
+  within 30 "the new server has changed its data" grep -q changed "$current"
+  repaired tuwunel; server_that_fails; touch "$programs/inbox"
+  refused "nor put it back: the store for your chats did not start" inbox setup
+  grep -q "A copy of everything from before is in $kept/data" "$top/said" || fail "it says: $(cat "$top/said")"
+  is "… and where the copy is, which is from before the app" MANIFEST "$(cut -d- -f1 "$kept/data/tuwunel/db/CURRENT")"
+  is "… and there is only one more" 1 "$(ls "$kept" "$kept/replaced" | grep -cx 'again\|[0-9][0-9]*')"
+  stays "… and all are there"
+  server_that_reads_it
+  put_right "a new version that can read the data puts it right" 330
   nothing_lost
+}
+
+# On the way back from a server that never answered, the power goes when the old one
+# runs again. What comes then isn't in the copy. And at the next start something has
+# taken its port, which looks as if it didn't open its data.
+old_server_ran_on() {
+  local setup taken
+  instead_of tuwunel 99.1 <<<'exit 1'
+  env "${moved[@]}" "$programs/inbox" setup 2>/dev/null & setup=$!
+  moves_to tuwunel "$mine/"; moves_to tuwunel "$data/bin/"
+  cut_off "$programs/inbox setup"; wait $setup || true
+  is "it was on the way back" going_back "$(stage)"
+  server_starts
+  one_more
+  launchctl bootout "gui/$uid/$labels.tuwunel"; within 30 "its port is free" bash -c "! nc -z 127.0.0.1 $base"
+  /usr/bin/nc -lk 127.0.0.1 $base >/dev/null & taken=$!
+  server_starts
+  env "${moved[@]}" "$programs/inbox" setup 2>"$top/said" & setup=$!
+  until grep -q "to the app again" "$top/said" || ! kill -0 $setup 2>/dev/null; do sleep 1; done
+  repaired tuwunel; kill $taken
+  wait $setup || fail "it says: $(cat "$top/said")"
+  within 30 "all run" all_up
+  is "… and nothing took the place of the server's data" "" "$(ls "$kept" | grep replaced)"
+  nothing_lost
+  still_the_last
+}
+
+# The new server never answers in time, and the power goes on the way back. Then it
+# does come up. And the next start is cut off as well, when it has the old one's
+# launchd file back.
+server_came_late() {
+  local setup
+  newer_server "trap 'sleep 5; exit' TERM; until [ -e '$home/go' ]; do sleep 1; done"
+  env "${moved[@]}" "$programs/inbox" setup 2>/dev/null & setup=$!
+  moves_to tuwunel "$mine/"
+  within 200 "it goes back" grep -q going_back "$kept/stage.json"
+  cut_off "$programs/inbox setup"; wait $setup || true
+  runs_from tuwunel "$mine/" || fail "the cut came too late"
+  sleep 10; touch "$home/go"; server_starts
+  one_more
+  env "${moved[@]}" "$programs/inbox" setup 2>/dev/null & setup=$!
+  moves_to tuwunel "$data/bin/"
+  cut_off "$programs/inbox setup"; wait $setup || true
+  is "… and was cut off twice" going_back "$(stage)"
+  inbox setup 2>"$top/said" || fail "it says: $(cat "$top/said")"
+  all_from_the_app
+  within 30 "… and they run" all_up
+  is "… and nothing took the place of the server's data" "" "$(ls "$kept" | grep replaced)"
+  nothing_lost
+  still_the_last
+}
+
+# The way there is cut off, and then there is a version with one more network. Its
+# server answers until it has to start again for that, and then never again.
+server_answered_once() {
+  local setup
+  cut_off_when tuwunel; server_starts
+  cp -c "$programs/mautrix-slack" "$programs/mautrix-linkedin"
+  instead_of mautrix-linkedin "$now" <<END
+touch '$home/asked'; until [ -e '$home/go' ]; do sleep 0.2; done
+exec "$programs/real-mautrix-linkedin" "\$@"
+END
+  newer_server "[ ! -e '$home/go' ] || exit 1"; touch "$programs/inbox"
+  env "${moved[@]}" "$programs/inbox" setup 2>"$top/said" & setup=$!
+  within 60 "a network is added" ls "$home/asked"
+  is "… with the new server, in between" yes "$(pgrep -f "$programs/real-tuwunel" >/dev/null && echo yes)"
+  one_more
+  touch "$home/go"
+  ! wait $setup || fail "it should have failed"
+  grep -q "nor put it back: the store for your chats did not start" "$top/said" || fail "it says: $(cat "$top/said")"
+  stays "it says that the server doesn't run"
+  is "… and nothing took the place of its data" "" "$(ls "$kept" | grep 'replaced\|again')"
+  rm "$home/go"; repaired mautrix-linkedin; touch "$programs/inbox"
+  put_right "a new version puts it right" 330
+  nothing_lost
+  still_the_last
+}
+
+# The new server never answers, and the old Slack doesn't run any more. But the old
+# server does. Nothing may take it away: not somebody who wants to go back, and not
+# the next version, whose server doesn't run either.
+old_server_is_better() {
+  local setup server
+  instead_of tuwunel 99.1 <<<'exit 1'
+  env "${moved[@]}" "$programs/inbox" setup 2>"$top/said" & setup=$!
+  moves_to tuwunel "$mine/"
+  mv "$data/bin/mautrix-slack" "$home/"
+  printf '#!/bin/sh\nexit 1\n' > "$top/program"; chmod +x "$top/program"; mv "$top/program" "$data/bin/mautrix-slack"
+  launchctl kill TERM "gui/$uid/$labels.mautrix-slack"
+  ! wait $setup || fail "it should have failed"
+  grep -q "nor put it back: Slack did not start" "$top/said" || fail "it says: $(cat "$top/said")"
+  stays "all but Slack go on as before"
+  one_more
+  server="$(pids | grep -o 'tuwunel=.*')"
+  refused "Going back did not work: Slack did not start" inbox setup --undo
+  stays "… and still do"
+  is "… the server without a break" "$server" "$(pids | grep -o 'tuwunel=.*')"
+  still_the_last
+  repaired tuwunel; server_that_fails; touch "$programs/inbox"
+  refused "Going back did not work: Slack did not start" inbox setup
+  is "the next version has tried it" yes "$(grep -q "nor does the app's server run, back again" "$top/said" && echo yes || cat "$top/said")"
+  stays "… and they still do"
+  still_the_last
+  mv "$home/mautrix-slack" "$data/bin/"
+  open_app 60
+  as_before "with a Slack that runs it is all as before"
+  nothing_lost
+  still_the_last
 }
 
 # The new server works, and only it opens its data from then on. Slack doesn't run.
@@ -374,8 +496,7 @@ updated_meanwhile() {
 # since the copy was made. This one gets a copy from right before the update.
 newer_server_meanwhile() {
   cut_off_when tuwunel
-  # As after a restart of the Mac.
-  launchctl bootstrap "gui/$uid" "$agents/$labels.tuwunel.plist" 2>/dev/null || true
+  server_starts
   one_more
   server_that_fails; touch "$programs/inbox"
   refused "no answer after 120 seconds. Everything goes on as before." inbox setup
@@ -414,8 +535,8 @@ copy_that_stays() {
   is "it doesn't go to an app without a server" "$all 7" "$(services) $(from "$data/bin/")"
   is "… and the data is where it was" changed "$(cat "$current")"
   chflags nouchg "$kept/data"
-  open_app 330
-  as_before "the next start puts the copy in its place"
+  server_that_reads_it
+  put_right "a new version that can read the data puts it right" 330
   nothing_lost
 }
 
@@ -494,7 +615,7 @@ END
   app_pid="$(pgrep -f "$mine/Contents/MacOS/")"
   osascript -l JavaScript -e "ObjC.import('AppKit'); $.NSRunningApplication.runningApplicationWithProcessIdentifier($app_pid).terminate" >/dev/null
   wait $opened || true
-  is "it was quit in the middle" "moving" "$(jq -r .stage "$kept/stage.json")"
+  is "it was quit in the middle" "moving" "$(stage)"
   (( $(from "$data/bin/") > 0 )) || fail "too late"
   sleep 20  # by now it has stopped
   is "… none of them stays stopped" "$all" "$(services)"
@@ -503,7 +624,7 @@ END
   open_app 12
   is "the next start goes on with it, and the window says so" yes "$([[ "$(said)" == *"If you quit, it goes on the next time you open Corvy."* ]] && echo yes || said)"
   open_app 90
-  is "… until it is done" "moved $all 7" "$(jq -r .stage "$kept/stage.json") $(services) $(from "$mine/")"
+  is "… until it is done" "moved $all 7" "$(stage) $(services) $(from "$mine/")"
   nothing_lost
 }
 
@@ -621,7 +742,7 @@ login_lost() {
   is "… and nothing was touched" "$before 7" "$(pids) $(from "$data/bin/")"
   repaired mautrix-signal; rm "$secrets/owner.json"
   inbox setup 2>/dev/null
-  is "the app takes over" "moved $all 7" "$(jq -r .stage "$kept/stage.json") $(services) $(from "$mine/")"
+  is "the app takes over" "moved $all 7" "$(stage) $(services) $(from "$mine/")"
   is "… with a copy" yes "$([[ -s "$kept/data/tuwunel/db/CURRENT" ]] && echo yes)"
   sums="$(sums)" device="$(matrix GET account/whoami | jq -r .device_id)"
   nothing_lost
@@ -632,6 +753,7 @@ login_lost() {
 cases=("$@")
 (( $# )) || cases=(not_opened port_taken killed_once another_copy quit_before_the_check slow_before dead_before no_room no_room_any_more
   power_cut power_cut_on_the_way_back migrated_and_failed server_migrated_and_failed server_nobody_watched server_that_answered
+  old_server_ran_on server_came_late server_answered_once old_server_is_better
   migrated_and_undone newer_than_the_app updated_meanwhile newer_server_meanwhile cut_off_from_the_data copy_that_stays no_way_back
   only_slow one_stays quit_in_between updated_to_a_broken_one removed_meanwhile deleted_while_it_waits without_programs login_lost)
 bad=()
