@@ -85,6 +85,16 @@ figcaption b { font-weight: 600; color: var(--text); }
 .pill { background: var(--new); color: var(--new-text); border-radius: 10px; padding: 0 7px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .btn { border: 1px solid var(--line); background: var(--bg); color: var(--text); border-radius: var(--r); padding: 5px 10px; font: 500 12px/1.4 var(--font); }
 .btn.main { background: var(--me); border-color: var(--me); color: #fff; font-weight: 600; }
+.btn, .ib, .over button { cursor: pointer; transition: background var(--quick); }
+.btn:hover, .btn.h { background: var(--hover); } .btn.main:hover, .btn.main.h { background: var(--me-over); }
+.over { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 14px 16px; padding: 20px; min-height: 0; } .over > span { color: var(--soft); font-size: 13px; } .over small { color: var(--muted); font-size: 12px; }
+.over .sw2, .over .qu, .over .wd, .over .mi { all: unset; cursor: pointer; transition: background var(--quick); }
+.over .sw2 { box-sizing: border-box; width: 28px; height: 16px; padding: 2px; border-radius: 999px; background: var(--edge); } .over .sw2::before { content: ""; display: block; width: 12px; height: 12px; border-radius: 50%; background: #fff; }
+.over .sw2:is(:hover, .h) { background: color-mix(in srgb, var(--text) 14%, var(--edge)); }
+.over .qu { padding-left: 8px; border-left: 2px solid currentColor; color: var(--soft); font-size: 12px; line-height: 18px; } .over .qu:is(:hover, .h) { color: var(--text); background: color-mix(in srgb, currentColor 8%, transparent); }
+.over .wd { text-decoration: underline dotted; text-underline-offset: 3px; } .over .wd:is(:hover, .h) { background: color-mix(in srgb, currentColor 14%, transparent); }
+.over .mi { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 12px 0 10px; border-radius: 8px; } .over .mi:is(:hover, .h) { background: color-mix(in srgb, var(--text) 9%, transparent); }
+.over > button { justify-self: start !important; white-space: nowrap; }
 .ib { all: unset; box-sizing: border-box; display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: var(--r); color: var(--soft); transition: background var(--quick); }
 .ib.word { width: auto; padding: 0 6px; font: 500 12px/1 var(--font); }
 .ib .k { width: 16px; height: 16px; color: inherit; }
@@ -343,7 +353,7 @@ tr.g td { padding-top: 26px; border-top: 0; font-weight: 600; }
     <tr><td>Ungelesen</td><td>Name fett, Text kräftiger, am Ende der Zeile das goldene Auge und „2 new“</td></tr>
     <tr><td>Neu im offenen Chat</td><td>goldene Linie „New“ über der ersten Nachricht, die du noch nicht gesehen hast. Sie bleibt, solange der Chat offen ist.</td></tr>
     <tr><td>Ausgewählt</td><td>blauer Grund über die ganze Zeile, kein Streifen am Rand</td></tr>
-    <tr><td>Zeiger darüber</td><td>leicht abgesetzter Grund, rechts erscheinen die Knöpfe</td></tr>
+    <tr><td>Zeiger darüber</td><td>leicht abgesetzter Grund und die Hand, rechts erscheinen die Knöpfe</td></tr>
     <tr><td>Angeheftet</td><td>steht oben, mit einer Nadel hinter dem Namen</td></tr>
     <tr><td>Abgemeldet</td><td>eine Zeile über den Einstellungen nennt das Netzwerk, daneben „Connect“. Ohne Klick zu sehen.</td></tr>
     <tr><td>Zurückgestellt</td><td>steht unter „Snoozed“, statt der Uhrzeit der Zeitpunkt der Rückkehr</td></tr>
@@ -371,6 +381,27 @@ tr.g td { padding-top: 26px; border-top: 0; font-weight: 600; }
     <figure class="yes"><div class="stage night" style="flex-direction:row;align-items:center;justify-content:space-between"><span style="display:flex;gap:8px;align-items:center;color:var(--muted);font-size:12px"><b style="font-weight:600;font-size:15px;color:var(--text)">Lea Krause</b><span class="tag">Work</span><span style="display:flex;gap:4px;align-items:center">{{K snooze}}Tue 09:00</span>{{K kept}}</span><button type="button" class="ib" aria-label="More">{{K dots}}</button></div><figcaption>{{YES}}<span><b>Richtig.</b> Eine Strichstärke, eine Größe, und nur, was nicht wie üblich ist.</span></figcaption></figure>
     <figure class="no"><div class="stage night" style="flex-direction:row;align-items:center;justify-content:space-between"><b style="font-weight:600;font-size:15px">Lea Krause</b><span style="display:flex;gap:12px;align-items:center;font-size:17px">📌<svg class="k" viewBox="0 0 16 16" style="width:22px;height:22px;stroke-width:.7">{{P mute}}</svg>⏰<span class="btn main" style="padding:4px 9px">✓</span></span></div><figcaption>{{NO}}<span><b>Falsch.</b> Emoji neben Linien, verschiedene Größen, ein zweiter blauer Knopf.</span></figcaption></figure>
   </div>
+  <h3>Unter dem Zeiger</h3>
+  <p>Was man anklicken kann, sagt es vor dem Klick, immer doppelt: Der Zeiger wird zur Hand, und das Element selbst hebt sich ab. Das dauert 120 Millisekunden, und nichts verschiebt sich. Fahr hier darüber; rechts steht, wie es dann aussieht.</p>
+  <div class="two">
+    <div><h3>Nacht</h3><div class="stage night over">{{OVER}}</div></div>
+    <div><h3>Tag</h3><div class="stage day over">{{OVER}}</div></div>
+  </div>
+  <div class="wide"><table class="states">
+    <tr><th>Element</th><th>unter dem Zeiger</th></tr>
+    <tr><td>Zeile der Liste, Überschrift, Knopf mit Rand</td><td>Grund <code>--hover</code>, Schrift <code>--text</code></td></tr>
+    <tr><td>Knopf nur mit Zeichen, Wörter am Ende einer Zeile</td><td>Grund <code>--chip</code></td></tr>
+    <tr><td>Blauer Knopf, eingeschalteter Schalter</td><td><code>--me-over</code></td></tr>
+    <tr><td>Ausgeschalteter Schalter</td><td>14 % <code>--text</code> auf <code>--edge</code></td></tr>
+    <tr><td>Zeile im Menü, Emoji zur Auswahl</td><td>9 % <code>--text</code></td></tr>
+    <tr><td>Reaktion</td><td>10 % <code>--text</code> auf ihrem Grund</td></tr>
+    <tr><td>Zitat, berichtigtes Wort, Undo in einer Meldung</td><td>8, 14 und 16 % der Schriftfarbe als Grund</td></tr>
+    <tr><td>Wörter, die ein Knopf sind</td><td>unterstrichen; wenn sie es schon sind, <code>--accent</code> oder ohne ihr Grau</td></tr>
+    <tr><td>Welle, Karte, Video</td><td>was noch nicht gehört ist, wird kräftiger; 8 % <code>--text</code> über der Karte; die Scheibe unter dem Dreieck wird dunkler</td></tr>
+    <tr><td>Bild</td><td>die Lupe, sonst nichts</td></tr>
+    <tr><td>Video</td><td>der normale Zeiger, die Hand nur über dem Dreieck</td></tr>
+    <tr><td>Knopf, der gerade nicht geht</td><td>der normale Zeiger, nichts hebt sich ab</td></tr>
+  </table></div>
 </section>
 
 <section id="bewegung">

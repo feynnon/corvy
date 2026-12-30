@@ -12,6 +12,7 @@
   --bubble: light-dark(#ffffff, #212439);    /* the field you write in, a voice message */
   --float: light-dark(#ffffff, #1e2135);     /* menus */
   --me: #4c59bf;                             /* what you write, the one blue button: the raven's wing */
+  --me-over: #5b69d2;                        /* that button under the pointer */
   --hover: light-dark(#e4e5ed, #26293a);     /* under the pointer */
   --active: light-dark(#dfe3fb, #2d3360);    /* the open chat */
   --chip: light-dark(#e1e4f0, #2c304b);      /* tags, a group of buttons */

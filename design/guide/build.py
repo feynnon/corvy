@@ -70,7 +70,7 @@ states = (row('lea', name=K('pin')) + row('ben', cls='new', end=fresh) + row('jo
 # --- colours -------------------------------------------------------------------------
 worst = {ink: w for ink, _, w in table(day, night)}
 ABOUT = re.findall(r'^  --([\w-]+): (?:light-dark\(#|#)[^;]+;(?:\s*/\* (.+?) \*/)?', css, re.M)
-GERMAN = {'side': 'Spalte mit den Chats', 'bg': 'Knöpfe mit Rand', 'pane': 'der offene Chat', 'bubble': 'Antwortfeld, Sprachnachricht', 'float': 'Menüs', 'float-line': 'Rand von Menüs', 'new-ink': '„2 new“ in der Liste', 'me': 'was du schreibst, der eine blaue Knopf', 'hover': 'unter dem Zeiger',
+GERMAN = {'side': 'Spalte mit den Chats', 'bg': 'Knöpfe mit Rand', 'pane': 'der offene Chat', 'bubble': 'Antwortfeld, Sprachnachricht', 'float': 'Menüs', 'float-line': 'Rand von Menüs', 'new-ink': '„2 new“ in der Liste', 'me': 'was du schreibst, der eine blaue Knopf', 'me-over': 'dieser Knopf unter dem Zeiger', 'hover': 'unter dem Zeiger',
           'active': 'der offene Chat', 'chip': 'Schildchen, Knopfgruppen', 'chip-on': 'der gedrückte Knopf darin', 'text': 'Namen, Nachrichten', 'soft': 'zweite Zeile, Zeichen', 'muted': 'Uhrzeiten, Zahlen, Hinweise', 'me-text': 'deine Nachrichten',
           'me-soft': 'Uhrzeit in deinen Nachrichten', 'line': 'zwischen Flächen', 'edge': 'Rand von Feldern in Menüs, ausgeschalteter Schalter', 'accent': 'was man anklicken kann, Tastatur-Ring', 'new': 'neu für dich, sonst nichts',
           'new-line': 'Linie über neuen Nachrichten', 'new-text': 'Zahl auf Gold', 'alert': 'etwas ging schief', 'hit': 'gefundenes Wort',
@@ -131,6 +131,14 @@ LABELS = {'settle': 'Settle', 'front': 'Bring back', 'snooze': 'Snooze', 'mute':
 FILL = {
     'FONT': data(HERE / 'geologica-sharp.woff2'), 'TOKENS': tokens, 'HERO': hero, 'YES': YES, 'NO': NO, 'COLOURS': colours, 'MEASURE': measure, 'CLEAR': clear, 'NOTS': nots, 'STATES': states, 'PARTS': parts, 'LOOKS': looks,
     'MARKS': ''.join(f'<figure>{mark(n, "", 44)}<figcaption>{t}</figcaption></figure>' for n, t in [('whatsapp', 'WhatsApp'), ('signal', 'Signal'), ('slack', 'Slack'), ('facebook', 'Messenger'), ('instagram', 'Instagram')]),
+    'OVER': '<span></span><small>sonst</small><small>mit Zeiger</small>' + ''.join(f'<span>{name}</span>{part.replace("@", "")}{part.replace("@", " h")}' for name, part in [
+        ('Knopf', '<button type="button" class="btn@">Reply</button>'),
+        ('Blauer Knopf', '<button type="button" class="btn main@">Send</button>'),
+        ('Zeichen', f'<button type="button" class="ib@" aria-label="Settle">{K("settle")}</button>'),
+        ('Menü', f'<button type="button" class="mi@">{K("mute")}Mute</button>'),
+        ('Schalter', '<button type="button" class="sw2@" aria-label="off"></button>'),
+        ('Zitat', '<button type="button" class="qu@">Morgen?</button>'),
+        ('Wort', '<button type="button" class="wd@">Apfelkuchen</button>')]),
     'GLYPHS': ''.join(f'<div>{K(k)}{t}</div>' for k, t in LABELS.items()),
     'DEMO': ''.join(row(w, acts=acts('settle')) for w in ('jonas', 'lea', 'hills')),
     'MUTED yes': group('Muted', '1 unread') + row('neigh'),

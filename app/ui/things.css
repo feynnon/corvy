@@ -1,6 +1,6 @@
 /* What things.js draws. A file, a contact, something that isn't on this Mac: a sign,
    a name and a second line. */
-.msg .thing { all: unset; box-sizing: border-box; display: grid; grid-template-columns: 32px minmax(0, 1fr); align-items: center; gap: 10px; max-width: 100%; margin: 2px 0; white-space: normal; cursor: default; }
+.msg .thing { all: unset; box-sizing: border-box; display: grid; grid-template-columns: 32px minmax(0, 1fr); align-items: center; gap: 10px; max-width: 100%; margin: 2px 0; white-space: normal; }
 .msg .thing > .kind { box-sizing: border-box; width: 32px; height: 32px; padding: 8px; border-radius: var(--r); background: var(--chip); color: var(--soft); }
 .msg.me .thing > .kind { background: rgb(0 0 0 / .16); color: var(--me-text); }
 .msg .thing .name { display: block; font-weight: 500; line-height: 18px; overflow-wrap: anywhere; }

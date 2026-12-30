@@ -52,11 +52,13 @@ get longer: nothing a key or a click does waits for `invoke`. Draw first, then a
 so if it fails. `instant.mjs` fails otherwise; its limits only ever go down
 ([why these](docs/research/2026-12-30-instant-send.md)).
 
-A change to the window comes with a check in `ui-smoke.mjs`; one to the index
-with a test beside the code. A button or a line of a menu that has a key shows it,
-from the table in `keys.js`. What is about the open chat goes into its menu
-(`chatMenu` in `places.js`), not into the header or the field you write in. Something
-new to set goes into the list in `settings.rs` and into the README's table, nowhere else.
+A change to the window comes with a check in `ui-smoke.mjs`; one to the index with a
+test beside the code. A button or a line of a menu that has a key shows it, from the
+table in `keys.js`. Whatever can be clicked has the hand from one rule in `style.css`
+and needs a `:hover` of its own; `pointer.mjs` finds what has none. What is about the
+open chat goes into its menu (`chatMenu` in `places.js`), not into the header or the
+field you write in. Something new to set goes into the list in `settings.rs` and into
+the README's table, nowhere else.
 
 `holes.sh` needs `cargo install --locked cargo-deny`. If it finds something: update
 the library. An exception goes into `deny.toml`, with its reason.

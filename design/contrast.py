@@ -15,7 +15,7 @@ PAIRS = [  # ink, grounds, needs
     ('accent', GROUNDS + ['bubble', 'float', 'chip'], 4.5),
     ('alert', GROUNDS + ['bubble'], 4.5),
     ('me-text', ['edge'], 3),  # a switch that is off
-    ('me-text', ['me'], 4.5),
+    ('me-text', ['me', 'me-over'], 4.5),
     ('me-soft', ['me'], 4.5),
     ('new-text', ['new'], 4.5),
     ('new-ink', ['side', 'hover', 'active'], 4.5),

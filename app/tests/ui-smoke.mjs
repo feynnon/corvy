@@ -18,6 +18,7 @@ import { locating, locations, mapsAreOn, mapSquare } from './location.mjs';
 import { attaching, filing, waitingPicture } from './files.mjs';
 import { recording, recorder, SPEECH } from './voice.mjs';
 import { keeping, sharing, shared } from './album.mjs';
+import { pointing, remember } from './pointer.mjs';
 import { things } from './things.mjs';
 import { drafting, reloading, restarting } from './drafts.mjs';
 import { forget, handedOver, posting, sending, server as outbox, withPosted } from './outbox.mjs';
@@ -264,6 +265,9 @@ const missing = [];
 page.on('response', (r) => { if (r.status() >= 400 && !r.url().includes('/media/')) missing.push(r.url()); });
 let failed = false;
 const check = (ok, what) => { console.log((ok ? 'ok   ' : 'FAIL ') + what); if (!ok) failed = true; };
+
+await page.addInitScript(remember);
+const pointer = pointing(page);
 
 // Nobody hears the tests: also what plays with its sound does so at volume 0.
 // Something that is loud all the same is an error of the page.
@@ -1006,6 +1010,9 @@ if (!REAL) {
   await page.screenshot({ path: join(out, '9f-start-move.png') });
 }
 check(!wrong.size && Object.keys(COMMANDS).length > 25, `what the window asks for fits the app's ${Object.keys(COMMANDS).length} commands` + (wrong.size ? ': ' + [...wrong].join(', ') : ''));
+const pointed = pointer();
+check(!pointed.wrong.length && pointed.kinds.length > 60, `over whatever can be clicked, ${pointed.kinds.length} kinds of it, the pointer is a hand` + pointed.wrong.map((x) => '\n     ' + x).join(''));
+check(!pointed.dull.length, 'and all of it changes its looks under the pointer' + pointed.dull.map((x) => '\n     ' + x).join(''));
 check(errors.length === 0, 'no page errors' + (errors.length ? ': ' + errors.join('; ') : ''));
 
 await browser.close();

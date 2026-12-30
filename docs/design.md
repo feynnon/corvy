@@ -207,7 +207,7 @@ No state is told by colour alone, and none is faded out.
 | unread | name in 600, text in 500 and `--text`, and the golden eye with "2 new" at the end of the row. An eye means nothing else |
 | new in the open chat | a line in `--new-line` with "New" in gold above the first message you haven't seen; it stays while the chat is open |
 | open | `--active` across the row, no stripe at its side |
-| under the pointer | `--hover`, and the buttons at the right |
+| under the pointer | `--hover`, the hand, and the buttons at the right |
 | pinned | on top, with a pin after the name |
 | logged out | a line above the settings with the network and Connect, without a click |
 | nothing arrives any more | a line above the settings in `--alert`: since when, and what to do |
@@ -229,6 +229,36 @@ No state is told by colour alone, and none is faded out.
 
 ✓ four signs of one width and size
 ✗ 📌 next to a line drawing
+
+### Under the pointer
+
+Whatever can be clicked says so before the click, in two ways at once: the pointer is
+the hand, and the thing itself stands out (the owner's decision, 2026-12-30; T3 Code
+does it, WhatsApp doesn't). It takes `--quick`, 120 ms, and nothing moves or grows.
+
+| Part | Under the pointer |
+|---|---|
+| row, heading of a group, Settings, button with a `--line`, Voice | its ground is `--hover`, its words `--text` |
+| button with only a sign, words at the end of a row | `--chip`, the sign `--text` |
+| blue button, a switch that is on | `--me-over` |
+| switch that is off | 14 % of `--text` on `--edge` |
+| line of a menu, an emoji to pick | 9 % of `--text` |
+| reaction | 10 % of `--text` on its own ground |
+| quote, a word that was put right, Undo in a notice | 8, 14 and 16 % of the ink it stands in |
+| words that are a button | underlined; if they already are, `--accent` or without their grey |
+| wave of a voice message | what wasn't heard yet is 45 % nearer to the ink |
+| map | 8 % of `--text` over it |
+| video, sign for the text in a picture | the ground of the triangle or the sign is black at 75 % instead of 55 |
+
+- Three have a pointer of their own: a picture the magnifier, a video the arrow with the
+  hand over its triangle alone, and a button that can't be used the arrow. That one
+  doesn't stand out either. Where you write or select text it stays the text pointer.
+- One rule at the top of `app/ui/style.css` sets the hand. A button's own rule says
+  nothing about the pointer, but it has a `:hover`. `app/tests/pointer.mjs` looks at
+  every view for something that lacks either.
+
+✓ a hand, and the row gets a ground
+✗ an arrow over a button; a hand over something that stays as it is
 
 ## Motion
 

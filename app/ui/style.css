@@ -4,16 +4,21 @@ html, body { margin: 0; height: 100%; }
 body { font: var(--size-text)/1.4 var(--font); color: var(--text); background: var(--pane); accent-color: var(--me); }
 ::placeholder { color: var(--muted); opacity: 1; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* Whatever can be clicked has the hand, said once for the whole window: `all: unset` in a
+   button's own rule can't take it away. Only pictures and videos have a pointer of their own. */
+:is(button, a, summary, select, mark[tabindex], input:is([type="range"], [type="checkbox"], [type="radio"])):not(.enlarge, .tile, .look, :disabled, [aria-disabled="true"]) { cursor: pointer !important; }
+:is(button, select, input):is(:disabled, [aria-disabled="true"]) { cursor: default !important; }
 .sr { position: absolute; left: -9999px; }
 .app { position: relative; display: flex; height: 100vh; }
 
 /* --- parts used everywhere ------------------------------------------------- */
-.btn { display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; height: 28px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--r); background: var(--bg); color: var(--text); font: 500 var(--size-small)/1 var(--font); white-space: nowrap; cursor: default; transition: background var(--quick); }
+.btn { display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; height: 28px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--r); background: var(--bg); color: var(--text); font: 500 var(--size-small)/1 var(--font); white-space: nowrap; transition: background var(--quick); }
 .btn:hover { background: var(--hover); }
+:is(.btn.fill, .menu form .btn, .compose [type="submit"]):hover:not(:disabled) { background: var(--me-over); }
 .btn:has(kbd) { padding-right: 5px; }
 .kind { width: 16px; height: 16px; flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linejoin: round; stroke-linecap: round; }
 /* A button that is only a sign, sometimes with its key. */
-.act { all: unset; position: relative; box-sizing: border-box; display: grid; place-items: center; flex-shrink: 0; width: 28px; height: 28px; border-radius: var(--r); color: var(--soft); cursor: default; transition: background var(--quick); }
+.act { all: unset; position: relative; box-sizing: border-box; display: grid; place-items: center; flex-shrink: 0; width: 28px; height: 28px; border-radius: var(--r); color: var(--soft); transition: background var(--quick); }
 .act:hover, .act:is([aria-pressed="true"], [aria-expanded="true"]) { background: var(--chip); color: var(--text); }
 .act:focus-visible { outline: 2px solid var(--accent); }
 .act:disabled { opacity: .4; }
@@ -74,7 +79,7 @@ kbd.hold { display: none; }
 .row { --ground: var(--side); position: relative; display: flex; border-radius: var(--r); background: var(--ground); }
 .row:hover { --ground: var(--hover); }
 .row[aria-current="true"], .row.picked { --ground: var(--active); }
-.row .main { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 10px; padding: 8px 10px; width: 100%; min-width: 0; border-radius: var(--r); cursor: default; }
+.row .main { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 10px; padding: 8px 10px; width: 100%; min-width: 0; border-radius: var(--r); }
 .row .main:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .row .body { flex: 1; min-width: 0; }
 .row .top, .row .prev { display: flex; align-items: center; gap: 6px; }
@@ -101,7 +106,7 @@ kbd.hold { display: none; }
 .row.picked .acts { opacity: 1; }
 .row .acts .act:hover, .row.picked .act { background: color-mix(in srgb, var(--text) 9%, transparent); }
 .chats[data-doing=settle] .act:not([data-do=settle]), .chats[data-doing=front] .act:not([data-do=front]) { visibility: hidden; }
-.group { all: unset; box-sizing: border-box; position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px; flex-shrink: 0; width: 100%; height: 30px; padding: 0 10px; border-radius: var(--r); background: var(--side); color: var(--muted); font-size: var(--size-small); font-weight: 500; cursor: default; }
+.group { all: unset; box-sizing: border-box; position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px; flex-shrink: 0; width: 100%; height: 30px; padding: 0 10px; border-radius: var(--r); background: var(--side); color: var(--muted); font-size: var(--size-small); font-weight: 500; }
 /* Nothing shows between two of them, and the rows above fade out. */
 .chats .group { box-shadow: 0 2px var(--side); }
 .chats .group.first { margin-top: auto; box-shadow: 0 2px var(--side), 0 -8px 8px var(--side); }
@@ -118,9 +123,10 @@ kbd.hold { display: none; }
 .notice.bad { color: var(--alert); }
 .notice .network + span { margin-right: auto; }
 .toast { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border-radius: var(--r-float); background: var(--text); color: var(--bg); }
-.toast button { all: unset; display: flex; align-items: center; gap: 8px; font-weight: 600; cursor: default; }
+.toast button { all: unset; display: flex; align-items: center; gap: 8px; margin: -5px -6px; padding: 5px 6px; border-radius: var(--r-tag); font-weight: 600; transition: background var(--quick); }
 .toast button span { text-decoration: underline; text-underline-offset: 3px; }
 .toast kbd { color: inherit; background: color-mix(in srgb, currentColor 18%, transparent); }
+.toast button:hover { background: color-mix(in srgb, currentColor 16%, transparent); }
 .toast button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 .foot { padding-top: 6px; }
 #loading:not(:empty) { padding: 6px 10px 2px; color: var(--muted); font-size: var(--size-tiny); line-height: 1.3; }
@@ -136,7 +142,7 @@ kbd.hold { display: none; }
 /* Checking what an agent sorted. */
 .checkhead { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; padding: 0 10px 12px; color: var(--soft); }
 .row.check { flex-direction: column; gap: 8px; padding: 8px 10px 10px; }
-.row.check .open { all: unset; cursor: default; }
+.row.check .open { all: unset; }
 .row.check .open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-tag); }
 .net { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .row.check .net { margin-left: auto; }
@@ -147,7 +153,7 @@ kbd.hold { display: none; }
 
 /* --- what floats ---------------------------------------------------------------- */
 .menu { position: fixed; z-index: 5; min-width: 228px; max-height: calc(100vh - 16px); padding: 4px; overflow-y: auto; border: 1px solid var(--float-line); border-radius: var(--r-float); background: var(--float); box-shadow: var(--shadow); }
-.menu button[role] { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 10px; width: 100%; height: 32px; padding: 0 7px 0 10px; border-radius: var(--r); cursor: default; }
+.menu button[role] { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 10px; width: 100%; height: 32px; padding: 0 7px 0 10px; border-radius: var(--r); }
 .menu button[role]:hover, .menu button[role]:focus-visible { background: color-mix(in srgb, var(--text) 9%, transparent); }
 .menu button[role][aria-disabled] { background: none; }
 .menu > button[role][aria-checked="true"] { font-weight: 600; }
@@ -185,7 +191,7 @@ kbd.hold { display: none; }
 .picker .every { width: 324px; height: 264px; overflow-y: auto; }
 .picker .part { min-height: 28px; padding: 0 6px; }
 .picker .grid { display: grid; grid-template-columns: repeat(9, 34px); content-visibility: auto; contain-intrinsic-width: 306px; }
-.picker .grid button { all: unset; height: 34px; border-radius: var(--r); font: var(--size-emoji)/34px 'Apple Color Emoji', var(--font); text-align: center; cursor: default; }
+.picker .grid button { all: unset; height: 34px; border-radius: var(--r); font: var(--size-emoji)/34px 'Apple Color Emoji', var(--font); text-align: center; }
 .picker .grid button:hover, .picker .grid button:focus { background: color-mix(in srgb, var(--text) 9%, transparent); }
 .picker .grid button:focus { outline: 2px solid var(--accent); outline-offset: -2px; }
 .picker .about { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 26px; padding: 0 2px 0 6px; color: var(--muted); font-size: var(--size-small); }
@@ -241,38 +247,41 @@ kbd.hold { display: none; }
 /* Below it, if there is something to say: it wasn't sent, or its files take a while. */
 .unsent { align-self: flex-end; max-width: 75%; margin-top: 4px; color: var(--muted); font-size: var(--size-small); line-height: 18px; text-align: right; overflow-wrap: anywhere; }
 .unsent.bad { color: var(--alert); }
-.unsent button { all: unset; margin-left: 10px; color: var(--text); font-weight: 500; text-decoration: underline; text-underline-offset: 3px; cursor: default; }
+.unsent button { all: unset; margin-left: 10px; color: var(--text); font-weight: 500; text-decoration: underline; text-underline-offset: 3px; }
 .unsent button:hover { color: var(--accent); }
 .unsent button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
 .msg .avatar { position: absolute; left: -42px; top: 0; width: 30px; height: 30px; font-size: var(--size-tiny); white-space: normal; }
 .msgs:not(.faces) .avatar { display: none; }
 .msg .who { font-weight: 600; white-space: normal; }
-.msg .quote { all: unset; box-sizing: border-box; display: block; max-width: 100%; font-size: var(--size-small); color: var(--quiet); border-left: 2px solid currentColor; padding-left: 8px; margin: 2px 0 4px; cursor: default; }
-.msg .quote:hover { color: inherit; }
+.msg .quote { all: unset; box-sizing: border-box; display: block; max-width: 100%; font-size: var(--size-small); color: var(--quiet); border-left: 2px solid currentColor; padding-left: 8px; margin: 2px 0 4px; transition: background var(--quick); }
+.msg .quote:hover { color: inherit; background: color-mix(in srgb, currentColor 8%, transparent); }
 /* Beside the message under the pointer: React, then Reply. The one being answered has a frame. */
 .msg :is(.answer, .react) { all: unset; position: absolute; left: 100%; top: 0; bottom: 0; display: grid; align-items: center; padding: 0 4px; white-space: normal; opacity: 0; transition: opacity var(--quick); }
 .msg:has(.react) .answer { left: calc(100% + 32px); }
 .msg.me :is(.answer, .react) { left: auto; right: 100%; }
 .msg.me:has(.react) .answer { right: calc(100% + 32px); }
 .msg:hover :is(.answer, .react), .msg :is(.answer, .react):focus-visible, .msg.reacting .react { opacity: 1; }
-.msg.reacting .react .act { background: var(--chip); }
+.msg.reacting .react .act, .msg :is(.answer, .react):hover .act { background: var(--chip); color: var(--text); }
 .msg.quoted, .msg.found, .msg.framed { outline: 2px solid var(--accent); outline-offset: 2px; }
 .msg .quote .kind { width: 13px; height: 13px; vertical-align: -2px; margin-right: 4px; }
 .msg .att { color: var(--quiet); }
 .msg .under { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 2px; user-select: none; }
-.msg .small { all: unset; font-size: var(--size-small); color: var(--quiet); text-decoration: underline; text-underline-offset: 3px; cursor: default; }
+.msg .small { all: unset; font-size: var(--size-small); color: var(--quiet); text-decoration: underline; text-underline-offset: 3px; }
+.msg .small:hover { color: inherit; }
 .msg .small:focus-visible, .msg .quote:focus-visible, .enlarge:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
-.msg mark { background: none; color: inherit; text-decoration: underline dotted; text-underline-offset: 3px; cursor: default; }
+.msg mark { background: none; color: inherit; text-decoration: underline dotted; text-underline-offset: 3px; }
+.msg mark[tabindex]:hover { background: color-mix(in srgb, currentColor 14%, transparent); }
 .msg mark:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; border-radius: 2px; }
 .msg mark.undone { text-decoration: none; }
 .msg mark.maybe { text-decoration: underline wavy var(--alert); }
 .msg.me mark.maybe { text-decoration-color: currentColor; }
 /* What others reacted with can be any text: short, on one line, not turned around. */
 .glyph { flex-shrink: 0; display: inline-block; max-width: 120px; height: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; unicode-bidi: isolate; font-family: 'Apple Color Emoji', var(--font); line-height: 20px; }
-.msg .reacts { all: unset; box-sizing: border-box; position: absolute; left: 10px; bottom: -16px; display: flex; align-items: center; gap: 3px; width: max-content; max-width: 320px; height: 22px; padding: 0 7px; overflow: hidden; border: 1px solid var(--line); border-radius: 999px; background: var(--bubble); box-shadow: 0 0 0 2px var(--pane); color: var(--text); font-size: var(--size-small); white-space: nowrap; user-select: none; cursor: default; }
+.msg .reacts { all: unset; box-sizing: border-box; position: absolute; left: 10px; bottom: -16px; display: flex; align-items: center; gap: 3px; width: max-content; max-width: 320px; height: 22px; padding: 0 7px; overflow: hidden; border: 1px solid var(--line); border-radius: 999px; background: var(--bubble); box-shadow: 0 0 0 2px var(--pane); color: var(--text); font-size: var(--size-small); white-space: nowrap; user-select: none; }
 .msg .reacts .glyph { flex-shrink: 1; min-width: 17px; }
 .msg .reacts.mine { background: var(--active); }
-.msg .reacts:hover { background: var(--hover); }
+.msg .reacts:hover { background: color-mix(in srgb, var(--text) 10%, var(--bubble)); }
+.msg .reacts.mine:hover { background: color-mix(in srgb, var(--text) 10%, var(--active)); }
 .msg .reacts:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .msg .reacts .n { padding-left: 1px; color: var(--soft); font-variant-numeric: tabular-nums; }
 .msg.me .reacts { left: auto; right: 10px; }
@@ -284,13 +293,15 @@ kbd.hold { display: none; }
 .msg > :is(.enlarge, .holds) { margin: 4px -8px; }
 .msg > :is(.enlarge, .holds):first-child { margin-top: -4px; }
 /* A video: its first picture with a triangle, and how long it is. */
-.film .plays { position: absolute; inset: 0; margin: auto; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; background: var(--shade); color: #fff; cursor: pointer; }
+.film .plays { position: absolute; inset: 0; margin: auto; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; background: var(--shade); color: #fff; cursor: pointer; transition: background var(--quick); }
+:is(.enlarge, .tile):hover .plays { background: rgb(0 0 0 / .75); }
 .film .plays .kind { width: 18px; height: 18px; fill: currentColor; }
 .film .how { position: absolute; left: 8px; bottom: 8px; padding: 0 6px; border-radius: 999px; background: var(--shade); color: #fff; font-size: var(--size-tiny); line-height: 16px; font-variant-numeric: tabular-nums; }
 .enlarge .film { position: relative; display: block; min-width: 96px; max-height: 320px; border-radius: var(--r-float); background: var(--chip); overflow: hidden; }
 .enlarge .film:not(:has(canvas, .still)) { width: 240px; height: 180px; } /* until it is read */
 .film.blank { background: #000; } /* it can be played, but no picture came */
 .film.blank .plays { background: rgb(255 255 255 / .2); }
+:is(.enlarge, .tile):hover .film.blank .plays { background: rgb(255 255 255 / .3); }
 .enlarge .film > img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .enlarge .film > .kind { position: absolute; inset: 0; width: 20px; height: 20px; margin: auto; color: var(--soft); }
 .enlarge .film :is(canvas, .still) { display: block; width: auto; height: auto; max-width: 100%; max-height: 320px; margin: auto; }
@@ -314,7 +325,7 @@ kbd.hold { display: none; }
    which voice messages have too.
    That has twelve lines and a half: half a line says that it goes on. */
 .holds { position: relative; width: fit-content; max-width: 420px; }
-.textsign { all: unset; position: absolute; right: 4px; bottom: 4px; display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--r); background: var(--shade); color: #fff; cursor: default; transition: background var(--quick); }
+.textsign { all: unset; position: absolute; right: 4px; bottom: 4px; display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--r); background: var(--shade); color: #fff; transition: background var(--quick); }
 .textsign:hover { background: rgb(0 0 0 / .75); }
 .textsign[aria-expanded="true"] { background: #fff; color: #000; box-shadow: 0 0 0 1px var(--shade); }
 .textsign:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; box-shadow: 0 0 0 1px var(--pane); }
@@ -348,7 +359,7 @@ kbd.hold { display: none; }
 .written .fixes :is(.maybe, .undone) .was { color: inherit; text-decoration: none; }
 .written .fixes .undone .was + span { color: var(--soft); }
 .written .fixes .web { margin-left: 8px; color: var(--soft); font-size: var(--size-tiny); }
-.written .fixes button { all: unset; flex-shrink: 0; margin-left: auto; color: var(--accent); font-weight: 500; cursor: default; }
+.written .fixes button { all: unset; flex-shrink: 0; margin-left: auto; color: var(--accent); font-weight: 500; }
 .written .fixes button:hover { text-decoration: underline; text-underline-offset: 3px; }
 .written .fixes button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-tag); }
 
@@ -361,8 +372,9 @@ kbd.hold { display: none; }
 .sound .play [data-kind="play"] { fill: currentColor; stroke-width: 1.3; }
 .sound .wave { position: relative; width: 176px; min-width: 60px; height: 24px; border-radius: var(--r-tag); }
 .sound .wave svg { position: absolute; inset: 0; width: 100%; height: 100%; fill: none; stroke: var(--rest); stroke-width: 2; stroke-linecap: round; }
+.sound .wave:hover svg:first-child { stroke: color-mix(in srgb, currentColor 45%, var(--rest)); }
 .sound .wave svg + svg { stroke: currentColor; clip-path: inset(0 calc(100% - var(--at, 0%)) 0 0); }
-.sound .wave input { -webkit-appearance: none; appearance: none; position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: default; }
+.sound .wave input { -webkit-appearance: none; appearance: none; position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; }
 .sound .wave input::-webkit-slider-thumb { -webkit-appearance: none; width: 2px; height: 24px; }
 .sound .time { min-width: 28px; color: var(--soft); font-size: var(--size-small); font-variant-numeric: tabular-nums; }
 .msg.them .sound { margin: 0 0 4px; padding: 0; border: 0; background: none; }
@@ -379,9 +391,9 @@ form.compose:focus-within { border-color: var(--accent); }
 .chat:has(.compose) { background: var(--pane); }
 .compose textarea { display: block; box-sizing: border-box; width: 100%; height: 20px; margin: 0 0 10px; padding: 0 8px; border: 0; outline: none; font: inherit; line-height: 20px; resize: none; background: none; color: var(--text); }
 .compose .row2 { display: flex; align-items: center; justify-content: flex-end; gap: 2px; }
-.compose [type="submit"] { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 8px; height: 30px; margin-left: 6px; padding: 0 6px 0 12px; border-radius: var(--r); background: var(--me); color: var(--me-text); font-weight: 600; cursor: default; }
+.compose [type="submit"] { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 8px; height: 30px; margin-left: 6px; padding: 0 6px 0 12px; border-radius: var(--r); background: var(--me); color: var(--me-text); font-weight: 600; transition: background var(--quick); }
 .compose [type="submit"]:focus-visible, .compose .tool:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.compose .tool { all: unset; box-sizing: border-box; flex-shrink: 0; display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 5px 0 6px; border-radius: var(--r); color: var(--soft); font-size: var(--size-small); white-space: nowrap; cursor: default; transition: background var(--quick); }
+.compose .tool { all: unset; box-sizing: border-box; flex-shrink: 0; display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 5px 0 6px; border-radius: var(--r); color: var(--soft); font-size: var(--size-small); white-space: nowrap; transition: background var(--quick); }
 .compose .tool:hover { background: var(--hover); color: var(--text); }
 .compose .tool .kind { width: 16px; height: 16px; margin: 0; }
 .compose .tool.listens { background: var(--chip); color: var(--text); }
@@ -400,6 +412,7 @@ form.compose:focus-within { border-color: var(--accent); }
 #files .tile { position: relative; width: 64px; height: 64px; border-radius: var(--r); background: var(--chip); color: var(--soft); overflow: hidden; }
 #files .tile::after { content: ''; position: absolute; inset: 0; border: 1px solid var(--line); border-radius: inherit; pointer-events: none; }
 #files .look { all: unset; display: grid; place-items: center; width: 100%; height: 100%; }
+#files button.look { cursor: zoom-in; }
 #files .look:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--r); }
 #files .look img { display: block; width: 100%; height: 100%; object-fit: cover; }
 #files .plays { position: absolute; inset: 0; margin: auto; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: rgb(0 0 0 / .6); color: #fff; pointer-events: none; }
@@ -418,7 +431,7 @@ form.compose:focus-within { border-color: var(--accent); }
 #files .recording .levels path { vector-effect: non-scaling-stroke; }
 #files .voice { padding-left: 4px; }
 #files .voice .sound { margin: 0 auto 0 0; padding: 0; border: 0; background: none; min-width: 0; }
-#files .away { all: unset; display: grid; place-items: center; flex-shrink: 0; width: 24px; height: 24px; border-radius: var(--r-in); color: var(--soft); cursor: default; }
+#files .away { all: unset; display: grid; place-items: center; flex-shrink: 0; width: 24px; height: 24px; border-radius: var(--r-in); color: var(--soft); }
 #files .away:hover { background: var(--chip); color: var(--text); }
 #files .away:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 #files .away .kind { width: 12px; height: 12px; stroke-width: 1.8; }
