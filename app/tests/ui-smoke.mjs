@@ -249,6 +249,15 @@ page.on('response', (r) => { if (r.status() >= 400 && !r.url().includes('/media/
 let failed = false;
 const check = (ok, what) => { console.log((ok ? 'ok   ' : 'FAIL ') + what); if (!ok) failed = true; };
 
+// Nobody hears the tests: also what plays with its sound does so at volume 0.
+// Something that is loud all the same is an error of the page.
+await page.addInitScript(() => {
+  const play = HTMLMediaElement.prototype.play;
+  HTMLMediaElement.prototype.play = function () { this.volume = 0; return play.call(this); };
+  addEventListener('play', (e) => { e.target.volume = 0; }, true);
+  addEventListener('playing', (e) => { if (!e.target.muted && e.target.volume) throw new Error('a test can be heard'); }, true);
+});
+
 // Stands in for the app's media:// protocol: one picture and one sound
 // exist, the others don't.
 await page.addInitScript(() => {
