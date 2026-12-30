@@ -5,7 +5,7 @@
 // Loaded after files.js, before app.js.
 'use strict';
 
-// The one that is being recorded, and never without its line on the screen:
+// The one that is being recorded, and never without its line in the window:
 //   chat     where it began; going to another one ends it
 //   press    which press it was, so that it can be called off before it has a number
 //   id       its number; none until the app listens
@@ -19,6 +19,8 @@ const NO_MICROPHONE = 'Corvy may not use the microphone. Allow it in System Sett
 const TOO_SHORT = 'That was too short to keep. Press once to start and once to stop.';
 const ENDED = {
   gone: 'The microphone was gone, so the recording ended there.',
+  silent: 'The microphone gave no sound. Choose another one in System Settings under Sound, then record again.',
+  locked: 'The screen was locked, so the recording ended there.',
   slept: 'The Mac went to sleep, so the recording ended there.',
   long: 'The recording ended there: a voice message can’t be longer in this chat.',
 };
@@ -108,7 +110,8 @@ function throwAway(chat, card) {
   drop(chat, [card.id]);
   trouble(chat);
   if (here() === chat) $('reply').focus({ preventScroll: true });
-  const discard = (back) => (card.told = Promise.resolve(card.told).then(() => invoke('discard', { id: card.id, back })).catch(() => {}));
+  // In turn with what you send: if you take it back and press ↩, it is there again by then.
+  const discard = (back) => (card.told = inTurn('discard', { id: card.id, back }).catch(() => {}));
   discard(false);
   if (card.duration < SLIP) { card.told.then(() => detach(card)); return; }
   const timer = setTimeout(() => detach(card), 6000);
@@ -120,7 +123,7 @@ function throwAway(chat, card) {
   });
 }
 
-// Whatever took its line off the screen: nothing listens that you can't see and stop.
+// Whatever took its line out of the window: nothing goes on listening without it.
 const inSight = (it) => !!it.line?.getClientRects().length;
 function listened({ id, seconds, level, ended, why }) {
   if (ended) over = id;
@@ -160,10 +163,12 @@ function recordingLine(chat) {
 // Its card: the player that voice messages have in the chat. It is the same one all
 // the way, from the field into the chat (outbox.js), so nothing flickers.
 const recordingCard = (card, away) => el('div', { class: 'line voice', role: 'listitem', 'data-id': card.id, title: card.name }, recordingPlayer(card), away);
+const READ = 300_000; // after a restart the wave is read from the file, which is large if it is long: then a line
 const recordingAt = (card) => 'media://localhost/' + encodeURIComponent(`attached/${card.id}/large`);
 function recordingPlayer(card) {
   if (card.player) return card.player;
   if (card.bars) waves.set(recordingAt(card), { bars: card.bars, seconds: card.duration / 1000 });
+  else if (!(card.duration <= READ)) waves.set(recordingAt(card), { bars: [], seconds: (card.duration || 0) / 1000 });
   card.player = sound({ src: recordingAt(card), label: 'Voice message' });
   if (!card.ready && !card.whole) card.player.audio.removeAttribute('src'); // there is nothing to play yet
   return card.player;
@@ -199,17 +204,19 @@ function drawLevels(it) {
 // was, least of all after a crash, so it is said.
 function startVoice() {
   listen('recording', (e) => listened(e.payload));
-  recordVoice.ready = invoke('recordings_left').catch(() => []).then((left) => {
-    for (const { chat_id, card } of left) {
+  recordVoice.ready = invoke('recordings_left').catch(() => ({ waiting: [], lost: 0 })).then(({ waiting, lost }) => {
+    for (const { chat_id, card } of waiting) {
       Object.assign(card, { whole: true });
       make(chat_id, card);
       addRecording(chat_id, card);
     }
-    stillThere([...new Set(left.map((one) => one.chat_id))].filter((id) => id !== here()));
+    stillThere([...new Set(waiting.map((one) => one.chat_id))].filter((id) => id !== here()), lost);
   });
 }
-async function stillThere(chats) {
-  if (!chats.length) return;
+async function stillThere(chats, lost) {
+  if (!chats.length && !lost) return;
   const names = await Promise.all(chats.map((chatId) => invoke('chat', { chatId }).then((c) => c.title, () => 'another chat')));
-  notice(`${new Intl.ListFormat('en').format(names)}: a voice message you recorded waits there. It isn’t sent.`);
+  const says = [names.length && `${new Intl.ListFormat('en').format(names)}: a voice message you recorded waits there. It isn’t sent.`,
+    lost && (lost > 1 ? `${lost} voice messages you recorded are still here, but Corvy can’t say any more which chats they were for.` : 'A voice message you recorded is still here, but Corvy can’t say any more which chat it was for.')];
+  notice(says.filter(Boolean).join(' '), false, lost && el('button', { type: 'button', class: 'btn', text: 'Show in Finder', onclick: () => invoke('show_lost').catch((e) => notice(String(e), true)) }));
 }

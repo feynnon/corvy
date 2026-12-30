@@ -55,7 +55,7 @@ pub fn outlasts(id: &str) -> bool {
 impl Drop for Item {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        let _ = std::fs::remove_dir_all(&self.folder);
+        voice::clear(&self.folder);
         self.from.iter().for_each(|from| tidy(from));
     }
 }

@@ -19,11 +19,13 @@ export const SPEECH = (() => {
 // `asks`: macOS asks for the microphone until that is resolved; `fails`: what
 // record says instead of a number; `off`: presses that were called off, and
 // `late`: that came too late; `slow`: until then it isn't whole; `short`: only a
-// slip of the finger; `trouble`: why it can't be sent.
-const mic = { asked: [], last: 1000, whole: new Map(), asks: null, off: new Set(), late: false, slow: null, fails: null, short: false, left: [], trouble: undefined };
+// slip of the finger; `trouble`: why it can't be sent; `stops`: until then the
+// microphone goes on after a recording was discarded; `lost`: how many wait of which
+// nobody knows the chat.
+const mic = { asked: [], last: 1000, whole: new Map(), asks: null, off: new Set(), late: false, slow: null, fails: null, short: false, left: [], lost: 0, stops: null, trouble: undefined };
 const cardOf = (id) => ({ id, name: 'Voice message', looks: 'voice', type: 'audio/wav', words: 0, duration: LONG * 1000 });
 export function recorder(cmd, args) {
-  if (!['record', 'never_mind', 'recorded', 'recordings_left', 'discard', 'microphone_settings'].includes(cmd)) return undefined;
+  if (!['record', 'never_mind', 'recorded', 'recordings_left', 'discard', 'show_lost', 'microphone_settings'].includes(cmd)) return undefined;
   mic.asked.push({ cmd, ...args });
   switch (cmd) {
     case 'record': return (async () => {
@@ -44,7 +46,8 @@ export function recorder(cmd, args) {
       const { duration, ...card } = cardOf(args.id);
       return trouble ? { ...card, trouble } : { ...card, duration, size: 40_000 };
     })();
-    case 'recordings_left': return mic.left;
+    case 'recordings_left': return { waiting: mic.left, lost: mic.lost };
+    case 'discard': return mic.stops;
     default: return null;
   }
 }
@@ -204,6 +207,23 @@ export async function recording({ page, check, out, sent, open }) {
   await page.waitForTimeout(6100);
   check(gone(last()) && !(await page.locator('.toast').count()), 'then it is gone from this Mac');
 
+  // Undo and ↩ while the app is still at it: it goes only once it is there again.
+  await page.evaluate(() => { document.getElementById('toast').replaceChildren(); });
+  await record();
+  const [stops, stopped] = waits();
+  mic.stops = stops;
+  await page.keyboard.press('Escape');
+  await page.locator('.toast button').click();
+  await there(card);
+  const went_before = posted();
+  await page.focus('#reply');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(50);
+  const held = posted() === went_before && !(await page.locator('#files > *').count());
+  stopped();
+  mic.stops = null;
+  check(held && await until(() => went(last()).length === 1) && asked('discard').at(-1).back === true && asked('discard').at(-1).id === last() && !(await below()), 'undo and ↩ right after it was discarded send it');
+
   // Too short.
   mic.short = true;
   await press();
@@ -215,7 +235,7 @@ export async function recording({ page, check, out, sent, open }) {
   check(!(await wrong()), 'until you try again');
   await page.keyboard.press('Escape');
   await page.waitForTimeout(50);
-  check(!(await wrong()) && !(await page.locator('#files > *').count()) && !(await page.locator('.toast').count()) && discarded(last()) && gone(last()), 'discarding a short one says nothing, and it is gone');
+  check(!(await wrong()) && !(await page.locator('#files > *').count()) && !(await page.locator('.toast').count()) && await until(() => discarded(last()) && gone(last())), 'discarding a short one says nothing, and it is gone');
   await press();
   await listens();
   const chatWas = await said();
@@ -242,7 +262,7 @@ export async function recording({ page, check, out, sent, open }) {
   check(await there(card), 'and it is there when you are back');
   await page.locator(card + ' .away').click();
   // The other chat can't be shown, the field is taken away or something lies over
-  // it: nothing listens that you can't see and stop.
+  // it: nothing goes on listening without its line in the window.
   await page.evaluate(() => { const { core } = window.__TAURI__, was = core.invoke; core.invoke = (cmd, args) => (cmd === 'read_chat' && window.unreadable ? Promise.reject('The chat can’t be read right now.') : was(cmd, args)); });
   await record();
   await page.evaluate(() => { window.unreadable = true; });
@@ -296,12 +316,18 @@ export async function recording({ page, check, out, sent, open }) {
   }
 
   // It ends by itself.
-  for (const [why, says] of [['gone', 'The microphone was gone, so the recording ended there.'], ['slept', 'The Mac went to sleep, so the recording ended there.'], ['long', 'The recording ended there: a voice message can’t be longer in this chat.'], [null, '']]) {
+  for (const [why, says] of [['gone', 'The microphone was gone, so the recording ended there.'], ['locked', 'The screen was locked, so the recording ended there.'], ['slept', 'The Mac went to sleep, so the recording ended there.'], ['long', 'The recording ended there: a voice message can’t be longer in this chat.'], [null, '']]) {
     await record();
     await tell({ id: last(), ended: true, why });
     check((await there(card)) && (await wrong()) === says, `one that ends by itself (${why || 'the window was closed'}) waits in the field like any other, and says why`);
     await page.locator(card + ' .away').click();
   }
+  mic.short = true; // there is nothing in it
+  await press();
+  await listens();
+  await tell({ id: last(), ended: true, why: 'silent' });
+  check(await until(async () => (await wrong()) === 'The microphone gave no sound. Choose another one in System Settings under Sound, then record again.') && !(await page.locator('#files > *').count()), 'if the microphone never gave anything it says so, and nothing waits');
+  mic.short = false;
   // So early that the window doesn't know its number yet.
   [asks, answered] = waits();
   mic.asks = asks;
@@ -365,6 +391,32 @@ export async function recording({ page, check, out, sent, open }) {
   await page.keyboard.press('Enter');
   check((await there(card, 0)) && await until(() => went('v1970').length === 1), 'and can be sent');
   mic.left = [];
+  // A long one isn't read for its wave: that would be hundreds of megabytes.
+  await page.evaluate(() => { const get = window.fetch; window.read = []; window.fetch = (what, ...more) => { window.read.push(decodeURIComponent(String(what))); return get(what, ...more); }; });
+  for (const [id, duration] of [['v1972', 5 * 60_000], ['v1973', 60 * 60_000]]) {
+    recordingWaits(id);
+    mic.left = [{ chat_id: '!lea:x', card: { ...cardOf(id), duration } }];
+    await page.evaluate(() => startVoice());
+    await there(card);
+    await page.waitForTimeout(150);
+    const read = await page.evaluate((id) => window.read.some((what) => what.includes(id)), id), long = duration > 5 * 60_000;
+    const flat = await page.evaluate(() => /^(M\d+ [\d.]+v0\.01)+$/.test(document.querySelector('#files .voice .wave path').getAttribute('d')));
+    check(read === !long && flat === long, long ? 'one of an hour has a line instead of a wave' : 'the wave of one of five minutes is read');
+    await page.locator(card + ' .away').click();
+    await there(card, 0);
+  }
+  mic.left = [];
+  // Nobody can say any more which chat it was for.
+  for (const [n, says] of [[1, 'A voice message you recorded is still here, but Corvy can’t say any more which chat it was for.'], [2, '2 voice messages you recorded are still here, but Corvy can’t say any more which chats they were for.']]) {
+    mic.lost = n;
+    await page.evaluate(() => startVoice());
+    check(await until(async () => plain(await page.locator('#notice span').innerText().catch(() => '')) === says), 'it says if there is one nobody knows the chat of: ' + n);
+  }
+  await page.screenshot({ path: join(out, 'v4-lost-window.png') });
+  await page.getByRole('button', { name: 'Show in Finder' }).click();
+  check(await until(() => asked('show_lost').length === 1) && !(await page.locator('#files > *').count()), 'and shows it in the Finder');
+  await page.locator('#notice .act').click();
+  mic.lost = 0;
   // One that was on its way comes back with the others (outbox.rs), and can be heard.
   await page.evaluate(() => { going.clear(); lastSent.clear(); drawMessages(); });
   recordingWaits('v1971');

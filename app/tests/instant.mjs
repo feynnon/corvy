@@ -36,7 +36,7 @@ function app() {
     reactions: () => [4, () => ({ reactions: {}, failed: [] })],
     react: ({ emoji }) => [40, () => [{ emoji, from: 'me' }]],
     post: ({ chatId, parts }) => { world.posts.push(...parts); return [3, () => ({ chat_id: chatId, n: ++world.n, out: world.posts.map((p) => ({ ...p, event_id: null })) })]; },
-    record: () => [120, () => `v${++world.n}`], recorded: ({ id }) => [80, () => ({ id, duration: 1000, size: 9000 })], recordings_left: () => [3, () => []],
+    record: () => [120, () => `v${++world.n}`], recorded: ({ id }) => [80, () => ({ id, duration: 1000, size: 9000 })], recordings_left: () => [3, () => ({ waiting: [], lost: 0 })],
     accounts: () => [30, () => ({})], drafts: () => [3, () => ({})], outbox: () => [3, () => []], updates: () => [3, () => ({})], setup_state: () => [3, () => 'ready'], settings: () => [3, () => ({ settings: [] })],
   };
   const heard = window.heard = {};

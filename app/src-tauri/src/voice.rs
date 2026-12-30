@@ -6,9 +6,11 @@
 //! Each lies in a folder of its own, `recordings/ID` in the data folder, only for
 //! the user to read, until it is sent or thrown away: `sound.wav`, `ready` (what
 //! will be sent) and `about.json`. While that says `"seconds":null` it is being
-//! recorded, or Corvy went down in the middle of it. Without that file nobody
-//! wants it any more, and the next start clears it away. Nothing else is a reason
-//! to throw one away: if something goes wrong with it, it waits and says so.
+//! recorded, or Corvy went down in the middle of it. If it is called `over.json`
+//! nobody wants the recording any more, and the next start clears it away, as it does
+//! with one without a sound. Nothing else is a reason to throw one away: if something
+//! goes wrong with it, it waits and says so; and if nobody can say which chat it was
+//! for, the window offers to show it in the Finder.
 
 use anyhow::{anyhow, ensure, Context, Result};
 use inbox::config;
@@ -41,6 +43,10 @@ struct Recording {
     about: About,
 }
 
+/// Which chat it is for, and what that is called once nobody wants the recording.
+const ABOUT: &str = "about.json";
+const OVER: &str = "over.json";
+
 #[cfg(not(test))]
 fn all() -> PathBuf {
     config::data_dir().join("recordings")
@@ -71,7 +77,7 @@ impl Recording {
     }
 
     fn save(&self) -> Result<()> {
-        let (new, path) = (self.folder().join("about.tmp"), self.folder().join("about.json"));
+        let (new, path) = (self.folder().join("about.tmp"), self.folder().join(ABOUT));
         let _ = std::fs::remove_file(&new);
         let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?;
         file.write_all(&serde_json::to_vec(&self.about)?)?;
@@ -80,7 +86,7 @@ impl Recording {
     }
 
     fn load(id: String) -> Result<Recording> {
-        let about = std::fs::read(all().join(&id).join("about.json"))?;
+        let about = std::fs::read(all().join(&id).join(ABOUT))?;
         Ok(Recording { about: serde_json::from_slice(&about)?, id })
     }
 
@@ -88,12 +94,11 @@ impl Recording {
     /// sees to that: the window, or the message it goes with. If that fails it is
     /// as it was, and the next one tries again.
     fn finish(&mut self) -> Result<()> {
-        let _turn = my_turn();
         recorder::stop_only(&self.id);
+        let _turn = my_turn();
         self.about = Recording::load(self.id.clone())?.about;
         if self.about.seconds.is_none() {
-            let sound = self.sound();
-            self.about.seconds = Some(if sound::mend(&sound)? { sound::measure(&sound)?.0 } else { 0.0 });
+            self.about.seconds = Some(length(&self.sound())?);
             // On a full disk, say. Then it is measured again the next time.
             if let Err(e) = self.save() {
                 eprintln!("the length of a recording can't be written down: {e:#}");
@@ -129,6 +134,11 @@ impl Recording {
     }
 }
 
+/// In seconds, once the file is whole.
+fn length(sound: &Path) -> Result<f64> {
+    Ok(if sound::mend(sound)? { sound::measure(sound)?.0 } else { 0.0 })
+}
+
 /// What is thrown away must not be written down again by who still measures it.
 fn my_turn() -> MutexGuard<'static, ()> {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
@@ -145,29 +155,47 @@ pub fn ready(chat: &str, folder: &Path) -> Result<Ready> {
     way(&store, chat)?.ready(&recording.sound(), folder).map_err(|e| anyhow!("The voice message can’t be made ready: {e:#}."))
 }
 
-/// Whether the recording in this folder isn't sent yet.
+/// Whether the recording in this folder isn't sent yet, nor thrown away.
 pub fn waits(folder: &Path) -> bool {
-    folder.join("about.json").exists()
+    folder.exists() && !folder.join(OVER).exists()
 }
 
 /// It is sent, or nobody wants it: it doesn't come back, also if Corvy ends
 /// before its folder is gone.
 pub fn done(folder: &Path) {
-    let _ = std::fs::remove_file(folder.join("about.json"));
+    let over = folder.join(OVER);
+    let _ = std::fs::rename(folder.join(ABOUT), &over).or_else(|_| std::fs::File::create_new(over).map(drop));
+}
+
+/// Its sound goes first: if Corvy ends in the middle, the rest is nothing.
+pub fn clear(folder: &Path) {
+    let _ = std::fs::remove_file(folder.join("sound.wav"));
+    let _ = std::fs::remove_dir_all(folder);
 }
 
 /// At the start: what was recorded and didn't go before Corvy last ended. It is
 /// in its chat's reply field, or on its way (outbox.rs).
 pub fn restore() {
-    // Also if nobody can say any more which chat it was for.
-    let nobodys = |folder: &Path| match std::fs::read(folder.join("about.json")) {
-        Ok(about) => serde_json::from_slice::<About>(&about).is_err(),
-        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    let nothing = |folder: &PathBuf| match waits(folder) {
+        true => is_lost(folder) && length(&folder.join("sound.wav")).is_ok_and(|seconds| seconds < SHORTEST),
+        false => true,
     };
-    for folder in std::fs::read_dir(all()).into_iter().flatten().flatten().filter(|f| nobodys(&f.path())) {
-        let _ = std::fs::remove_dir_all(folder.path());
-    }
+    folders().filter(nothing).for_each(|folder| clear(&folder));
     left();
+}
+
+/// Nobody can say any more which chat it was for.
+fn is_lost(folder: &Path) -> bool {
+    waits(folder) && folder.file_name().and_then(|name| name.to_str()).is_none_or(|id| Recording::load(id.into()).is_err())
+}
+
+/// The sounds of those, to be shown in the Finder.
+fn lost() -> Vec<PathBuf> {
+    folders().filter(|folder| is_lost(folder)).map(|folder| folder.join("sound.wav")).filter(|sound| sound.exists()).collect()
+}
+
+fn folders() -> impl Iterator<Item = PathBuf> {
+    std::fs::read_dir(all()).into_iter().flatten().flatten().map(|f| f.path()).filter(|f| f.is_dir())
 }
 
 /// The recordings that wait, whole, and known to attach.rs.
@@ -190,8 +218,7 @@ fn way(store: &Store, chat: &str) -> Result<Way> {
 
 /// Every recording there is, the oldest first.
 fn recordings() -> Vec<Recording> {
-    let folders = std::fs::read_dir(all()).into_iter().flatten().flatten();
-    let mut found: Vec<Recording> = folders.filter_map(|f| Recording::load(f.file_name().into_string().ok()?).ok()).collect();
+    let mut found: Vec<Recording> = folders().filter_map(|f| Recording::load(f.file_name()?.to_str()?.into()).ok()).collect();
     found.sort_by(|a, b| a.id.cmp(&b.id));
     found
 }
@@ -252,7 +279,7 @@ pub async fn record(app: tauri::AppHandle, chat_id: String, press: String) -> Re
         let recording = Recording::begin(&chat_id).map_err(|e| format!("The recording can’t be kept: {e:#}."))?;
         let tell = move |what| { let _ = app.emit("recording", what); };
         if let Err(e) = recorder::start(source, &recording.id, &recording.sound(), way.longest, wanted, tell) {
-            let _ = std::fs::remove_dir_all(recording.folder());
+            clear(&recording.folder());
             return Err(e);
         }
         // macOS made the file; its folder already kept others out.
@@ -285,14 +312,16 @@ pub async fn recorded(app: tauri::AppHandle, id: String) -> Res {
 /// What waits in the reply fields since before the window was there: before Corvy
 /// last ended, or before the page was loaded anew. Then nothing shows that it
 /// still listens, so it stops. They aren't made ready yet: that may take long.
+/// `lost`: how many there are of which nobody knows the chat.
 #[tauri::command]
 pub async fn recordings_left() -> Res {
     tauri::async_runtime::spawn_blocking(move || {
         if outbox::tested() && config::moved("LOCAL_INBOX_DATA").is_none() {
-            return Ok(json!([])); // they belong to the Corvy that runs
+            return Ok(json!({ "waiting": [], "lost": 0 })); // they belong to the Corvy that runs
         }
         recorder::stop();
-        Ok(left().into_iter().filter(|r| !attach::goes(&r.id)).map(|r| json!({ "chat_id": r.about.chat_id, "card": r.card() })).collect())
+        let waiting: Vec<Value> = left().into_iter().filter(|r| !attach::goes(&r.id)).map(|r| json!({ "chat_id": r.about.chat_id, "card": r.card() })).collect();
+        Ok(json!({ "waiting": waiting, "lost": lost().len() }))
     })
     .await
     .map_err(err)?
@@ -304,9 +333,27 @@ pub async fn recordings_left() -> Res {
 pub fn discard(id: String, back: bool) {
     let Some(folder) = attach::sound(&id).and_then(|sound| Some(sound.parent()?.to_path_buf())) else { return };
     let _turn = my_turn();
-    let (kept, off) = (folder.join("about.json"), folder.join("discarded.json"));
-    let _ = if back { std::fs::rename(off, kept) } else { std::fs::rename(kept, off) };
-    recorder::stop_only(&id);
+    if back {
+        let _ = std::fs::rename(folder.join(OVER), folder.join(ABOUT));
+        return;
+    }
+    done(&folder);
+    // What you send next doesn't wait for the microphone. It may outlast the folder.
+    std::thread::spawn(move || {
+        recorder::stop_only(&id);
+        if attach::sound(&id).is_none() {
+            clear(&folder);
+        }
+    });
+}
+
+/// Shows the recordings nobody knows the chat of, so that the user can hear them,
+/// put them into a chat, or throw them away.
+#[tauri::command(async)]
+pub fn show_lost() -> Res {
+    let sounds = lost();
+    let what: Vec<&str> = std::iter::once("-R").chain(sounds.iter().filter_map(|sound| sound.to_str())).collect();
+    crate::open(&what, "The recordings could not be shown")
 }
 
 /// Where the user can allow the microphone.
@@ -337,14 +384,12 @@ mod tests {
     /// The disk is full, or it can't be read for a moment.
     #[test]
     fn whatever_goes_wrong_a_recording_waits_and_can_be_tried_again() {
-        let (full, away, empty, odd) = (record(2.0), record(2.0), record(2.0), record(2.0));
+        let (full, away, empty) = (record(2.0), record(2.0), record(2.0));
         may(full.folder(), 0o500); // nothing can be written there
         may(away.sound(), 0o000);
         std::fs::write(empty.sound(), []).unwrap();
-        std::fs::write(odd.folder().join("about.json"), []).unwrap();
         restore();
         assert!(!empty.folder().exists(), "nothing was heard");
-        assert!(!odd.folder().exists(), "nobody knows whose it was");
         assert!([&full, &away].iter().all(|r| attach::sound(&r.id).is_some() && attach::outlasts(&r.id)));
         let left = left();
         assert_eq!(left.iter().map(|r| r.about.seconds).collect::<Vec<_>>(), [Some(2.0), None]);
@@ -361,6 +406,37 @@ mod tests {
         }
     }
 
+    /// What says which chat it was for is empty, cut off or gone.
+    #[test]
+    fn a_recording_nobody_knows_the_chat_of_is_kept_and_shown() {
+        let broken = |seconds, about: Option<&str>| {
+            let r = record(seconds);
+            match about {
+                Some(about) => std::fs::write(r.folder().join(ABOUT), about).unwrap(),
+                None => std::fs::remove_file(r.folder().join(ABOUT)).unwrap(),
+            }
+            r
+        };
+        let all_of_it = [broken(60.0, Some("")), broken(60.0, Some(r#"{"chat_id":"!a:x","sec"#)), broken(60.0, None)];
+        let (slip, none, sent) = (broken(0.3, None), broken(2.0, None), broken(2.0, None));
+        std::fs::remove_file(none.sound()).unwrap();
+        done(&sent.folder());
+        // Corvy went down while it was recorded: the Finder's player needs its head.
+        let mut bytes = std::fs::read(all_of_it[0].sound()).unwrap();
+        bytes[40..44].fill(0);
+        std::fs::write(all_of_it[0].sound(), bytes).unwrap();
+        std::fs::write(all().join(".DS_Store"), []).unwrap(); // whoever looks there leaves one
+        restore();
+        assert_eq!(lost().iter().collect::<std::collections::BTreeSet<_>>(), all_of_it.iter().map(Recording::sound).collect::<Vec<_>>().iter().collect());
+        assert!(all_of_it.iter().all(|r| sound::measure(&r.sound()).unwrap().0 == 60.0));
+        assert!([&slip, &none, &sent].iter().all(|r| !r.folder().exists()), "nothing to hear, or not wanted");
+        assert!(recordings().is_empty());
+        // Thrown away in the Finder, it isn't spoken of any more.
+        std::fs::remove_file(all_of_it[0].sound()).unwrap();
+        restore();
+        assert!(lost().len() == 2 && !all_of_it[0].folder().exists());
+    }
+
     /// Esc, and Corvy ends in the same moment: it is gone, though nobody has
     /// measured it yet, let alone made a message of it.
     #[test]
@@ -371,8 +447,9 @@ mod tests {
         assert!(recordings().is_empty() && !attach::outlasts(&one.id));
         // Who is still at it doesn't bring it back.
         assert!(one.clone().finish().is_err() && recordings().is_empty());
+        discard(one.id.clone(), false);
         discard(one.id.clone(), true);
-        assert_eq!(recordings().len(), 1);
+        assert_eq!(recordings().len(), 1, "said twice, it can still be taken back");
         discard(one.id.clone(), false);
         restore();
         assert!(!one.folder().exists());

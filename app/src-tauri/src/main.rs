@@ -554,17 +554,21 @@ fn media(path: &str, range: Option<&str>) -> tauri::http::Response<Vec<u8>> {
     shown(found, range, "private, max-age=86400")
 }
 
-/// The answer with a picture, sound or video, or with the part that was asked for.
-fn shown(found: Option<(Arc<Vec<u8>>, &'static str)>, range: Option<&str>, keep: &str) -> tauri::http::Response<Vec<u8>> {
-    let reply = tauri::http::Response::builder();
-    let Some((bytes, mime)) = found else { return reply.status(404).body(Vec::new()).unwrap_or_default() };
-    let reply = reply
+/// What every answer with a picture, sound or video begins with.
+fn playable(mime: &str, keep: &str) -> tauri::http::response::Builder {
+    tauri::http::Response::builder()
         .header("Content-Type", mime)
         .header("X-Content-Type-Options", "nosniff")
         .header("Cache-Control", keep)
         // The window reads a sound itself to draw its wave.
         .header("Access-Control-Allow-Origin", "tauri://localhost")
-        .header("Accept-Ranges", "bytes");
+        .header("Accept-Ranges", "bytes")
+}
+
+/// The answer with a picture, sound or video, or with the part that was asked for.
+fn shown(found: Option<(Arc<Vec<u8>>, &'static str)>, range: Option<&str>, keep: &str) -> tauri::http::Response<Vec<u8>> {
+    let Some((bytes, mime)) = found else { return tauri::http::Response::builder().status(404).body(Vec::new()).unwrap_or_default() };
+    let reply = playable(mime, keep);
     match range.map(|r| part(r, bytes.len())) {
         None => reply.body(Arc::unwrap_or_clone(bytes)),
         Some(Some((from, to))) => reply
@@ -587,11 +591,7 @@ fn recording(sound: &Path, range: Option<&str>) -> Option<tauri::http::Response<
     let mut bytes = Vec::new();
     file.seek(SeekFrom::Start(from as u64)).ok()?;
     file.take((to - from + 1) as u64).read_to_end(&mut bytes).ok()?;
-    let reply = tauri::http::Response::builder()
-        .header("Content-Type", "audio/wav")
-        .header("X-Content-Type-Options", "nosniff")
-        .header("Cache-Control", "no-store")
-        .header("Accept-Ranges", "bytes");
+    let reply = playable("audio/wav", "no-store");
     let reply = if asked.is_some() { reply.status(206).header("Content-Range", format!("bytes {from}-{to}/{size}")) } else { reply };
     reply.body(bytes).ok()
 }
@@ -896,6 +896,7 @@ fn main() {
             voice::recorded,
             voice::recordings_left,
             voice::discard,
+            voice::show_lost,
             voice::microphone_settings
         ])
         .register_asynchronous_uri_scheme_protocol("media", |_ctx, req, responder| {
@@ -971,7 +972,7 @@ fn main() {
         .expect("the inbox window failed to start")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
-                recorder::stop();
+                recorder::leave();
                 outbox::finish();
                 setup::stop_between();
                 attach::leave();
@@ -989,6 +990,21 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A recording has an answer of its own, but the window hears no difference: it
+    /// may read it for its wave, too.
+    #[test]
+    fn a_recording_is_played_like_any_other_sound() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, bytes) = (dir.path().join("sound.wav"), b"0123456789".to_vec());
+        std::fs::write(&file, &bytes).unwrap();
+        for range in [None, Some("bytes=0-1"), Some("bytes=4-")] {
+            let sound = shown(Some((Arc::new(bytes.clone()), "audio/wav")), range, "no-store");
+            let [sound, mine] = [sound, recording(&file, range).unwrap()].map(|r| (r.status(), r.headers().clone(), r.into_body()));
+            assert_eq!(sound, mine);
+            assert_eq!(mine.1["Access-Control-Allow-Origin"], "tauri://localhost");
+        }
+    }
 
     #[test]
     #[cfg(target_os = "macos")]

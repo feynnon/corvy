@@ -320,23 +320,29 @@ they were written, and one chat never waits for another.
   before, and starts. A recording has a folder of its own, `recordings/ID` in the data
   folder, only for the user to read: `sound.wav`, `ready` (what will be sent) and
   `about.json` with the chat and the length. It is gone once it is sent or thrown away.
-  Throwing it away counts at once, before anything is measured or encoded (`discard`),
-  and can be taken back for six seconds, unless Corvy ends meanwhile.
-- **Nothing listens that you can't see and stop.** Each press has a name and counts once.
+  Throwing it away counts at once, before anything is measured or encoded (`discard`:
+  `about.json` is called `over.json` then), and can be taken back for six seconds, unless
+  Corvy ends meanwhile. Quitting waits two seconds at most for the microphone to stop.
+- **Nothing listens once its line is gone from the window, or the screen is locked.** While
+  the window is minimised, covered or in another Space the recording goes on, and macOS
+  shows its orange dot. Each press has a name and counts once.
   The listening thread asks every 50 ms whether that press is still wanted (`wanted`):
   not if you called it off, closed the window, or the page was loaded anew. No lock is
   involved, so nothing on the main thread waits for the microphone. The window ends a
   recording whose line is no longer on the screen, whatever took it away (`inSight`), and
   ⌘D ends it whatever lies on top. It also ends when the Mac has slept (`Instant` stands
-  still then, so two clocks are compared), when the time of the microphone stands still
-  for three seconds, and after the longest a chat takes; then the window says why.
+  still then, so two clocks are compared), when the screen is locked or another user has it
+  (`CGSessionCopyCurrentDictionary`, asked once a second), when the time of the microphone
+  stands still for three seconds or doesn't begin within ten, and after the longest a chat
+  takes; then the window says why.
 - **Nothing that was said is lost without a word.** `"seconds":null` in an `about.json`
   means that it is being recorded right now, or that Corvy went down in the middle; then
   its head is mended at the next start (`sound::mend`) and it waits in its chat with all
   that was said, and a notice names the chat. An app can be swapped while no `about.json`
   says so. Only a file without any sound, or with less than 0.7 seconds of it, is a slip
   and goes. If it can't be read, or the disk is full, it waits with the reason, and the
-  next try may work.
+  next try may work. If its `about.json` is broken or gone, nobody knows the chat; it isn't
+  put into another one, but a notice offers to show it in the Finder (`show_lost`).
 - **The bridge says what a voice message is.** The same state event as for files has an
   entry `org.matrix.msc3245.voice` with formats, size and length. Corvy takes the first of
   Opus in Ogg, AAC and AAC in MPEG-4 that the network keeps as it is (`Way` in

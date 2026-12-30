@@ -192,7 +192,7 @@ function answer(cmd, args) {
     case 'list_chats': return cli('chats', '--include-hidden', ...(args.network ? [args.network] : [])).chats;
     case 'read_chat': return cli('read', args.chatId, '80', '--include-hidden');
     case 'search': return cli('search', '--include-hidden', ...args.query.split(/\s+/)).hits;
-    case 'recordings_left': return [];
+    case 'recordings_left': return { waiting: [], lost: 0 };
     default: return {}; // post, mark_read, set_agent_access, connect: recorded only
   }
 }

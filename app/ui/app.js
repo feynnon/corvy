@@ -351,8 +351,8 @@ async function connect(n) {
   refresh();
 }
 
-function notice(text, bad) {
-  $('notice').replaceChildren(el('div', { class: bad ? 'notice bad' : 'notice', role: 'status' }, el('span', { text }),
+function notice(text, bad, more) {
+  $('notice').replaceChildren(el('div', { class: bad ? 'notice bad' : 'notice', role: 'status' }, el('span', { text }), more || null,
     el('button', { class: 'act', type: 'button', 'aria-label': 'Dismiss', title: 'Dismiss', onclick: () => $('notice').replaceChildren() }, drawing('close'))));
 }
 

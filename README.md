@@ -134,11 +134,12 @@ to another chat ends it too, and it waits where you began. It arrives as a voice
 as a file, and what you wrote beside it goes as a message of its own before it.
 
 The first time, macOS asks whether Corvy may use the microphone. Corvy listens only while
-the button says Stop; macOS shows its orange dot meanwhile. If you close the window, the Mac
-goes to sleep or the microphone is unplugged, the recording ends there, and what you said
-until then is kept. A recording stays on this Mac, readable only by you, until you send it
-or throw it away. After a restart or a crash it is still there, and Corvy says in which
-chat. If it can't be sent, it stays in the chat as not sent, and you can still hear it.
+the button says Stop; macOS shows its orange dot meanwhile. If you close the window, lock
+the screen, the Mac goes to sleep or the microphone is unplugged, the recording ends there,
+and what you said until then is kept. A recording stays on this Mac, readable only by you,
+until you send it or throw it away. After a restart or a crash it is still there, and
+Corvy says in which chat. If it can't be sent, it stays in the chat as not sent, and you
+can still hear it.
 
 Where a chat takes no voice messages, there is no button. The longest is what the network
 allows: five minutes on Slack, one minute on LinkedIn, an hour elsewhere. What was said is
