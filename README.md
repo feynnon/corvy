@@ -191,8 +191,8 @@ pictures of the chat. Another click shows it in its own size, right where you
 clicked; pinching zooms; Esc closes. A video plays there.
 
 A sign in the corner of a picture says that something is written in it, such as in a
-screenshot or a letter. A click on it shows the text below the picture, another one
-takes it away; a right click on the picture copies it. In the large picture it is ⌘T.
+screenshot or a letter. A click on it shows the text on a card, the next click takes
+it away; a right click on the picture copies it. In the large picture it is ⌘T.
 `inbox index` reads it with the text recognition that is part of macOS, so
 nothing leaves this Mac and nothing has to be installed. Search finds it, and then
 it is open, with the word marked. Agents always get it, as `picture_text`, wherever

@@ -551,7 +551,7 @@ function bubble(m, goesOn, named, all = [m]) {
   if (m.deleted) b.append(el('span', { class: 'att', text: 'Message deleted' }));
   if (playable(m) && !isVoice(m)) b.append(el('div', { class: 'title', text: m.attachment.name }));
   if (isContact(m)) b.append(...contact(m));
-  else if (m.attachment) b.append(...withText(m, attachment(m)));
+  else if (m.attachment) b.append(withSign(m, attachment(m)));
   if (m.place) b.append(...locations.parts(m));
   else if (text && m.transcript) b.append(...transcript(m));
   else if (text) b.append(m.attachment || absent(m) ? el('div', { text }) : document.createTextNode(text));
@@ -596,7 +596,7 @@ function drawMessages() {
   pictures.clear();
   $('msgs').classList.toggle('faces', !onlyWriter(state.messages));
   $('msgs').replaceChildren(...(state.more ? [el('div', { class: 'more' }, el('button', { class: 'btn', type: 'button', text: 'Older messages', onclick: loadOlder }))] : []), ...withDays(state.messages));
-  textsInPlace();
+  textCard.follow();
   frameQuoted();
 }
 
@@ -605,6 +605,7 @@ const grip = () => el('div', { class: 'grip', 'data-tauri-drag-region': true });
 // `focus`: the message to go to; `words`: found in the picture, whose text then shows.
 async function openChat(id, focus, words) {
   closeMenu(); // it was about the chat before
+  textCard.close();
   settingsPage.close(id);
   state.chat = id;
   let data;
@@ -621,8 +622,7 @@ async function openChat(id, focus, words) {
   const c = data.chat;
   state.isGroup = c.kind === 'group';
   if (state.shown !== id || c.unread) state.newFrom = firstNew(data.messages, c.unread);
-  if (state.shown !== id) { looks.clear(); opened.clear(); }
-  if (words) opened.set(focus, { words });
+  if (state.shown !== id) looks.clear();
   state.shown = id;
   const msgs = el('div', { class: 'msgs', id: 'msgs' });
   $('chat').replaceChildren(
@@ -651,7 +651,7 @@ async function openChat(id, focus, words) {
   // Write at once, unless a search is being read through.
   if (!focus && document.activeElement !== $('q')) $('reply').focus({ preventScroll: true });
   if (focus) await goTo(focus);
-  if (words) $('text-' + focus)?.querySelector('mark')?.scrollIntoView({ block: 'nearest' });
+  if (words) showFound(focus, words);
 }
 
 // To the last message. A chat just opened with more news than fit in the

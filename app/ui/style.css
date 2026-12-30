@@ -301,8 +301,8 @@ kbd.hold { display: none; }
 .album .tile:has(.rest) :is(.plays, .how) { display: none; }
 /* The frame of one picture lies on it, over the others at its side. */
 .album .tile:is(:focus-visible, .quoted, .found, .framed)::after { content: ''; position: absolute; inset: 0; border: 3px solid var(--accent); box-shadow: inset 0 0 0 1px var(--pane); }
-/* What is written in a picture (written.js): the sign on it, and below it a sheet as wide
-   as the bubble. That has twelve lines and a half: half a line says that it goes on. */
+/* What is written in a picture (written.js): the sign on it, and the card over the chat.
+   That has twelve lines and a half: half a line says that it goes on. */
 .holds { position: relative; width: fit-content; max-width: 420px; }
 .textsign { all: unset; position: absolute; right: 4px; bottom: 4px; display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--r); background: var(--shade); color: #fff; cursor: default; transition: background var(--quick); }
 .textsign:hover { background: rgb(0 0 0 / .75); }
@@ -310,20 +310,15 @@ kbd.hold { display: none; }
 .textsign:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; box-shadow: 0 0 0 1px var(--pane); }
 .msg > .holds:has(> .file) { display: flex; align-items: center; gap: 12px; margin: 0; } /* the picture isn't there */
 .holds:has(> .file) > .textsign { position: static; flex-shrink: 0; }
-.written { contain: inline-size; min-width: 240px; padding: 2px 4px 8px 12px; border-radius: var(--r-float); background: var(--chip); font-size: var(--size-small); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
-.written[hidden] { display: none; }
+.written { padding: 2px 4px 8px 12px; border-radius: var(--r-float); background: var(--chip); font-size: var(--size-small); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.written.over { position: fixed; z-index: 5; box-sizing: border-box; width: max-content; min-width: 200px; max-width: 340px; border: 1px solid var(--float-line); background: var(--float); box-shadow: var(--shadow); outline: none; }
 .written .head { display: flex; align-items: center; height: 28px; color: var(--soft); font-size: var(--size-tiny); font-weight: 500; user-select: none; }
 .written .head span { margin-right: auto; }
-.written .read { max-height: 12.5lh; padding-right: 8px; overflow-y: auto; color: var(--text); user-select: text; }
+.written.over .head { margin: 0 8px 4px 0; border-bottom: 1px solid var(--line); }
+.written.over .head .act { margin-right: -8px; }
+.written .read { max-height: 12.5lh; padding-right: 8px; overflow-y: auto; overscroll-behavior: contain; color: var(--text); user-select: text; }
 .written .read:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; border-radius: var(--r-tag); }
-.msg .written { margin: -2px -8px 4px; }
-.msg > .holds:has(> .file) + .written { margin-top: 6px; }
 .written mark { border-radius: var(--r-tag); background: var(--hit); color: var(--text); text-decoration: none; }
-.msg.me .written { background: rgb(0 0 0 / .16); }
-.msg.me .written :is(.head, .act) { color: var(--me-soft); }
-.msg.me .written .act:hover { background: rgb(0 0 0 / .2); }
-.msg.me .written .read { color: var(--me-text); }
-.msg.me .written mark { background: var(--me-text); color: var(--me); }
 
 /* --- a sound, in a message or before it is sent (sound.js) ------------------------------ */
 .sound { --rest: var(--edge); display: flex; align-items: center; gap: 10px; width: fit-content; max-width: 100%; margin: 4px 0; padding: 5px 12px 5px 5px; border: 1px solid var(--line); border-radius: var(--r-float); background: var(--bubble); color: var(--text); white-space: normal; user-select: none; }
