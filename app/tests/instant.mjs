@@ -135,6 +135,15 @@ const NOTICED = await page.evaluate(() => pressing.NOTICED);
 await presses(3); // WebKit compiles what runs often
 await measure('↩', () => presses());
 
+// A chat that settled by itself comes back into the list with the ↩. One you settled
+// stays in its group, which is closed: its row can't show anything.
+for (const [name, itself] of [['a chat that settled by itself', true], ['a chat you settled', false]]) {
+  await start();
+  await page.evaluate(async (itself) => { Object.assign(world.chats.find((c) => c.chat_id === '!c0:x'), { state: 'settled', ...(itself && { settled_itself: true }) }); await renderList(); }, itself);
+  if (await page.locator('.row[data-id="!c0:x"]').count()) throw new Error('the group isn’t closed');
+  await measure(`↩ in ${name}`, () => presses(TIMES / 3));
+}
+
 // The server is gone for ten seconds, and so is everything that waits for it.
 await start();
 await page.evaluate(() => { world.silent = true; });
