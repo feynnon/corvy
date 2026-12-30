@@ -15,6 +15,7 @@ const viewer = (() => {
   let box, stage, about, tools;
   let all = [], at = 0, pinched, tidy, reads = false; // reads: the texts in the pictures show below them
   const now = () => all[at];
+  const isSent = (m) => !m.waits && !m.out; // else there is nothing to answer or to save yet
 
   function make() {
     stage = el('div', { class: 'stage' });
@@ -29,7 +30,7 @@ const viewer = (() => {
     });
     stage.addEventListener('contextmenu', (e) => {
       const { m } = now();
-      if (m.waits || !quotable(m) || (selected && onSelected(e))) return;
+      if (!isSent(m) || !quotable(m) || (selected && onSelected(e))) return;
       e.preventDefault();
       messageMenu(m, spot(e));
     });
@@ -135,10 +136,10 @@ const viewer = (() => {
   }
 
   function head() {
-    const { m } = now(), many = all.length > 1, given = m.waits ? [] : reactionsOf(m);
+    const { m } = now(), many = all.length > 1, given = isSent(m) ? reactionsOf(m) : [];
     about.replaceChildren(...(m.waits ? [el('b', { text: m.attachment.name })] : [
       el('b', { text: m.from === 'me' ? 'You' : m.from }),
-      ' ' + new Date(m.at).toLocaleString([], { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) + (many ? ` · ${at + 1} of ${all.length}` : ''),
+      ' ' + dated(new Date(m.at), { day: 'numeric', month: 'long', ...CLOCK }) + (many ? ` · ${at + 1} of ${all.length}` : ''),
       given.length ? el('span', { class: 'given' }, given.slice(0, 5).map((r) => glyph(r.emoji))) : '',
     ]));
     const step = (by, label, key, sign) => el('button', { type: 'button', class: 'act', 'aria-label': label, 'aria-keyshortcuts': by < 0 ? 'ArrowLeft' : 'ArrowRight', disabled: !all[at + by], onclick: () => go(by) }, drawing(sign), kbd(key));
@@ -147,8 +148,8 @@ const viewer = (() => {
       many && step(-1, 'Previous', '←', 'previous'), many && step(1, 'Next', '→', 'next'),
       m.picture_text && el('button', { type: 'button', class: 'act', 'data-key': '⌘T', 'aria-keyshortcuts': spoken('⌘T'), 'aria-label': textIn(m), title: textIn(m), 'aria-expanded': String(reads), onclick: () => { read(!reads); head(); } }, drawing('text'), kbd('⌘T')),
       m.picture_text && copyButton(m.picture_text, '⌘C'),
-      !m.waits && quotable(m) && $('reply') && el('button', { type: 'button', class: 'btn', 'data-key': COMMANDS.reply.key, 'aria-keyshortcuts': spoken(COMMANDS.reply.key), onclick: () => answerTo(m) }, 'Reply', kbd(COMMANDS.reply.key)),
-      !m.waits && saveButton(m, 'btn', 'Save', '⌘S'),
+      isSent(m) && quotable(m) && $('reply') && el('button', { type: 'button', class: 'btn', 'data-key': COMMANDS.reply.key, 'aria-keyshortcuts': spoken(COMMANDS.reply.key), onclick: () => answerTo(m) }, 'Reply', kbd(COMMANDS.reply.key)),
+      isSent(m) && saveButton(m, 'btn', 'Save', '⌘S'),
       el('button', { class: 'act', type: 'button', 'aria-label': 'Close', 'aria-keyshortcuts': 'Escape', onclick: () => box.close() }, drawing('close'), kbd('esc')),
     ].filter(Boolean));
     // The buttons are new: the keyboard stays where it was, or the keys would go nowhere.
@@ -163,7 +164,7 @@ const viewer = (() => {
     if (e.key === ' ' && what.pause && !e.target.closest('button, video')) { e.preventDefault(); if (what.paused) what.play().catch(() => {}); else what.pause(); }
     const pressed = chord(e);
     if (pressed === '⌘C' && String(getSelection()).trim() && box.contains(getSelection().anchorNode)) return; // only what is selected
-    if (pressed === COMMANDS.react.key && !m.waits && reactable(m)) {
+    if (pressed === COMMANDS.react.key && isSent(m) && reactable(m)) {
       e.preventDefault();
       const r = tools.getBoundingClientRect(), where = { right: r.right, top: r.bottom + 4 };
       menu(where, 'React', [emojiBar(m, where)]);

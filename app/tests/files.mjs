@@ -1,38 +1,38 @@
 // Files, part of ui-smoke.mjs: a stand-in for attach.rs, and what the window does
 // with files that are dragged, pasted and picked. All made up.
 import { join } from 'node:path';
+import { server, tell as tellSent } from './outbox.mjs';
 
 // `next` comes with the next drag, paste or pick; `asked` is what the window
 // wanted. A file waits to be ready for as long as `hold` has its name.
-const desk = { next: [], errors: [], asked: [], hold: new Map(), broken: {}, outcome: null, here: new Map(), last: 0 };
+const desk = { next: [], errors: [], asked: [], hold: new Map(), broken: {}, here: new Map(), last: 0 };
+const LONGEST = 1000; // so many letters go along with a file here
+const TYPES = { picture: 'image/jpeg', video: 'video/mp4', file: 'application/pdf' };
 export function attaching(cmd, args) {
-  if (!['attach', 'make_ready', 'detach', 'forget_drop', 'forget_text', 'send_files'].includes(cmd)) return undefined;
+  if (!['attach', 'make_ready', 'detach', 'forget_drop'].includes(cmd)) return undefined;
   desk.asked.push({ cmd, ...args });
   switch (cmd) {
     case 'attach': return (async () => {
       const { next, errors } = desk;
       Object.assign(desk, { next: [], errors: [] });
       await desk.hold.get('coming')?.wait;
-      const files = next.map(([name, size, looks, now]) => ({ id: `f${++desk.last}`, name, size, looks, now }));
-      for (const f of files) desk.here.set(f.id, { ...f, chat: args.chatId });
+      const files = next.map(([name, size, looks, now]) => ({ id: `f${++desk.last}`, name, size, looks, now, words: LONGEST }));
+      for (const f of files) desk.here.set(f.id, { ...f, chat: args.chatId, ready: desk.hold.get(f.name)?.wait });
       return { files: files.map(({ now, ...f }) => f), errors };
     })();
     case 'make_ready': return (async () => {
       const f = desk.here.get(args.id);
-      await desk.hold.get(f.name)?.wait;
+      await f.ready;
       if (desk.broken[f.name]) throw desk.broken[f.name];
-      return { id: f.id, name: f.now || f.name, size: f.size, looks: f.looks, picture: f.looks !== 'file' };
+      return about(f);
     })();
     case 'detach': desk.here.delete(args.id); return null;
-    case 'forget_drop': case 'forget_text': return null;
-    default: return (async () => {
-      await desk.hold.get('sending')?.wait;
-      const o = desk.outcome;
-      desk.outcome = null;
-      return o ? { ...o, sent: args.ids.slice(0, o.sent) } : { sent: args.ids.filter((id) => desk.here.has(id)), text_sent: true, error: null };
-    })();
+    default: return null;
   }
 }
+const about = (f) => ({ id: f.id, name: f.now || f.name, size: f.size, looks: f.looks, picture: f.looks !== 'file', type: TYPES[f.looks], words: LONGEST, ...(f.looks === 'file' ? {} : { w: 1200, h: 900 }), ...(f.looks === 'video' ? { duration: 83_000 } : {}) });
+// A message waits for its file, as in Rust.
+server.pack = async ({ id }) => { const f = desk.here.get(id); await f?.ready; if (desk.broken[f?.name]) throw desk.broken[f.name]; return about(f); };
 const hold = (name) => { let let_go; const wait = new Promise((r) => { let_go = r; }); desk.hold.set(name, { wait }); return () => { desk.hold.delete(name); let_go(); }; };
 
 // Made-up pictures for the tiles: hills under a sky, by day or in the evening.
@@ -50,7 +50,6 @@ export async function filing({ page, check, out, sent, open }) {
   const names = () => page.evaluate(() => [...document.querySelectorAll('#files [data-id]')].map((e) => e.title.split('\n')[0] + (/…|%/.test(e.querySelector('.how')?.textContent) ? ' …' : '')).join());
   const settled = (want) => page.waitForFunction((want) => [...document.querySelectorAll('#files [data-id]')].map((e) => e.title.split('\n')[0] + (/…|%/.test(e.querySelector('.how')?.textContent) ? ' …' : '')).join() === want, want, { timeout: 3000 }).then(() => true, async () => { console.log('    there is', await names()); return false; });
   const wrong = () => page.locator('#unsent > div').innerText().catch(() => '');
-  const send = () => page.locator('.compose [type=submit] span').innerText();
   const card = (name) => page.locator('.compose').screenshot({ path: join(out, name) });
   const middle = async (s) => { const r = await page.locator(s).first().boundingBox(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; };
   // Does something and waits until Corvy has been asked for it: that comes after
@@ -66,8 +65,13 @@ export async function filing({ page, check, out, sent, open }) {
     const at = await middle('#msgs');
     return until('attach', () => tell({ dropped: true, ...at }));
   };
-  const free = () => page.waitForFunction(() => !document.getElementById('reply').disabled, null, { timeout: 3000 }).then(() => true, () => false);
-  const gone = () => asked('send_files').at(-1).ids.map((id) => desk.here.get(id)?.name);
+  // What was handed over, as "name" or "name: text"; and what stands at the end of the chat.
+  const went = () => sent.slice(-server.posts.at(-1).parts.length).map((s) => (s.file ? desk.here.get(s.file.id)?.name || s.file.name : '') + (s.text ? `: ${s.text}` : '')).join();
+  const last = () => page.evaluate(() => [...document.querySelectorAll('#msgs .msg.me')].at(-1)?.innerText.replace(/\s+/g, ' ').trim());
+  const below = () => page.locator('.unsent').innerText().then((t) => t.replace(/\s+/g, ' ').trim(), () => '');
+  const empty = async () => (await names()) === '' && (await page.inputValue('#reply')) === '' && !(await page.locator('#quoted .quote').count());
+  const posts = () => server.posts.length;
+  const comes = async (is) => { for (let i = 0; i < 200 && !(await is()); i++) await page.waitForTimeout(10); return is(); };
 
   // A chat that takes none.
   await open('Jonas');
@@ -130,45 +134,59 @@ export async function filing({ page, check, out, sent, open }) {
   check(await settled('IMG_1.jpg,Boat.mp4,Offer.pdf') && (await page.inputValue('#reply')) === 'From the lake' && (await page.locator('#quoted .quote').innerText()) === about, 'and wait there with the words and what is answered');
   await card('f4-ready.png');
 
-  // Sent, once.
-  const words = sent.length;
-  let go = hold('sending');
-  await page.keyboard.press('Enter');
-  await page.waitForFunction(() => document.getElementById('reply').disabled);
-  await page.evaluate(() => window.__heard.sending({ payload: { chat_id: '!lea:x', at: 2, of: 3 } }));
-  check((await send()) === 'Sending 2 of 3…', 'while they go it says which one');
-  await card('f5-sending.png');
+  // Sent: they are in the chat at once, with the words and what they answer.
+  let count = posts();
+  const drawn = await page.evaluate(() => {
+    const said = document.querySelector('#quoted .quote span').textContent;
+    document.getElementById('reply').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    const bubbles = [...document.querySelectorAll('#msgs .msg.me')].slice(-2);
+    return { field: document.getElementById('reply').value + document.querySelectorAll('#files *, #quoted *').length, album: bubbles[0].className, pictures: [...bubbles[0].querySelectorAll('img')].map((i) => i.naturalWidth > 0).join(),
+      words: bubbles[0].querySelector('.words').textContent, quote: bubbles[0].querySelector('.quote').textContent.includes(said), file: bubbles[1].innerText.replace(/\s+/g, ' ') };
+  });
+  check(drawn.field === '0' && drawn.album.includes('album') && drawn.pictures === 'true,true' && drawn.words === 'From the lake' && drawn.quote && drawn.file.startsWith('Offer.pdf PDF, 248 KB'), '↩ shows pictures, words and files in the chat at once, and the field is empty ' + JSON.stringify(drawn));
+  await comes(() => posts() > count);
+  check(posts() === count + 1 && went() === 'IMG_1.HEIC: From the lake,Boat.MOV,Offer.pdf' && !!sent.at(-3).replyTo && !sent.at(-1).replyTo, 'they go in the order they stand, the words and what is answered with the first ' + went());
+  await page.screenshot({ path: join(out, 'f5-sent.png') });
   await dropped([['Next.pdf', 2000, 'file']]);
-  await settled('IMG_1.jpg,Boat.mp4,Offer.pdf,Next.pdf');
-  await open('Family');
-  check((await send()) === 'Send' && !(await page.locator('#reply').isDisabled()), 'another chat can be written in');
-  await open('Lea');
-  await page.evaluate(() => document.querySelector('.compose').requestSubmit());
-  check(await page.locator('#reply').isDisabled() && (await send()) === 'Sending 2 of 3…' && asked('send_files').length === 1, 'and back there nothing can be sent twice');
-  go();
-  await page.waitForFunction(() => !document.getElementById('reply').disabled);
-  const one = asked('send_files')[0];
-  check(one.ids.map((id) => desk.here.get(id).name).join() === 'IMG_1.HEIC,Boat.MOV,Offer.pdf' && one.text === 'From the lake' && one.chatId === '!lea:x' && !!one.replyTo, 'they go in the order they stand, with the words and what is answered');
-  check((await names()) === 'Next.pdf' && (await page.inputValue('#reply')) === '' && !(await page.locator('#quoted .quote').count()) && sent.length === words, 'then only what came meanwhile is there, for the next message');
+  check(await settled('Next.pdf'), 'and the field is free for the next message');
   await page.getByLabel('Remove Next.pdf').click();
+
+  // Words that are too long for a caption go first, on their own.
+  await dropped([['Lake.jpg', 1000, 'picture']]);
+  await settled('Lake.jpg');
+  await page.fill('#reply', 'long '.repeat(300));
+  await page.keyboard.press('Meta+ArrowUp');
+  count = posts();
+  await page.keyboard.press('Enter');
+  await comes(() => posts() > count);
+  check(server.posts.at(-1).parts.length === 2 && sent.at(-2).text.startsWith('long') && !sent.at(-2).file && !!sent.at(-2).replyTo && sent.at(-1).file && !sent.at(-1).text, 'a text that is too long for a picture goes before it');
 
   // Send before everything is ready.
   const slow = hold('Slow.mov');
   await dropped([['Slow.mov', 90_000_000, 'video', 'Slow.mp4']]);
   await settled('Slow.mov …');
+  await page.fill('#reply', 'The film');
+  count = posts();
   await page.keyboard.press('Enter');
-  await page.waitForFunction(() => document.getElementById('reply').disabled);
-  check((await send()) === 'Preparing…' && asked('send_files').length === 1, '↩ waits until a video is ready');
+  await page.locator('.unsent').waitFor();
+  check((await last()).startsWith('The film') && (await empty()) && (await below()) === 'Preparing… Cancel' && posts() === count + 1, '↩ doesn’t wait until a video is ready: it stands in the chat and says so ' + JSON.stringify([await last(), await empty(), await below(), posts() - count]));
+  await page.evaluate((id) => window.__heard['getting-ready']({ payload: { id, percent: 42 } }), sent.at(-1).file.id);
+  check((await below()) === 'Preparing… 42 % Cancel', 'and how far it is ' + await below());
+  await page.screenshot({ path: join(out, 'f5-preparing.png') });
+  await page.fill('#reply', 'And something else');
+  await page.keyboard.press('Enter');
   slow();
-  await page.waitForFunction(() => !document.getElementById('reply').disabled);
-  check(asked('send_files').length === 2 && (await names()) === '', 'and then it goes, also without words');
+  await comes(async () => !(await below()));
+  check((await below()) === '' && (await last()).startsWith('And something else'), 'then it goes, and what you wrote meanwhile stands after it');
   const never = hold('Never.mov');
   await dropped([['Never.mov', 90_000_000, 'video']]);
   await settled('Never.mov …');
+  await page.fill('#reply', 'Not this one');
   await page.keyboard.press('Enter');
-  await page.getByLabel('Remove Never.mov').click();
-  check((await free()) && asked('send_files').length === 2, 'unless you take it away: then nothing goes, and you can write again at once');
+  await page.locator('.unsent').getByText('Cancel').click();
+  check(await comes(async () => (await page.inputValue('#reply')) === 'Not this one') && !(await page.locator('.unsent').count()) && server.taken.at(-1) === sent.at(-1).id && !(await last()).includes('Not this one'), 'unless you call it off: then the words are in the field again');
   never();
+  await page.fill('#reply', '');
 
   // Before it is even there: Photos fetches one first, or you are quick after ⌘V.
   const fetched = hold('coming');
@@ -177,12 +195,14 @@ export async function filing({ page, check, out, sent, open }) {
   check((await page.locator('#files').innerText()) === 'Getting the files…', 'what is still on its way to Corvy says so');
   await card('f5-coming.png');
   await page.fill('#reply', 'With a picture');
+  const texts = sent.length;
   await page.keyboard.press('Enter');
-  await page.waitForTimeout(100);
-  check((await send()) === 'Preparing…' && asked('send_files').length === 2 && sent.length === words, 'the words don’t go without it');
+  await page.locator('.unsent').waitFor();
+  check((await last()).includes('With a picture') && (await empty()) && (await below()) === 'Getting the files… Cancel' && sent.length === texts && server.posts.at(-1).parts[0].waits, 'the words stand in the chat, but don’t go without it ' + JSON.stringify([await last(), await empty(), await below(), sent.length - texts]));
+  await page.screenshot({ path: join(out, 'f5-waits.png') });
   fetched();
-  await page.waitForFunction(() => !document.getElementById('reply').disabled);
-  check(asked('send_files').length === 3 && asked('send_files')[2].text === 'With a picture' && asked('send_files')[2].ids.length === 1 && (await page.locator('#files').innerText()) === '', 'but with it');
+  await comes(() => sent.length > texts);
+  check(sent.length === texts + 1 && went() === 'Far.jpg: With a picture' && server.posts.at(-1).instead === server.posts.at(-2).parts[0].id && !(await page.locator('.unsent').count()) && (await empty()), 'but with it, in the place that was kept for it');
 
   // Send takes what is there when you press it, also if it has to wait for that.
   // What you add after it is for the next message.
@@ -192,59 +212,35 @@ export async function filing({ page, check, out, sent, open }) {
   await dropped([['Long.mov', 90_000_000, 'video', 'Long.mp4']]);
   await settled('Long.mov …');
   await page.fill('#reply', 'The film');
+  count = sent.length;
   await page.keyboard.press('Enter');
-  await page.waitForFunction(() => document.getElementById('reply').disabled);
   await dropped([['Private.pdf', 1000, 'file']]);
-  await settled('Long.mov …,Private.pdf');
+  await settled('Private.pdf');
   const later = hold('coming');
   await dropped([['Later.jpg', 1000, 'picture']]);
   cloud();
-  await settled('Long.mov …,Cloud.jpg,Private.pdf');
   long();
-  check((await free()) && gone().join() === 'Long.mov,Cloud.jpg' && (await names()) === 'Private.pdf', 'what is added after Send stays for the next message, also while it still waits ' + gone());
+  await comes(() => sent.length > count);
+  check(went() === 'Long.mov: The film,Cloud.jpg' && (await names()) === 'Private.pdf', 'what is added after Send stays for the next message, also while it still waits ' + went());
   later();
-  check((await settled('Later.jpg,Private.pdf')) && asked('send_files').length === 4, 'also what was only on its way then');
+  check((await settled('Later.jpg,Private.pdf')) && sent.length === count + 2, 'also what was only on its way then');
   await page.getByLabel('Remove Later.jpg').click();
   await page.getByLabel('Remove Private.pdf').click();
 
-  // One that doesn't come can be called off.
-  const far = hold('coming');
-  await dropped([['Cloud.jpg', 1000, 'picture'], ['Cloud.pdf', 1000, 'file']]);
-  await page.locator('#files [role=status]').waitFor();
-  await page.fill('#reply', 'Never mind');
-  await page.keyboard.press('Enter');
-  await page.waitForFunction(() => document.getElementById('reply').disabled);
-  await page.getByLabel('Stop getting the files').click();
-  check((await free()) && (await page.inputValue('#reply')) === 'Never mind' && (await page.locator('#files').innerText()) === '' && asked('send_files').length === 4 && sent.length === words, 'waiting for files can be stopped: nothing goes, and the words stay');
-  check((await until('detach', far, 2)) && (await names()) === '', 'and when they come after all, they are let go');
-
-  // Taken away while they go: Rust passes it over, or it is too late.
-  await dropped([['Left.jpg', 1000, 'picture'], ['Right.jpg', 1000, 'picture']]);
-  await settled('Left.jpg,Right.jpg');
-  go = hold('sending');
-  await page.keyboard.press('Enter');
-  await page.waitForFunction(() => document.getElementById('reply').disabled);
-  await until('detach', () => page.getByLabel('Remove Right.jpg').click());
-  go();
-  check((await free()) && (await names()) === '' && !(await page.locator('#unsent').count()), 'one that is taken away while they go doesn’t go, and that is all there is to say');
-  for (const elsewhere of [false, true]) {
-    await dropped([['Left.jpg', 1000, 'picture'], ['Right.jpg', 1000, 'picture']]);
-    await settled('Left.jpg,Right.jpg');
-    go = hold('sending');
-    desk.outcome = { sent: 2, text_sent: true, error: null };
-    await page.keyboard.press('Enter');
-    await page.waitForFunction(() => document.getElementById('reply').disabled);
-    await until('detach', () => page.getByLabel('Remove Right.jpg').click());
-    if (elsewhere) await open('Family');
-    go();
-    if (elsewhere) {
-      await page.locator('#notice .notice').waitFor({ timeout: 3000 }).catch(() => {});
-      check((await page.locator('#notice').innerText()).includes('Lea Krause: “Right.jpg” was already sent when you removed it.'), 'also if you are elsewhere by then');
-      await page.locator('#notice .act').click();
-      await open('Lea');
-    } else check((await free()) && (await wrong()) === '“Right.jpg” was already sent when you removed it.', 'if it was too late, it says so');
-    await page.locator('#unsent .act').click();
+  // One that doesn't come can be called off, before Send and after it.
+  for (const after of [false, true]) {
+    const far = hold('coming');
+    await dropped([['Cloud.jpg', 1000, 'picture'], ['Cloud.pdf', 1000, 'file']]);
+    await page.locator('#files [role=status]').waitFor();
+    await page.fill('#reply', 'Never mind');
+    count = sent.length;
+    if (after) await page.keyboard.press('Enter');
+    await (after ? page.locator('.unsent').getByText('Cancel') : page.getByLabel('Stop getting the files')).click();
+    check((await comes(async () => (await page.inputValue('#reply')) === 'Never mind')) && (await names()) === '' && !(await page.locator('.unsent').count()) && sent.length === count, `waiting for files can be stopped${after ? ', also after ↩' : ''}: nothing goes, and the words stay ${JSON.stringify([await page.inputValue('#reply'), await names(), await below(), sent.length - count])}`);
+    const [let_go, left] = [await until('detach', far, 2), await names()];
+    check(let_go && left === '', `and when they come after all, they are let go ${let_go} ${left}`);
   }
+  await page.fill('#reply', '');
 
   // Sokki and other programs that write what you say paste it, as they do in any app.
   const taken = await page.evaluate(() => {
@@ -260,75 +256,56 @@ export async function filing({ page, check, out, sent, open }) {
   await open('Lea');
   const lone = sent.length;
   await page.keyboard.press('Enter');
-  check((await free()) && sent.length === lone + 1 && sent.at(-1).text === 'One\nTwo' && (await page.inputValue('#reply')) === '', 'a text with other line breaks leaves the field too');
+  await comes(() => sent.length > lone);
+  check(sent.length === lone + 1 && sent.at(-1).text === 'One\nTwo' && (await empty()), 'a text with other line breaks leaves the field too');
 
-  // What may have arrived is the same message until the field was empty once.
-  const forgets = () => asked('forget_text').length;
-  const forgot = async (does) => { const before = forgets(); await does(); await page.waitForTimeout(80); return forgets() - before; };
-  await page.fill('#reply', '');
-  await page.focus('#reply');
-  check((await forgot(() => page.keyboard.type('Yes'))) === 0 && (await forgot(() => page.keyboard.press('Backspace'))) === 0, 'writing and correcting change nothing about that');
-  check((await forgot(async () => { for (let i = 0; i < 2; i++) await page.keyboard.press('Backspace'); })) === 1 && asked('forget_text').at(-1).chatId === '!lea:x', 'an emptied field is a new beginning');
-  await page.keyboard.type('Yes');
-  check((await forgot(async () => { await page.keyboard.press('Meta+a'); await page.keyboard.type('Y'); })) === 1 && (await page.inputValue('#reply')) === 'Y', 'and so is one that is written over as a whole');
-  await page.fill('#reply', '');
-
-  // It comes to nothing while you are elsewhere: that is said there.
-  for (const [what, name, breaks] of [
-    ['a video that can’t be converted', 'Torn.mov', () => { desk.broken['Torn.mov'] = '“Torn.mov” can’t be read as a video. To send it as it is, compress it first.'; }],
-    ['a photo that never comes', 'coming', () => {}],
-  ]) {
-    breaks();
-    const ends = hold(name), went = asked('send_files').length;
-    await dropped(name === 'coming' ? [] : [[name, 1000, 'video']], name === 'coming' ? ['Not every file arrived. Save them first, then drag them from the Finder.'] : []);
-    if (name === 'coming') await page.locator('#files [role=status]').waitFor(); else await settled(`${name} …`);
-    await page.fill('#reply', 'For you');
-    await page.keyboard.press('Enter');
-    await page.waitForFunction(() => document.getElementById('reply').disabled);
-    await open('Family');
-    ends();
-    await page.locator('#notice .notice').waitFor({ timeout: 3000 }).catch(() => {});
-    const says = await page.locator('#notice').innerText();
-    check(says.includes('Lea Krause: Nothing was sent. ') && says.includes(name === 'coming' ? 'Not every file arrived' : 'can’t be read as a video') && asked('send_files').length === went, `${what}, while you are elsewhere: a notice says which chat and why`);
-    await page.locator('#notice .act').click({ timeout: 1000 }).catch(() => {});
-    await open('Lea');
-    check((await page.inputValue('#reply')) === 'For you' && !(await page.locator('#reply').isDisabled()) && (await wrong()) !== '', 'and back there the words wait, with the reason');
-    await page.fill('#reply', '');
-    await page.locator('#unsent .act').click();
+  // It comes to nothing, here or while you are elsewhere: a video that can't be
+  // converted stays with its words, a photo that never comes gives them back.
+  desk.broken['Torn.mov'] = '“Torn.mov” can’t be read as a video. To send it as it is, compress it first.';
+  for (const elsewhere of [false, true]) {
+    for (const coming of [false, true]) {
+      const ends = hold(coming ? 'coming' : 'Torn.mov');
+      await dropped(coming ? [] : [['Torn.mov', 1000, 'video']], coming ? ['Not every file arrived. Save them first, then drag them from the Finder.'] : []);
+      if (coming) await page.locator('#files [role=status]').waitFor(); else await settled('Torn.mov …');
+      await page.fill('#reply', 'For you');
+      await page.keyboard.press('Enter');
+      if (elsewhere) await open('Family');
+      ends();
+      if (elsewhere) {
+        await page.locator('#notice .notice').waitFor({ timeout: 3000 }).catch(() => {});
+        const says = await page.locator('#notice').innerText();
+        check(says.includes('Lea Krause: ') && says.includes(coming ? 'Not every file arrived' : 'Not sent. “Torn.mov” can’t be read as a video'), `${coming ? 'a photo that never comes' : 'a video that can’t be converted'}, while you are elsewhere: a notice says which chat and why ${says}`);
+        await page.locator('#notice .act').click({ timeout: 1000 }).catch(() => {});
+        await open('Lea');
+      }
+      if (coming) {
+        check(await comes(async () => (await page.inputValue('#reply')) === 'For you') && (await wrong()).startsWith('Not every file arrived') && !(await page.locator('.unsent').count()), 'the words are in the field again, with the reason');
+        await page.fill('#reply', '');
+        await page.locator('#unsent .act').click();
+      } else {
+        await page.locator('.unsent.bad').waitFor();
+        check((await last()).startsWith('For you') && (await below()).startsWith('Not sent. “Torn.mov” can’t be read as a video') && (await empty()), 'the words stand in the chat with the video, as not sent, with the reason');
+        await page.locator('.unsent').getByText('Delete').click();
+        check(!(await page.locator('.unsent').count()) && !(await last()).startsWith('For you'), 'and can be deleted');
+      }
+    }
   }
 
-  // What goes wrong.
+  // One that can't be made ready before you send it.
   desk.broken['Torn.jpg'] = '“Torn.jpg” can’t be read as a picture. To send it as it is, compress it first.';
-  await dropped([['Torn.jpg', 1000, 'picture'], ['One.jpg', 1000, 'picture'], ['Two.pdf', 1000, 'file']]);
-  check(await settled('One.jpg,Two.pdf') && (await wrong()) === desk.broken['Torn.jpg'], 'one that can’t be made ready goes away and says why');
-  await page.fill('#reply', 'Both of them');
-  desk.outcome = { sent: 0, text_sent: false, error: 'Signal is logged out. Connect it again first' };
-  await page.keyboard.press('Enter');
-  await page.waitForFunction(() => document.getElementById('unsent')?.innerText.startsWith('Signal'));
-  check(await settled('One.jpg,Two.pdf') && (await page.inputValue('#reply')) === 'Both of them' && (await page.evaluate(() => document.activeElement.id)) === 'reply', 'when nothing could be sent, files and words stay, with the reason');
-  await page.screenshot({ path: join(out, 'f6-failed.png') });
-  desk.outcome = { sent: 1, text_sent: true, error: '“Two.pdf” wasn’t sent: Matrix server not reachable' };
-  go = hold('sending');
-  await page.keyboard.press('Enter');
-  await page.waitForFunction(() => document.getElementById('reply').disabled);
-  await open('Family');
-  go();
-  await page.locator('#notice .notice').waitFor();
-  check((await page.locator('#notice').innerText()).includes('Lea Krause: “Two.pdf” wasn’t sent') && !(await page.locator('#unsent', { hasText: 'Two.pdf' }).count()), 'if you are elsewhere by then, it says which chat it was');
-  await page.locator('#notice .act').click();
-  await open('Lea');
-  check(await settled('Two.pdf') && (await page.inputValue('#reply')) === '' && (await wrong()).startsWith('“Two.pdf”'), 'only what wasn’t sent is left');
+  await dropped([['Torn.jpg', 1000, 'picture'], ['Two.pdf', 1000, 'file']]);
+  check(await settled('Two.pdf') && (await wrong()) === desk.broken['Torn.jpg'] && asked('detach').at(-1).id !== undefined, 'one that can’t be made ready goes away and says why');
   await page.getByLabel('Remove Two.pdf').click();
-  check(!(await page.locator('#unsent').count()) && (await names()) === '', 'without it there is nothing to say either');
+  check(!(await page.locator('#unsent').count()) && (await names()) === '', 'without the others there is nothing to say either');
 
   // The settings in the place of the chat: a file must not go where you don't see it.
   await dropped([['Plan.pdf', 1000, 'file']]);
   await settled('Plan.pdf');
   await page.fill('#reply', 'The plan');
-  desk.outcome = { sent: 0, text_sent: false, error: 'Signal is logged out. Connect it again first' };
-  go = hold('sending');
+  Object.assign(server, { mood: 'silent' });
+  count = sent.length;
   await page.keyboard.press('Enter');
-  await page.waitForFunction(() => document.getElementById('reply').disabled);
+  await comes(() => sent.length > count);
   await page.keyboard.press('Meta+,');
   const [picked, onPage] = [asked('attach').length, await middle('#chat')];
   await tell({ over: true, ...onPage });
@@ -337,15 +314,16 @@ export async function filing({ page, check, out, sent, open }) {
   await page.keyboard.press('Meta+o');
   await page.evaluate(() => { const clipboardData = new DataTransfer(); clipboardData.items.add(new File(['x'], 'image.png', { type: 'image/png' })); document.body.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true })); });
   check(asked('attach').length === picked, 'nor do ⌘O and ⌘V take one');
-  go();
+  await tellSent('!lea:x', { failed: 'Signal is logged out. Connect it again first.' });
   await page.locator('#notice .notice').waitFor({ timeout: 3000 }).catch(() => {});
-  check((await page.locator('#notice').innerText()).includes('Lea Krause: Signal is logged out.'), 'what isn’t sent meanwhile says so below the list');
+  check((await page.locator('#notice').innerText()).includes('Lea Krause: Not sent. Signal is logged out.'), 'what isn’t sent meanwhile says so below the list');
   await page.locator('#notice .act').click();
   await page.keyboard.press('Escape');
   await page.locator('#reply').waitFor();
-  check(await settled('Plan.pdf') && (await page.inputValue('#reply')) === 'The plan' && (await wrong()).startsWith('Signal is logged out.') && !(await page.locator('#reply').isDisabled()), 'and back in the chat everything is still there, with the reason');
-  await page.fill('#reply', '');
-  await page.getByLabel('Remove Plan.pdf').click();
+  check((await page.locator('#msgs .msg').last().innerText()).startsWith('Plan.pdf') && (await below()).startsWith('Not sent. Signal is logged out.'), 'and back in the chat it stands there, with the reason');
+  server.mood = 'takes';
+  await page.locator('.unsent').getByText('Try again').click();
+  check(await comes(async () => !(await page.locator('.unsent').count())), 'and goes with another try');
 
   // Pasted.
   const paste = (into, words) => page.evaluate(([into, words]) => {
@@ -355,11 +333,11 @@ export async function filing({ page, check, out, sent, open }) {
     return !document.querySelector(into).dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
   }, [into, words]);
   desk.next = [['Picture.png', 500_000, 'picture']];
-  const count = asked('attach').length;
+  const pasted = asked('attach').length;
   check((await paste('#reply')) && (await settled('Picture.png')) && asked('attach').at(-1).from === 'paste', '⌘V puts a screenshot or a copied file there');
-  check(!(await paste('#reply', 'A1\tB1')) && !(await paste('#q')) && asked('attach').length === count + 1, 'cells of a spreadsheet stay words, and the search takes no pictures');
+  check(!(await paste('#reply', 'A1\tB1')) && !(await paste('#q')) && asked('attach').length === pasted + 1, 'cells of a spreadsheet stay words, and the search takes no pictures');
   desk.next = [['Second.png', 500_000, 'picture']];
-  check((await paste('body')) && (await settled('Picture.png,Second.png')) && asked('attach').length === count + 2, 'also when the field isn’t where you were');
+  check((await paste('body')) && (await settled('Picture.png,Second.png')) && asked('attach').length === pasted + 2, 'also when the field isn’t where you were');
 
   // Many, in the smallest window.
   await dropped(Array.from({ length: 14 }, (_, i) => [`A photo with a rather long name, number ${i}.jpg`, 1000, 'picture']).concat([['A letter with a name that is much too long for the smallest window there is, second version, final.pdf', 1e6, 'file']]));
@@ -371,8 +349,8 @@ export async function filing({ page, check, out, sent, open }) {
   await page.screenshot({ path: join(out, 'f7-small.png') });
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.screenshot({ path: join(out, 'f8-many.png') });
-  desk.outcome = null;
+  count = sent.length;
   await page.keyboard.press('Enter');
-  await page.waitForFunction(() => !document.querySelector('#files [data-id]') && !document.getElementById('reply').disabled);
-  check((await names()) === '', 'and all of them go');
+  await comes(() => sent.length > count);
+  check((await names()) === '' && sent.length === count + 17 && (await page.locator('#msgs .album .rest').last().innerText()) === '+12', 'and all of them go, sixteen pictures as one');
 }

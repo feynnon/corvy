@@ -13,7 +13,7 @@ const locations = (() => {
   // Who still shares can be followed on the phone.
   const follow = (m) => (m.from !== 'me' && Date.now() - new Date(m.at) < LONGEST ? ` Follow it in ${netName(state.info?.network)} on your phone.` : '');
   const title = (m) => (m.place.live ? 'Live location' : m.place.name || 'Location');
-  const line = (m) => (m.place.live ? `${was(m)} here at ${new Date(time(m)).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.${follow(m)}` : m.place.address);
+  const line = (m) => (m.place.live ? `${was(m)} here at ${dated(new Date(time(m)), CLOCK)}.${follow(m)}` : m.place.address);
 
   const openInMaps = (m) => invoke('open_place', { messageId: m.id }).catch((e) => notice(String(e), true));
 

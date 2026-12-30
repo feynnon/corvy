@@ -25,7 +25,8 @@ const announced = (m) => m.kind === 'notice' && /^Sent an album( with .+)?:$/.te
 // Signal, Messenger and Slack: a message with several files comes as several,
 // all with its time to the millisecond, its text among them. WhatsApp only says
 // seconds, so there the same time proves nothing.
-const oneMessage = (a, b) => !!a && !!b && a.from === b.from && a.picture === b.picture && sentAt(a) === sentAt(b) && sentAt(a) % 1000 !== 0;
+const writer = (m) => (m.from === 'me' ? 'me' : `${m.from} ${m.picture || ''}`); // you are one, also with another picture
+const oneMessage = (a, b) => !!a && !!b && writer(a) === writer(b) && sentAt(a) === sentAt(b) && sentAt(a) % 1000 !== 0;
 
 // How many messages from `i` on are one album, if they are one.
 function reach(msgs, i) {
@@ -39,7 +40,8 @@ function reach(msgs, i) {
     // One after the other, as WhatsApp sends them: a second text, or an answer
     // to something else, starts another. A message with several is complete.
     if (whole || oneMessage(m, msgs[k + 1]) || onlyText(before)) break;
-    if (m.from !== first.from || m.picture !== first.picture || sentAt(m) - sentAt(before) > APART) break;
+    if (writer(m) !== writer(first) || sentAt(m) - sentAt(before) > APART) break;
+    if ((m.out?.failed || '') !== (first.out?.failed || '')) break; // what wasn't sent stands on its own
     if (new Date(sentAt(m)).toDateString() !== new Date(sentAt(first)).toDateString() || m.id === state.newFrom) break;
     if ((wordsIn(m) && ++texts > 1) || (m.reply_to && m.reply_to.id !== first.reply_to?.id)) break;
   }
@@ -77,12 +79,11 @@ function album(parts, goesOn, named) {
   b.classList.add('album');
   if (parts.some((m) => passedOn(m.text)[0])) b.append(passedOnLine());
   albums.set(b, [...all, ...texts.filter(onlyText)]);
-  for (const m of all) pictures.set(m.id, m);
-  const open = (id) => viewer.open(id, all, wordsIn(texts.find(onlyText)));
+  const open = (id) => { if (canOpen(all.find((m) => m.id === id))) viewer.open(id, all.filter(canOpen), wordsIn(texts.find(onlyText))); };
   const tiles = all.slice(0, TILES).map((m, i) => {
     const more = i === TILES - 1 && all.length - TILES;
     const t = el('button', { type: 'button', class: 'tile', 'aria-label': `${KINDS[m.kind]} ${i + 1} of ${all.length}${more ? `, and ${more} more` : ''}`, onclick: () => open(m.id) },
-      look(m), more ? el('span', { class: 'rest', 'aria-hidden': 'true', text: '+' + more }) : null);
+      inTile(look(m)), more ? el('span', { class: 'rest', 'aria-hidden': 'true', text: '+' + more }) : null);
     if (!i) return t; // the bubble stands for it
     t.id = 'm-' + m.id;
     return asks(t, m);
@@ -96,7 +97,7 @@ function album(parts, goesOn, named) {
   b.append(el('div', { class: 'tiles', 'data-n': tiles.length }, tiles.map((t, i) => [t, signs[i]]).flat()));
   if (gone.length) b.append(el('div', { class: 'att' }, gone.map((m) => el('span', { id: 'm-' + m.id })), gone.length > 1 ? `${gone.length} deleted` : `${KINDS[gone[0].kind]} deleted`));
   for (const m of texts) b.append(asks(el('div', { class: 'words', id: onlyText(m) ? 'm-' + m.id : null, text: wordsIn(m) }), m));
-  b.append(reacts(...albums.get(b)), timeOf({ at: all.at(-1).at, edited: parts.some((m) => m.edited) }));
+  b.append(reacts(...albums.get(b)), timeOf({ at: all.at(-1).at, edited: parts.some((m) => m.edited), out: all.map((m) => m.out).find((o) => o && isSlow(o)) }));
   return answerable(b, first);
 }
 
@@ -110,7 +111,12 @@ function inCorner(e, i, n) {
 // What a tile shows, or a video on its own. The same element again when the chat
 // is drawn anew, so nothing flickers; app.js forgets them with the chat.
 const looks = new Map();
+function inTile(what) {
+  if (what.matches('img')) { what.className = ''; what.removeAttribute('style'); }
+  return what;
+}
 function look(m) {
+  if (m.out) return lookSent(m);
   if (looks.has(m.id)) return looks.get(m.id);
   const now = moves(m) ? moving(m) : isFilm(m) ? film(m) : photo(m);
   looks.set(m.id, now);
@@ -127,9 +133,9 @@ function moving(m) {
   return v;
 }
 function photo(m) {
-  const img = el('img', { src: mediaUrl(m), alt: '', decoding: 'async' });
-  // It is tried again the next time.
-  img.addEventListener('error', () => { looks.delete(m.id); img.replaceWith(drawing('image')); });
+  const img = el('img', { src: mediaUrl(m), alt: m.attachment.name || 'picture' });
+  // It is tried again after a minute. On its own it turns into its file (app.js).
+  img.addEventListener('error', () => { failed.set(m.id, Date.now()); looks.delete(m.id); if (img.closest('.tile')) img.replaceWith(drawing('image')); });
   return img;
 }
 
@@ -151,7 +157,7 @@ const inView = new IntersectionObserver((all) => all.filter((e) => e.isIntersect
   const m = toRead.get(box);
   lastRead = lastRead.then(() => (box.isConnected ? firstPicture(mediaUrl(m)) : null)).then((read) => {
     if (!read) { looks.delete(m.id); return; } // another chat is open by now
-    inPlace(box, () => { box.prepend(read.still); box.removeAttribute('style'); });
+    inPlace(box, () => { box.querySelectorAll('img, .how').forEach((x) => x.remove()); box.prepend(read.still); box.removeAttribute('style'); });
     if (read.seconds < Infinity) box.append(el('span', { class: 'how', text: clock(read.seconds) }));
   }).catch(() => {
     failed.set(m.id, Date.now());

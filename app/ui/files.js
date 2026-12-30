@@ -1,6 +1,6 @@
 // Files for a message: dragged into the window, pasted with ⌘V, or picked with
 // ⌘O. They wait as cards above the words, belong to their chat like the words do,
-// and go when you press Send. The window never sees the files themselves: Rust
+// and go with them (outbox.js). The window never sees the files themselves: Rust
 // keeps them (attach.rs) and gives each a number, a name and a small picture.
 // Loaded after reply.js, before app.js.
 'use strict';
@@ -8,7 +8,6 @@
 const attached = new Map(); // chat → its cards, in the order they came
 const coming = new Map(); // chat → files that were let go or pasted and aren't cards yet
 const troubles = new Map(); // chat → what went wrong there, as sentences
-const sending = new Map(); // chat → what its Send button says while it sends
 
 // The chat whose field is drawn: while another one loads still the one you see,
 // and none while the settings are there in its place.
@@ -29,7 +28,8 @@ function trouble(chat, ...what) {
 
 // `from`: 'drop', 'paste' or 'pick'. Rust knows which files that means. While
 // they come, `cards` is the promise of them: null if something went wrong, or if
-// you called it off.
+// you called it off. `taken`: you pressed ↩ meanwhile, so they aren't for the
+// field any more.
 function attach(chat, from) {
   const one = {};
   const off = new Promise((done) => { one.callOff = () => { one.off = true; done(null); }; });
@@ -54,27 +54,30 @@ async function bring(chat, from, one) {
   }
   if (one.off) { came.files.forEach(detach); return null; }
   if (came.errors.length) trouble(chat, ...came.errors);
-  attached.set(chat, [...cardsOf(chat), ...came.files]);
-  for (const f of came.files) f.done = Promise.race([makeReady(chat, f), new Promise((done) => { f.off = () => done(false); })]);
+  if (!one.taken || came.errors.length) attached.set(chat, [...cardsOf(chat), ...came.files]);
+  for (const f of came.files) makeReady(chat, f);
   drawFiles();
-  if (here() === chat) $('reply').focus({ preventScroll: true });
+  if (here() === chat && !one.taken) $('reply').focus({ preventScroll: true });
   return came.errors.length ? null : came.files;
 }
 
 const detach = (f) => { invoke('detach', { id: f.id }).catch(() => {}); };
 const forgetDrop = () => { invoke('forget_drop').catch(() => {}); };
 
-// Whether it is ready; if not, its card is gone and it says why.
+// Whether it is ready; if not, its card is gone and it says why. One that you sent
+// already says so itself (outbox.js).
 async function makeReady(chat, f) {
   try {
     Object.assign(f, await invoke('make_ready', { id: f.id }), { ready: true });
   } catch (e) {
-    if (!cardsOf(chat).includes(f)) return false; // taken away meanwhile
+    f.broken = true;
+    if (!cardsOf(chat).includes(f)) return false;
     drop(chat, [f.id]);
+    detach(f);
     trouble(chat, ...(troubles.get(chat) || []), String(e));
     return false;
   }
-  drawFiles();
+  if (cardsOf(chat).includes(f)) drawFiles(); else redrawSent(chat);
   return true;
 }
 
@@ -87,7 +90,6 @@ function drop(chat, ids) {
 function takeAway(chat, f) {
   drop(chat, [f.id]);
   trouble(chat);
-  f.off(); // a Send that waits for it doesn't any more
   detach(f);
   $('reply')?.focus({ preventScroll: true });
 }
@@ -95,57 +97,6 @@ function takeAway(chat, f) {
 function callOff(chat) {
   (coming.get(chat) || []).forEach((one) => one.callOff());
   $('reply')?.focus({ preventScroll: true });
-}
-
-// What is in the field now: the files with the words, or the words alone. What
-// is added later stays for the next message. What went leaves the field; what
-// didn't stays in it, with the reason above.
-async function sendAll(chat, text, to) {
-  const says = (what) => { sending.set(chat, what); drawSending(); };
-  const { title } = state.info;
-  const press = `${Date.now()}-${Math.random()}`; // this ↩ and no other: nothing goes twice for it
-  let left = { sent: [], text_sent: false, error: null }, all = cardsOf(chat);
-  drafts.set(chat, text); // as the field has it
-  const late = (coming.get(chat) || []).map((one) => one.cards);
-  trouble(chat);
-  try {
-    says(late.length || !all.every((f) => f.ready) ? 'Preparing…' : 'Sending…');
-    // One that can't be sent, or was taken away: then you decide anew.
-    const brought = await Promise.all(late);
-    if (!brought.every(Boolean)) return;
-    all = inOrder([...all, ...brought.flat()]);
-    if (all.length) {
-      const ready = (await Promise.all(all.map((f) => f.done))).every(Boolean);
-      if (!ready || all.some((f) => !cardsOf(chat).includes(f))) return;
-      says('Sending…');
-      left = await invoke('send_files', { chatId: chat, ids: all.map((f) => f.id), text, replyTo: to ? to.id : null, press });
-    } else if (text.trim()) {
-      await invoke('send', { chatId: chat, text, replyTo: to ? to.id : null, press });
-      left.text_sent = true;
-    }
-  } catch (e) {
-    left.error = String(e);
-  } finally {
-    sending.delete(chat);
-    const what = all.filter((f) => left.sent.includes(f.id) && !cardsOf(chat).includes(f)).map((f) => `“${f.name}” was already sent when you removed it.`);
-    if (left.error) what.push(left.error);
-    if (left.sent.length) drop(chat, left.sent);
-    if (left.text_sent) drafts.delete(chat);
-    if ((left.sent.length || (left.text_sent && text.trim())) && quoted.get(chat) === to) quoted.delete(chat);
-    keep(chat);
-    if (what.length) trouble(chat, ...what);
-    // Elsewhere you don't see it. Also if it never came to sending: why is
-    // above that field already.
-    const why = what.length || left.sent.length || left.text_sent ? what : ['Nothing was sent.', ...(troubles.get(chat) || [])];
-    if (why.length && here() !== chat) notice(`${title}: ${why.join(' ')}`, true);
-    if (here() === chat) {
-      $('reply').value = drafts.get(chat) || '';
-      drawSending();
-      drawQuoted();
-      drawFiles();
-      if ([document.body, null].includes(document.activeElement)) $('reply').focus({ preventScroll: true });
-    }
-  }
 }
 
 // --- the cards ------------------------------------------------------------------
@@ -184,13 +135,6 @@ function drawTrouble() {
   fit();
 }
 
-function drawSending() {
-  const says = sending.get(here());
-  if (!$('reply')) return;
-  $('reply').disabled = !!says;
-  $('reply').form.querySelector('[type=submit] span').textContent = says || 'Send';
-}
-
 // A sign alone, at the left of the field; not there where the chat takes no files.
 function attachButton(c) {
   const { key } = COMMANDS.attach;
@@ -226,12 +170,12 @@ function onPasteFiles(e) {
 
 function startFiles() {
   listen('dragged', (e) => dragged(e.payload));
-  listen('sending', ({ payload: { chat_id, at, of } }) => {
-    if (sending.has(chat_id) && of > 1) { sending.set(chat_id, `Sending ${at} of ${of}…`); drawSending(); }
-  });
   listen('getting-ready', ({ payload: { id, percent } }) => {
-    const f = cardsOf(here()).find((x) => x.id === id);
-    if (f && !f.ready) { f.percent = percent; const how = document.querySelector(`#files [data-id="${id}"] .how`); if (how) how.textContent = `${percent} %`; }
+    const sent = goingIn(here()).find((o) => o.file?.id === id), f = sent?.file || cardsOf(here()).find((x) => x.id === id);
+    if (!f || f.ready) return;
+    f.percent = percent;
+    const how = document.querySelector(sent ? `.unsent .how[data-id="${id}"]` : `#files [data-id="${id}"] .how`);
+    if (how) how.textContent = sent ? `Preparing… ${percent} %` : `${percent} %`;
   });
   addEventListener('paste', onPasteFiles);
 }

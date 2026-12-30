@@ -665,17 +665,30 @@ fn watch(app: tauri::AppHandle) {
     });
 }
 
-/// Tests: LOCAL_INBOX_SELFTEST=FILE writes what the real window shows, and
-/// how long after the start it first showed it, to FILE and quits.
+/// Tests: LOCAL_INBOX_SELFTEST=FILE writes what the real window shows, how long
+/// after the start it first showed it, and how long a message takes from ↩ to the
+/// chat, to FILE and quits. Nothing is sent: outbox::tested.
 fn self_check(app: tauri::AppHandle) {
     let Some(file) = std::env::var_os("LOCAL_INBOX_SELFTEST") else { return };
     // Opens the first chat (or LOCAL_INBOX_OPEN; `settings` opens those) and its first picture, so
     // messages, pictures, sounds and a video are checked too. They play muted. Only counts come back,
     // never what a chat says. In a block, because it runs many times over.
     let open = json!(std::env::var("LOCAL_INBOX_OPEN").ok());
-    let js = "{ if (OPEN === 'settings') { if (!settingsPage.isOpen()) settingsPage.open(); } \
-              else if (!document.querySelector('.msg')) { const c = OPEN; c ? openChat(c) : document.querySelector('.row .main')?.click(); } \
-              for (const a of document.querySelectorAll('audio')) if (a.paused && !a.currentTime) { a.muted = true; a.play().catch(() => {}); } \
+    let opened = "{ if (OPEN === 'settings') { if (!settingsPage.isOpen()) settingsPage.open(); } \
+              else if (!document.querySelector('.msg')) { const c = OPEN; c ? openChat(c) : document.querySelector('.row .main')?.click(); } }"
+        .replace("OPEN", &open.to_string());
+    // First ↩ in that chat, some times over: how long until the message is drawn
+    // (tests/press.js, as in the merge gate). Everything else waits for that.
+    let first = format!(
+        "{opened} JSON.stringify({{ messages: document.querySelectorAll('.msg').length, list: document.getElementById('chats').innerText.length, \
+         networks: (state.status?.networks || []).map((n) => n.network), press: window.pressed_ ?? null, \
+         so_far: window.pressing && {{ drawn: pressing.so_far, visible: document.visibilityState }} }})"
+    );
+    let press = concat!(
+        include_str!("../../tests/press.js"),
+        "pressing.run().catch((e) => ({ ok: false, error: String(e) })).then((r) => { window.pressed_ = r; }); 0"
+    );
+    let js = "{ for (const a of document.querySelectorAll('audio')) if (a.paused && !a.currentTime) { a.muted = true; a.play().catch(() => {}); } \
               const said = !document.querySelector('.written.over') && document.querySelector('.said .textsign'); \
               if (said) { said.scrollIntoView({ block: 'center' }); said.click(); } \
               const film0 = () => { const f = document.querySelector('.film'); if (!f || window.filmTried) return window.filmTried; \
@@ -704,8 +717,8 @@ fn self_check(app: tauri::AppHandle) {
               command: document.querySelector('.say')?.innerText, changed: document.querySelectorAll('.changed').length, told: document.querySelectorAll('.told').length, \
               start: document.getElementById('start')?.innerText, update: document.getElementById('update')?.innerText, \
               size: [innerWidth, innerHeight], visible: document.visibilityState, \
-              maps: [...document.querySelectorAll('.map')].map((m) => m.classList.contains('there')) }) }"
-        .replace("OPEN", &open.to_string());
+              maps: [...document.querySelectorAll('.map')].map((m) => m.classList.contains('there')) }) }";
+    let js = format!("{opened} {js}");
     // On a copy of the index it may also change something: it snoozes a chat,
     // settles another and takes that back; then it corrects the first chat in
     // the review and confirms the rest.
@@ -734,12 +747,17 @@ fn self_check(app: tauri::AppHandle) {
     let seconds = std::env::var("LOCAL_INBOX_SELFTEST_FOR").ok().and_then(|s| s.parse().ok()).unwrap_or(8);
     std::thread::spawn(move || {
         let start = std::time::Instant::now();
+        let mut end = start + Duration::from_secs(seconds);
         let mut shown = json!({});
         let mut last = Value::Null;
-        while start.elapsed() < Duration::from_secs(seconds) {
+        let mut pressed = json!({ "ok": false, "error": "no chat with messages was open" });
+        // Settings have no field to write in, and some chats have no messages.
+        let mut pressing = (open != "settings").then_some(None::<std::time::Instant>);
+        while std::time::Instant::now() < end {
+            let script = if pressing.is_some() { &first } else { &js };
             let (tx, rx) = std::sync::mpsc::channel();
             if let Some(w) = app.get_webview_window("main") {
-                let _ = w.eval_with_callback(js.as_str(), move |r| {
+                let _ = w.eval_with_callback(script.as_str(), move |r| {
                     let _ = tx.send(r);
                 });
             }
@@ -759,10 +777,25 @@ fn self_check(app: tauri::AppHandle) {
                     shown[what] = json!(ms);
                 }
             }
+            match pressing {
+                Some(None) if page["messages"].as_u64() > Some(0) => {
+                    std::thread::sleep(Duration::from_secs(1)); // the start itself is over
+                    app.get_webview_window("main").into_iter().for_each(|w| drop(w.eval(press)));
+                    pressing = Some(Some(std::time::Instant::now()));
+                }
+                Some(None) if start.elapsed() > Duration::from_secs(5) => pressing = None,
+                Some(Some(since)) if !page["press"].is_null() => {
+                    pressed = page["press"].clone();
+                    end += since.elapsed(); // the rest has as long as ever
+                    pressing = None;
+                }
+                Some(Some(_)) => pressed = json!({ "ok": false, "error": "it didn’t end", "so_far": page["so_far"] }),
+                _ => {}
+            }
             last = page;
             std::thread::sleep(Duration::from_millis(100));
         }
-        let _ = std::fs::write(&file, json!({ "ms_until_shown": shown, "page": last }).to_string());
+        let _ = std::fs::write(&file, json!({ "ms_until_shown": shown, "press": pressed, "page": last }).to_string());
         app.exit(0);
     });
 }

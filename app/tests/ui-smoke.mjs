@@ -19,6 +19,7 @@ import { attaching, filing, waitingPicture } from './files.mjs';
 import { sharing, shared } from './album.mjs';
 import { things } from './things.mjs';
 import { drafting, reloading, restarting } from './drafts.mjs';
+import { forget, handedOver, posting, sending, server as outbox, withPosted } from './outbox.mjs';
 import { hearing, reading, tallOne, written } from './written.mjs';
 import { filtering, letThrough, sorted, space, spacesOf } from './spaces.mjs';
 
@@ -97,14 +98,16 @@ function made(cmd, args) {
       return { chat_id: id, was: { state, snoozed_until } };
     });
     case 'put_back': args.before.forEach((b) => { const c = CHATS.find((x) => x.chat_id === b.chat_id); c.state = b.was.state; c.snoozed_until = b.was.snoozed_until; }); return null;
-    case 'read_chat': return slowly.get(args.chatId)?.(args) || { chat: { ...sorted(CHATS.find((c) => c.chat_id === args.chatId)), members: ['Jonas Weber'] }, messages: args.chatId === '!fam:x' ? GROUP : MESSAGES, more_before: false };
+    case 'read_chat': return slowly.get(args.chatId)?.(args) || { chat: { ...sorted(CHATS.find((c) => c.chat_id === args.chatId)), members: ['Jonas Weber'] }, messages: withPosted(args.chatId, args.chatId === '!fam:x' ? GROUP : MESSAGES), more_before: false };
     case 'search': return found || [{ chat_id: '!jonas:x', message_id: '$3', chat: 'Jonas Weber', network: 'linkedin', from: 'Jonas Weber', at: ago(5), text: 'an invite for «Thursday» 15:00' },
       { chat_id: '!jonas:x', message_id: '$note', chat: 'Jonas Weber', network: 'linkedin', from: 'Jonas Weber', at: ago(19), text: 'open until «Thursday»', in_picture: true }]
       .filter((h) => h.text.replace(/[«»]/g, '').toLowerCase().includes(args.query.toLowerCase()) && letThrough(CHATS, args).some((c) => c.chat_id === h.chat_id));
     case 'set_fix': {
       FIXES[args.index].state = args.on ? 'done' : 'undone';
       const said = (f) => (f.state === 'done' ? f.meant : f.heard);
-      return { text: `Hi, just calling about ${said(FIXES[0])}. I still need:\n\n- the ${said(FIXES[1])}\n- the room`, fixes: FIXES };
+      const voice = MESSAGES.find((m) => m.id === args.messageId);
+      voice.text = `Hi, just calling about ${said(FIXES[0])}. I still need:\n\n- the ${said(FIXES[1])}\n- the room`;
+      return { text: voice.text, fixes: FIXES };
     }
     case 'set_agent_access': kept[args.allowed ? 'delete' : 'add'](args.chatId); return null;
     case 'heard': return 'um hi just calling about Thursday';
@@ -120,7 +123,7 @@ function made(cmd, args) {
     case 'newest_version': return { version: first.newest, this: '0.1.0' };
     case 'connect': return first.connect(args.bridge);
     case 'react': case 'reactions': return reactor(cmd, args, GROUP);
-    default: return setting(cmd, args) ?? locating(cmd, args) ?? attaching(cmd, args) ?? drafting(cmd, args) ?? space(cmd, args, CHATS) ?? {};
+    default: return drafting(cmd, args) ?? posting(cmd, args, sent) ?? setting(cmd, args) ?? locating(cmd, args) ?? attaching(cmd, args) ?? space(cmd, args, CHATS) ?? {};
   }
 }
 const REAL = process.env.REAL === '1';
@@ -161,7 +164,7 @@ SOUND.writeUInt16LE(1, 32); SOUND.writeUInt16LE(8, 34); SOUND.write('data', 36);
 // Each call has to fit its command in the app: the name, no argument it doesn't
 // know, none missing. Tauri says so only when the button is pressed.
 const src = join(ui, '..', 'src-tauri', 'src');
-const rust = (await Promise.all(['main.rs', 'settings.rs', 'attach.rs', 'drafts.rs', 'updates.rs'].map((f) => readFile(join(src, f), 'utf8')))).join('\n');
+const rust = (await Promise.all(['main.rs', 'settings.rs', 'attach.rs', 'drafts.rs', 'outbox.rs', 'updates.rs'].map((f) => readFile(join(src, f), 'utf8')))).join('\n');
 const listed = rust.slice(rust.indexOf('generate_handler!['), rust.indexOf('])', rust.indexOf('generate_handler![')));
 const COMMANDS = Object.fromEntries([...rust.matchAll(/#\[tauri::command[^\]]*\]\s*(?:pub )?(?:async )?fn (\w+)\(([^)]*)\)/g)]
   .filter(([, name]) => new RegExp(`\\b${name}\\b`).test(listed))
@@ -179,7 +182,6 @@ function answer(cmd, args) {
   calls.push(cmd);
   latest[cmd] = args;
   fits(cmd, args);
-  if (cmd === 'send') sent.push(args);
   if (!REAL) return made(cmd, args);
   switch (cmd) {
     case 'accounts': return cli('status').accounts;
@@ -187,7 +189,7 @@ function answer(cmd, args) {
     case 'list_chats': return cli('chats', '--include-hidden', ...(args.network ? [args.network] : [])).chats;
     case 'read_chat': return cli('read', args.chatId, '80', '--include-hidden');
     case 'search': return cli('search', '--include-hidden', ...args.query.split(/\s+/)).hits;
-    default: return {}; // send, mark_read, set_agent_access, connect: recorded only
+    default: return {}; // post, mark_read, set_agent_access, connect: recorded only
   }
 }
 
@@ -247,6 +249,7 @@ const url = `http://127.0.0.1:${server.address().port}/`;
 const browser = await webkit.launch();
 const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, colorScheme: process.env.SCHEME || 'light' });
 page.setDefaultTimeout(8000);
+outbox.page = page;
 const errors = [];
 page.on('pageerror', (e) => { errors.push(String(e)); if (process.env.DEBUG) console.log(e); });
 const missing = [];
@@ -567,8 +570,8 @@ if (!REAL && before !== to) {
   check((await page.inputValue('#reply')) === 'test reply', 'a started reply is still there after a look at another chat');
 }
 await page.press('#reply', 'Enter');
-for (let i = 0; i < 30 && !calls.includes('send'); i++) await page.waitForTimeout(100);
-check(calls.includes('send'), 'Enter sends the reply');
+for (let i = 0; i < 30 && !calls.includes('post'); i++) await page.waitForTimeout(100);
+check(calls.includes('post'), 'Enter sends the reply');
 
 if (!REAL) {
   // Keys.
@@ -607,7 +610,7 @@ if (!REAL) {
   await page.keyboard.type('See you there');
   await page.screenshot({ path: join(out, '9-quote.png') });
   await page.keyboard.press('Enter');
-  await page.waitForFunction(() => !document.getElementById('reply').value);
+  await handedOver(page);
   check(sent.at(-1).replyTo === '$g2' && sent.at(-1).text === 'See you there' && !(await page.locator('#quoted *').count()), 'the answer names it, and the next one does not');
   await page.keyboard.press('Meta+ArrowUp');
   await page.keyboard.press('Meta+ArrowUp');
@@ -618,7 +621,7 @@ if (!REAL) {
   check(!(await page.locator('.msg.quoted').count()), 'Esc drops it');
   await page.keyboard.type('plain');
   await page.keyboard.press('Enter');
-  await page.waitForFunction(() => !document.getElementById('reply').value);
+  await handedOver(page);
   check(sent.at(-1).replyTo === null, 'without one, it answers nothing in particular');
   await page.locator('#m-\\$g1').getByText('Who is coming').click({ button: 'right' });
   check((await page.getByRole('menuitem', { name: 'Copy text' }).count()) === 1 && !(await page.evaluate(() => String(getSelection()))), 'a right click on a word is about the whole message');
@@ -631,6 +634,7 @@ if (!REAL) {
   await page.locator('#m-\\$g3 .quote').click();
   check((await page.locator('.msg.found').getAttribute('id')) === 'm-$g2', 'a click on a quote shows the message');
 
+  await forget(page);
   await reacting({ page, check, out, group: GROUP, family: CHATS[1], sent, open: async (name) => { await page.locator('#chats .row', { hasText: name }).locator('.main').click(); await title(name); } });
 
   // Long texts.
@@ -704,9 +708,11 @@ if (!REAL) {
 
   const open = async (name) => { await page.locator('#chats .row', { hasText: name }).locator('.main').click(); await title(name); await page.waitForFunction((n) => state.info?.title.includes(n), name); };
   await filing({ page, check, out, sent, open });
+  await forget(page);
   await sharing({ page, check, out, sent, answers: slowly, family: CHATS[1], open });
   await things({ page, check, out, sent, answers: slowly, family: CHATS[1], open });
   await written({ page, check, out, answers: slowly, family: CHATS[1], open, find: (hits) => { found = hits; } });
+  await sending({ page, check, out, sent, chats: CHATS, open });
 
   mapsAreOn(() => isOn('maps'));
   await locations({ page, check, out, chats: CHATS, slowly, switchMaps: (on) => switchTo('maps', on), open: async (name) => { await page.locator('#chats .row', { hasText: name }).locator('.main').click(); await title(name); } });

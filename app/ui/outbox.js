@@ -1,0 +1,327 @@
+// What you send: it stands in the chat in the moment you press ↩, before anyone
+// else knows of it. The field is empty, the chat is on top of the list, and only
+// then does Rust get it (outbox.rs), which sends it and says what became of it.
+// Nothing here waits for that. When the message is there from the index, it takes
+// the place of the one that was drawn, and nobody sees it.
+//
+// Until then it is honest: a clock instead of the time if it takes longer, and if
+// it wasn't sent, why, with Try again and Delete.
+// Loaded after reply.js and files.js, before app.js.
+'use strict';
+
+// chat → what you sent and the index doesn't have yet, in the order you sent it:
+//   id        its number, for good; at: when you pressed ↩
+//   text, to  the words, and the message they answer
+//   file      its card (files.js); cards and waits: files are still on their way to it
+//   event_id  the server has it, since `went`
+//   failed    why it wasn't sent; unsure: it may have been; lost: there is nothing to try again
+const going = new Map();
+const lastHeard = new Map(); // chat → the number of the last thing Rust said about it
+const lastSent = new Map(); // chat → what you sent last, for the list, until the index has it
+const arrived = new Set(); // what is in the index: Rust may still mention it
+
+const goingIn = (chat) => going.get(chat) || [];
+const setGoing = (chat, outs) => { if (outs.length) going.set(chat, outs); else going.delete(chat); };
+const onItsWay = (o) => !o.failed && !o.event_id;
+
+// --- ↩ ------------------------------------------------------------------------------
+
+// One message for each file; the text goes with the first, if the chat and the
+// kind of file take it, else before it. If Rust sees that otherwise, it says so.
+function inParts(press, at, text, cards, to) {
+  const [first] = cards, together = first && [...text].length <= (first.words ?? 0) && text !== first.name;
+  const parts = [...(text && !together ? [{ text }] : []), ...cards.map((file, i) => ({ text: i || !together ? '' : text, file }))];
+  return parts.map((p, i) => ({ id: `${press}-${i + 1}`, at: at + i, to: i ? null : to, ...p }));
+}
+
+// Everything you see happens in here, without waiting for anything.
+function sendNow(chat, typed) {
+  const text = typed.trim(), cards = inOrder(cardsOf(chat)), late = coming.get(chat) || [], to = quoted.get(chat) || null;
+  if (!text && !cards.length && !late.length) return;
+  const at = Date.now(), press = `${at}-${Math.random().toString(36).slice(2, 10)}`;
+  // The place for files that aren't here yet: Photos may fetch one first.
+  const outs = late.length ? [{ id: press, at, text, to, cards, late, waits: true }] : inParts(press, at, text, cards, to);
+  for (const f of cards) f.img = document.querySelector(`#files [data-id="${f.id}"] img`);
+  for (const one of late) one.taken = true;
+  setGoing(chat, [...goingIn(chat), ...outs]);
+  lastSent.set(chat, outs.at(-1));
+
+  drafts.delete(chat);
+  quoted.delete(chat);
+  attached.delete(chat);
+  coming.delete(chat);
+  if (here() === chat) {
+    $('reply').value = '';
+    if ($('quoted').firstChild) drawQuoted();
+    if ($('files').firstChild) drawFiles();
+    if (troubles.has(chat)) trouble(chat);
+    drawSent();
+    fit();
+    state.fresh = false;
+    state.stick = true;
+    $('msgs').scrollTop = $('msgs').scrollHeight;
+  }
+  drawList();
+
+  hand(chat, outs);
+  lookAgain(chat, outs);
+  if (late.length) withThem(chat, outs[0], () => inParts(press, at, text, inOrder(outs[0].cards), to));
+}
+
+// The files that were still coming are here, or they never will be: then
+// everything is in the field again, and you decide anew.
+async function withThem(chat, place, parts) {
+  const all = await Promise.all(place.late.map((one) => one.cards));
+  if (place.late.some((one) => one.off)) return; // called off
+  place.cards = [...place.cards, ...all.filter(Boolean).flat()];
+  if (!all.every(Boolean)) {
+    await takeBack(chat, [place], true);
+    if (here() !== chat) notice(`${titleOf(chat)}: Nothing was sent. ${(troubles.get(chat) || []).join(' ')}`, true);
+    return;
+  }
+  const outs = parts();
+  setGoing(chat, goingIn(chat).flatMap((o) => (o === place ? outs : [o])));
+  if (lastSent.get(chat) === place) lastSent.set(chat, outs.at(-1));
+  hand(chat, outs, place.id);
+  redrawSent(chat);
+}
+
+// --- to Rust, and what it says -----------------------------------------------------------
+
+// What is written down goes one after the other: a draft that was still being
+// written must not come after the message it became.
+let lastOne = Promise.resolve();
+const inTurn = (cmd, args) => (lastOne = lastOne.catch(() => {}).then(() => invoke(cmd, args)));
+
+const plainFile = ({ id, name, size, looks, picture, type, w, h, duration, words }) => ({ id, name, size, looks, picture, type, w, h, duration, words });
+function hand(chat, outs, instead = null) {
+  const parts = outs.map((o) => ({ id: o.id, at: o.at, text: o.text, reply_to: o.to?.id ?? null, file: o.file ? plainFile(o.file) : null, waits: !!o.waits }));
+  inTurn('post', { chatId: chat, parts, instead }).then(heard, (e) => {
+    for (const o of outs) o.failed = sentence(String(e));
+    failedIn(chat, outs[0]);
+    redrawSent(chat);
+  });
+}
+const sentence = (s) => (/[.!?]$/.test(s) ? s : s + '.');
+
+// Rust says how things stand in a chat: everything it has there, and what has
+// gone a moment ago. What it doesn't know yet is on its way to it.
+function heard(now) {
+  if (!now?.chat_id || now.n <= (lastHeard.get(now.chat_id) || 0)) return;
+  const chat = now.chat_id, before = goingIn(chat), was = asSeen(chat);
+  lastHeard.set(chat, now.n);
+  const outs = now.out.filter((o) => !arrived.has(o.id)).map(({ reply_to, answers, file, ...o }) => {
+    const mine = before.find((b) => b.id === o.id) || {};
+    // A text that couldn't go along with its file took the quote with it.
+    const its = mine.id ? mine : before.find((b) => `${b.id}-text` === o.id);
+    const to = reply_to ? its?.to || answers || state.messages?.find((m) => m.id === reply_to) || { id: reply_to } : null;
+    return Object.assign(mine, o, { to, posted: true, file: mine.file || (file && { ...file, ready: !!file.type }),
+      went: o.event_id ? mine.went || Date.now() : null, toldSo: !!o.failed && !!mine.toldSo });
+  });
+  const has = new Set(outs.map((o) => o.id)), newly = outs.filter((o) => !before.includes(o) && onItsWay(o));
+  setGoing(chat, [...before.filter((b) => b.went && !has.has(b.id)), ...outs, ...before.filter((b) => !b.posted && !has.has(b.id))]);
+  if (newly.length) lookAgain(chat, newly);
+  const failed = outs.find((o) => o.failed && !o.toldSo);
+  if (failed) failedIn(chat, failed);
+  if (asSeen(chat) !== was) redrawSent(chat);
+}
+// Most of what Rust says changes nothing of what you see.
+const asSeen = (chat) => goingIn(chat).map((o) => JSON.stringify(asMessage(o))).join();
+
+// In another chat you don't see it: then it is said below the list.
+function failedIn(chat, o) {
+  goingIn(chat).forEach((x) => { if (x.failed) x.toldSo = true; });
+  if (here() === chat) return;
+  notice(`${titleOf(chat)}: ${howFailed(o)}`, true);
+}
+const titleOf = (chat) => state.chats?.find((c) => c.chat_id === chat)?.title || 'In another chat';
+const howFailed = (o) => `${o.unsure ? 'This may not have been sent' : 'Not sent'}. ${o.failed}`;
+
+// These messages are in the index. Those that were drawn before make room.
+function areThere(chat, all) {
+  const outs = goingIn(chat);
+  if (!outs.length) return;
+  const by = new Map(all.flatMap((m) => (m.txn ? [[m.id, m], [m.txn, m]] : [[m.id, m]])));
+  setGoing(chat, outs.filter((o) => {
+    const m = by.get(o.id) || by.get(o.event_id);
+    // The index is long past it: it was deleted elsewhere, or is further up.
+    if (!m) return !o.went || !all.length || sentAt(all.at(-1)) < o.went + 60e3;
+    arrived.add(o.id);
+    inherit(asMessage(o), m);
+    return false;
+  }));
+}
+
+// What is on its way when the window starts: from before a restart, or because
+// only the window was loaded anew.
+async function startOutbox() {
+  listen('outbox', (e) => heard(e.payload));
+  (await invoke('outbox').catch(() => []))?.forEach?.(heard);
+}
+
+// --- trying again, and not at all ----------------------------------------------------------
+
+async function tryAgain(chat, outs) {
+  for (const o of outs) Object.assign(o, { failed: null, toldSo: false, since: performance.now() });
+  redrawSent(chat);
+  lookAgain(chat, outs);
+  const known = outs.filter((o) => o.posted), rest = outs.filter((o) => !o.posted);
+  if (rest.length) hand(chat, rest);
+  for (const o of known) await invoke('again', { chatId: chat, id: o.id }).then(heard, (e) => notice(String(e), true));
+}
+
+// Deleted, or with `keep` into the field again: the words, what they answer, and
+// the files that wait there.
+async function takeBack(chat, outs, keep) {
+  const known = (o) => o.posted || !o.failed, maybe = outs.some((o) => o.unsure);
+  const ask = (o) => inTurn('take_back', { chatId: chat, id: o.id });
+  for (const o of outs) {
+    o.late?.forEach((one) => one.callOff());
+    if (keep && known(o)) {
+      try { await ask(o); } catch (e) { notice(String(e), true); continue; } // it is out already
+    } else if (known(o)) ask(o).catch(() => {});
+    setGoing(chat, goingIn(chat).filter((x) => x.id !== o.id));
+    if (!keep) continue;
+    const now = drafts.get(chat) || '', cards = (o.cards || []).filter((f) => !f.broken);
+    if (o.text) drafts.set(chat, now.trim() ? `${o.text}\n${now}` : o.text);
+    if (o.to && !quoted.has(chat)) quoted.set(chat, o.to);
+    if (cards.length) attached.set(chat, [...cards, ...cardsOf(chat)]);
+    drawStarted(chat);
+  }
+  const last = goingIn(chat).at(-1);
+  if (last) lastSent.set(chat, last); else lastSent.delete(chat);
+  redrawSent(chat);
+  if (maybe && !keep) notice('Deleted here. It may have been sent all the same.');
+  if (here() === chat) $('reply').focus({ preventScroll: true });
+}
+
+// --- in the chat ------------------------------------------------------------------------------
+
+const SOON = 400, LONG = 2000; // for so long there is nothing to say about it
+const since = (o) => performance.now() - (o.since ??= performance.now());
+const isSlow = (o) => onItsWay(o) && since(o) >= LONG;
+// Files that aren't ready take a while, and can be stopped.
+const prepares = (o) => onItsWay(o) && (o.waits || (!!o.file && !o.file.ready)) && since(o) >= SOON;
+function lookAgain(chat, outs) {
+  outs.forEach(since);
+  for (const ms of [SOON, LONG]) setTimeout(() => { if (outs.some((o) => goingIn(chat).includes(o) && onItsWay(o) && (ms === LONG || prepares(o)))) redrawSent(chat); }, ms + 1);
+}
+function redrawSent(chat) {
+  if (here() === chat) { drawMessages(); stay(); }
+  drawList();
+}
+
+// As the index will have it, so it is drawn by the same hands (app.js, album.js).
+const KIND = { picture: 'image', video: 'video', sound: 'audio', voice: 'audio' };
+const GUESS = { picture: 'image/jpeg', video: 'video/mp4' }; // until it is ready
+function asMessage(o) {
+  const f = o.file, m = { id: 'out-' + o.id, from: 'me', at: new Date(o.at).toISOString(), ts: o.at, text: o.text || '' };
+  if (o.to) m.reply_to = { id: o.to.id, from: o.to.from, text: inShort(o.to), ...(o.to.kind ? { kind: o.to.kind } : {}) };
+  if (f) Object.assign(m, { kind: KIND[f.looks] || 'file', attachment: { name: f.name, size: f.size, type: f.id ? f.type || GUESS[f.looks] : '', w: f.w, h: f.h, duration: f.duration, voice: f.looks === 'voice' } });
+  m.stands = [o.failed || '', !!o.unsure, !!o.lost, !!o.waits, !!f?.ready, isSlow(o), prepares(o), o.cards?.length || 0];
+  Object.defineProperty(m, 'out', { value: o }); // not part of what is compared
+  return m;
+}
+
+// The messages of the open chat with what you sent: what has gone where it will
+// stand, the rest at the end, where you look.
+function withSent(all) {
+  const outs = goingIn(state.shown);
+  if (!outs.length) return all;
+  const out = [...all];
+  for (const o of outs) {
+    let at = out.length;
+    while (o.went && at && !out[at - 1].out && sentAt(out[at - 1]) > o.went) at--;
+    out.splice(at, 0, asMessage(o));
+  }
+  return out;
+}
+
+// Below its bubble: why it wasn't sent, or what it waits for. `parts`: the
+// pictures of an album fail and go together.
+function belowSent(parts) {
+  const outs = parts.map((m) => m.out).filter(Boolean), chat = state.shown, [o] = outs;
+  const button = (text, run) => el('button', { type: 'button', text, onclick: run });
+  if (o?.failed) {
+    return el('div', { class: 'unsent bad', role: 'alert' }, el('span', { text: howFailed(o) }), ' ',
+      outs.some((x) => !x.lost) && button('Try again', () => tryAgain(chat, outs.filter((x) => !x.lost))), ' ', button('Delete', () => takeBack(chat, outs)));
+  }
+  const slow = outs.filter(prepares);
+  if (!slow.length) return null;
+  const percent = slow.find((x) => x.file?.percent)?.file.percent;
+  return el('div', { class: 'unsent', role: 'status' }, el('span', { class: 'how', 'data-id': slow[0].file?.id, text: slow[0].waits ? 'Getting the files…' : percent ? `Preparing… ${percent} %` : 'Preparing…' }), ' ',
+    button('Cancel', () => takeBack(chat, slow, true)));
+}
+
+const sentMenu = (m, at) => menu(at, 'Message', [
+  m.out.failed && !m.out.lost && { text: 'Try again', sign: 'front', run: () => tryAgain(state.shown, [m.out]) },
+  m.text && { text: 'Copy text', key: '⌘C', sign: 'copy', run: () => navigator.clipboard.writeText(m.text).catch((x) => notice(String(x), true)) },
+  m.out.failed ? { text: 'Delete', sign: 'close', run: () => takeBack(state.shown, [m.out]) }
+    : onItsWay(m.out) && { text: 'Don’t send', sign: 'close', run: () => takeBack(state.shown, [m.out], true) },
+].filter(Boolean));
+
+// --- its picture --------------------------------------------------------------------------------
+
+// At first the small picture of its card, which is there already, over all the
+// room the large one will have; that one takes its place once it is drawn.
+function lookSent(m) {
+  const f = m.out.file, had = looks.get(m.id), stands = String(!!f.ready);
+  if (had?.dataset.ready === stands) return had;
+  const small = f.img?.naturalWidth ? f.img : null, picture = f.looks === 'picture' && f.id && (small || f.ready);
+  const large = picture && f.ready && el('img', { src: mediaUrl(m), alt: f.name });
+  const what = picture ? small || large
+    : el('span', { class: 'film' }, small || drawing(f.looks === 'video' ? 'video' : 'image'), small && f.looks === 'video' && el('span', { class: 'plays' }, drawing('play')),
+      f.duration ? el('span', { class: 'how', text: clock(f.duration / 1000) }) : null);
+  what.dataset.ready = stands;
+  if (what === small) what.dataset.small = 'true';
+  if (large && what !== large) large.decode().then(() => {
+    large.dataset.ready = stands;
+    for (const [id, x] of looks) if (x === what) looks.set(id, large);
+    large.className = what.className;
+    if (what.isConnected) inPlace(what, () => what.replaceWith(large));
+  }, () => {});
+  looks.set(m.id, what);
+  return what;
+}
+
+// The message is there: what is seen of it stays, so nothing flickers.
+function inherit(was, m) {
+  const what = looks.get(was.id), box = players.get(was.id) || was.out.box;
+  looks.delete(was.id);
+  if (what && m.attachment && !drawnAsIcon(what)) {
+    looks.set(m.id, what);
+    if (isFilm(m)) { toRead.set(what, m); inView.observe(what); }
+  }
+  if (box && playable(m)) {
+    players.delete(was.id);
+    players.set(m.id, box);
+    // What it plays is only for a while where it was.
+    const turn = () => box.audio.setAttribute('src', mediaUrl(m));
+    if (box.audio.paused && !box.audio.currentTime) turn(); else box.audio.addEventListener('ended', turn, { once: true });
+  }
+}
+const drawnAsIcon = (what) => what.matches('.film') && !what.querySelector('img, canvas');
+
+// --- in the list -----------------------------------------------------------------------------------
+
+// The list with what you sent: such a chat stands where it will stand, and shows
+// what it will show, or that it wasn't sent.
+function listWithSent(chats) {
+  if (!lastSent.size && !going.size) return chats;
+  const last = (c) => Math.max(c.ts || 0, c.woke_at ? new Date(c.woke_at).getTime() : 0);
+  const out = [...chats];
+  for (const chat of new Set([...lastSent.keys(), ...going.keys()])) {
+    const i = out.findIndex((c) => c.chat_id === chat), c = out[i], outs = goingIn(chat);
+    if (!c) continue;
+    const unsent = outs.find((o) => o.failed), newest = unsent || lastSent.get(chat) || outs.at(-1);
+    if (!newest) continue;
+    if ((c.ts || 0) >= newest.at && !unsent) { lastSent.delete(chat); continue; }
+    const m = asMessage(newest), at = Math.max(newest.at, c.ts || 0);
+    out.splice(i, 1);
+    const place = newest.at > (c.ts || 0) ? out.findIndex((x) => last(x) < at) : i;
+    out.splice(place < 0 ? out.length : place, 0, { ...c, ts: at, unsent: !!unsent, woke_at: undefined,
+      last_activity: new Date(at).toISOString(), state: c.settled_itself ? 'active' : c.state,
+      last_message: { from: 'me', at: m.at, text: inShort(m, 160), ...(m.kind ? { kind: m.kind } : {}) } });
+  }
+  return out;
+}

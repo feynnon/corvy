@@ -38,6 +38,7 @@ run "colours have enough contrast" python3 design/contrast.py
 if [[ -d app/node_modules ]]; then
   run "window, by day" ui light
   run "window, by night" ui dark
+  run "what you do shows at once" node app/tests/instant.mjs
 else
   run "window" bash -c 'echo "no app/node_modules: cd app && bun install"; exit 1'
 fi

@@ -1,0 +1,225 @@
+// What you send, part of ui-smoke.mjs: a stand-in for outbox.rs, and what the
+// window does with a message until it is there. All made up.
+import { join } from 'node:path';
+
+// `mood` is what becomes of what is sent: 'takes', 'away' (nobody is there),
+// 'refuses', or 'silent' (nothing is heard of it). `outs`: what waits, by chat;
+// `there`: what the index has by now; `posts`: each ↩, as it came.
+export const server = { mood: 'takes', reason: null, n: 0, outs: new Map(), there: new Map(), posts: [], taken: [], known: new Set() };
+const outsOf = (chat) => server.outs.get(chat) || [];
+const said = (chat) => ({ chat_id: chat, n: ++server.n, out: outsOf(chat).map(({ packed, ...o }) => o) });
+
+// `page` is there once the test runs; the events of Rust come through it.
+export async function tell(chat, how = {}) {
+  outsOf(chat).filter((o) => !o.event_id || !how.failed).forEach((o) => Object.assign(o, how));
+  await server.page?.evaluate((payload) => window.__heard?.outbox?.({ payload }), said(chat)).catch(() => {});
+}
+function go(chat, o) {
+  if (o.file?.id && !o.packed) {
+    const file = o.file;
+    server.pack(file).then((now) => { o.packed = true; Object.assign(file, now); go(chat, o); return tell(chat); }, (e) => { o.failed = e; return tell(chat); });
+    return;
+  }
+  if (server.mood === 'takes' && !o.waits) {
+    Object.assign(o, { event_id: '$' + o.id, failed: null, unsure: false });
+    const was = server.there.get(chat) || [];
+    if (!was.some((m) => m.txn === o.id)) server.there.set(chat, [...was, asIndexed(o)]);
+  }
+  if (server.mood === 'away') Object.assign(o, { failed: server.reason || 'Corvy’s server isn’t running right now.' });
+  if (server.mood === 'refuses') Object.assign(o, { failed: server.reason || 'Corvy’s server refused it (too large).' });
+}
+const KINDS = { picture: 'image', video: 'video', sound: 'audio' };
+function asIndexed(o) {
+  const f = o.file, now = Date.now();
+  return { id: '$' + o.id, txn: o.id, from: 'me', at: new Date(now).toISOString(), ts: now, ...(o.text ? { text: o.text } : {}), ...(o.quote ? { reply_to: o.quote } : {}),
+    ...(f ? { kind: KINDS[f.looks] || 'file', attachment: { name: f.name, size: f.size, type: f.type, w: f.w, h: f.h, duration: f.duration } } : {}) };
+}
+
+export function posting(cmd, args, sent) {
+  const { chatId: chat } = args;
+  if (cmd === 'post' && server.hold) return server.hold.then(() => posting(cmd, args, sent));
+  switch (cmd) {
+    case 'post': {
+      server.posts.push(args);
+      if (args.parts.some((p) => server.known.has(p.id))) return said(chat);
+      const place = args.instead ? outsOf(chat).findIndex((o) => o.id === args.instead) : -1;
+      if (args.instead && place < 0) return said(chat);
+      const parts = args.parts.map((p) => ({ failed: null, unsure: false, lost: false, event_id: null, ...p }));
+      parts.forEach((p) => { server.known.add(p.id); if (!p.waits) sent.push({ chatId: chat, text: p.text, replyTo: p.reply_to, id: p.id, file: p.file }); });
+      const outs = [...outsOf(chat)];
+      outs.splice(place < 0 ? outs.length : place, place < 0 ? 0 : 1, ...parts);
+      server.outs.set(chat, outs);
+      parts.forEach((p) => go(chat, p));
+      return said(chat);
+    }
+    case 'again': outsOf(chat).filter((o) => o.id === args.id || o.failed).forEach((o) => { o.failed = null; go(chat, o); }); return said(chat);
+    case 'take_back': server.taken.push(args.id); server.outs.set(chat, outsOf(chat).filter((o) => o.id !== args.id)); return said(chat);
+    case 'outbox': return [...server.outs.keys()].filter((c) => outsOf(c).length).map(said);
+    default: return undefined;
+  }
+}
+// The field is empty at once; this is when Rust has it too.
+export const handedOver = (page) => page.waitForFunction(() => !document.getElementById('reply').value && [...going.values()].flat().every((o) => o.posted));
+// As if nothing had been sent.
+export async function forget(page) {
+  server.outs.clear();
+  server.there.clear();
+  await page.evaluate(() => { going.clear(); lastSent.clear(); return refresh().then(refreshMessages); });
+}
+// The messages the index gives for a chat, with what was sent there.
+export const withPosted = (chat, messages) => [...messages, ...(server.there.get(chat) || [])];
+
+export async function sending({ page, check, out, sent, chats, open }) {
+  const LEA = '!lea:x', lea = chats.find((c) => c.chat_id === LEA);
+  const shot = (name) => page.screenshot({ path: join(out, name) });
+  const comes = async (is) => { for (let i = 0; i < 300 && !(await is()); i++) await page.waitForTimeout(10); return !!(await is()); };
+  const press = async (text) => { if (text) await page.fill('#reply', text); await page.focus('#reply'); await page.keyboard.press('Enter'); };
+  const plain = (t) => t.replace(/\s+/g, ' ').trim();
+  const last = async (n = 1) => page.evaluate((n) => [...document.querySelectorAll('#msgs .msg')].slice(-n).map((b) => [...b.childNodes].filter((x) => x.nodeType === 3 || x.matches('.words, div:not(.who, .avatar)')).map((x) => x.textContent).join('')).join('|'), n);
+  const below = () => page.locator('.unsent').allInnerTexts().then((all) => all.map(plain).join('|'));
+  const top = async () => plain(await page.locator('#chats .row').first().innerText());
+  const news = async () => { await page.evaluate(() => refreshMessages()); await page.evaluate(() => renderList()); };
+  await forget(page);
+  await open('Lea');
+
+  // Nothing answers, and still everything is there before the next picture.
+  server.mood = 'silent';
+  server.hold = new Promise((r) => { server.let_go = r; });
+  await page.fill('#reply', 'Is the kettle on?');
+  await page.keyboard.press('Meta+ArrowUp');
+  const at_once = await page.evaluate(() => {
+    const said = document.querySelector('#quoted .quote span').textContent.trim();
+    document.getElementById('reply').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    const b = [...document.querySelectorAll('#msgs .msg')].at(-1), msgs = document.getElementById('msgs'), row = document.querySelector('#chats .row');
+    return [b.textContent.includes('Is the kettle on?') && b.className, b.querySelector('.quote').textContent.includes(said), document.getElementById('reply').value + document.getElementById('quoted').textContent, document.getElementById('reply').disabled,
+      msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 2, row.dataset.id, row.querySelector('.prev').textContent, document.querySelectorAll('.unsent, .meta.going').length].join();
+  });
+  check(at_once === 'msg me,true,,false,true,!lea:x,You: Is the kettle on?,0', '↩: the message stands in the chat, the field is empty and the chat on top, before anyone answers ' + at_once);
+  for (const t of ['One', 'Two', 'Three']) { await page.keyboard.type(t); await page.keyboard.press('Enter'); }
+  check((await last(4)).endsWith('|One|Two|Three') && !(await below()), 'several in a row stand in their order');
+  server.let_go();
+  server.hold = null;
+  check(await comes(() => sent.slice(-3).map((s) => s.text).join() === 'One,Two,Three') && new Set(sent.map((s) => s.id)).size === sent.length, 'and go in it, each once');
+
+  // It takes longer: a clock where the time is, and nothing moves for it.
+  const places = () => page.evaluate(() => JSON.stringify([...document.querySelectorAll('#msgs .msg')].map((b) => { const r = b.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round); })));
+  const was = await places();
+  await page.locator('.meta.going').nth(3).waitFor();
+  check((await places()) === was && (await page.locator('.meta.going').count()) === 4 && (await page.locator('.meta.going').first().getAttribute('aria-label')) === 'On its way', 'if it takes longer, a clock says so, and nothing moves');
+  await shot('13-on-its-way.png');
+
+  // It is there: the real one takes its place, and nobody sees it.
+  await page.evaluate(() => {
+    window.seen = [];
+    window.looking = true;
+    const look = () => { const b = [...document.querySelectorAll('#msgs .msg')].slice(-6); window.seen.push(b.map((x) => { const r = x.getBoundingClientRect(); return [x.textContent.slice(0, 5), Math.round(r.y), Math.round(r.height), Math.round(r.x)].join(' '); }).join() + document.getElementById('msgs').scrollTop); if (window.looking) requestAnimationFrame(look); };
+    look();
+  });
+  server.mood = 'takes';
+  for (const o of outsOf(LEA)) {
+    Object.assign(o, { event_id: '$' + o.id, quote: await page.evaluate((id) => { const m = going.get('!lea:x').find((x) => x.id === id).to; return m && { id: m.id, from: m.from, text: m.text }; }, o.id) });
+    server.there.set(LEA, [...(server.there.get(LEA) || []), asIndexed(o)]);
+    await tell(LEA);
+    await news();
+    await page.waitForTimeout(30);
+  }
+  const seen = await page.evaluate(() => { window.looking = false; return [...new Set(window.seen)]; });
+  check(seen.length === 1 && !(await page.locator('.meta.going').count()) && (await page.evaluate(() => [...document.querySelectorAll('#msgs .msg')].slice(-4).every((b) => b.id.startsWith('m-$')))) && !(await page.evaluate(() => going.size)), `when it is there it takes the same place, and nothing twitches (${seen.length} different pictures)`);
+  await page.locator('#msgs .msg').last().hover();
+  check((await page.locator('#msgs .msg').last().locator('.answer, .react').count()) === 2, 'and now it can be answered');
+  server.outs.clear();
+
+  // Refused: only that one stays, with the reason; the next ones go.
+  server.mood = 'refuses';
+  await press('Too much for them');
+  await page.locator('.unsent.bad').waitFor();
+  server.mood = 'takes';
+  await press('This one is fine');
+  check(await comes(async () => (await page.evaluate(() => goingIn('!lea:x').some((o) => o.event_id)))) && (await below()) === 'Not sent. Corvy’s server refused it (too large). Try again Delete' && (await page.locator('.unsent').getAttribute('role')) === 'alert', 'what is refused stays, says why, and offers to try again or to delete it');
+  await news();
+  check((await last(2)) === 'This one is fine|Too much for them' && (await top()).includes('Not sent: Too much for them'), 'the ones after it go; it waits at the end, and the list says so ' + (await last(2)));
+  await shot('13-not-sent.png');
+  await page.locator('#msgs .msg').last().click({ button: 'right' });
+  check(plain(await page.locator('.menu').innerText()) === 'Try again Copy text ⌘C Delete', 'its menu offers the same');
+  await page.keyboard.press('Escape');
+  await page.locator('.unsent').getByText('Try again').click();
+  check(await comes(async () => !(await below())) && sent.filter((s) => s.text === 'Too much for them').length === 1, 'another try sends the same one, not a second');
+  await news();
+  check((await last()) === 'Too much for them' && !(await top()).includes('Not sent'), 'and then it is a message like any other');
+
+  // Nobody is there: all wait, in their order, and one try is for all.
+  server.mood = 'away';
+  for (const t of ['First', 'Second']) await press(t);
+  check(await comes(async () => (await page.locator('.unsent.bad').count()) === 2) && (await below()).startsWith('Not sent. Corvy’s server isn’t running right now. Try again Delete|'), 'while nobody is there, each says so');
+  server.mood = 'takes';
+  await page.locator('.unsent').first().getByText('Try again').click();
+  check(await comes(async () => !(await below())), 'one try is for all of them');
+  await news();
+  check((await last(2)) === 'First|Second', 'and they stay in their order');
+
+  // It may have arrived: that is said, also when you delete it.
+  server.mood = 'silent';
+  await press('Did you get this?');
+  await comes(() => outsOf(LEA).some((o) => o.text.startsWith('Did')));
+  await tell(LEA, { failed: 'Corvy’s server gave no answer.', unsure: true });
+  check(await comes(async () => (await below()).startsWith('This may not have been sent. Corvy’s server gave no answer.')), 'what may have arrived isn’t called not sent');
+  await page.locator('.unsent').getByText('Delete').click();
+  check(!(await below()) && !(await last()).startsWith('Did you') && (await page.locator('#notice').innerText()).startsWith('Deleted here. It may have been sent all the same.') && await comes(() => !outsOf(LEA).some((o) => o.text.startsWith('Did'))), 'and when you delete it, that it may be there all the same');
+  await page.locator('#notice .act').click();
+  await press('On second thoughts');
+  await comes(() => outsOf(LEA).length);
+  await page.locator('#msgs .msg').last().click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Don’t send' }).click();
+  check(await comes(async () => (await page.inputValue('#reply')) === 'On second thoughts') && !(await last()).startsWith('On second'), 'what hasn’t gone yet can be taken back into the field');
+  await page.fill('#reply', '');
+
+  // In another chat you hear of it below the list; back there it stands in the chat.
+  await press('From another chat');
+  await comes(() => outsOf(LEA).length);
+  await open('Family');
+  await tell(LEA, { failed: 'Signal is logged out. Connect it again first.' });
+  await page.locator('#notice .notice').waitFor();
+  check(plain(await page.locator('#notice').innerText()).startsWith('Lea Krause: Not sent. Signal is logged out. Connect it again first.') && !(await below()), 'if you are elsewhere by then, it says which chat it was');
+  await page.locator('#notice .act').click();
+  await page.reload();
+  await page.waitForSelector('.row');
+  check(await comes(async () => (await top()).includes('Not sent: From another chat')), 'after a restart the list still says it');
+  await open('Lea');
+  check((await last()) === 'From another chat' && (await below()).startsWith('Not sent. Signal is logged out.'), 'and so does the chat');
+  await page.locator('.unsent').getByText('Delete').click();
+  await comes(() => !outsOf(LEA).length);
+
+  // Someone reads further up when a message comes: it is there once they are back.
+  const theirs = (text) => { const now = Date.now(); server.there.set(LEA, [...(server.there.get(LEA) || []), { id: '$' + now, from: 'Lea Krause', at: new Date(now).toISOString(), ts: now, text }]); };
+  await page.setViewportSize({ width: 1280, height: 420 });
+  await page.waitForTimeout(100); // it stays at the end while the window changes
+  await page.evaluate(() => { document.getElementById('msgs').scrollTop = 0; });
+  await page.waitForTimeout(50);
+  theirs('Kettle is on');
+  await news();
+  const up = await last();
+  await page.evaluate(() => { const m = document.getElementById('msgs'); m.scrollTop = m.scrollHeight; });
+  check(up !== 'Kettle is on' && await comes(async () => (await last()) === 'Kettle is on'), 'what came while you read further up is there when you are back');
+  // ↩ brings you back too.
+  await page.evaluate(() => { document.getElementById('msgs').scrollTop = 0; });
+  await page.waitForTimeout(50);
+  server.mood = 'silent';
+  await press('Coming');
+  check(await page.evaluate(() => { const m = document.getElementById('msgs'); return m.scrollHeight - m.scrollTop - m.clientHeight < 2; }) && (await last()) === 'Coming', '↩ brings you to the end of the chat');
+  await page.setViewportSize({ width: 1280, height: 800 });
+
+  // A chat that settled by itself is back in front; one you settled stays there.
+  server.mood = 'takes';
+  Object.assign(lea, { state: 'settled', settled_itself: true });
+  await page.evaluate(() => renderList());
+  await press('Back again');
+  check((await page.locator('#chats .row').first().getAttribute('data-id')) === LEA && (await page.locator('#chats .row').first().getAttribute('data-state')) === 'active', 'a chat that had settled by itself is back in front with ↩');
+  delete lea.settled_itself;
+  await page.evaluate(() => renderList());
+  check(!(await page.locator(`#chats > .group ~ .row[data-id="${LEA}"]`).count()) && (await page.locator('#chats .row').first().getAttribute('data-id')) !== LEA, 'one that you settled stays settled');
+  lea.state = 'active';
+  // What didn't change is the same element as before: nothing is drawn anew.
+  const same = await page.evaluate(async () => { const all = () => [...document.querySelectorAll('#chats .row, #msgs .msg, #msgs .day')]; const before = all(); await renderList(); const mid = all(); await refreshMessages(); return [mid.filter((x) => before.includes(x)).length, all().filter((x) => mid.includes(x)).length, mid.length, all().length]; });
+  check(same[2] - same[0] <= 1 && same[3] - same[1] <= 2, 'what is as it was isn’t drawn anew ' + same);
+  await forget(page);
+}

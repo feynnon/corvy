@@ -47,6 +47,61 @@ function el(tag, props = {}, ...kids) {
   return e;
 }
 
+// What stands in a list. Drawn anew, everything whose `sign` is still the same
+// stays as it is, with what is selected in it, its pictures and the keyboard; only
+// the others are made and put in their place.
+class Drawn {
+  #all = new Map(); // key → { sign, node }
+  #keys = new WeakMap();
+  get(key, sign, make) {
+    const had = this.#all.get(key);
+    if (had && sign !== null && had.sign === sign) return had.node;
+    const node = make();
+    this.#all.set(key, { sign, node });
+    this.#keys.set(node, key);
+    return node;
+  }
+  // `from`: the first one that may be another now.
+  put(box, nodes, from = box.firstChild) {
+    const wanted = new Set(nodes);
+    let at = from;
+    const past = () => {
+      while (at && !wanted.has(at)) {
+        const gone = at, key = this.#keys.get(gone);
+        at = at.nextSibling;
+        gone.remove();
+        if (this.#all.get(key)?.node === gone) this.#all.delete(key);
+      }
+    };
+    for (const node of nodes) {
+      past();
+      if (at === node) at = at.nextSibling; else box.insertBefore(node, at);
+    }
+    past();
+  }
+  forget(key) { this.#all.delete(key); }
+  clear() { this.#all.clear(); }
+}
+// What there is to see of a message or a chat, as text. They don't change; the
+// next time something is read, they come as others.
+const signs = new WeakMap();
+function signOf(it) {
+  const { reactions, ...rest } = it;
+  if (!signs.has(it)) signs.set(it, JSON.stringify(rest));
+  return signs.get(it);
+}
+
+// A time or a day in the way of this Mac. WebKit takes a millisecond to find out
+// what that is, so it is kept; for a minute, because the Mac may be elsewhere then.
+let ways = new Map(), waysFrom = 0;
+function dated(when, how) {
+  if (Math.abs(Date.now() - waysFrom) > 60e3) [ways, waysFrom] = [new Map(), Date.now()];
+  const key = JSON.stringify(how);
+  if (!ways.has(key)) ways.set(key, new Intl.DateTimeFormat([], how));
+  return ways.get(key).format(when);
+}
+const CLOCK = { hour: '2-digit', minute: '2-digit' };
+
 const netName = (n) => NETWORKS[n] || n || 'Other';
 // The network's own logo; its first letter while there is no logo. `named`:
 // the name stands next to it.
@@ -66,9 +121,10 @@ function tint(s) {
 // same element is used again when a list is drawn anew, so nothing flickers.
 // `place` says where it is shown: an element can only be in one place.
 const faces = new Map();
+const faceFailed = (place) => faces.get(place)?.failed < Date.now() - 30e3; // it is tried again
 function face(place, name, picture) {
   const kept = faces.get(place);
-  if (kept && kept.name === name && kept.picture === picture && !(kept.failed < Date.now() - 30e3)) return kept.box;
+  if (kept && kept.name === name && kept.picture === picture && !faceFailed(place)) return kept.box;
   const box = el('div', { class: 'avatar', style: { background: tint(name) }, 'aria-hidden': 'true' }, el('span', { text: initials(name) }));
   if (faces.size > 5000) faces.clear();
   const now = { name, picture, box };
@@ -94,6 +150,7 @@ const DRAWINGS = {
   contact: 'M8 2.6a2.6 2.6 0 1 0 0 5.2 2.6 2.6 0 0 0 0-5.2zM3 13.6a5 5 0 0 1 10 0',
   // What can be done with a chat, see places.js.
   settle: 'M8 1.8a6.2 6.2 0 1 0 0 12.4A6.2 6.2 0 0 0 8 1.8zM5.3 8.2l1.9 1.9 3.6-4',
+  going: 'M8 1.8a6.2 6.2 0 1 0 0 12.4A6.2 6.2 0 0 0 8 1.8zM8 4.4V8h2.6',
   front: 'M5.6 3L2.6 6l3 3M2.6 6h6.8a3.8 3.8 0 0 1 0 7.6H6.6',
   snooze: 'M8 1.8a6.2 6.2 0 1 0 0 12.4A6.2 6.2 0 0 0 8 1.8zM8 4.6V8l2.4 1.5',
   mute: 'M4.3 6.2a3.7 3.7 0 0 1 7.4 0c0 3.5 1.5 4.6 1.5 4.6H2.8s1.5-1.1 1.5-4.6M6.8 13.2a1.4 1.4 0 0 0 2.4 0M2.4 2l11.2 12',
@@ -143,9 +200,9 @@ function firstName(name) {
 function when(iso) {
   if (!iso) return '';
   const d = new Date(iso), now = new Date();
-  if (d.toDateString() === now.toDateString()) return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  if (now - d < 6 * 864e5) return d.toLocaleDateString([], { weekday: 'short' });
-  return d.toLocaleDateString([], { day: 'numeric', month: 'short' });
+  if (d.toDateString() === now.toDateString()) return dated(d, CLOCK);
+  if (now - d < 6 * 864e5) return dated(d, { weekday: 'short' });
+  return dated(d, { day: 'numeric', month: 'short' });
 }
 
 // --- around the list ---------------------------------------------------------
@@ -176,8 +233,8 @@ function renderSide() {
 
 // "at 11:23", "on 28 December at 11:23"
 function dayAndTime(iso) {
-  const d = new Date(iso), time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  return (d.toDateString() === new Date().toDateString() ? '' : `on ${d.toLocaleDateString([], { day: 'numeric', month: 'long' })} `) + `at ${time}`;
+  const d = new Date(iso);
+  return (d.toDateString() === new Date().toDateString() ? '' : `on ${dated(d, { day: 'numeric', month: 'long' })} `) + `at ${dated(d, CLOCK)}`;
 }
 
 // The indexer looks for news every half minute and writes down that it did,
@@ -306,7 +363,7 @@ function chatRow(c, anywhere) {
   const last = c.last_message || {};
   const text = last.deleted ? 'Message deleted' : last.text || '';
   // In a group, who wrote it; the notices of a bridge have no author.
-  const from = last.kind === 'notice' || !text ? '' : last.from === 'me' ? 'You: ' : c.kind === 'group' && last.from ? firstName(last.from) + ': ' : '';
+  const from = c.unsent ? 'Not sent: ' : last.kind === 'notice' || !text ? '' : last.from === 'me' ? 'You: ' : c.kind === 'group' && last.from ? firstName(last.from) + ': ' : '';
   const away = anywhere && { snoozed: 'snooze', muted: 'mute', settled: 'settle' }[c.state];
   const unread = c.unread && c.state !== 'muted';
   return el('div', { class: 'row' + (unread ? ' unread' : ''), 'aria-current': state.chat === c.chat_id, 'data-id': c.chat_id, 'data-state': c.state || 'active', oncontextmenu: (e) => chatMenu(c, e) },
@@ -318,10 +375,19 @@ function chatRow(c, anywhere) {
           !state.space && c.workspace !== 'private' ? el('span', { class: 'tag', text: spaceName(c.workspace) }) : null,
           away || c.state === 'pinned' ? drawing(away || 'pin') : null,
           el('span', { class: 'time', text: c.snoozed_until ? until(c.snoozed_until, true) : when(c.woke_at || c.last_activity) })),
-        el('div', { class: 'prev' }, from ? el('span', { class: 'from', text: from }) : null, drawing(last.kind), el('span', { class: 'text', text }),
+        el('div', { class: 'prev' }, from ? el('span', { class: c.unsent ? 'from bad' : 'from', text: from }) : null, drawing(last.kind), el('span', { class: 'text', text }),
           unread ? el('span', { class: 'fresh' }, el('span', { class: 'eye' }), `${c.unread} new`) : null))),
     rowActs(c));
 }
+
+// What the row of a chat was, if nothing on it is another.
+function rowOf(c) {
+  const id = 'row ' + c.chat_id, on = String(state.chat === c.chat_id);
+  const row = chatRows.get(id, [signOf(c), when(c.woke_at || c.last_activity), state.space, spaceName(c.workspace), faceFailed(id)].join(), () => chatRow(c));
+  if (row.getAttribute('aria-current') !== on) row.setAttribute('aria-current', on);
+  return row;
+}
+const chatRows = new Drawn();
 
 // --- what an agent sorted -----------------------------------------------------
 
@@ -339,7 +405,7 @@ function reviewRow(c) {
 function renderReview() {
   const rows = [...state.review.values()];
   const open = rows.filter((c) => !c.decided);
-  $('chats').replaceChildren(
+  chatRows.put($('chats'), [
     el('div', { class: 'checkhead' },
       el('div', { text: open.length ? `Sorted automatically, on this Mac. Move what is wrong; chats not listed here are in ${spaceName('private')}.` : 'Nothing left to check.' }),
       open.length ? el('button', { class: 'btn', 'aria-keyshortcuts': 'Meta+Enter', onclick: async () => {
@@ -347,7 +413,7 @@ function renderReview() {
         state.review.clear();
         refresh();
       } }, open.length === 1 ? 'This one is right' : `All ${open.length} are right`, kbd('⌘↩')) : null),
-    ...rows.map(reviewRow));
+    ...rows.map(reviewRow)]);
 }
 
 // «…» marks a search hit in the snippet; built as text nodes and <mark>s.
@@ -372,7 +438,6 @@ async function renderList() {
   const { query, view, network, space: workspace } = state;
   // Something else is asked for by now, or rows are being dragged over.
   const late = () => state.dragging || query !== state.query || view !== state.view || network !== state.network || workspace !== state.space;
-  const showsAll = (text) => el('button', { type: 'button', class: 'btn', onclick: showAll }, text, kbd(COMMANDS.all.key));
   try {
     if (query) {
       // Chats by name first, then messages that hold the words.
@@ -383,7 +448,7 @@ async function renderList() {
       if (late()) return;
       const part = (title, rows) => rows.length ? [el('div', { class: 'part', text: title }), ...rows] : [];
       const all = [...part('Chats', chats.map((c) => chatRow(c, true))), ...part('Messages', hits.map(hitRow))];
-      $('chats').replaceChildren(...(all.length ? all : [filters().length ? el('div', { class: 'empty' }, 'Nothing found here.', showsAll('Search all chats')) : el('div', { class: 'empty', text: 'Nothing found.' })]));
+      chatRows.put($('chats'), (all.length ? all : [filters().length ? el('div', { class: 'empty' }, 'Nothing found here.', showsAll('Search all chats')) : el('div', { class: 'empty', text: 'Nothing found.' })]));
     } else if (view === 'review') {
       const chats = await invoke('list_chats', { view: 'review', network: null, query: null, workspace: null });
       if (late()) return;
@@ -394,18 +459,28 @@ async function renderList() {
     } else {
       const chats = await invoke('list_chats', { view, network, query: null, workspace });
       if (late()) return;
-      const none = filters().length ? el('div', { class: 'empty' }, workspace && !network && view === 'all' ? 'No chats here yet. To put one here, right click on it and choose “Move to…”.' : 'No chats here.', showsAll('Show all chats'))
-        : el('div', { class: 'empty' }, 'No chats yet.', el('button', { type: 'button', class: 'btn', text: 'Connect an account', onclick: () => settingsPage.open() }));
-      $('chats').replaceChildren(...(chats.length ? grouped(chats) : [none]));
+      state.chats = chats;
+      drawList();
     }
   } catch (e) {
-    $('chats').replaceChildren(el('div', { class: 'error', text: String(e) }));
+    state.chats = null;
+    chatRows.put($('chats'), [el('div', { class: 'error', text: String(e) })]);
   }
+}
+const showsAll = (text) => el('button', { type: 'button', class: 'btn', onclick: showAll }, text, kbd(COMMANDS.all.key));
+
+// The chats as they were read last, with what you sent since.
+function drawList() {
+  const { chats, query, view, network, space } = state;
+  if (!chats || query || view === 'review' || state.dragging) return;
+  const none = () => (filters().length ? el('div', { class: 'empty' }, space && !network && view === 'all' ? 'No chats here yet. To put one here, right click on it and choose “Move to…”.' : 'No chats here.', showsAll('Show all chats'))
+    : el('div', { class: 'empty' }, 'No chats yet.', el('button', { type: 'button', class: 'btn', text: 'Connect an account', onclick: () => settingsPage.open() })));
+  chatRows.put($('chats'), chats.length ? grouped(listWithSent(chats)) : [none()]);
 }
 
 // --- one chat -------------------------------------------------------------
 
-const mediaUrl = (m) => 'media://localhost/' + encodeURIComponent(m.id);
+const mediaUrl = (m) => 'media://localhost/' + encodeURIComponent(m.out ? `attached/${m.out.file.id}/large` : m.id);
 
 function saveButton(m, cls, label, key) {
   return el('button', { class: cls, 'data-key': key, 'aria-keyshortcuts': key && spoken(key), title: 'Save to Downloads and show in the Finder', onclick: async (e) => {
@@ -419,9 +494,10 @@ function saveButton(m, cls, label, key) {
 // Sounds that were started: a redraw puts the same player back, so it goes on.
 const players = new Map();
 function player(m, file) {
-  if (players.has(m.id)) return players.get(m.id);
+  if (players.has(m.id) || m.out?.box) return players.get(m.id) || m.out.box;
   const box = sound({ src: mediaUrl(m), label: isVoice(m) ? 'Voice message' : m.attachment.name, failed: () => { players.delete(m.id); box.replaceWith(file()); stay(); } });
   box.audio.addEventListener('play', () => players.set(m.id, box));
+  if (m.out) m.out.box = box;
   return box;
 }
 
@@ -447,15 +523,19 @@ const isFilm = (m) => FILMS.includes(typeOf(m));
 function attachment(m) {
   const file = () => fileRow(m);
   if (playable(m)) return player(m, file);
-  if (!(isFilm(m) ? !unplayable(m) : PICTURES.includes(typeOf(m)))) return file();
+  if (unplayable(m) || !(isFilm(m) || PICTURES.includes(typeOf(m)))) return file();
   if (m.kind === 'sticker') return sticker(m, file);
-  const what = roomFor(m, isFilm(m) ? look(m) : el('img', { class: 'pic', src: mediaUrl(m), alt: m.attachment.name || 'picture' }));
-  const open = el('button', { class: 'enlarge', type: 'button', 'aria-label': isFilm(m) ? 'Play the video' : 'Show the picture large', onclick: () => viewer.open(m.id) }, what);
-  pictures.set(m.id, m);
-  what.addEventListener('error', () => { if (!open.isConnected) return; pictures.delete(m.id); inPlace(open, () => open.replaceWith(file())); });
+  const what = look(m);
+  if (!what.matches('.film, video')) what.className = 'pic';
+  const open = el('button', { class: 'enlarge', type: 'button', 'aria-label': isFilm(m) ? 'Play the video' : 'Show the picture large', onclick: () => { if (canOpen(m)) viewer.open(m.id); } }, roomFor(m, what));
+  what.addEventListener('error', () => { failed.set(m.id, Date.now()); looks.delete(m.id); if (!open.isConnected) return; pictures.delete(m.id); inPlace(open, () => open.replaceWith(file())); });
   what.addEventListener('load', stay);
   return open;
 }
+
+// What the viewer shows; a video only once it is sent.
+const canOpen = (m) => !m.out || (m.kind === 'image' && !!m.out.file.ready && !!m.out.file.id);
+const shows = (m) => !!m.attachment && !m.deleted && !isContact(m) && m.kind !== 'sticker' && !playable(m) && !unplayable(m) && (isFilm(m) || PICTURES.includes(typeOf(m))) && canOpen(m);
 
 function quote(q) {
   const text = q.deleted ? 'Message deleted' : q.text;
@@ -473,7 +553,12 @@ function frame(m, goesOn, named, answers) {
   if (answers) b.append(quote(answers));
   return b;
 }
-const timeOf = (m) => el('span', { class: 'meta', text: new Date(m.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + (m.edited ? ', edited' : '') });
+// What is on its way for longer than a moment has a clock there, in the same room.
+function timeOf(m) {
+  const text = dated(new Date(m.at), CLOCK) + (m.edited ? ', edited' : '');
+  if (!m.out || !isSlow(m.out)) return el('span', { class: 'meta', text });
+  return el('span', { class: 'meta going', role: 'img', 'aria-label': 'On its way', title: 'On its way' }, el('span', { text }), drawing('going'));
+}
 
 // `all`: things that aren't here and take one line together.
 function bubble(m, goesOn, named, all = [m]) {
@@ -482,7 +567,8 @@ function bubble(m, goesOn, named, all = [m]) {
   if (absent(m)) { b.classList.add('absent'); b.append(absentLine(all)); }
   if (m.deleted) b.append(el('span', { class: 'att', text: 'Message deleted' }));
   if (playable(m) && !isVoice(m)) b.append(el('div', { class: 'title', text: m.attachment.name }));
-  if (isContact(m)) b.append(...contact(m));
+  if (m.out?.waits) b.append(filesComing(m.out));
+  if (isContact(m) && !m.out) b.append(...contact(m));
   else if (m.attachment) b.append(withSign(m, attachment(m)));
   if (m.place) b.append(...locations.parts(m));
   else if (text && m.transcript) b.append(transcript(m));
@@ -507,29 +593,53 @@ function onlyWriter(msgs) {
   return !state.isGroup && all.size === 1 ? [...all][0] : null;
 }
 
-function withDays(msgs) {
-  const out = [], only = onlyWriter(msgs);
-  let day = '', before = null, at = 0;
-  for (const parts of gatheredAbsent(gathered(msgs))) {
-    const [m] = parts;
-    const d = new Date(m.at).toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
-    if (d !== day) { out.push(el('div', { class: 'day', text: d })); day = d; before = null; }
-    if (parts.some((p) => p.id === state.newFrom)) { out.push(el('div', { class: 'new', role: 'separator' }, el('span', { text: 'New' }))); before = null; }
-    const who = m.from + ' ' + (m.picture || ''), goesOn = before === who && sentAt(m) - at < 10 * 60e3;
-    out.push(parts.length > 1 && !absent(m) ? album(parts, goesOn, m.from !== only) : bubble(m, goesOn, m.from !== only, parts));
-    [before, at] = [who, sentAt(parts.at(-1))];
+// `end` is where the last thing in the chat begins, and what stood before it: from
+// there on it can be drawn without looking at the rest.
+const START = { i: 0, day: '', before: null, at: 0 };
+let end = null;
+function withDays(msgs, { i, day, before, at } = START) {
+  const out = [], only = onlyWriter(state.messages);
+  const line = (key, make) => out.push(bubbles.get(key, '', make));
+  for (const parts of gatheredAbsent(gathered(i ? msgs.slice(i) : msgs))) {
+    const [m] = parts, first = out.length;
+    end = { of: state.messages, i, day, before, at };
+    const d = dated(sentAt(m), { weekday: 'long', day: 'numeric', month: 'long' });
+    // What wasn't sent days ago stands at the end all the same.
+    if (d !== day && !(m.out && sentAt(m) < at)) { line(`day ${d} ${m.id}`, () => el('div', { class: 'day', text: d })); day = d; before = null; }
+    if (parts.some((p) => p.id === state.newFrom)) { line('new', () => el('div', { class: 'new', role: 'separator' }, el('span', { text: 'New' }))); before = null; }
+    const who = writer(m), goesOn = before === who && sentAt(m) - at < 10 * 60e3, named = m.from !== only;
+    const whose = named && !goesOn && m.from !== 'me' && [state.isGroup || state.info.picture, faceFailed('msg ' + m.id)];
+    // A place may have a map now, or be somebody's no longer.
+    const sign = m.place ? null : [parts.map(signOf), goesOn, named, whose, !!reactable(m), parts.some(unplayable)].join();
+    const b = bubbles.get(m.id, sign, () => drawnWith(parts.length > 1 && !absent(m) ? album(parts, goesOn, named) : bubble(m, goesOn, named, parts)));
+    checkReactions(b);
+    out.push(b);
+    const below = parts.some((p) => p.out) && belowSent(parts);
+    if (below) line(`below ${m.id} ${m.stands} ${below.textContent}`, () => below);
+    for (const p of parts) { pictures.delete(p.id); if (shows(p)) pictures.set(p.id, p); }
+    end.node = out[first];
+    [before, at, i] = [who, Math.max(at, sentAt(parts.at(-1))), i + parts.length];
   }
   return out;
 }
 
-// The open chat's messages that are loaded (state.messages), and a button for
-// more of them.
+// The open chat's messages that are loaded (state.messages), with what you sent
+// since, and a button for more of them.
+const bubbles = new Drawn();
 function drawMessages() {
   pictures.clear();
+  end = null;
   $('msgs').classList.toggle('faces', !onlyWriter(state.messages));
-  $('msgs').replaceChildren(...(state.more ? [el('div', { class: 'more' }, el('button', { class: 'btn', type: 'button', text: 'Older messages', onclick: loadOlder }))] : []), ...withDays(state.messages));
+  const more = state.more && bubbles.get('more', '', () => el('div', { class: 'more' }, el('button', { class: 'btn', type: 'button', text: 'Older messages', onclick: loadOlder })));
+  bubbles.put($('msgs'), [...(more ? [more] : []), ...withDays(withSent(state.messages))]);
   textCard.follow();
   frameQuoted();
+}
+// Only the end of it, for ↩: a long chat takes no longer than a short one.
+function drawSent() {
+  if (end?.of !== state.messages) { drawMessages(); return; }
+  const { node } = end;
+  bubbles.put($('msgs'), withDays(withSent(state.messages), end), node);
 }
 
 const grip = () => el('div', { class: 'grip', 'data-tauri-drag-region': true });
@@ -556,6 +666,8 @@ async function openChat(id, focus, words) {
   if (state.shown !== id || c.unread) state.newFrom = firstNew(data.messages, c.unread);
   if (state.shown !== id) looks.clear();
   state.shown = id;
+  areThere(id, data.messages);
+  bubbles.clear();
   const msgs = el('div', { class: 'msgs', id: 'msgs' });
   $('chat').replaceChildren(
     el('header', { 'data-tauri-drag-region': 'deep', oncontextmenu: (e) => chatMenu(state.info, e) },
@@ -573,10 +685,13 @@ async function openChat(id, focus, words) {
   drawQuoted();
   drawFiles();
   drawTrouble();
-  drawSending();
   if (!focus) toEnd(msgs);
   state.stick = !focus && msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 40;
-  msgs.addEventListener('scroll', () => { state.stick = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 40; });
+  state.behind = false;
+  msgs.addEventListener('scroll', () => {
+    state.stick = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 40;
+    if (state.stick && state.behind) refreshMessages(); // what came while you read further up
+  });
   const last = data.messages[data.messages.length - 1];
   if (last && c.unread) invoke('mark_read', { chatId: id, eventId: last.id }).catch(() => {});
   for (const r of document.querySelectorAll('.row')) r.setAttribute('aria-current', String(r.dataset.id === id));
@@ -600,17 +715,40 @@ async function refreshMessages() {
   const msgs = $('msgs'), id = state.shown;
   if (!msgs || state.chat !== id) return; // the next chat is on its way, with its own
   const atBottom = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 40;
-  if (!atBottom) { refreshReactions(); return; }
-  state.fresh = false;
+  if (!atBottom) { state.behind = true; refreshReactions(); return; }
+  state.fresh = state.behind = false;
   const data = await invoke('read_chat', { chatId: id, before: null }).catch(() => null);
   if (!data || state.chat !== id || $('msgs') !== msgs) return;
   // What arrives while you look elsewhere is new; what you watch arrive isn't.
   if (data.chat.unread && !document.hasFocus()) state.newFrom = firstNew(data.messages, data.chat.unread);
-  Object.assign(state, { messages: data.messages, more: data.more_before });
+  areThere(id, data.messages);
+  // What was loaded further up stays for now, if nothing is missing in between.
+  const first = state.messages.length > data.messages.length ? state.messages.findIndex((m) => m.id === data.messages[0]?.id) : 0;
+  if (first > 0) state.messages = state.messages.slice(0, first).concat(data.messages);
+  else Object.assign(state, { messages: data.messages, more: data.more_before });
   drawMessages();
+  cutBack();
   msgs.scrollTop = msgs.scrollHeight;
   const last = data.messages[data.messages.length - 1];
   if (last && last.from !== 'me' && document.hasFocus()) invoke('mark_read', { chatId: id, eventId: last.id }).catch(() => {});
+}
+
+// Back at the end, what was loaded far above goes again: every message there makes
+// each picture a little slower. To let thousands go takes a moment too, so that
+// waits until nobody has touched anything for a while.
+const ENOUGH = 80; // as many as are read at once
+let touched = 0, letting = null;
+for (const e of ['keydown', 'pointerdown', 'wheel']) addEventListener(e, () => { touched = performance.now(); }, { capture: true, passive: true });
+function cutBack() {
+  if (letting || !(state.messages?.length > 2 * ENOUGH)) return;
+  letting = setTimeout(() => {
+    letting = null;
+    if (!$('msgs') || !state.stick) return; // the next message asks again
+    if (performance.now() - touched < 3000) { cutBack(); return; }
+    Object.assign(state, { messages: state.messages.slice(-ENOUGH), more: true });
+    drawMessages();
+    stay();
+  }, 3000);
 }
 
 async function loadOlder() {

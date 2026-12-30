@@ -86,6 +86,7 @@ kbd.hold { display: none; }
 .row .prev { gap: 4px; color: var(--muted); }
 .row[aria-current="true"] :is(.time, .prev, .top .kind) { color: var(--soft); }
 .row .prev .from { flex-shrink: 0; max-width: 45%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .prev .from.bad { color: var(--alert); }
 .row .prev .kind { width: 14px; height: 14px; }
 .row .prev .text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row.unread .name { font-weight: 600; }
@@ -232,6 +233,17 @@ kbd.hold { display: none; }
 .msg > :is(.under, .att):has(+ .reacted) { display: inline-flex; } /* the time stands beside it if there is room */
 /* Where several people write: the face beside the first bubble, the name in it. */
 .faces .msg.them { margin-left: 42px; }
+/* What you sent and is still on its way after a moment (outbox.js): a clock where the
+   time will be, in the same room, so nothing moves when it is there. */
+.msg .meta.going { position: relative; }
+.msg .meta.going span { visibility: hidden; }
+.msg .meta.going .kind { position: absolute; right: 0; top: 2px; width: 12px; height: 12px; }
+/* Below it, if there is something to say: it wasn't sent, or its files take a while. */
+.unsent { align-self: flex-end; max-width: 75%; margin-top: 4px; color: var(--muted); font-size: var(--size-small); line-height: 18px; text-align: right; overflow-wrap: anywhere; }
+.unsent.bad { color: var(--alert); }
+.unsent button { all: unset; margin-left: 10px; color: var(--text); font-weight: 500; text-decoration: underline; text-underline-offset: 3px; cursor: default; }
+.unsent button:hover { color: var(--accent); }
+.unsent button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
 .msg .avatar { position: absolute; left: -42px; top: 0; width: 30px; height: 30px; font-size: var(--size-tiny); white-space: normal; }
 .msgs:not(.faces) .avatar { display: none; }
 .msg .who { font-weight: 600; white-space: normal; }
@@ -277,6 +289,8 @@ kbd.hold { display: none; }
 .film .how { position: absolute; left: 8px; bottom: 8px; padding: 0 6px; border-radius: 999px; background: var(--shade); color: #fff; font-size: var(--size-tiny); line-height: 16px; font-variant-numeric: tabular-nums; }
 .enlarge .film { position: relative; display: block; min-width: 96px; max-height: 320px; border-radius: var(--r-float); background: var(--chip); overflow: hidden; }
 .enlarge .film:not(:has(canvas)) { width: 240px; height: 180px; } /* until it is read */
+.enlarge .film > img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.enlarge .film > .kind { position: absolute; inset: 0; width: 20px; height: 20px; margin: auto; color: var(--soft); }
 .enlarge .film canvas { display: block; max-width: 100%; max-height: 320px; margin: auto; }
 /* Several shared together: one square of up to four, 2 apart, as in WhatsApp. It has
    its size before the pictures are there, so nothing jumps. */

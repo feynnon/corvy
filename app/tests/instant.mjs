@@ -1,0 +1,180 @@
+// What you do, you see in the next picture on the screen. This measures it (how:
+// press.js), in headless WebKit with 300 made-up chats and 3,000 messages in the
+// open one, also while the server is silent, with all those messages loaded, and
+// while the index changes all the time. scripts/merge-gate.sh fails if it takes
+// longer than it may.
+//
+//   node tests/instant.mjs           TIMES=60: so many presses each (else 24)
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { webkit } from 'playwright-core';
+
+const TIMES = Number(process.env.TIMES || 24);
+
+const ui = join(dirname(fileURLToPath(import.meta.url)), '..', 'ui');
+
+// The app's side, in the page itself, so that only the window is measured. With
+// `silent` nothing answers any more. Every command takes as long as in the app.
+function app() {
+  const MINUTE = 60e3, now = Date.now(), iso = (t) => new Date(t).toISOString();
+  const words = 'the boat leaves at nine and we still need bread for the way there maybe also some apples'.split(' ');
+  const text = (n) => Array.from({ length: 3 + (n * 7) % 22 }, (_, i) => words[(n * 5 + i * 3) % words.length]).join(' ');
+  const people = ['Mira Sommer', 'Tom Berger', 'Nadia Vogt', 'Ben Weber'];
+  const chats = Array.from({ length: 300 }, (_, i) => ({ chat_id: `!c${i}:x`, title: i ? `${people[i % 4]} ${i}` : 'The boat', network: ['whatsapp', 'signal', 'telegram'][i % 3], workspace: 'private', kind: i % 5 ? 'direct' : 'group',
+    unread: i % 9 ? 0 : 2, ts: now - i * 7 * MINUTE, last_activity: iso(now - i * 7 * MINUTE), last_message: { from: people[i % 4], text: text(i) }, state: i > 200 ? 'settled' : 'active', reactions: { each: 1, only: null }, files: true }));
+  const messages = Array.from({ length: 3000 }, (_, i) => ({ id: `$${i}`, from: i % 3 ? people[i % 4] : 'me', at: iso(now - (3000 - i) * 9 * MINUTE), ts: now - (3000 - i) * 9 * MINUTE, text: text(i),
+    ...(i % 11 ? {} : { reply_to: { id: `$${i - 3}`, from: people[1], text: text(i - 3) } }), ...(i % 13 ? {} : { reactions: [{ emoji: '👍', from: people[2] }] }) }));
+  const world = window.world = { silent: false, long: false, posts: [], messages, chats, n: 0 };
+  const boat = chats[0];
+  const answers = {
+    list_chats: () => [9, () => world.chats.map((c) => ({ ...c }))],
+    read_chat: () => [20, () => ({ chat: { ...boat, members: people }, messages: world.messages.slice(world.long ? 0 : -80).map((m) => ({ ...m })), more_before: !world.long })],
+    chat: () => [4, () => ({ ...boat, members: people })],
+    status: () => [4, () => ({ networks: [{ network: 'whatsapp', chats: 300, unread: 9, chats_still_loading_history: 3 }], workspaces: [], to_review: 0, last_sync: iso(Date.now()), agent_access: { networks: [], chats: [] }, notices: [] })],
+    reactions: () => [4, () => ({ reactions: {}, failed: [] })],
+    react: ({ emoji }) => [40, () => [{ emoji, from: 'me' }]],
+    post: ({ chatId, parts }) => { world.posts.push(...parts); return [3, () => ({ chat_id: chatId, n: ++world.n, out: world.posts.map((p) => ({ ...p, event_id: null })) })]; },
+    accounts: () => [30, () => ({})], drafts: () => [3, () => ({})], outbox: () => [3, () => []], updates: () => [3, () => ({})], setup_state: () => [3, () => 'ready'], settings: () => [3, () => ({ settings: [] })],
+  };
+  const heard = window.heard = {};
+  window.__TAURI__ = {
+    core: { invoke: (cmd, args = {}) => new Promise((done) => {
+      const [ms, make] = answers[cmd]?.(args) || [2, () => null];
+      if (!world.silent) setTimeout(() => done(make()), ms);
+    }) },
+    event: { listen: async (name, f) => { (heard[name] ||= []).push(f); return () => {}; } },
+  };
+  // Someone else writes, or old messages arrive: the list and the chat are others.
+  world.change = () => {
+    const i = 1 + (world.n++ * 37) % 250, t = Date.now();
+    world.chats.splice(1, 0, ...world.chats.splice(i, 1).map((c) => ({ ...c, ts: t, last_activity: iso(t), last_message: { from: people[1], text: text(world.n) } })));
+    if (world.n % 5 === 0) world.messages.push({ id: `$new${world.n}`, from: people[1], at: iso(t), ts: t, text: text(world.n) });
+    heard['index-changed']?.forEach((f) => f({}));
+  };
+}
+
+const press = await readFile(new URL('press.js', import.meta.url), 'utf8');
+const server = createServer(async (req, res) => {
+  const file = req.url === '/' ? 'index.html' : req.url.slice(1);
+  try {
+    let data = await readFile(join(ui, file));
+    if (file === 'index.html') data = String(data).replace('<script src="keys.js">', `<script>(${app})();${press}</script><script src="keys.js">`);
+    res.setHeader('content-type', file.endsWith('.js') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : file.endsWith('.svg') ? 'image/svg+xml' : 'text/html');
+    res.end(data);
+  } catch { res.statusCode = 404; res.end(); }
+}).listen(0, '127.0.0.1');
+await new Promise((r) => server.once('listening', r));
+
+const browser = await webkit.launch();
+const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+page.setDefaultTimeout(10000);
+const errors = [];
+page.on('pageerror', (e) => errors.push(String(e)));
+const bad = [];
+const say = (ok, what) => { console.log((ok ? 'ok   ' : 'FAIL ') + what); if (!ok) bad.push(what); return ok; };
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Loads the window and opens the chat; the server answers so far.
+async function start({ long = false } = {}) {
+  await page.goto(`http://127.0.0.1:${server.address().port}/`);
+  await page.waitForSelector('.row');
+  await page.evaluate((long) => { world.long = long; }, long);
+  // Not on top, so that it has somewhere to go.
+  await page.evaluate(() => { const [boat] = world.chats.splice(0, 1), ts = world.chats[5].ts - 1; world.chats.splice(6, 0, Object.assign(boat, { ts, last_activity: new Date(ts).toISOString() })); return renderList(); });
+  await page.evaluate(() => openChat('!c0:x'));
+  await page.waitForFunction((n) => document.querySelectorAll('.msg').length >= n, long ? 3000 : 80);
+  await pause(300);
+}
+
+// Presses ↩ again and again. In the first picture after each the message is the
+// last in the chat and in sight, the field is empty, and the chat is on top.
+async function presses(times = TIMES, before = async () => {}) {
+  const all = [];
+  for (let i = 0; i < times; i++) {
+    await before();
+    const text = `Message ${i} ${Math.random().toString(36).slice(2, 8)}`;
+    await page.evaluate((text) => { pressing.write(text); window.next = pressing.next('keydown', pressing.shows('!c0:x', text)); }, text);
+    await pause(20 + Math.random() * 60); // anywhere between two pictures, and between two changes
+    await page.keyboard.press('Enter');
+    all.push(await page.evaluate(() => window.next));
+  }
+  return all;
+}
+async function judge(all, how) {
+  const { ok, at_once, ...says } = await page.evaluate(([all, how]) => pressing.judge(all, how), [all, how]);
+  return { ok, at_once, says: `in the next picture ${says.in_the_next_picture} of ${says.times} times, half within ${says.half_within_ms} ms, nine in ten within ${says.nine_in_ten_within_ms} ms${says.once_only ? `; once only: ${says.once_only}` : ''}` };
+}
+// Something else may keep the Mac busy for a moment: too slow is only what is so
+// twice. What isn't in the next picture has no excuse.
+async function measure(name, press, how) {
+  let it = await judge(await press(), how);
+  if (!it.ok && it.at_once) { console.log(`     ${name}: ${it.says}. Once more`); it = await judge(await press(), how); }
+  return say(it.ok, `${name}: ${it.says}`);
+}
+
+await start();
+await presses(3); // WebKit compiles what runs often
+await measure('↩', () => presses());
+
+// The server is gone for ten seconds, and so is everything that waits for it.
+await start();
+await page.evaluate(() => { world.silent = true; });
+let pressed = 0;
+await measure('↩ while the server says nothing for more than ten seconds', async () => {
+  const since = Date.now(), all = [];
+  while (Date.now() - since < 10e3 || all.length < TIMES) { all.push(...await presses(4)); await pause(700); }
+  pressed += all.length;
+  return all;
+});
+const order = await page.evaluate(() => { const all = [...document.querySelectorAll('#msgs .msg.me')].map((b) => /Message (\d+) \w+/.exec(b.textContent)?.[0]).filter(Boolean); return [all.length, new Set(all).size]; });
+say(order[0] === pressed && order[1] === pressed, `each of them stands there once: ${order}`);
+
+await start({ long: true });
+const loaded = async () => { await page.evaluate(() => openChat('!c0:x')); if ((await page.locator('.msg').count()) < 3000) throw new Error('the chat isn’t long'); await pause(200); };
+await presses(2, loaded);
+// Nobody scrolls back that far and then writes at once: here it may be noticed, just.
+await measure('↩ with 3,000 messages loaded', () => presses(TIMES / 2, loaded), { limit: await page.evaluate(() => pressing.NOTICED) });
+await pause(500);
+await page.evaluate(() => refreshMessages());
+await page.waitForFunction(() => document.querySelectorAll('.msg').length < 200);
+say(true, 'and a while later only the last ones are loaded');
+
+// The index changes thirty times a second, as while old messages are loading.
+await start();
+await page.evaluate(() => { world.busy = setInterval(world.change, 33); });
+await pause(1000);
+await measure('↩ while the index changes all the time', () => presses(TIMES * 2));
+await page.evaluate(() => clearInterval(world.busy));
+
+// A reaction, with the emoji's number in the bar.
+await start();
+const given = async () => {
+  const all = [];
+  for (let i = 0; i < TIMES; i++) {
+    await page.evaluate(() => { const b = [...document.querySelectorAll('#msgs .msg.them')].at(-1 - (Math.random() * 4 | 0)); b.scrollIntoView({ block: 'nearest' }); reactTo(b); window.about_ = b.id; });
+    const has = await page.evaluate(() => document.getElementById(window.about_).querySelector('.reacts.mine')?.textContent || '');
+    await page.evaluate((has) => { window.next = pressing.next('keydown', () => ((document.getElementById(window.about_).querySelector('.reacts.mine')?.textContent || '') !== has ? 'reaction' : '')); }, has);
+    await page.keyboard.press(String(1 + i % 5));
+    all.push(await page.evaluate(() => window.next));
+    await pause(80);
+  }
+  return all;
+};
+await measure('a reaction', given, { whole: 'reaction' });
+
+// It would notice: work that takes three pictures, and one that waits for an answer.
+await start();
+await page.evaluate(() => { const quick = sendNow; sendNow = (...a) => { const t = performance.now(); while (performance.now() - t < 50); quick(...a); }; });
+const heavy = await judge(await presses(8));
+await start();
+await page.evaluate(() => { const quick = sendNow; sendNow = (...a) => { invoke('status').then(() => quick(...a)); }; });
+const waits = await judge(await presses(8));
+say(!heavy.ok && !waits.ok, `slow code fails: 50 ms of work (${heavy.says}), or waiting for an answer (${waits.says})`);
+
+say(!errors.length, 'no page errors' + (errors.length ? ': ' + [...new Set(errors)].join('; ') : ''));
+await browser.close();
+server.close();
+console.log(bad.length ? `Too slow, or not at once: ${bad.length}` : 'What you do, you see at once.');
+process.exit(bad.length ? 1 : 0);

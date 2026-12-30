@@ -70,7 +70,7 @@ servicesMoving();
 async function copyFromBefore() {
   const copy = await invoke('copy_from_before').catch(() => null);
   if (!copy || remembered('copy') === String(copy.until) || updateAt.firstChild) return;
-  const day = new Date(copy.until).toLocaleDateString([], { day: 'numeric', month: 'long' });
+  const day = dated(new Date(copy.until), { day: 'numeric', month: 'long' });
   updateBar(`The app has taken over. A copy of your chats from before stays until ${day}.`, [
     ['Show', () => invoke('show_copy')],
     ['Close', () => { remember('copy', String(copy.until)); updateAt.replaceChildren(); }],

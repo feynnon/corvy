@@ -3,6 +3,10 @@
 # and after how many milliseconds. The headless test (ui-smoke.mjs) can't see
 # a window that stays empty.
 #
+# It also presses ↩ in the open chat, 16 times, and fails if a message isn't in
+# the next picture on the screen (tests/press.js has the limits). In such a test
+# the app sends nothing and writes nothing down, whatever chat it is.
+#
 #   app/tests/window.sh [--slow-bridges | --review COPY] [X,Y]
 #
 # --slow-bridges pauses the bridges meanwhile: chats must show all the same.
@@ -30,6 +34,9 @@ fi
 open -g -n -W ${1:+--env "LOCAL_INBOX_WINDOW_AT=$1"} ${copy:+--env "LOCAL_INBOX_DATA=$copy"} ${OPEN:+--env "LOCAL_INBOX_OPEN=$OPEN"} --env "LOCAL_INBOX_SELFTEST=$out" "$app"
 jq . "$out"
 jq -e '.ms_until_shown | .networks < 3000 and .list < 3000' "$out" >/dev/null || { echo "FAIL: the window stayed empty too long" >&2; exit 1; }
+if [[ "${OPEN:-}" != settings ]]; then
+  jq -e '.press.ok' "$out" >/dev/null || { echo "FAIL: what you send doesn't show at once: $(jq -c .press "$out")" >&2; exit 1; }
+fi
 if [[ -n "$copy" ]]; then
   sqlite3 "$copy/index.sqlite" "SELECT 'put away: ' || group_concat(place) FROM places;
     SELECT count(*) || ' corrected by hand' FROM workspaces WHERE by = 'you';

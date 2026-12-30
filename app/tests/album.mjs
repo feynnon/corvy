@@ -1,5 +1,6 @@
 // The part of ui-smoke.mjs about pictures that were shared together: a stand-in
 // for their files and what has to hold in the window.
+import { forget, handedOver } from './outbox.mjs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -146,8 +147,9 @@ export async function sharing({ page, check, out, sent, answers, family, open })
   check((await page.locator('.quoted').getAttribute('id')) === 'm-$s1', 'and ⌘↑ takes it as one');
   await page.fill('#reply', 'Lovely');
   await page.keyboard.press('Enter');
-  await page.waitForFunction(() => !document.getElementById('reply').value);
+  await handedOver(page);
   check(sent.at(-1).replyTo === '$s1', 'what is sent answers its first picture');
+  await forget(page);
 
   // --- reactions
 

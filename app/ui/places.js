@@ -30,11 +30,11 @@ const label = (what, c) => (what === 'front' && standing(c) === 'snoozed' ? 'Wak
 function until(iso, short) {
   const d = new Date(iso), now = new Date();
   if (d.getFullYear() > 9000) return short ? '' : 'until you wake it';
-  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const time = dated(d, CLOCK);
   const year = d.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' };
   const days = Math.round((new Date(d).setHours(0, 0, 0, 0) - new Date(now).setHours(0, 0, 0, 0)) / 864e5);
-  if (short) return days ? d.toLocaleDateString([], days < 7 ? { weekday: 'short' } : { day: 'numeric', month: 'short', ...year }) + ' ' + time : time;
-  const day = days === 0 ? 'today' : days === 1 ? 'tomorrow' : d.toLocaleDateString([], days < 7 ? { weekday: 'long' } : { day: 'numeric', month: 'long', ...year });
+  if (short) return days ? dated(d, days < 7 ? { weekday: 'short' } : { day: 'numeric', month: 'short', ...year }) + ' ' + time : time;
+  const day = days === 0 ? 'today' : days === 1 ? 'tomorrow' : dated(d, days < 7 ? { weekday: 'long' } : { day: 'numeric', month: 'long', ...year });
   return `until ${day} ${time}`;
 }
 
@@ -57,6 +57,7 @@ async function leave(ids) {
   if (state.query || !duration) return;
   for (const r of document.querySelectorAll('#chats .row')) {
     if (!ids.includes(r.dataset.id)) continue;
+    chatRows.forget('row ' + r.dataset.id); // it would stay as small as it gets now
     r.style.overflow = 'hidden';
     r.animate([{ height: r.offsetHeight + 'px' }, { height: 0, transform: 'translateX(24px)', opacity: 0 }], { duration, easing: now.getPropertyValue('--ease'), fill: 'forwards' });
   }
@@ -262,7 +263,7 @@ function snoozeMenu(c, from) {
   const snooze = (time) => put([c.chat_id], { do: 'snooze', until: time });
   const local = (time) => new Date(time - new Date(time).getTimezoneOffset() * 6e4).toISOString().slice(0, 16);
   menu(at, 'Snooze', [
-    ...snoozeTimes().map(([text, time]) => ({ text, hint: new Date(time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), run: () => snooze(time) })),
+    ...snoozeTimes().map(([text, time]) => ({ text, hint: dated(time, CLOCK), run: () => snooze(time) })),
     { text: 'Pick a time…', run: () => {
       const input = el('input', { type: 'datetime-local', 'aria-label': 'Until', value: local(snoozeTimes().find(([t]) => t === 'Tomorrow')[1]), min: local(Date.now()) });
       menu(at, 'Pick a time', [el('form', { onsubmit: (e) => {
@@ -285,17 +286,18 @@ function grouped(chats) {
   const unfolded = (state.groups ??= new Set((remembered('groups') || '').split(' ').filter(Boolean)));
   const of = (id) => chats.filter((c) => standing(c) === id);
   const groups = GROUPS.map(([id, name]) => ({ id, name, rows: of(id) })).filter((g) => g.rows.length);
-  return [...of('pinned'), ...of('active')].map((c) => chatRow(c)).concat(groups.flatMap(({ id, name, rows }, i) => {
+  return [...of('pinned'), ...of('active')].map(rowOf).concat(groups.flatMap(({ id, name, rows }, i) => {
     if (id === 'snoozed') rows.sort((a, b) => new Date(a.snoozed_until) - new Date(b.snoozed_until));
     const open = unfolded.has(id);
     const news = rows.filter((c) => c.unread).length;
-    return [el('button', { type: 'button', class: 'group' + (i ? '' : ' first'), 'data-group': id, 'aria-expanded': String(open), style: { bottom: (groups.length - 1 - i) * HEADING + 'px' }, onclick: async () => {
+    const heading = () => el('button', { type: 'button', class: 'group' + (i ? '' : ' first'), 'data-group': id, 'aria-expanded': String(open), style: { bottom: (groups.length - 1 - i) * HEADING + 'px' }, onclick: () => {
       if (open && below(id)) { reveal(id); return; }
       if (!unfolded.delete(id)) unfolded.add(id);
       remember('groups', [...unfolded].join(' '));
-      await renderList();
+      drawList();
       if (unfolded.has(id)) reveal(id);
-    } }, el('span', { text: name }), el('span', { class: 'count', text: news ? `${news} unread` : rows.length })), ...(open ? rows.map((c) => chatRow(c)) : [])];
+    } }, el('span', { text: name }), el('span', { class: 'count', text: news ? `${news} unread` : rows.length }));
+    return [chatRows.get('group ' + id, [open, news, rows.length, i, groups.length].join(), heading), ...(open ? rows.map(rowOf) : [])];
   }));
 }
 

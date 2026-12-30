@@ -257,7 +257,7 @@ const settingsPage = (() => {
       el('span', { text: [n.means, n.until ? `From ${clock(n.at)} to ${clock(n.until)}. Changed ${by}` : `Changed ${dayAndTime(n.at)} ${by}`].filter(Boolean).join(' ') }),
       el('div', {}, ...(n.until ? [button('OK', () => answer(n.key, n.note, false))] : [button('Undo', () => answer(n.key, n.note, true)), button(n.key.startsWith('space:') ? 'OK' : 'Keep it', () => answer(n.key, n.note, false))])))));
   }
-  const clock = (iso) => (new Date(iso).toDateString() === new Date().toDateString() ? '' : new Date(iso).toLocaleDateString([], { day: 'numeric', month: 'long' }) + ', ') + new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const clock = (iso) => (new Date(iso).toDateString() === new Date().toDateString() ? '' : dated(new Date(iso), { day: 'numeric', month: 'long' }) + ', ') + dated(new Date(iso), CLOCK);
 
   return { open, close, draw, drawNotices, refresh: () => now.open && load(), isOpen: () => now.open, toggle: () => (now.open ? close() : open()) };
 })();

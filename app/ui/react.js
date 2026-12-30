@@ -39,7 +39,11 @@ function often() {
 }
 
 // The message as it is now: it may have been read again since it was drawn.
-const latest = (m) => state.messages.find((x) => x.id === m.id) || m;
+let byId = { by: new Map() };
+function latest(m) {
+  if (byId.of !== state.messages) byId = { of: state.messages, by: new Map(state.messages.map((x) => [x.id, x])) };
+  return byId.by.get(m.id) || m;
+}
 const waiting = new Map(); // a message → its reactions once what was clicked has gone
 const reactionsOf = (m) => waiting.get(m.id) || latest(m).reactions || [];
 const given = (m) => reactionsOf(m).filter((r) => r.from === 'me').map((r) => r.emoji);
@@ -118,11 +122,20 @@ function reacts(...ms) {
 
 function drawReactions(id) {
   viewer.about(id);
-  const m = state.messages.find((x) => x.id === id), b = standsAt(id)?.closest('.msg'), old = b?.querySelector('.reacted');
-  if (!m || !old) return;
-  const focused = old.contains(document.activeElement);
+  const b = standsAt(id)?.closest('.msg');
+  if (b) checkReactions(b);
+}
+
+// They can change while the bubble stays: only then they are drawn anew.
+const drawnReactions = new WeakMap(); // a bubble → its reactions, as text
+const reactionsAt = (b) => JSON.stringify(inside(b).map(reactionsOf));
+const drawnWith = (b) => { drawnReactions.set(b, reactionsAt(b)); return b; };
+function checkReactions(b) {
+  if (drawnReactions.get(b) === reactionsAt(b)) return;
+  const old = b.querySelector('.reacted'), focused = old.contains(document.activeElement);
   const now = reacts(...inside(b));
   old.replaceWith(now);
+  drawnWith(b);
   if (focused) (now.querySelector('button') || $('reply'))?.focus({ preventScroll: true });
   stay();
 }

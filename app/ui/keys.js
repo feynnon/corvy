@@ -29,7 +29,7 @@ const COMMANDS = {
   react: { key: '⇧⌘E', menu: 'React…', can: () => !!reactTarget(), run: () => reactTo(reactTarget(), null, true) },
   earlier: { key: '⌘↑', menu: 'Quote Earlier Message', can: () => !!$('reply'), run: () => quoteStep(-1) },
   later: { key: '⌘↓', menu: 'Quote Later Message', can: () => quoted.has(here()), run: () => quoteStep(1) },
-  attach: { key: '⌘O', menu: 'Attach Files…', can: () => takesFiles() && !sending.has(here()), run: () => attach(here(), 'pick') },
+  attach: { key: '⌘O', menu: 'Attach Files…', can: () => takesFiles(), run: () => attach(here(), 'pick') },
   settle: { key: '⌘E', menu: 'Settle', ...onChat('⌘E') },
   snooze: { key: '⌘S', menu: 'Snooze…', ...onChat('⌘S') },
   mute: { key: '⇧⌘M', menu: 'Mute', ...onChat('⇧⌘M') },
@@ -187,4 +187,5 @@ function startKeys() {
   menuBar.drawn.then(() => { menuBar.ready = true; });
   startFiles();
   startDrafts();
+  startOutbox();
 }

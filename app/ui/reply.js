@@ -4,8 +4,8 @@
 'use strict';
 
 // What was started, by chat: going to another chat keeps it, and so does a
-// restart (drafts.rs). The files are in files.js, which also sends; they wait
-// only as long as Corvy runs.
+// restart (drafts.rs). The files are in files.js; they wait only as long as Corvy
+// runs. outbox.js sends all of it.
 class Started extends Map {
   set(chat, what) { super.set(chat, what); keep(chat); return this; }
   delete(chat) { const had = super.delete(chat); if (had) keep(chat); return had; }
@@ -29,7 +29,7 @@ async function keep(...changed) {
     const chats = [...unkept];
     unkept.clear();
     for (const chatId of chats) {
-      await invoke('keep_draft', { chatId, text: drafts.get(chatId) || '', replyTo: quoted.get(chatId)?.id ?? null })
+      await inTurn('keep_draft', { chatId, text: drafts.get(chatId) || '', replyTo: quoted.get(chatId)?.id ?? null })
         .then(() => failed.delete(chatId), () => failed.add(chatId));
     }
   }
@@ -40,35 +40,24 @@ async function keep(...changed) {
 // What was there when Corvy last ended. What was written since then counts more.
 async function startDrafts() {
   addEventListener('blur', () => { keep(); hurry(); });
-  const kept = await invoke('drafts', { chatId: null }).catch(() => ({}));
-  for (const [chat, { text, reply_to, goes }] of Object.entries(kept)) {
+  const kept = await invoke('drafts').catch(() => ({}));
+  for (const [chat, { text, reply_to }] of Object.entries(kept)) {
     if (drafts.has(chat) || quoted.has(chat)) continue;
     drafts.was(chat, text);
     if (reply_to) quoted.was(chat, reply_to);
-    if (goes) stillGoes(chat, text);
     drawStarted(chat);
   }
-}
-
-// Only the window was loaded anew: this was on its way before, and still is.
-async function stillGoes(chat, text) {
-  sending.set(chat, 'Sending…');
-  const left = await invoke('drafts', { chatId: chat }).catch(() => null);
-  sending.delete(chat);
-  if (left && !left[chat] && drafts.get(chat) === text) { drafts.delete(chat); quoted.delete(chat); }
-  drawStarted(chat);
 }
 
 function drawStarted(chat) {
   if (here() !== chat) return;
   $('reply').value = drafts.get(chat) || '';
-  drawSending();
   drawQuoted();
-  fit();
+  drawFiles();
 }
 const messages = new WeakMap(); // a message in the window → what it shows
 
-const quotable = (m) => !m.deleted && !['notice', 'encrypted', 'other'].includes(m.kind);
+const quotable = (m) => !m.deleted && !m.out && !['notice', 'encrypted', 'other'].includes(m.kind);
 
 // As high as its text, up to a third of the window; then it scrolls. The
 // messages above stay at their end.
@@ -76,28 +65,20 @@ function fit() {
   const box = $('reply'), msgs = $('msgs');
   if (!box) return;
   const stick = state.stick;
-  box.style.height = 'auto';
-  box.style.height = Math.min(box.scrollHeight, Math.max(120, innerHeight / 3)) + 'px';
+  box.style.height = box.value ? 'auto' : ''; // empty, it has its height from style.css
+  if (box.value) box.style.height = Math.min(box.scrollHeight, Math.max(120, innerHeight / 3)) + 'px';
   if (stick) msgs.scrollTop = msgs.scrollHeight;
 }
-
-// What may have arrived is sent again as the same message as long as it stands
-// in the field. Once that was empty, the same words are a new one.
-const forgetText = (chat) => { invoke('forget_text', { chatId: chat }).catch(() => {}); };
 
 function composer(c) {
   const id = c.chat_id;
   hush();
   const box = el('textarea', { id: 'reply', rows: 1, placeholder: 'Reply on ' + netName(c.network), 'aria-label': 'Reply on ' + netName(c.network), 'aria-keyshortcuts': spoken(COMMANDS.reply.key),
-    // Written over as a whole, it was emptied as well.
-    onbeforeinput: () => { if (box.value && !box.selectionStart && box.selectionEnd === box.value.length) forgetText(id); },
-    oninput: () => { if (!box.value.trim()) forgetText(id); drafts.set(id, box.value); fit(); } });
+    oninput: () => { drafts.set(id, box.value); fit(); } });
   box.value = drafts.get(id) || '';
   const form = el('form', { class: 'compose', onsubmit: (e) => {
     e.preventDefault();
-    const text = box.value;
-    if (sending.has(id) || !(text.trim() || cardsOf(id).length || coming.has(id))) return;
-    sendAll(id, text, quoted.get(id));
+    sendNow(id, box.value);
   } },
   el('div', { id: 'quoted' }),
   el('div', { id: 'files', role: 'list', 'aria-label': 'Attached files' }),
@@ -144,6 +125,12 @@ function drawQuoted() {
 }
 
 const KINDS = { image: 'Photo', audio: 'Voice message', video: 'Video', file: 'File', sticker: 'Sticker' };
+// The same in one line of text, for the list and for a quote, as the index says it.
+function inShort(m, most = 120) {
+  const named = m.kind === 'file' || (m.kind === 'audio' && m.attachment && !isVoice(m));
+  const all = [...((m.place && m.place.name) || wordsIn(m).replace(/\s+/g, ' ').trim() || (named && (m.attachment || m.missing)?.name) || KINDS[m.kind] || '')];
+  return all.length > most ? all.slice(0, most).join('') + '…' : all.join('');
+}
 const said = (m) => [drawing(m.kind), wordsIn(m).replace(/\s+/g, ' ') || (m.kind === 'file' && (m.attachment || m.missing)?.name) || KINDS[m.kind] || ''];
 
 // ⌘↑ goes up through the messages, ⌘↓ down again and off the last one.
@@ -184,13 +171,13 @@ function answerable(b, m) {
 // Only the menu: also on each picture of an album.
 function asks(b, m) {
   messages.set(b, m);
-  if (!quotable(m)) return b;
+  if (!quotable(m) && !m.out) return b;
   if (b.id && menuAbout?.id === b.id) b.classList.add(...menuAbout.look);
   b.addEventListener('contextmenu', (e) => {
     if ((selected && onSelected(e)) || e.defaultPrevented || e.target.closest('audio, a')) return; // the system's own menu
     e.preventDefault();
     getSelection().removeAllRanges();
-    messageMenu(m, spot(e));
+    (m.out ? sentMenu : messageMenu)(m, spot(e));
   });
   return b;
 }

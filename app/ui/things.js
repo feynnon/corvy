@@ -35,7 +35,7 @@ function gatheredAbsent(groups) {
   const out = [];
   for (const parts of groups) {
     const last = out.at(-1), m = parts[0], first = last?.[0];
-    const goOn = first && parts.length === 1 && last.every(bare) && bare(m) && m.from === first.from && m.picture === first.picture
+    const goOn = first && parts.length === 1 && last.every(bare) && bare(m) && writer(m) === writer(first)
       && m.id !== state.newFrom && new Date(m.at).toDateString() === new Date(first.at).toDateString();
     if (goOn) last.push(m); else out.push([...parts]);
   }
@@ -72,7 +72,7 @@ const absentLine = (all) => el('div', { class: 'thing' }, drawing(all[0].kind) |
 // It has its size before it is there, so nothing jumps; then it has its own.
 function roomFor(m, what) {
   const { w, h } = m.attachment;
-  if (!w || !h || what.videoWidth || what.querySelector('canvas')) return what;
+  if (!w || !h || what.videoWidth || (what.naturalWidth && !what.dataset.small) || what.querySelector('canvas')) return what;
   const part = Math.min(1, 420 / w, 320 / h); // as in style.css
   Object.assign(what.style, { width: Math.max(1, Math.round(w * part)) + 'px', height: 'auto', aspectRatio: `${w} / ${h}` });
   for (const e of ['load', 'loadedmetadata']) what.addEventListener(e, () => inPlace(what, () => what.removeAttribute('style')), { once: true });
@@ -96,8 +96,13 @@ function aboutFile({ name, size: bytes }) {
   const end = /\.([a-z0-9]{1,5})$/i.exec(name || '')?.[1].toLowerCase();
   return [end ? ENDINGS[end] || end.toUpperCase() : 'File', bytes && size(bytes)].filter(Boolean).join(', ');
 }
-const fileRow = (m) => saveButton(m, 'thing file', [drawing(m.kind) || drawing('file'),
-  el('span', {}, el('span', { class: 'name', text: m.attachment.name || 'File' }), el('span', { class: 'how', text: aboutFile(m.attachment) }))]);
+function fileRow(m) {
+  const what = [drawing(m.kind) || drawing('file'), el('span', {}, el('span', { class: 'name', text: m.attachment.name || 'File' }), el('span', { class: 'how', text: aboutFile(m.attachment) }))];
+  return m.out ? el('div', { class: 'thing file' }, what) : saveButton(m, 'thing file', what);
+}
+// What you sent before all its files were here (outbox.js).
+const filesComing = ({ cards }) => el('div', { class: 'thing' }, drawing('attach'),
+  el('span', {}, cards.map((f) => el('span', { class: 'name', text: f.name })), el('span', { class: cards.length ? 'how' : 'name', text: cards.length ? 'and more to come' : 'Files' })));
 
 // Someone's voice; a song or a recording from elsewhere has its name above it.
 const isVoice = (m) => m.attachment.voice || !m.attachment.name || /^voice message/i.test(m.attachment.name);
