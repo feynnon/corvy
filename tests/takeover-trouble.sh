@@ -244,16 +244,18 @@ no_room() {
   as_before "it stays"
 }
 
-# The same, but only from the moment when it has begun.
+# The same, but only from the moment when it has begun, and when nearly all is done.
 no_room_any_more() {
-  local setup
-  env "${moved[@]}" "$programs/inbox" setup 2>"$top/said" & setup=$!
-  until [[ -s "$kept/stage.json" ]]; do sleep 0.01; done
-  chmod a-w "$kept"
-  ! wait $setup || fail "it should have failed"
-  is "it says so" yes "$(tail -1 "$top/said" | grep -q "can't be written: Permission denied (os error 13). Everything goes on as before." && echo yes || cat "$top/said")"
-  as_before "it stays"
-  chmod u+w "$kept"
+  local setup from
+  for from in stage.json data/index.sqlite; do
+    env "${moved[@]}" "$programs/inbox" setup 2>"$top/said" & setup=$!
+    until [[ -s "$kept/$from" ]]; do sleep 0.01; done
+    chmod a-w "$kept"
+    ! wait $setup || fail "it should have failed"
+    is "it says so" yes "$(tail -1 "$top/said" | grep -q "before-app.* can't be written: Permission denied (os error 13). Everything goes on as before.\|inbox can't be moved to .*before-app: Permission denied (os error 13). Everything goes on as before." && echo yes || cat "$top/said")"
+    as_before "it stays"
+    chmod u+w "$kept"
+  done
   open_app 60
   is "with room again it takes over" "$all 7" "$(services) $(from "$mine/")"
   within 30 "… and they run" all_up

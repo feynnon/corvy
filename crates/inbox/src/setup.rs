@@ -688,10 +688,10 @@ fn link_program() -> Result<()> {
         // The one built from source, for `undo`.
         let kept = config::data_dir().join("before-app");
         fs::create_dir_all(&kept)?;
-        fs::rename(&link, kept.join("inbox"))?;
+        fs::rename(&link, kept.join("inbox")).with_context(|| format!("{} can't be moved to {}", link.display(), kept.display()))?;
     }
     let _ = fs::remove_file(&link);
-    Ok(std::os::unix::fs::symlink(target, link)?)
+    std::os::unix::fs::symlink(target, &link).with_context(|| format!("{} can't be written", link.display()))
 }
 
 fn server_url() -> String {
