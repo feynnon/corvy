@@ -13,6 +13,7 @@
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use crate::config::{self, AgentAccess, Settings};
@@ -20,7 +21,9 @@ use crate::map;
 use crate::network_name;
 use crate::query::{time, Reader};
 use crate::sokki;
+use crate::speech::megabytes;
 use crate::store::{Store, PRIVATE};
+use crate::Speech;
 
 pub struct Switch {
     /// What it is called on the command line.
@@ -54,7 +57,7 @@ pub const SWITCHES: [Switch; 6] = [
         name: "voice-text",
         part: MESSAGES,
         title: "Write down voice messages",
-        about: "On this Mac, by Sokki. The words stand below the sound, and search finds them.",
+        about: "On this Mac. The words stand below the sound, and search finds them. What it takes to understand speech is loaded once, 550 MB from GitHub; not if Sokki is there.",
         field: |s| &mut s.voice_text,
         guard: None,
     },
@@ -393,29 +396,41 @@ pub fn notices(r: &Reader) -> Result<Vec<Value>> {
 
 /// Why something that is on doesn't happen, and what helps: `get-sokki` or
 /// `open-sokki`.
-fn waits(name: &str, store: &Store) -> Option<(&'static str, &'static str)> {
+fn waits(name: &str, store: &Store) -> Option<(Cow<'static, str>, &'static str)> {
     let there = sokki::app_there();
     let get = if there { "open-sokki" } else { "get-sokki" };
     let old = "Starts as soon as Sokki is up to date. The one on this Mac is too old.";
+    let on = Settings::load();
+    let says = |why: &'static str, helps| Some((Cow::from(why), helps));
     match name {
-        "voice-text" if sokki::transcriber().is_none() => {
-            Some((if there { old } else { "Needs Sokki, a free app that writes down what is said on this Mac." }, get))
-        }
-        "voice-text" if Settings::load().voice_text && crate::sokki_failed(store) => Some((
-            "Waits: Sokki can’t write anything down right now. Open it to see whether it needs an update or is still loading something. Corvy tries again every 15 minutes.",
-            "open-sokki",
-        )),
-        "voice-check" if sokki::transcriber().is_none() => Some(("Needs Sokki, which writes the voice messages down first.", "")),
-        "voice-check" if !Settings::load().voice_text => Some(("Voice messages aren’t written down now, so there is nothing to check.", "")),
-        "voice-check" if sokki::tidier().is_none() => Some((old, "open-sokki")),
-        "voice-check" if Settings::load().ask_claude && crate::claude_failed(store) => Some((
-            "Waits: Claude didn’t answer the last time. It isn’t installed on this Mac, nobody is signed in to it, or its limit is reached. Until then the text stays as Sokki wrote it.",
+        "voice-text" if on.voice_text => match crate::speech(store) {
+            Speech::Works => None,
+            Speech::Loading(have, all, false) => {
+                Some((format!("Loads what it takes to understand speech, once: {} of {} MB are here.", have / 1_000_000, megabytes(all)).into(), ""))
+            }
+            Speech::Loading(_, _, true) if !crate::speech::fits() => {
+                says("Waits: the disk is too full for what it takes to understand speech, 550 MB. Corvy tries again every 15 minutes.", "")
+            }
+            Speech::Loading(_, _, true) => {
+                says("Waits: what it takes to understand speech couldn’t be loaded from GitHub. Corvy tries again every 15 minutes and goes on where it stopped.", "")
+            }
+            Speech::Stuck if there => says(
+                "Waits: Sokki can’t write anything down right now. Open it to see whether it needs an update or is still loading something. Corvy tries again every 15 minutes.",
+                "open-sokki",
+            ),
+            Speech::Stuck => says("Waits: nothing can be written down right now. Maybe the disk is full. Corvy tries again every 15 minutes.", ""),
+            Speech::Nobody => says(if there { old } else { "Needs Sokki, a free app that writes down what is said on this Mac." }, get),
+        },
+        "voice-check" if sokki::transcriber().is_none() => says("Needs Sokki, a free app that looks for such words with your Claude.", if there { get } else { "get-sokki" }),
+        "voice-check" if !on.voice_text => says("Voice messages aren’t written down now, so there is nothing to check.", ""),
+        "voice-check" if sokki::tidier().is_none() => says(old, "open-sokki"),
+        "voice-check" if on.ask_claude && crate::claude_failed(store) => says(
+            "Waits: Claude didn’t answer the last time. It isn’t installed on this Mac, nobody is signed in to it, or its limit is reached. Until then the text stays as it was written down.",
             "",
-        )),
-        "sort-chats" if sokki::Model::installed().is_none() => Some((
-            if there { "Needs the language model that Sokki loads for meetings." } else { "Needs Sokki, a free app, and its language model on this Mac." },
-            get,
-        )),
+        ),
+        "sort-chats" if sokki::Model::installed().is_none() => {
+            says(if there { "Needs the language model that Sokki loads for meetings." } else { "Needs Sokki, a free app, and its language model on this Mac." }, get)
+        }
         _ => None,
     }
 }
@@ -450,8 +465,8 @@ pub fn list(r: &Reader) -> Result<(Vec<Value>, Vec<String>)> {
                     "about": s.about,
                     "part": s.part,
                     "protects_you": s.guard.is_some(),
-                    "waits": waits.map(|(why, _)| why),
-                    "helps": waits.map(|(_, helps)| helps).filter(|h| !h.is_empty()),
+                    "waits": waits.as_ref().map(|(why, _)| why),
+                    "helps": waits.as_ref().map(|(_, helps)| helps).filter(|h| !h.is_empty()),
                     "changed": note.as_ref().map(|n| time(n.at)),
                     "note": note.map(|n| n.token()),
                 }));

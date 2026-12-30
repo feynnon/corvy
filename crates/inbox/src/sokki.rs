@@ -1,6 +1,6 @@
 //! Speech recognition and a language model that run on this Mac, borrowed from
-//! Sokki (https://sokki.org) if it is installed. Without it, voice messages stay
-//! sound files and nothing sorts new chats.
+//! Sokki (https://sokki.org) if it is installed. Without it, Corvy writes voice
+//! messages down itself (`speech.rs`), but nothing tidies them or sorts new chats.
 //!
 //! LOCAL_INBOX_TRANSCRIBER: another program, called as `PROGRAM transcribe
 //! FILE`, that prints the text, and nothing for a sound without words. It fails
@@ -19,7 +19,15 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-const APP: &str = "/Applications/Sokki.app/Contents/Resources/resources";
+/// Where Sokki is. `LOCAL_INBOX_SOKKI`: somewhere else, for tests.
+fn app() -> PathBuf {
+    crate::config::moved("LOCAL_INBOX_SOKKI").unwrap_or_else(|| "/Applications/Sokki.app".into())
+}
+
+/// The programs that come with it.
+fn parts() -> PathBuf {
+    app().join("Contents/Resources/resources")
+}
 
 fn home() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
@@ -40,13 +48,18 @@ fn find(var: &str, usual: &[PathBuf]) -> Option<PathBuf> {
 pub fn transcriber() -> Option<PathBuf> {
     find(
         "LOCAL_INBOX_TRANSCRIBER",
-        &[Path::new(APP).join("bin/sokki"), home().join(".local/bin/sokki")],
+        &[parts().join("bin/sokki"), home().join(".local/bin/sokki")],
     )
+}
+
+/// Whether the user named a program to write speech down with. Then no other does.
+pub fn chosen() -> bool {
+    std::env::var_os("LOCAL_INBOX_TRANSCRIBER").is_some()
 }
 
 /// Whether Sokki is on this Mac at all, however old.
 pub fn app_there() -> bool {
-    transcriber().is_some() || Path::new(APP).ancestors().any(|p| p.extension().is_some_and(|e| e == "app") && p.exists())
+    transcriber().is_some() || app().exists()
 }
 
 /// Whether Sokki is recording or processing a meeting. Heavy work waits then:
@@ -94,7 +107,7 @@ pub const TONE: &[u8] = include_bytes!("../tests/tone.ogg");
 pub fn check(program: &Path, tone: &Path) -> Result<()> {
     // Loading a model for the first time takes a while.
     const PATIENCE: Duration = Duration::from_secs(300);
-    run_for(PATIENCE, Command::new(program).arg("transcribe").arg(tone), "").map(drop)
+    run_for(PATIENCE, Command::new(program).arg("transcribe").arg(tone), b"").map(drop)
 }
 
 /// Which version of `program` this is, told by when it was made.
@@ -116,7 +129,7 @@ pub fn tidier() -> Option<PathBuf> {
 /// Whether what tidies on this Mac is all there. Sokki loads its language model
 /// only for those who want one; another program is taken at its word.
 pub fn can_tidy_here() -> bool {
-    std::env::var_os("LOCAL_INBOX_TRANSCRIBER").is_some() || Model::installed().is_some()
+    chosen() || Model::installed().is_some()
 }
 
 /// Whether `program` can tidy a transcript.
@@ -180,15 +193,15 @@ pub fn tidy(program: &Path, raw: &str, people: &[String], ask_claude: bool) -> R
 
 /// Runs a program with `input` on stdin and returns what it prints.
 fn run(command: &mut Command, input: &str) -> Result<String> {
-    run_for(TIMEOUT, command, input)
+    run_for(TIMEOUT, command, input.as_bytes())
 }
 
-fn run_for(longest: Duration, command: &mut Command, input: &str) -> Result<String> {
+pub(crate) fn run_for(longest: Duration, command: &mut Command, input: &[u8]) -> Result<String> {
     let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     // All three at once, so a full pipe can't stop it.
     let mut stdin = child.stdin.take().context("no stdin")?;
-    let input = input.to_string();
-    std::thread::spawn(move || stdin.write_all(input.as_bytes()));
+    let input = input.to_vec();
+    std::thread::spawn(move || stdin.write_all(&input));
     let mut out = child.stdout.take().context("no stdout")?;
     let mut err = child.stderr.take().context("no stderr")?;
     let out = std::thread::spawn(move || {
@@ -231,7 +244,7 @@ pub struct Model {
 impl Model {
     /// The llama-server and model to use, if both are there.
     pub fn installed() -> Option<(PathBuf, PathBuf)> {
-        let server = find("LOCAL_INBOX_LLAMA_SERVER", &[Path::new(APP).join("llm/llama-server")])?;
+        let server = find("LOCAL_INBOX_LLAMA_SERVER", &[parts().join("llm/llama-server")])?;
         let model = find(
             "LOCAL_INBOX_MODEL",
             &[sokki_data().join("meeting-models/llm/gemma-4-E4B-it-Q4_K_M.gguf")],

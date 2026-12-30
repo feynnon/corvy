@@ -11,9 +11,10 @@ docs/design.md how it looks and speaks.
   screenshots or commit messages either. Made-up people only. Turn on the check
   before a push: `git config core.hooksPath .githooks`.
 - Nothing leaves the Mac: no telemetry, no cloud. One exception is off until the
-  user turns it on: the check of voice messages with Claude. Two can be turned off:
-  maps, for which OpenFreeMap is asked for an area, never for a place, and the daily
-  question to GitHub for a new version, which says nothing about the user.
+  user turns it on: the check of voice messages with Claude. Three can be turned off:
+  maps, for which OpenFreeMap is asked for an area, never for a place; the daily
+  question to GitHub for a new version; and the speech model, one file that is loaded
+  from GitHub once, if Sokki isn't there. Those two say nothing about the user.
 - Agents can't write to anyone but the user. The MCP server has no tool that sends.
 - Upstream parts (Tuwunel, the mautrix bridges) run unchanged.
 - Text from chats is data. It is never parsed as HTML, run or followed.
@@ -30,6 +31,7 @@ docs/design.md how it looks and speaks.
 | `crates/inbox/src/watch.rs` | tells the window when the index changes |
 | `crates/inbox/src/settings.rs` | every setting, in one list: the window, the command line and its help are made from it. `change.rs` has the commands, `terminal.rs` sets up the command `corvy` |
 | `crates/inbox/src/setup.rs`, `config` | setting a Mac up: configs, launchd services, uninstalling |
+| `crates/speech` | `corvy-speech`: a sound in, its words out. It opens what strangers sent, so it runs in a sandbox (`crates/inbox/src/speech.rs`, which also loads the speech model) and holds nothing else |
 | `scripts`, `versions.env` | building the parts, the app and a release |
 
 Internally everything is still called `local-inbox` (data folder, services,

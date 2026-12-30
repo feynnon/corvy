@@ -1,0 +1,23 @@
+[package]
+name = "corvy-speech"
+description = "Corvy: writes down what is said in a sound, on this Mac"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow = "1"
+
+# The recogniser. On an Intel Mac it computes on the processor: with AMD's graphics
+# chips it never gets ready.
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+transcribe-cpp = { version = "0.6.0", default-features = false, features = ["metal"] }
+
+[target.'cfg(not(all(target_os = "macos", target_arch = "aarch64")))'.dependencies]
+transcribe-cpp = { version = "0.6.0", default-features = false }
+
+# Reads sounds (AudioToolbox), part of macOS.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-audio-toolbox = { version = "0.3", default-features = false, features = ["std", "AudioConverter", "AudioFile", "ExtendedAudioFile", "objc2-core-audio-types"] }
+objc2-core-audio-types = { version = "0.3", default-features = false, features = ["std", "CoreAudioBaseTypes"] }

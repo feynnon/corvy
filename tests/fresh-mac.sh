@@ -61,6 +61,12 @@ within 80 "Connect sets everything up and opens the login window" pgrep -x inbox
 sleep 4; screencapture -x "$seen/2-login.png" || true
 is "the services run" "index mautrix-whatsapp tuwunel" "$(services)"
 is "corvy, the command, knows the networks" "facebook instagram signal slack whatsapp" "$(corvy status | jq -r '.accounts | keys | join(" ")')"
+# Nobody's Sokki is here, so Corvy does it itself: loads its speech model and
+# hears in the sandbox, whatever macOS this is.
+say -v Samantha -o "$seen/said.wav" --data-format=LEI16@22050 "Please bring two rolls and a loaf of bread on Thursday."
+said="$(corvy voice "$seen/said.wav" 2>"$seen/voice.log")" || { cat "$seen/voice.log" >&2; fail "nothing can be written down"; }
+[[ "$said" == *[Bb]read*Thursday* ]] && ok "what is said is written down" || fail "it heard: $said"
+is "… a sound without words is empty and no failure" "" "$(corvy voice "$here/crates/inbox/tests/tone.ogg")"
 within 90 "the window has seen enough" test -s "$seen/window.json"
 [[ "$(jq -r .page.start "$seen/window.json")" == *"Linked devices"* ]] && ok "it says where to find the code scanner" || fail "the window says: $(jq -r .page.start "$seen/window.json")"
 pkill -x inbox-login-window || true

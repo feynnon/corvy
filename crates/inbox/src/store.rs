@@ -920,6 +920,11 @@ impl Store {
             .optional()?)
     }
 
+    /// Whether any account brought chats yet.
+    pub fn has_chats(&self) -> Result<bool> {
+        Ok(self.db.query_row("SELECT EXISTS (SELECT 1 FROM rooms WHERE network IS NOT NULL)", [], |r| r.get(0))?)
+    }
+
     /// Keeps what was said, or why it couldn't be written down.
     pub fn set_transcript(&self, event_id: &str, text: Result<&str, &str>, now: i64) -> Result<()> {
         let tx = self.db.unchecked_transaction()?;

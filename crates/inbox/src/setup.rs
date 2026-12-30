@@ -1125,6 +1125,7 @@ pub fn uninstall() -> Result<Vec<&'static str>> {
             trash(dir)?;
         }
     }
+    crate::speech::forget_cache();
     Ok(still_in)
 }
 

@@ -25,6 +25,7 @@ pub mod setup;
 pub mod sokki;
 pub mod sorter;
 pub mod sound;
+pub mod speech;
 pub mod store;
 pub mod sync;
 pub mod terminal;
@@ -219,7 +220,7 @@ pub fn write_down_voice_messages() {
     loop {
         let began = std::time::Instant::now();
         // New ones first: their words matter more than their paragraphs.
-        match unless_off(|s| s.voice_text, || Ok(transcribe_next(false)? || tidy_next()?)) {
+        match unless_off(|s| s.voice_text, || load_speech_model(false).and_then(|()| Ok(transcribe_next(false)? || tidy_next()?))) {
             // A rest as long as the work was: there may be hundreds waiting.
             Ok(true) => std::thread::sleep(began.elapsed().min(std::time::Duration::from_secs(30))),
             Ok(false) => wait(5),
@@ -234,6 +235,7 @@ pub fn write_down_voice_messages() {
 /// Does what is waiting now, then returns how many steps that took.
 pub fn write_down_waiting() -> anyhow::Result<usize> {
     let mut n = 0;
+    load_speech_model(true)?;
     while transcribe_next(true)? || tidy_next()? {
         n += 1;
     }
@@ -295,21 +297,144 @@ fn tidy_next() -> anyhow::Result<bool> {
     Ok(true)
 }
 
-/// When Sokki could write down nothing at all, not even a sound made to try it,
-/// and which version of it that was. Empty once it can. No message is tried
-/// then, except once in `SOKKI_AGAIN` seconds.
-const SOKKI_FAILED: &str = "sokki_failed";
-const SOKKI_AGAIN: i64 = 900;
-pub(crate) fn sokki_failed(store: &Store) -> bool {
-    store.get_state(SOKKI_FAILED).ok().flatten().is_some_and(|f| !f.is_empty())
+/// Who writes down what is said: Sokki if it is there, as its user chose how well and
+/// how fast that goes, or Corvy itself.
+enum Writer {
+    Sokki(std::path::PathBuf),
+    Corvy,
 }
 
-/// Whether to leave Sokki alone for now. Another version is tried at once.
-fn sokki_rests(store: &Store, version: &str, now: i64) -> anyhow::Result<bool> {
-    let noted = store.get_state(SOKKI_FAILED)?.unwrap_or_default();
-    Ok(noted.split_once(' ').is_some_and(|(at, which)| {
-        which == version && at.parse().is_ok_and(|at: i64| (0..SOKKI_AGAIN).contains(&(now - at)))
-    }))
+/// Those who are there, the first choice first.
+fn writers() -> Vec<Writer> {
+    let sokki = sokki::transcriber().map(Writer::Sokki);
+    let corvy = (!sokki::chosen() && speech::ready()).then_some(Writer::Corvy);
+    sokki.into_iter().chain(corvy).collect()
+}
+
+/// So long one that could write down nothing at all is left alone.
+const REST: i64 = 900;
+
+impl Writer {
+    /// Where it is noted when it could write down nothing at all, not even a sound
+    /// made to try it, and which version that was. Empty once it can.
+    fn failed_at(&self) -> &'static str {
+        match self {
+            Writer::Sokki(_) => "sokki_failed",
+            Writer::Corvy => "speech_failed",
+        }
+    }
+
+    fn version(&self) -> String {
+        match self {
+            Writer::Sokki(program) => sokki::version(program).unwrap_or_default(),
+            Writer::Corvy => speech::version(),
+        }
+    }
+
+    fn failed(&self, store: &Store) -> bool {
+        store.get_state(self.failed_at()).ok().flatten().is_some_and(|f| !f.is_empty())
+    }
+
+    /// Whether to leave it alone for now. Another version is tried at once.
+    fn rests(&self, store: &Store, now: i64) -> anyhow::Result<bool> {
+        let noted = store.get_state(self.failed_at())?.unwrap_or_default();
+        Ok(noted.split_once(' ').is_some_and(|(at, which)| {
+            which == self.version() && at.parse().is_ok_and(|at: i64| (0..REST).contains(&(now - at)))
+        }))
+    }
+
+    /// What is said in a sound; nothing if there are no words in it.
+    fn write_down(&self, sound: &[u8]) -> anyhow::Result<String> {
+        match self {
+            Writer::Sokki(program) => as_file(sound, |file| sokki::transcribe(program, file)),
+            Writer::Corvy => speech::transcribe(sound),
+        }
+    }
+
+    /// Whether it can write down anything at all now. The error says what is missing.
+    fn works(&self) -> anyhow::Result<()> {
+        // Sokki makes a much larger file of each message first.
+        let free = setup::free_space(&config::data_dir());
+        anyhow::ensure!(free.is_none_or(|f| f >= 1 << 30), "the disk is full");
+        match self {
+            Writer::Sokki(program) => as_file(sokki::TONE, |tone| sokki::check(program, tone)),
+            Writer::Corvy => speech::transcribe(sokki::TONE).map(drop),
+        }
+    }
+}
+
+/// What is said in a sound the user has, by the first one who can write it down.
+/// Loads the speech model if that is what is missing.
+pub fn write_down(sound: &[u8]) -> anyhow::Result<String> {
+    let mut why = anyhow::anyhow!("nobody on this Mac can write down what is said");
+    for writer in writers() {
+        match writer.write_down(sound) {
+            Ok(text) => return Ok(text),
+            Err(e) => why = e,
+        }
+    }
+    match speech::loading().filter(|_| !sokki::chosen()) {
+        Some((_, all)) => {
+            eprintln!("Loading what it takes to understand speech, once: {} MB…", speech::megabytes(all));
+            speech::load(|| true)?;
+            speech::transcribe(sound)
+        }
+        None => Err(why),
+    }
+}
+
+/// Whether what is said can be written down on this Mac.
+pub(crate) enum Speech {
+    Works,
+    /// The speech model is still on its way: how much is here, and how large it is.
+    /// The last: the last attempt failed.
+    Loading(u64, u64, bool),
+    /// Somebody is there, but could write down nothing the last time.
+    Stuck,
+    Nobody,
+}
+
+pub(crate) fn speech(store: &Store) -> Speech {
+    let writers = writers();
+    if writers.iter().any(|w| !w.failed(store)) {
+        return Speech::Works;
+    }
+    match speech::loading().filter(|_| !sokki::chosen()) {
+        Some((have, all)) => Speech::Loading(have, all, !loading_failed(store).is_empty()),
+        None if writers.is_empty() => Speech::Nobody,
+        None => Speech::Stuck,
+    }
+}
+
+/// When the speech model couldn't be loaded, and why. Empty once it could.
+const LOADING_FAILED: &str = "speech_model_failed";
+fn loading_failed(store: &Store) -> String {
+    store.get_state(LOADING_FAILED).ok().flatten().unwrap_or_default()
+}
+
+/// Loads the speech model if nobody else writes voice messages down: as soon as there
+/// are chats, so it is there when the first voice message comes. `asked`: at once,
+/// also if it failed a moment ago.
+fn load_speech_model(asked: bool) -> anyhow::Result<()> {
+    let store = Store::open(&config::index_path())?;
+    if !matches!(speech(&store), Speech::Loading(..)) || !store.has_chats()? {
+        return Ok(());
+    }
+    let now = jiff::Timestamp::now().as_second();
+    let failed = loading_failed(&store);
+    let lately = failed.split_once(' ').and_then(|(at, _)| at.parse().ok()).is_some_and(|at: i64| (0..REST).contains(&(now - at)));
+    if lately && !asked {
+        return Ok(());
+    }
+    let done = speech::load(|| asked || Settings::load().voice_text);
+    let noted = match &done {
+        Ok(_) => String::new(),
+        Err(e) => format!("{} {e:#}", jiff::Timestamp::now().as_second()),
+    };
+    if noted != failed {
+        store.set_state(LOADING_FAILED, &noted)?;
+    }
+    done.map(drop).map_err(|e| e.context("the speech model could not be loaded"))
 }
 
 /// Gives a sound to `work` as a file only the user can read, and deletes it.
@@ -318,15 +443,6 @@ fn as_file<T>(sound: &[u8], work: impl FnOnce(&std::path::Path) -> anyhow::Resul
     let done = write_private(&file, sound).map_err(Into::into).and_then(|()| work(&file));
     let _ = std::fs::remove_file(&file);
     done
-}
-
-/// Whether voice messages can be written down on this Mac now. The error says
-/// what is missing.
-fn sokki_works(program: &std::path::Path) -> anyhow::Result<()> {
-    // It makes a much larger file of each message first.
-    let free = setup::free_space(&config::data_dir());
-    anyhow::ensure!(free.is_none_or(|f| f >= 1 << 30), "the disk is full");
-    as_file(sokki::TONE, |tone| sokki::check(program, tone))
 }
 
 /// The file behind a message. The outer error: the server isn't well, so
@@ -345,25 +461,39 @@ fn transcribe_next(asked: bool) -> anyhow::Result<bool> {
     store.forget_old_tries()?;
     let now = || jiff::Timestamp::now().as_second();
     let Some((id, url)) = store.next_voice_message(now())? else { return Ok(false) };
-    let Some(program) = sokki::transcriber() else { return Ok(false) };
-    let version = sokki::version(&program).unwrap_or_default();
+    let writers = writers();
+    let mut awake = Vec::new();
+    for w in &writers {
+        if !w.rests(&store, now())? {
+            awake.push(w);
+        }
+    }
+    let Some(&writer) = awake.first().or(writers.first().as_ref().filter(|_| asked)) else { return Ok(false) };
     // Sokki would wait for the end of its meeting; so no message counts as
-    // failed because of a long one.
-    if sokki::in_meeting() || (!asked && sokki_rests(&store, &version, now())?) {
+    // failed because of a long one. And both need the same chip.
+    if sokki::in_meeting() {
         return Ok(false);
     }
     let owner = Owner::load()?;
     let text = match fetch(&Client::new(&owner.homeserver, &owner.access_token), &url)? {
-        Ok(sound) if kinds::is_sound(&sound) => as_file(&sound, |file| sokki::transcribe(&program, file)),
+        Ok(sound) if kinds::is_sound(&sound) => writer.write_down(&sound).and_then(|text| {
+            anyhow::ensure!(!text.is_empty(), "no speech found");
+            Ok(text)
+        }),
         Ok(_) => Err(anyhow::anyhow!("not a sound file")),
         Err(e) => Err(e),
     };
     let text = text.map_err(|e| format!("{e:#}"));
     if let Err(why) = &text {
         eprintln!("a voice message could not be transcribed: {why}");
-        if let Err(missing) = sokki_works(&program) {
+        if let Err(missing) = writer.works() {
             store.voice_message_waits(&id, why, now())?;
-            store.set_state(SOKKI_FAILED, &format!("{} {version}", now()))?;
+            store.set_state(writer.failed_at(), &format!("{} {}", now(), writer.version()))?;
+            // The next one may do it.
+            if awake.len() > 1 {
+                eprintln!("Sokki can write nothing down now: {missing:#}");
+                return Ok(true);
+            }
             let missing = missing.context("no voice message can be written down now");
             if asked {
                 return Err(missing);
@@ -373,8 +503,8 @@ fn transcribe_next(asked: bool) -> anyhow::Result<bool> {
         }
     }
     store.set_transcript(&id, text.as_deref().map_err(String::as_str), now())?;
-    if sokki_failed(&store) {
-        store.set_state(SOKKI_FAILED, "")?;
+    if writer.failed(&store) {
+        store.set_state(writer.failed_at(), "")?;
     }
     Ok(true)
 }

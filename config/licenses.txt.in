@@ -15,6 +15,15 @@ from their published versions without a change.
   mautrix-facebook     AGPL-3.0    github.com/mautrix/meta              @META@
   mautrix-instagram    AGPL-3.0    github.com/mautrix/meta              @META@
 
+When you want voice messages as text, Corvy loads a speech model, once:
+
+  Parakeet Ultra       CC BY 4.0   huggingface.co/moondream/parakeet-ultra
+    made by Moondream from parakeet-tdt-0.6b-v3 by NVIDIA (CC BY 4.0,
+    huggingface.co/nvidia/parakeet-tdt-0.6b-v3), turned into the form that
+    Corvy reads, with smaller numbers, by handy-computer
+    (huggingface.co/handy-computer/parakeet-ultra-gguf)
+    Licence: creativecommons.org/licenses/by/4.0
+
 Libraries.txt lists the libraries inside all of them and their licences.
 
 The source code of everything here, in exactly these versions and with the

@@ -197,6 +197,9 @@ const settingsPage = (() => {
     now.loaded = true;
     now.trouble.replaceChildren(...got.trouble.map((text) => el('p', { text })));
     draw();
+    // What it waits for may be on its way (the speech model): the page counts along.
+    clearTimeout(now.soon);
+    if (now.list.some((s) => s.on && s.waits && !s.helps)) now.soon = setTimeout(() => now.open && load(), 2000);
   }
 
   // `at`: the setting it is about.

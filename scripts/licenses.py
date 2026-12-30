@@ -11,7 +11,7 @@ counts: no tests, no build tools, nothing for other systems.
 """
 import json, os, pathlib, re, subprocess, sys
 
-NAMES = re.compile(r"^(un)?(licen[cs]e|copying|copyright|notice|patents)([-_. ].*)?$", re.I)
+NAMES = re.compile(r"^(third[-_ ]party[-_ ]?)?(un)?(licen[cs]es?|copying|copyright|notices?|patents)([-_. ].*)?$", re.I)
 CODE = re.compile(r"\.(go|rs|py|js|c|h|html)$", re.I)
 
 

@@ -16,10 +16,10 @@ readable by you and by your AI agents. Nothing passes through anyone else's clou
 
 For macOS 15 or later. Everything it needs is in the app; [more on installing](#installing-updating-uninstalling).
 
-**Better with [Sokki](https://sokki.org), but it works without.** Three things need
-that app beside Corvy: voice messages as text, tidying that text up, and sorting new
-chats into Work and Private. Without Sokki you play voice messages
-and sort chats yourself. Everything else is the same.
+**Better with [Sokki](https://sokki.org), but it works without.** Two things need that
+app beside Corvy: tidying up the text of voice messages, and sorting new chats into Work
+and Private. Without Sokki that text stays as it was heard, and you sort chats yourself.
+Everything else is the same.
 
 ## What it does
 
@@ -27,8 +27,8 @@ and sort chats yourself. Everything else is the same.
   too, but are not installed by default ([why](docs/research/2026-12-28-telegram.md)).
 - **Official mail** (planned): ELSTER, Bundesagentur für Arbeit and Gmail, each
   shown as a chat.
-- **Voice messages** play in the chat; with Sokki they are also readable text,
-  written down on this Mac.
+- **Voice messages** play in the chat, and what is said in them is written down below,
+  on this Mac.
 - **Send pictures, videos and files:** drag them in, paste them, or pick them. The
   place a photo was taken doesn't go with it.
 - **Record voice messages** (⌘D), listen to them before they go, and send them. That
@@ -187,16 +187,28 @@ The idea and most of the rules come from the threads in
 
 ## Voice messages
 
-`inbox index` writes down what is said in every voice message, so it shows in
-the chat, in search and for agents. It uses the speech recognition of
-[Sokki](https://sokki.org) if that is installed. Another program works too: set
-`LOCAL_INBOX_TRANSCRIBER` to one that prints the text when called as
-`PROGRAM transcribe FILE`, and nothing if there are no words. Without either,
-voice messages stay sound files.
+Corvy writes down what is said in every voice message, so it shows in the chat, in
+search and for agents. This happens on this Mac, and no sound leaves it. It understands
+[25 European languages](https://huggingface.co/moondream/parakeet-ultra) and notices by
+itself which one is spoken.
 
-While Sokki can't work, because it is still loading its speech model or the disk
-is full, messages wait, and the settings say so. Only one that can't be read
-although others can is given up, after five tries.
+- **What it takes is loaded once:** a speech model of 550 MB, from Corvy's page on GitHub,
+  as soon as your first chats are there. GitHub sees that request like any other visit;
+  nothing about you or your chats goes along. Corvy takes the file only if it is exactly
+  the right one, and goes on where it stopped if the connection breaks. To load nothing,
+  turn **Write down voice messages** off in the [settings](#settings).
+- **If you have [Sokki](https://sokki.org)**, Corvy uses the speech recognition you chose
+  there and loads nothing of its own, unless Sokki can't do it.
+- **A sound from a stranger can't do harm:** it is read by a small program that may open
+  the speech model, but none of your files, and that has no network. It steps back behind
+  everything you do, and when the text is there, it is gone, with the memory it took.
+- **Another program** works too: set `LOCAL_INBOX_TRANSCRIBER` to one that prints the text
+  when called as `PROGRAM transcribe FILE`, and nothing if there are no words. Then only
+  that one is asked.
+
+While nothing can be written down, because the model is still on its way or the disk is
+full, messages wait, and the settings say so. Only one that can't be read although others
+can is given up, after five tries.
 
 A Sokki that has `sokki cleanup` also makes the text readable: fillers out,
 paragraphs and lists in. Words that were put right are underlined. The sign beside
@@ -204,8 +216,8 @@ the player shows all the words as they were heard, on a card over the chat, and
 below them what was put right, to take it back; a click on an underlined word shows
 it right there. Messages written down before are tidied once your Sokki can do it.
 
-This happens on this Mac, whatever Sokki uses for your dictations. The model
-here misses most misheard names, though. **Check voice messages with Claude** (in
+This happens on this Mac too, whatever Sokki uses for your dictations. The model
+that tidies misses most misheard names, though. **Check voice messages with Claude** (in
 the [settings](#settings), off unless you turn it on) hands the text of voice
 messages, the names of the people in the chat and the words in Sokki's dictionary to
 your Claude Code, which finds misheard words and looks names of companies, products
@@ -213,7 +225,8 @@ and places up on the web. Nothing else of them leaves this Mac, and voice messag
 you keep from agents don't either. What Claude isn't sure of stays as heard, with a
 wavy line, until you decide.
 
-`inbox voice` does everything that is waiting at once.
+`corvy voice` does everything that is waiting at once, and `corvy voice FILE` writes down
+what is said in a sound file.
 
 ## Pictures
 
@@ -307,7 +320,7 @@ corvy settings --json               # for programs
 
 | | What | Usually |
 |---|---|---|
-| `voice-text` | Write down voice messages, with Sokki | on |
+| `voice-text` | Write down voice messages; without Sokki, loads 550 MB from GitHub once | on |
 | `voice-check` | Check voice messages with Claude; their text then leaves this Mac | off |
 | `picture-text` | Read the text in pictures | on |
 | `sort-chats` | Sort new chats into Work and Private | on |
@@ -410,8 +423,9 @@ Signal doesn't ring for notes to yourself: they come from your own account
 
 - **Local only.** Every process binds to `127.0.0.1`. Federation is off. No
   telemetry, no URL previews, no crash reporting. Corvy itself asks the internet for
-  two things: once a day whether there is a new version, and the
-  [map around a place](#places) in a chat you look at. You can turn off both. Reach it
+  three things: once a day whether there is a new version, the
+  [map around a place](#places) in a chat you look at, and once the
+  [speech model](#voice-messages), if Sokki isn't there. You can turn off all three. Reach it
   from elsewhere only through your own Tailscale, if you want to.
 - **Upstream unchanged.** Tuwunel and the bridges are pinned to release tags in
   [`versions.env`](versions.env) and built from those tags as they are.

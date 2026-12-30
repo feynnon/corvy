@@ -740,9 +740,11 @@ impl<'a> Reader<'a> {
             m["transcript"] = json!(match heard {
                 Some(true) => "done",
                 Some(false) => "failed",
-                None if !crate::config::Settings::load().voice_text || crate::sokki::transcriber().is_none() => "none",
-                None if crate::sokki_failed(self.store) => "none",
-                None => "pending",
+                None if !crate::config::Settings::load().voice_text => "none",
+                None => match crate::speech(self.store) {
+                    crate::Speech::Works | crate::Speech::Loading(_, _, false) => "pending",
+                    _ => "none",
+                },
             });
             if tidied == Some(true) {
                 m["tidied"] = json!(true);

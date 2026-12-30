@@ -233,6 +233,21 @@ export async function settingUp({ page, check, out, calls, latest, accounts, kep
   const { key, note, undo } = latest.answer_change;
   check(key === 'space:climbing' && note === '8' && undo === true, 'and its Undo asks for it back');
 
+  // What it takes to understand speech is on its way: the page counts along.
+  find('voice-text').waits = 'Loads what it takes to understand speech, once: 120 of 550 MB are here.';
+  await bar.click();
+  await row('voice-text').getByText('120 of 550 MB').waitFor();
+  check((await on('voice-text')) && !(await knob('voice-text').isDisabled()) && !(await row('voice-text').innerText()).includes('Sokki'), 'the speech model that is being loaded can be turned off, and nobody needs Sokki');
+  await page.screenshot({ path: join(out, '4-settings-speech.png') });
+  find('voice-text').waits = 'Loads what it takes to understand speech, once: 310 of 550 MB are here.';
+  await row('voice-text').getByText('310 of 550 MB').waitFor({ timeout: 5000 });
+  find('voice-text').waits = null;
+  await row('voice-text').getByText('The words stand below the sound').waitFor({ timeout: 5000 });
+  const asked = count('settings');
+  await page.waitForTimeout(2500);
+  check(count('settings') === asked, 'and once it is there, the page asks no more');
+  await bar.click();
+
   // What is on but can't happen says so, and what helps.
   Object.assign(find('voice-text'), { waits: 'Needs Sokki, a free app.', helps: 'get-sokki' });
   Object.assign(find('voice-check'), { waits: 'Needs Sokki, which writes the voice messages down first.' });

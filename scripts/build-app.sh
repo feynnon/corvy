@@ -37,10 +37,11 @@ put_together() {
   # whoever finds an app there can't tell whose it is.
   mv "${CARGO_TARGET_DIR:-$here/target}/release/bundle/macos/Corvy.app" "$app"
   mkdir -p "$app/Contents/Helpers" "$app/Contents/Resources/Licenses"
-  for p in tuwunel inbox inbox-login-window "${bridges[@]/#/mautrix-}"; do
+  for p in tuwunel inbox corvy-speech inbox-login-window "${bridges[@]/#/mautrix-}"; do
     install -m 755 "$LOCAL_INBOX_BIN/$p" "$app/Contents/Helpers/$p"
   done
   python3 "$here/scripts/licenses.py" cargo "$here/crates/inbox/Cargo.toml" inbox > "$LICENSES/inbox.json"
+  python3 "$here/scripts/licenses.py" cargo "$here/crates/speech/Cargo.toml" corvy-speech > "$LICENSES/speech.json"
   python3 "$here/scripts/licenses.py" cargo "$here/app/src-tauri/Cargo.toml" corvy-app > "$LICENSES/app.json"
   python3 "$here/scripts/licenses.py" text "$LICENSES"/*.json > "$app/Contents/Resources/Licenses/Libraries.txt"
   cp "$here/LICENSE" "$app/Contents/Resources/Licenses/AGPL-3.0.txt"

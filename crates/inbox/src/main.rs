@@ -1,4 +1,4 @@
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use std::time::Duration;
 
 use inbox::config::{self, Owner};
@@ -33,7 +33,7 @@ Set up and keep running:
   inbox mcp                    MCP server on stdio (agents start this)
   inbox index                  Keep the index in sync (launchd runs this)
   inbox index --once           One sync pass, then exit
-  inbox voice                  Write down waiting voice messages now
+  inbox voice [FILE]           Write down waiting voice messages now, or what is said in a file
   inbox pictures               Read the text in waiting pictures now
   inbox sort [N]               Sort chats nobody has sorted, with a local model
 ";
@@ -109,6 +109,10 @@ fn run() -> Result<()> {
             Ok(())
         }
         "voice" => {
+            if let Some(file) = args.get(1) {
+                println!("{}", inbox::write_down(&std::fs::read(file).with_context(|| format!("reading {file}"))?)?);
+                return Ok(());
+            }
             println!("{} steps done", inbox::write_down_waiting()?);
             Ok(())
         }

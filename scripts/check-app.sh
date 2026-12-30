@@ -43,7 +43,7 @@ for f in "${programs[@]}"; do
     grep -q '^Timestamp=' <<<"$how" || no "$n has no timestamp"
   fi
 done
-for p in tuwunel inbox inbox-login-window mautrix-whatsapp mautrix-signal mautrix-slack mautrix-facebook mautrix-instagram; do
+for p in tuwunel inbox corvy-speech inbox-login-window mautrix-whatsapp mautrix-signal mautrix-slack mautrix-facebook mautrix-instagram; do
   [[ -x "$app/Contents/Helpers/$p" ]] || no "Helpers/$p is missing"
 done
 for f in README AGPL-3.0 Libraries; do
