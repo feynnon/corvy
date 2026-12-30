@@ -119,11 +119,20 @@ function onKey(e) {
   const rows = listed().map((r) => r.querySelector('.main, .open'));
   const at = rows.indexOf(document.activeElement);
   const search = e.target === $('q');
-  if (search && pressed === '↩' && $('q').value) { e.preventDefault(); rows[0]?.click(); }
+  if (search && pressed === '↩' && $('q').value.trim()) { e.preventDefault(); openFirst(); }
   const by = { '↓': 1, '↑': -1 }[pressed];
   if (!by || (at < 0 && !(search && by > 0))) return;
   e.preventDefault();
   if (at + by < 0) $('q').focus(); else rows[at + by]?.focus();
+}
+
+// ↩ in the search opens what stands first, also right after the last letter: then the
+// list still has what was there before, and the first chat of that would be a wrong one.
+async function openFirst() {
+  const typed = $('q').value.trim();
+  if (typed !== state.query) searchFor(typed);
+  await searching;
+  if ($('q').value.trim() === typed) press(listed()[0]);
 }
 
 function letGo() {

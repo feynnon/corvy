@@ -840,9 +840,15 @@ async function refreshAccounts() {
 }
 
 let timer;
-$('q').addEventListener('input', (e) => {
+let searching = null;
+function searchFor(words) {
   clearTimeout(timer);
-  timer = setTimeout(() => { state.query = e.target.value.trim(); renderList(); }, 200);
+  state.query = words;
+  searching = renderList();
+}
+$('q').addEventListener('input', () => {
+  clearTimeout(timer);
+  timer = setTimeout(() => searchFor($('q').value.trim()), 200);
 });
 
 // What is new shows at once. After that the window rests nine times as long as it

@@ -82,4 +82,17 @@ export async function hands({ page, check, out, chats, calls, open }) {
   await page.evaluate(() => { window.setTimeout = window.real; });
   await page.keyboard.press('Shift+Meta+p');
   await page.waitForFunction(() => !document.querySelector('.row[data-state=pinned]'));
+
+  // --- the search
+  const title = () => page.locator('#chat .title').innerText();
+  await page.keyboard.press('Meta+k');
+  await page.keyboard.type('jonas');
+  await page.keyboard.press('Enter');
+  check(await page.waitForFunction(() => document.querySelector('#chat .title')?.textContent.includes('Jonas'), null, { timeout: 3000 }).then(() => true, () => false), '↩ right after the last letter opens what was found, not what stood there: ' + (await title()));
+  await page.fill('#q', 'a');
+  await page.waitForFunction(() => document.querySelectorAll('#chats .part ~ .row').length > 1);
+  const first = await page.evaluate(() => { const g = (r) => getComputedStyle(r).backgroundColor, all = [...document.querySelectorAll('#chats .row')]; return [g(all[0]) !== g(all[1]), document.activeElement.id].join(); });
+  check(first === 'true,q', 'what ↩ would open stands out');
+  await page.fill('#q', '');
+  await page.waitForFunction(() => !document.querySelector('#chats .part'));
 }
