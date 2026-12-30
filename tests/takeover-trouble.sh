@@ -9,8 +9,7 @@
 #   WINDOW_AT=X,Y tests/takeover-trouble.sh Corvy.app [NAME…]
 #
 # NAME: only these of the cases below; each starts with a fresh copy of the old
-# installation. KEEP_GOING=1 goes through all, whatever fails. Takes an hour and
-# a half.
+# installation. KEEP_GOING=1 goes through all, whatever fails. Takes two hours.
 set -euo pipefail
 source "$(dirname "$0")/old-installation.sh"
 shift
@@ -52,14 +51,27 @@ instead_of_the_old_signal() {
 # Brings the database to a version that only a newer program knows.
 raise="/usr/bin/sqlite3 -cmd '.timeout 9000' '$database' 'UPDATE version SET version = version + 1000, compat = version + 1000'"
 # A newer Signal that works, with a database that only it opens.
-newer_signal() {
-  local known; known="$(sql "$database" "SELECT version || ', compat = ' || compat FROM version")"
+knows() { sql "$database" "SELECT version || ', compat = ' || compat FROM version"; }
+newer_signal() {  # [WHAT IT KNOWS, if the database has changed already]
+  local known="${1:-$(knows)}"
   instead_of mautrix-signal 99.1 <<END
 /usr/bin/sqlite3 -cmd '.timeout 9000' '$database' "UPDATE version SET version = $known"
 "$programs/real-mautrix-signal" "\$@" &
 trap 'kill \$!; wait' TERM
 sleep 3
 $raise
+wait
+END
+}
+# A newer server that never answers and leaves data that no other opens; and one
+# that works and leaves it when it ends.
+current="$data/tuwunel/db/CURRENT"
+server_that_fails() { instead_of tuwunel 99.1 <<<"echo changed > '$current'; exit 1"; }
+newer_server() {
+  instead_of tuwunel 99.1 <<END
+[ ! -e '$data/tuwunel/current' ] || mv '$data/tuwunel/current' '$current'
+"$programs/real-tuwunel" "\$@" &
+trap 'kill \$!; wait; mv "$current" "$data/tuwunel/current"; echo changed > "$current"; exit' TERM
 wait
 END
 }
@@ -84,9 +96,17 @@ refused() {  # WORDS COMMAND…: it fails and says so
   grep -qF "$words" "$top/said" || fail "it says: $(cat "$top/said")"
   ok "it says: $words"
 }
+all_from_the_app() { is "it is the app after all, for all of them" "$all 7" "$(services) $(from "$mine/")"; }
+put_right() {
+  open_app 60
+  is "$1" "moved $all 7" "$(jq -r .stage "$kept/stage.json") $(services) $(from "$mine/")"
+  within 30 "… and they run" all_up
+}
 # What came since the app: it must not go when something else fails.
 since() { sql "$database" "INSERT OR REPLACE INTO kv_store (bridge_id, key, value) VALUES ('test', 'since the app', 'there')"; }
 still_there() { is "… and what came since is still there" there "$(sql "$database" "SELECT value FROM kv_store WHERE key = 'since the app'")"; }
+one_more() { within 60 "the server answers" matrix GET account/whoami; say "Bees 2" >/dev/null; within 60 "a message arrives" read_as "$words" "Bees 1 / Bees 2"; }
+still_the_last() { is "… and the server still has that message" "Bees 2" "$(matrix GET "rooms/$other/messages?dir=b&limit=1" | jq -r '.chunk[0].content.body')"; }
 nothing_lost() {
   is "… with the logins, the choices and the account" "$choices ${networks[*]} $device" "$(choices) $(logins) $(matrix GET account/whoami | jq -r .device_id)"
 }
@@ -267,100 +287,160 @@ power_cut_on_the_way_back() {
   as_before "… and there is still a way back"
 }
 
-# The new Signal changes its database, and then doesn't run.
+# The new Signal changes its database, and then doesn't run. The old one doesn't
+# open that any more. It gets no copy: nobody can say that the new one was never
+# connected, and then the copy would cost the login.
 migrated_and_failed() {
+  local known; known="$(knows)"
   # Its folder is on another disk, with a link to it in the usual place.
   mv "$data/bridges/signal" "$home/elsewhere/signal"; ln -s "$home/elsewhere/signal" "$data/bridges/signal"
   instead_of mautrix-signal 99.1 <<<"$raise; exit 1"
-  refused "Signal did not start. Everything goes on as before." inbox setup
-  as_before "it goes back, with the copy of Signal's data"
+  refused "Signal did not start. Nothing is lost, and a newer version of Corvy may put it right. A copy of everything from before is in $kept/data" inbox setup
+  all_from_the_app
+  is "… and nothing took the place of Signal's data" "" "$(ls "$kept" | grep replaced)"
   nothing_lost
-  is "… and what the copy took the place of is still there" yes "$([[ -s "$(echo "$kept"/replaced/*/bridges/signal/bridge.db)" ]] && echo yes)"
+  repaired mautrix-signal; newer_signal "$known"; touch "$programs/inbox"
+  put_right "a new version puts it right"
+  nothing_lost
 }
 
-# The same with the server, whose data doesn't say who may open it.
+# The new server changes its data and never answers. Nothing can have come since
+# the copy, so the old one gets it.
 server_migrated_and_failed() {
-  instead_of tuwunel 99.1 <<<"echo changed > '$data/tuwunel/db/CURRENT'; exit 1"
+  server_that_fails
   refused "no answer after 120 seconds. Everything goes on as before." inbox setup
   as_before "it goes back, with the copy of the server's data"
   nothing_lost
+  is "… and what the copy took the place of is still there" changed "$(cat "$kept"/replaced/*/tuwunel/db/CURRENT)"
+}
+
+# The same, but the power goes in between. Launchd has started the new server again
+# since; for all we know it has answered, and there are messages that aren't in the
+# copy.
+server_nobody_watched() {
+  server_that_fails
+  cut_off_when tuwunel
+  refused "the local server did not start" inbox setup
+  grep -q "Nothing is lost, and a newer version of Corvy may put it right. A copy of everything from before is in $kept/data" "$top/said" || fail "it says: $(cat "$top/said")"
+  ok "… and where the copy is"
+  is "… which is there, and wasn't used" "yes changed" "$([[ "$(cat "$kept/data/tuwunel/db/CURRENT")" == MANIFEST* && ! -e "$kept/replaced" ]] && echo yes) $(cat "$current")"
+  is "… and all are there and wait for a new version" "$all moving true" "$(services) $(jq -r '"\(.stage) \(.only_on)"' "$kept/stage.json")"
+  repaired tuwunel; newer_server; cp "$kept/data/tuwunel/db/CURRENT" "$data/tuwunel/current"; touch "$programs/inbox"
+  put_right "one that can read the data puts it right"
+  nothing_lost
+}
+
+# The new server works, and only it opens its data from then on. Slack doesn't run.
+server_that_answered() {
+  local setup
+  newer_server; instead_of mautrix-slack "$now" <<<'sleep 40; exit 1'
+  env "${moved[@]}" "$programs/inbox" setup 2>"$top/said" & setup=$!
+  moves_to index "$mine/"
+  one_more
+  ! wait $setup || fail "it should have failed"
+  is "it says so" yes "$(grep -q "Slack did not start. Nothing is lost" "$top/said" && echo yes || cat "$top/said")"
+  all_from_the_app
+  nothing_lost
+  still_the_last
+  repaired mautrix-slack
+  put_right "a new version puts it right"
 }
 
 # The way there is cut off, and the app is updated before it goes on: to one that
-# changes Signal's database, and whose Slack is broken.
+# changes Signal's database, and whose Slack is broken. The old Signal doesn't open
+# that any more, so there is no way back; and what the new one wrote stays.
 updated_meanwhile() {
+  local setup
   cut_off_when tuwunel
   newer_signal; instead_of mautrix-slack "$now" <<<'exit 1'; touch "$programs/inbox"
-  refused "Slack did not start. Everything goes on as before." inbox setup
-  as_before "it goes back, with the copy of Signal's data"
+  env "${moved[@]}" "$programs/inbox" setup 2>"$top/said" & setup=$!
+  moves_to index "$mine/"
+  sleep 12  # Signal has changed its database
+  since
+  ! wait $setup || fail "it should have failed"
+  is "it says so" yes "$(grep -q "Slack did not start. Nothing is lost" "$top/said" && echo yes || cat "$top/said")"
+  all_from_the_app
   nothing_lost
+  still_there
+  refused "Slack did not start. Nothing is lost, and a newer version of Corvy may put it right" inbox setup
+  is "… and stays that" 7 "$(from "$mine/")"
+  repaired mautrix-slack
+  put_right "a new version puts it right"
+  nothing_lost
+  still_there
 }
 
-# The same with the server, which has moved already and still is what was in the
-# app before.
+# The same with the server, which has moved already, and has written to its data
+# since the copy was made. This one gets a copy from right before the update.
 newer_server_meanwhile() {
   cut_off_when tuwunel
-  instead_of tuwunel 99.1 <<<"echo changed > '$data/tuwunel/db/CURRENT'; exit 1"; touch "$programs/inbox"
+  # As after a restart of the Mac.
+  launchctl bootstrap "gui/$uid" "$agents/$labels.tuwunel.plist" 2>/dev/null || true
+  one_more
+  server_that_fails; touch "$programs/inbox"
   refused "no answer after 120 seconds. Everything goes on as before." inbox setup
   as_before "it goes back, with the copy of the server's data"
   nothing_lost
+  still_the_last
 }
 
-# On the way back the power goes when Signal's data is set aside and the copy isn't
-# in its place yet. And the disk was full: stage.json still says that it moves.
+# On the way back the power goes when the server's data is set aside and the copy
+# isn't in its place yet. The disk was full: stage.json still says that it moves. And
+# the clock was wrong before: what is set aside seems to be older than the copy.
 cut_off_from_the_data() {
   local aside
-  newer_signal; instead_of mautrix-slack "$now" <<<'exit 1'
   cut_off_when index
-  sleep 12  # Signal has changed its database
-  since
-  launchctl bootout "gui/$uid/$labels.mautrix-signal"; sleep 6
-  aside="$kept/replaced/$(date +%s)/bridges"; mkdir -p "$aside"
-  mv "$data/bridges/signal" "$aside/"
-  cp "$kept/$labels.mautrix-signal.plist" "$agents/"
-  repaired mautrix-slack
-  open_app 60
-  is "the next start finishes it" "moved $all 7" "$(jq -r .stage "$kept/stage.json") $(services) $(from "$mine/")"
-  within 30 "… and they run" all_up
+  within 60 "the server answers" matrix GET account/whoami
+  say "Bees 2" >/dev/null
+  launchctl bootout "gui/$uid/$labels.tuwunel"; sleep 6
+  aside="$kept/replaced/$(($(date +%s) - 86400))"; mkdir -p "$aside"
+  mv "$data/tuwunel" "$aside/"
+  cp "$kept/$labels.tuwunel.plist" "$agents/"
+  put_right "the next start finishes it"
   nothing_lost
-  still_there
+  still_the_last
 }
 
-# The data is set aside, and then the copy can't be moved to its place.
+# The server's data is set aside, and then the copy can't be moved to its place.
 copy_that_stays() {
   local setup
-  newer_signal; instead_of mautrix-slack "$now" <<<'exit 1'
+  server_that_fails
   env "${moved[@]}" "$programs/inbox" setup 2>"$top/said" & setup=$!
-  moves_to index "$mine/"
-  chflags uchg "$kept/data/bridges"  # what is in it can be read, but not taken out
-  since
+  moves_to tuwunel "$mine/"
+  chflags uchg "$kept/data"  # what is in it can be read, but not taken out
   ! wait $setup || fail "it should have failed"
-  is "it is the app after all, for all of them" "$all 7" "$(services) $(from "$mine/")"
-  grep -q "mautrix-signal doesn't open its data any more" "$top/said" || fail "the copy was not to come: $(cat "$top/said")"
-  grep -q "nor put it back: Signal did not start. With the app: Slack did not start" "$top/said" || fail "it says: $(cat "$top/said")"
+  grep -q "the server doesn't open its data any more" "$top/said" || fail "the copy was not to come: $(cat "$top/said")"
+  grep -q "nor put it back: .*the store for your chats did not start" "$top/said" || fail "it says: $(cat "$top/said")"
+  is "it doesn't go to an app without a server" "$all 7" "$(services) $(from "$data/bin/")"
+  is "… and the data is where it was" changed "$(cat "$current")"
+  chflags nouchg "$kept/data"
+  open_app 330
+  as_before "the next start puts the copy in its place"
   nothing_lost
-  still_there
-  chflags nouchg "$kept/data/bridges"
-  repaired mautrix-slack
-  open_app 60
-  within 5 "a new version puts it right" all_up
 }
 
-# Nor is there a way back, because the copy is from hours ago.
+# As updated_meanwhile, and the old Slack doesn't run any more either: something has
+# taken its port.
 no_way_back() {
+  local setup taken
   newer_signal; instead_of mautrix-slack "$now" <<<'exit 1'
-  cut_off_when mautrix-signal
+  env "${moved[@]}" "$programs/inbox" setup 2>"$top/said" & setup=$!
+  moves_to mautrix-slack "$mine/"
+  within 20 "Slack's port is taken" bash -c "! nc -z 127.0.0.1 $((base + 7))"
+  /usr/bin/nc -lk 127.0.0.1 $((base + 7)) >/dev/null & taken=$!
+  moves_to index "$mine/"
   sleep 12  # Signal has changed its database
-  jq '(.copied[]?, .begun) |= (. // 0) - 7200' "$kept/stage.json" > "$top/stage"; cat "$top/stage" > "$kept/stage.json"
-  refused "nor put it back: Signal did not start. With the app: Slack did not start" inbox setup
-  is "it is the app after all, for all of them" "$all 7" "$(services) $(from "$mine/")"
-  refused "Slack did not start. What ran here before the app doesn't run any more either" inbox setup
-  is "… and stays that" 7 "$(from "$mine/")"
-  repaired mautrix-slack
-  open_app 60
-  is "a new version puts it right" "moved $all 7" "$(jq -r .stage "$kept/stage.json") $(services) $(from "$mine/")"
-  within 30 "… and they run" all_up
+  since
+  ! wait $setup || fail "it should have failed"
+  kill $taken
+  is "it says so" yes "$(grep -q "going back failed, to the app again: Signal and Slack did not start" "$top/said" && grep -q "Slack did not start. Nothing is lost" "$top/said" && echo yes || cat "$top/said")"
+  all_from_the_app
   nothing_lost
+  still_there
+  repaired mautrix-slack
+  put_right "a new version puts it right"
+  nothing_lost
+  still_there
 }
 
 # The new Signal is newer, but the old one still opens its database, only slower
@@ -524,9 +604,9 @@ newer_than_the_app() {
 
 cases=("$@")
 (( $# )) || cases=(not_opened port_taken killed_once another_copy quit_before_the_check slow_before dead_before no_room no_room_any_more
-  power_cut power_cut_on_the_way_back migrated_and_failed server_migrated_and_failed migrated_and_undone newer_than_the_app
-  updated_meanwhile newer_server_meanwhile cut_off_from_the_data copy_that_stays no_way_back only_slow one_stays quit_in_between
-  updated_to_a_broken_one removed_meanwhile deleted_while_it_waits without_programs)
+  power_cut power_cut_on_the_way_back migrated_and_failed server_migrated_and_failed server_nobody_watched server_that_answered
+  migrated_and_undone newer_than_the_app updated_meanwhile newer_server_meanwhile cut_off_from_the_data copy_that_stays no_way_back
+  only_slow one_stays quit_in_between updated_to_a_broken_one removed_meanwhile deleted_while_it_waits without_programs)
 bad=()
 for c in "${cases[@]}"; do
   echo "--- ${c//_/ }"

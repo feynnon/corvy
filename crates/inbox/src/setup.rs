@@ -683,10 +683,19 @@ fn server_answers() -> bool {
     ureq::get(&url).timeout(Duration::from_secs(5)).call().is_ok()
 }
 
+/// The server hasn't answered, not even once in all that time.
+#[derive(Debug)]
+struct NoAnswer;
+
+impl std::fmt::Display for NoAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "the local server did not start; see {}", log_path(SERVER).display())
+    }
+}
+
 fn wait_for_server() -> Result<()> {
     // macOS checks a new program of this size before it runs the first time.
-    wait(120, server_answers)
-        .with_context(|| format!("the local server did not start; see {}", log_path(SERVER).display()))
+    wait(120, server_answers).context(NoAnswer)
 }
 
 fn wait(seconds: u64, done: impl Fn() -> bool) -> Result<()> {
