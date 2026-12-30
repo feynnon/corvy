@@ -115,8 +115,8 @@ function reacts(...ms) {
   const most = [...kinds.values()].sort((a, b) => b.n - a.n);
   const names = all.slice(0, 12).map((r) => `${r.from === 'me' ? 'You' : r.from} ${glyph(r.emoji).textContent}`);
   if (all.length > names.length) names.push(`and ${all.length - names.length} more`);
-  return el('span', { class: 'reacted' }, el('button', { type: 'button', class: 'reacts' + (all.some((r) => r.from === 'me') ? ' mine' : ''), 'aria-haspopup': 'menu',
-    'aria-label': 'Reactions: ' + most.slice(0, 6).map((k) => (k.n > 1 ? `${k.n} times ` : '') + glyph(k.emoji).textContent).join(', '), title: names.join('\n'), onclick: (e) => reactedMenu(ms, edgeOf(e.currentTarget, ms[0])) },
+  return el('span', { class: 'reacted' }, el('button', { type: 'button', class: 'reacts' + (all.some((r) => r.from === 'me') ? ' mine' : ''),
+    'aria-label': 'Reactions: ' + most.slice(0, 6).map((k) => (k.n > 1 ? `${k.n} times ` : '') + glyph(k.emoji).textContent).join(', '), title: names.join('\n'), ...opens((e) => reactedMenu(ms, edgeOf(e.currentTarget, ms[0]))) },
   most.slice(0, 5).map((k) => glyph(k.emoji)), all.length > 1 ? el('span', { class: 'n', text: all.length }) : null));
 }
 
@@ -215,7 +215,7 @@ function about(b, framed) {
     $(it.id)?.classList.remove(...it.look);
   };
 }
-const reactButton = (b, m) => el('button', { type: 'button', class: 'react', tabindex: '-1', 'aria-label': 'React to this message', title: `React to this message (${COMMANDS.react.key})`, 'aria-haspopup': 'menu', onclick: (e) => reactTo(b, e.currentTarget.firstChild) },
+const reactButton = (b, m) => el('button', { type: 'button', class: 'react', tabindex: '-1', 'aria-label': 'React to this message', title: `React to this message (${COMMANDS.react.key})`, ...opens((e) => reactTo(b, e.currentTarget.firstChild)) },
   el('span', { class: 'act' }, drawing('react'), kbd(COMMANDS.react.key, 'hold')));
 
 // ⇧⌘E: the message being answered, else the one under the pointer, else the

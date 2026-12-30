@@ -66,7 +66,7 @@ const locations = (() => {
     const p = m.place, below = line(m), words = p.words && el('div', { text: p.words });
     if (!p.at || !on()) {
       const what = [drawing('location'), el('span', {}, el('span', { class: 'name', text: title(m) }), below && el('span', { class: 'how', text: below }))];
-      return [p.at ? el('button', { type: 'button', class: 'thing', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (e) => choices(m, e.currentTarget) }, what) : el('div', { class: 'thing' }, what), words].filter(Boolean);
+      return [p.at ? el('button', { type: 'button', class: 'thing', ...opens((e) => choices(m, e.currentTarget)) }, what) : el('div', { class: 'thing' }, what), words].filter(Boolean);
     }
     // In the line, so that the time stands beside the last of it.
     return [card(m), el('b', { class: 'called', text: title(m) }), below && el(words ? 'div' : 'span', { class: 'quiet', text: below }), words].filter(Boolean);

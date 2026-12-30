@@ -41,6 +41,8 @@ function look([own, known]) {
     if (known.includes(kind) || kinds.includes(kind)) continue;
     // What is chosen or open looks like that already.
     if (off || wants !== 'pointer' || e.matches('[aria-pressed=true], [aria-expanded=true], [aria-current=true], [aria-checked=true]')) continue;
+    // What is under the pointer already is looked at in another view, and so is a menu the keyboard is in.
+    if (e.matches(':hover, .menu :focus, .menu[data-keys] *')) continue;
     kinds.push(kind);
     // A slider lies over what it moves, a map's ground over the map.
     const near = [e, e.parentElement, ...(e.matches('input') ? e.parentElement : e).querySelectorAll('*')], over = [];

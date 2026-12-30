@@ -399,7 +399,7 @@ function reviewRow(c) {
       el('div', { class: 'top' }, el('span', { class: 'name', text: c.title }), c.decided ? drawing('settle') : null,
         el('span', { class: 'net' }, logo(c.network, true), el('span', { class: 'time', text: netName(c.network) }))),
       el('div', { class: 'why', text: (c.sorted_by_agent || {}).reason || '' })),
-    el('button', { type: 'button', class: 'btn where', 'aria-haspopup': 'menu', 'aria-label': `${c.title} is in ${spaceName(c.workspace)}`, text: spaceName(c.workspace), onclick: (e) => moveMenu(c, e.currentTarget) }));
+    el('button', { type: 'button', class: 'btn where', 'aria-label': `${c.title} is in ${spaceName(c.workspace)}`, text: spaceName(c.workspace), ...opens((e) => moveMenu(c, e.currentTarget)) }));
 }
 
 function renderReview() {
@@ -674,8 +674,7 @@ async function openChat(id, focus, words) {
     el('header', { 'data-tauri-drag-region': 'deep', oncontextmenu: (e) => chatMenu(state.info, e) },
       el('div', { class: 'crumb' }, logo(c.network), el('span', { class: 'on', text: netName(c.network) }), el('span', { class: 'slash', text: '/', 'aria-hidden': 'true' }),
         el('span', { class: 'title', title: c.title, text: c.title }), el('span', { id: 'marks' }), el('span', { id: 'sub' })),
-      // The field you write in keeps the keyboard when this is clicked.
-      el('button', { type: 'button', id: 'more', class: 'act', 'aria-label': 'More for this chat', title: 'More', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onmousedown: (e) => e.preventDefault(), onclick: (e) => chatMenu(state.info, e.currentTarget) }, drawing('dots'))),
+      el('button', { type: 'button', id: 'more', class: 'act', 'aria-label': 'More for this chat', title: 'More', ...opens((e) => chatMenu(state.info, e.currentTarget)) }, drawing('dots'))),
     msgs, composer(c));
   Object.assign(state, { messages: data.messages, more: data.more_before });
   drawHead(c);
@@ -791,10 +790,10 @@ async function loadOlder() {
 // --- wiring ----------------------------------------------------------------
 
 document.querySelector('.search').prepend(drawing('search'));
-for (const [id, sign, open] of [['sidebar', 'sidebar', COMMANDS.sidebar.run], ['filter', 'filter', () => filterMenu()]]) {
+for (const [id, sign, on] of [['sidebar', 'sidebar', { onclick: COMMANDS.sidebar.run }], ['filter', 'filter', opens(() => filterMenu())]]) {
   const key = COMMANDS[id]?.key;
   $(id).append(drawing(sign), ...(key ? [kbd(key, 'hold')] : []));
-  $(id).addEventListener('click', open);
+  for (const [k, v] of Object.entries(on)) if (k.startsWith('on')) $(id).addEventListener(k.slice(2), v); else $(id).setAttribute(k, v);
   if (key) { $(id).title = `${$(id).getAttribute('aria-label')} (${key})`; $(id).setAttribute('aria-keyshortcuts', spoken(key)); }
 }
 

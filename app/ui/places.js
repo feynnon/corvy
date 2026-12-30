@@ -87,17 +87,16 @@ function act(what, c, at) {
 
 // On a row in the list. The keys are for the open chat, so they are not here.
 function rowButton(what, c) {
-  const { about } = PUTS[what], name = label(what, c).replace('…', ''), onpointerdown = range(what, c);
-  return el('button', { type: 'button', class: 'act word', 'data-do': what, 'aria-label': label(what, c), title: name + (about ? '\n' + about : ''),
-    onpointerdown,
-    // They act when the pointer is let go; this is for the keyboard.
-    onclick: (e) => { if (!onpointerdown || e.detail === 0) act(what, c, e.currentTarget); } }, name);
+  const { about } = PUTS[what], name = label(what, c).replace('…', '');
+  const does = what === 'snooze' ? opens((e) => act(what, c, e.currentTarget))
+    // It acts when the pointer is let go; the click is for the keyboard.
+    : { onpointerdown: range(what, c), onclick: (e) => { if (!e.detail) act(what, c); } };
+  return el('button', { type: 'button', class: 'act word', 'data-do': what, 'aria-label': label(what, c), title: name + (about ? '\n' + about : ''), ...does }, name);
 }
 
 // Pressing Settle on one row and dragging over others takes them all, as long
 // as they are in the same group. Esc leaves them alone.
-function range(what, c) {
-  if (what === 'snooze') return undefined;
+function range(what) {
   return (e) => {
     if (e.button) return;
     e.preventDefault();
@@ -147,6 +146,21 @@ addEventListener('keydown', (e) => {
   if (!e.repeat) held = null;
   else if (e.code === held && !document.querySelector('.menu')) { e.preventDefault(); e.stopImmediatePropagation(); }
 }, true);
+// A button that opens a menu does so with the press, as macOS does, not when it is let
+// go; a second press closes it. The click is for the keyboard and VoiceOver.
+let openedBy = null;
+function opens(open) {
+  const go = (e) => {
+    if (e.currentTarget.ariaExpanded === 'true') { closeMenu(); return; }
+    openedBy = e.currentTarget;
+    try { open(e); } finally { openedBy = null; }
+  };
+  return {
+    'aria-haspopup': 'menu', 'aria-expanded': 'false',
+    onmousedown: (e) => { if (e.button || e.ctrlKey) return; e.preventDefault(); go(e); },
+    onclick: (e) => { if (!e.detail) go(e); },
+  };
+}
 // Where a menu opens: below a button, or at the pointer.
 function spot(at) {
   if (!(at instanceof Element)) return { left: at.clientX ?? at.left, top: at.clientY ?? at.top, right: at.right };
@@ -158,7 +172,10 @@ function spot(at) {
 // hint says what a click does. `on`: true or false for one of several, ticked or not. `more`: a right click. The keys
 // work while the menu is open, also on a chat that isn't. `opener`: the button it belongs to; a second click there
 // closes it.
-function menu(at, name, rows, opener) {
+// One line is on, for the pointer and the keyboard together: it is the one that ↩ takes. Whoever presses, moves onto
+// a line and lets go there has chosen it, unless it was so quick or so near that it was only a click.
+const HELD = 200, MOVED = 8;
+function menu(at, name, rows, opener = openedBy) {
   const again = opener?.ariaExpanded === 'true';
   closeMenu();
   if (again) return;
@@ -173,6 +190,19 @@ function menu(at, name, rows, opener) {
   box.style.left = Math.max(8, Math.min(left ?? right - box.offsetWidth, innerWidth - box.offsetWidth - 8)) + 'px';
   box.style.top = Math.max(8, Math.min(top, innerHeight - box.offsetHeight - 8)) + 'px';
   const outside = (e) => { if (!box.contains(e.target) && !opener?.contains(e.target)) closeMenu(); };
+  const lineAt = (e) => e.target.closest?.('[role^=menuitem]'), since = performance.now();
+  let from = null, drawn = false; // where the press that opened it came in, and whether it went on from there
+  box.addEventListener('pointerdown', () => { from = 'here'; });
+  box.addEventListener('pointermove', (e) => {
+    const line = lineAt(e);
+    if (e.buttons && from !== 'here') { from ??= e; drawn ||= Math.hypot(e.clientX - from.clientX, e.clientY - from.clientY) > MOVED; }
+    delete box.dataset.keys;
+    if (line && line !== document.activeElement) line.focus({ preventScroll: true });
+  });
+  box.addEventListener('pointerup', (e) => {
+    if (drawn && performance.now() - since > HELD) lineAt(e)?.click();
+    [from, drawn] = [null, false];
+  });
   const keys = (e) => {
     held = e.code;
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeMenu(); }
@@ -186,7 +216,9 @@ function menu(at, name, rows, opener) {
     if (keyed) keyed.click();
     if (!by) return;
     e.preventDefault();
-    items[(items.indexOf(document.activeElement) + by + items.length) % items.length].focus();
+    box.dataset.keys = ''; // the pointer may still lie on another line
+    const at = items.indexOf(document.activeElement);
+    items[at < 0 && by < 0 ? items.length - 1 : (at + by + items.length) % items.length].focus();
   };
   closeMenu = () => {
     box.remove();
@@ -214,7 +246,7 @@ function chatMenu(c, at) {
   rows.push(access().networks.includes(c.network) ? { text: 'Kept from agents', hint: `All of ${netName(c.network)}`, sign: 'kept', off: true }
     : kept(c) ? { text: 'Let agents read it', hint: 'Kept from them', sign: 'agents', run: () => setKept(c, false) }
       : { text: 'Keep from agents', hint: 'They may read', sign: 'kept', run: () => setKept(c, true) });
-  menu(from, c.title, rows, at instanceof Element ? at : null);
+  menu(from, c.title, rows, at instanceof Element ? at : undefined);
 }
 
 const access = () => state.status?.agent_access || { chats: [], networks: [] };

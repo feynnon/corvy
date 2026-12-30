@@ -42,4 +42,30 @@ export async function hands({ page, check, out, chats, calls, open }) {
   await page.waitForFunction(() => document.getElementById('hint').matches(':popover-open'));
   check((await hint()) === 'Attach files ⌘O', 'the keyboard gets it too');
   await page.keyboard.press('Alt+Shift+Tab');
+
+  // --- menus
+  const lines = () => page.locator('.menu [role^=menuitem]').count();
+  const lit = () => page.evaluate(() => [...document.querySelectorAll('.menu > button')].filter((b) => getComputedStyle(b).backgroundColor !== 'rgba(0, 0, 0, 0)').map((b) => b.innerText.split('\n')[0]).join());
+  await to('#more');
+  await page.mouse.down();
+  check((await lines()) > 0, 'a menu is there with the press');
+  await page.mouse.up();
+  check((await lines()) > 0, 'and stays when the button is let go');
+  await to('.menu > button >> nth=2');
+  const third = await page.locator('.menu > button >> nth=2').innerText();
+  check((await lit()) === third.split('\n')[0], 'one line is on: the one under the pointer');
+  await page.keyboard.press('ArrowDown');
+  const fourth = await page.locator('.menu > button >> nth=3').innerText();
+  check((await lit()) === fourth.split('\n')[0], 'and after an arrow key the next, not both');
+  await to('#more');
+  await page.mouse.down();
+  await page.mouse.up();
+  check(!(await lines()), 'a second press closes it');
+  await page.mouse.down();
+  await pause(250);
+  await page.mouse.move(...(await middle(page.locator('.menu > button', { hasText: 'Pin' }))), { steps: 5 });
+  await page.mouse.up();
+  check(!(await lines()) && (await page.locator('.toast', { hasText: 'Pinned' }).waitFor({ timeout: 3000 }).then(() => true, () => false)), 'whoever presses, moves to a line and lets go has chosen it');
+  await page.keyboard.press('Meta+z');
+  await page.waitForFunction(() => !document.querySelector('.row[data-state=pinned]'));
 }
