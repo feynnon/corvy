@@ -95,4 +95,61 @@ export async function hands({ page, check, out, chats, calls, open }) {
   check(first === 'true,q', 'what ↩ would open stands out');
   await page.fill('#q', '');
   await page.waitForFunction(() => !document.querySelector('#chats .part'));
+
+  // --- a row that news has moved
+  await open('Lea');
+  const [top, second] = [page.locator('#chats .row >> nth=0'), page.locator('#chats .row >> nth=1')];
+  const [one, two] = [await top.getAttribute('data-id'), await second.getAttribute('data-id')];
+  const news = async () => { const c = chats.find((x) => x.chat_id === two), i = chats.indexOf(c); chats.splice(i, 1); chats.unshift(c); c.last_activity = new Date().toISOString(); await changed(); await page.waitForFunction((id) => document.querySelector('#chats .row').dataset.id === id, two); };
+  const order = [...chats];
+  await to(top);
+  await pause(400);
+  const read = calls.filter((c) => c === 'mark_read').length;
+  await news();
+  await page.mouse.down();
+  await page.mouse.up();
+  await page.waitForFunction(() => state.shown === state.chat);
+  check((await page.evaluate(() => state.chat)) === one, 'a click just when news moves the rows opens the chat that stood there');
+  chats.splice(0, chats.length, ...order);
+  await changed();
+  await page.waitForFunction((id) => document.querySelector('#chats .row').dataset.id === id, one);
+  await open('Lea');
+  await to(top);
+  await pause(400);
+  await news();
+  await to(second);
+  await page.mouse.down();
+  await page.mouse.up();
+  await page.waitForFunction(() => state.shown === state.chat);
+  check((await page.evaluate(() => state.chat)) === one, 'whoever moves on to another row in that moment opens that one');
+  chats.splice(0, chats.length, ...order);
+  await changed();
+  await page.waitForFunction((id) => document.querySelector('#chats .row').dataset.id === id, one);
+  await open('Lea');
+  await to(top);
+  await pause(400);
+  await news();
+  await pause(400);
+  await page.mouse.down();
+  await page.mouse.up();
+  await page.waitForFunction((id) => state.shown === id, two);
+  check(calls.filter((c) => c === 'mark_read').length >= read, 'a moment later it opens the one that stands there now');
+  chats.splice(0, chats.length, ...order);
+  await changed();
+  await page.waitForFunction((id) => document.querySelector('#chats .row').dataset.id === id, one);
+
+  // --- the numbers while ⌘ is held
+  const numbers = () => page.evaluate(() => Object.fromEntries([...document.querySelectorAll('#chats .row[data-jump]')].map((r) => [r.dataset.jump, r.dataset.id])));
+  await page.keyboard.down('Meta');
+  await page.waitForFunction(() => document.body.classList.contains('keys'));
+  const before = await numbers();
+  await news();
+  check(JSON.stringify(await numbers()) === JSON.stringify(before) || JSON.stringify(Object.entries(await numbers()).sort()) === JSON.stringify(Object.entries(before).sort()), 'while ⌘ is held the numbers stay with their chats');
+  await page.keyboard.press('1');
+  check(await page.waitForFunction((id) => state.shown === id, one, { timeout: 3000 }).then(() => true, () => false), 'and ⌘1 opens the one that has it');
+  await page.keyboard.up('Meta');
+  check((await numbers())['⌘1'] === two, 'let go, they count anew');
+  chats.splice(0, chats.length, ...order);
+  await changed();
+  await page.waitForFunction((id) => document.querySelector('#chats .row').dataset.id === id, one);
 }

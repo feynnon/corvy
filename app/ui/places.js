@@ -347,6 +347,45 @@ function reveal(id) {
   if (last) list.scrollTop = Math.max(list.scrollTop, Math.min(last.offsetTop + last.offsetHeight + after(id) - list.clientHeight, rows[0].offsetTop - HEADING));
 }
 
+// What came may move the rows just before you press, and then another chat is under the
+// pointer: it would open, and whoever wrote there would see that you have read it. So a
+// press is for the chat that stood there as long ago as people need to react to what
+// they see, if the pointer has rested since: who moved it has aimed anew, at what is
+// there now. (T3 Code lets such a press do nothing: Sidebar.shiftGuard.ts.)
+const aimed = (() => {
+  const SEEN = 300, RESTS = 6; // a hand on the mouse is never quite still
+  let before = [], meant = null; // how the rows stood, until when, and where the pointer was
+  let x = 0, y = 0;
+  addEventListener('pointermove', (e) => { [x, y] = [e.clientX, e.clientY]; }, { capture: true, passive: true });
+  const lately = () => (before = before.filter((b) => performance.now() - b.until < SEEN));
+  // Draws the list. What you did yourself in that moment moves nothing by surprise.
+  function keep(draw) {
+    if (performance.now() - touched < SEEN) before = [];
+    else if ($('chats').matches(':hover')) lately().push({ until: performance.now(), x, y, rows: listed().map((r) => [r.dataset.id, r.offsetTop, r.offsetHeight]) });
+    draw();
+  }
+  addEventListener('pointerdown', (e) => {
+    meant = null;
+    const row = e.target.closest?.('#chats .row'), [then] = lately(), list = $('chats');
+    if (!row || !then || Math.hypot(e.clientX - then.x, e.clientY - then.y) > RESTS) return;
+    const at = e.clientY - list.getBoundingClientRect().top + list.scrollTop, id = then.rows.find(([, top, high]) => at >= top && at < top + high)?.[0];
+    if (!id || id === row.dataset.id) return;
+    meant = id;
+    e.stopImmediatePropagation();
+  }, true);
+  // The buttons of the row do nothing then: Settle would be for the wrong one.
+  for (const type of ['mousedown', 'click', 'contextmenu']) addEventListener(type, (e) => {
+    if (!meant || (type === 'click' && !e.detail)) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    const chat = state.chats?.find((c) => c.chat_id === meant);
+    if (type === 'click' && e.target.closest('#chats .main')) openChat(meant);
+    if (type === 'contextmenu' && chat) chatMenu(chat, e);
+  }, true);
+  return { keep };
+})();
+const rowOfChat = (id) => document.querySelector(`#chats .row[data-id="${CSS.escape(id)}"]`);
+
 // --- the open chat ----------------------------------------------------------
 
 // Beside the name stands only what is not as usual, with the signs of the list.

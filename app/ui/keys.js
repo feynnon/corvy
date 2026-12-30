@@ -86,8 +86,13 @@ function step(by) {
   row?.scrollIntoView({ block: 'nearest' });
 }
 
+// While the numbers show, they stay with their chats, whatever comes and moves them:
+// you are aiming at one.
+let shownFor = null; // the chats that had them when ⌘ was pressed, or their rows
+const rowsWithKeys = () => (shownFor || listed().slice(0, 9)).map((r) => (typeof r === 'string' ? rowOfChat(r) : r));
 function numbered() {
-  listed().forEach((r, i) => { if (i < 9) r.dataset.jump = `⌘${i + 1}`; else delete r.dataset.jump; });
+  for (const r of document.querySelectorAll('#chats [data-jump]')) delete r.dataset.jump;
+  rowsWithKeys().forEach((r, i) => { if (r) r.dataset.jump = `⌘${i + 1}`; });
 }
 
 // --- listening -------------------------------------------------------------
@@ -97,7 +102,7 @@ function onKey(e) {
   // Holding ⌘ alone for a moment shows every key in the window.
   clearTimeout(onKey.held);
   if (e.key === 'Meta') {
-    onKey.held = setTimeout(() => document.body.classList.add('keys'), 350);
+    onKey.held = setTimeout(() => { shownFor = listed().slice(0, 9).map((r) => r.dataset.id || r); document.body.classList.add('keys'); }, 350);
     return;
   }
   const pressed = chord(e);
@@ -109,7 +114,7 @@ function onKey(e) {
     return;
   }
   const jump = /^⌘([1-9])$/.exec(pressed);
-  if (jump) { e.preventDefault(); press(listed()[jump[1] - 1]); return; }
+  if (jump) { e.preventDefault(); press(rowsWithKeys()[jump[1] - 1]); return; }
   if (pressed === 'esc' && settingsPage.isOpen() && !(typing && e.target.value)) { e.preventDefault(); settingsPage.close(); return; }
   if (pressed === '⌘F') { e.preventDefault(); run('search'); return; } // what other apps call it
   const id = Object.keys(COMMANDS).find((k) => COMMANDS[k].key === pressed);
@@ -138,6 +143,9 @@ async function openFirst() {
 function letGo() {
   clearTimeout(onKey.held);
   document.body.classList.remove('keys');
+  if (!shownFor) return;
+  shownFor = null;
+  numbered();
 }
 
 // --- the menu bar -----------------------------------------------------------

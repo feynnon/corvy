@@ -475,7 +475,7 @@ function drawList() {
   if (!chats || query || view === 'review' || state.dragging) return;
   const none = () => (filters().length ? el('div', { class: 'empty' }, space && !network && view === 'all' ? 'No chats here yet. To put one here, right click on it and choose “Move to…”.' : 'No chats here.', showsAll('Show all chats'))
     : el('div', { class: 'empty' }, 'No chats yet.', el('button', { type: 'button', class: 'btn', text: 'Connect an account', onclick: () => settingsPage.open() })));
-  chatRows.put($('chats'), chats.length ? grouped(listWithSent(chats)) : [none()]);
+  aimed.keep(() => chatRows.put($('chats'), chats.length ? grouped(listWithSent(chats)) : [none()]));
 }
 
 // --- one chat -------------------------------------------------------------
