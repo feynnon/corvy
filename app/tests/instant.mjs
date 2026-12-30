@@ -32,11 +32,11 @@ function app() {
     list_chats: () => [9, () => world.chats.map((c) => ({ ...c }))],
     read_chat: () => [20, () => ({ chat: { ...boat, members: people }, messages: world.messages.slice(world.long ? 0 : -80).map((m) => ({ ...m })), more_before: !world.long })],
     chat: () => [4, () => ({ ...boat, members: people })],
-    status: () => [4, () => ({ networks: [{ network: 'whatsapp', chats: 300, unread: 9, chats_still_loading_history: 3 }], workspaces: [], to_review: 0, last_sync: iso(Date.now()), agent_access: { networks: [], chats: [] }, notices: [] })],
+    status: () => [4, () => ({ networks: [{ network: 'whatsapp', chats: 300, unread: 9, chats_still_loading_history: 3 }], workspaces: [], to_review: 0, last_sync: iso(Date.now()), agent_access: { networks: [], chats: [] }, notices: [], records_voice: true })],
     reactions: () => [4, () => ({ reactions: {}, failed: [] })],
     react: ({ emoji }) => [40, () => [{ emoji, from: 'me' }]],
     post: ({ chatId, parts }) => { world.posts.push(...parts); return [3, () => ({ chat_id: chatId, n: ++world.n, out: world.posts.map((p) => ({ ...p, event_id: null })) })]; },
-    record: () => [120, () => `v${++world.n}`], recorded: ({ id }) => [80, () => ({ id, duration: 1000, size: 9000 })], recordings_left: () => [3, () => ({ waiting: [], lost: 0 })],
+    record: () => [120, () => `v${++world.n}`], recorded: ({ id }) => [80, () => ({ id, duration: 1000, size: 9000 })], write_down: () => [900, () => 'We still need bread'], recordings_left: () => [3, () => ({ waiting: [], lost: 0 })],
     accounts: () => [30, () => ({})], drafts: () => [3, () => ({})], outbox: () => [3, () => []], updates: () => [3, () => ({})], setup_state: () => [3, () => 'ready'], settings: () => [3, () => ({ settings: [] })],
   };
   const heard = window.heard = {};
@@ -228,26 +228,46 @@ await page.locator('.written.over .fixes button').click();
 say(was === 'bread,Undo' && (await saysNow()) === 'thread,Redo', `a word in it is taken back in the chat and on the card: ${was} → ${await saysNow()}`);
 await measure('and that, too, while the index says nothing', clicks('.written.over .fixes button', word), { whole: 'shown' });
 
-// A voice message: it is being recorded, it waits in the field, it stands in the
-// chat, each with its key. The microphone and the message take longer.
+// Dictating: it listens, it writes down. The microphone and the words take longer, and
+// it says that they come. Then a voice message: it is being recorded, it waits in the
+// field, it stands in the chat. Each with its key.
+await start();
+const step = async (all, key, seen) => {
+  const held = key.split('+'), last = held.pop();
+  for (const k of held) await page.keyboard.down(k);
+  await page.evaluate((seen) => { window.next = pressing.next('keydown', new Function(`return (${seen}) ? 'seen' : ''`)); }, seen);
+  await pause(20 + Math.random() * 60);
+  await page.keyboard.press(last);
+  all.push(await page.evaluate(() => window.next));
+  for (const k of held) await page.keyboard.up(k);
+};
+const speak = async () => {
+  await page.waitForFunction(() => live?.id);
+  await page.evaluate(() => { for (let t = 0; t < 1; t += 0.05) listened({ id: live.id, seconds: t, level: 60 }); });
+};
+const dictated = async () => {
+  const all = [];
+  for (let i = 0; i < TIMES / 2; i++) {
+    await page.focus('#reply');
+    await step(all, 'Meta+d', "document.querySelector('#files .recording') && document.getElementById('dictate').textContent.startsWith('Stop')");
+    await speak();
+    await step(all, 'Meta+d', "document.querySelector('#files .dictated')?.textContent.startsWith('Writing down') && !live");
+    await page.waitForFunction(() => document.getElementById('reply').value === 'We still need bread');
+    await page.fill('#reply', '');
+  }
+  return all;
+};
+await measure('dictating: listening, writing down', dictated, { whole: 'seen' });
 await start();
 const spoken = async () => {
   const all = [];
-  const step = async (key, seen) => {
-    if (key === 'd') await page.keyboard.down('Meta');
-    await page.evaluate((seen) => { window.next = pressing.next('keydown', new Function(`return (${seen}) ? 'seen' : ''`)); }, seen);
-    await pause(20 + Math.random() * 60);
-    await page.keyboard.press(key);
-    all.push(await page.evaluate(() => window.next));
-    await page.keyboard.up('Meta');
-  };
   for (let i = 0; i < TIMES / 2; i++) {
     await page.focus('#reply');
-    await step('d', "document.querySelector('#files .recording') && document.getElementById('voice').textContent.startsWith('Stop')");
-    await page.waitForFunction(() => live?.id);
-    await page.evaluate(() => { for (let t = 0; t < 1; t += 0.05) listened({ id: live.id, seconds: t, level: 60 }); window.had = document.querySelectorAll('#msgs .sound').length; });
-    await step('d', "document.querySelector('#files .voice .wave path') && !live");
-    await step('Enter', "document.querySelectorAll('#msgs .sound').length === window.had + 1 && !document.getElementById('files').firstChild");
+    await step(all, 'Meta+Shift+D', "document.querySelector('#files .recording') && document.getElementById('voice').textContent.startsWith('Stop')");
+    await speak();
+    await page.evaluate(() => { window.had = document.querySelectorAll('#msgs .sound').length; });
+    await step(all, 'Meta+Shift+D', "document.querySelector('#files .voice .wave path') && !live");
+    await step(all, 'Enter', "document.querySelectorAll('#msgs .sound').length === window.had + 1 && !document.getElementById('files').firstChild");
   }
   return all;
 };

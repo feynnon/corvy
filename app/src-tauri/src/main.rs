@@ -207,7 +207,9 @@ fn status() -> Res {
     s["agent_access"] = serde_json::to_value(AgentAccess::load().ok()).map_err(err)?;
     // What a command let others see or deleted, until the user has answered.
     s["notices"] = json!(with_reader(inbox::settings::notices).unwrap_or_default());
-    s["maps"] = json!(config::Settings::load().maps);
+    let on = config::Settings::load();
+    s["maps"] = json!(on.maps);
+    s["records_voice"] = json!(on.record_voice);
     Ok(s)
 }
 
@@ -769,12 +771,16 @@ fn self_check(app: tauri::AppHandle) {
     } else {
         js
     };
-    // With a sound file for a microphone, and on a copy: records two seconds of it where the chat takes
-    // that, plays them muted and throws them away.
+    // With a sound file for a microphone, and on a copy: dictates two seconds of it, counts the words
+    // that come into the field and takes them out again with ⌘Z, which leaves what was written before. If voice messages are on and the chat takes
+    // them, it records two seconds, plays them muted and throws them away.
     let js = if std::env::var_os("LOCAL_INBOX_MICROPHONE").is_some() && inbox::config::moved("LOCAL_INBOX_DATA").is_some() {
         format!(
             "{{ const v = window.voice ||= {{}}, card = document.querySelector('#files .voice'), wait = (ms) => new Promise((r) => setTimeout(r, ms)); \
-             if (takesVoice() && !v.began) {{ v.began = true; recordVoice().then(() => wait(2000)).then(() => {{ v.bars = live?.levels.length; v.said = troubles.get(here()); recordVoice(); }}); }} \
+             if (here() && !v.dictates) {{ v.dictates = 'listens'; $('reply').focus(); document.execCommand('insertText', false, 'Before'); record(true).then(() => wait(2000)).then(() => {{ v.heard = live?.levels.length; record(); v.from = Date.now(); v.dictates = 'writes'; }}); }} \
+             if (v.dictates === 'writes' && !beingWritten(here())) {{ v.dictates = 'done'; v.took = Date.now() - v.from; v.said = troubles.get(here()); v.words = $('reply').value.split(/\\s+/).filter(Boolean).length - 1; \
+               wait(300).then(() => {{ document.execCommand('undo'); v.undone = $('reply').value === 'Before'; $('reply').value = ''; $('reply').dispatchEvent(new Event('input')); for (const it of dictatedIn(here())) throwAway(here(), it); }}); }} \
+             if ('undone' in v && takesVoice() && !v.began) {{ v.began = true; record(false).then(() => wait(2000)).then(() => {{ v.bars = live?.levels.length; v.said = troubles.get(here()); record(); }}); }} \
              const a = card?.querySelector('audio'); \
              if (a && !v.kept && cardsOf(here())[0].ready) {{ v.kept = v.plays = true; v.waves = card.querySelector('.wave path').getAttribute('d').length; a.muted = true; \
                a.play().then(() => wait(700)).then(() => {{ v.seconds = a.duration; v.played = a.currentTime; card.querySelector('.away').click(); }}, (e) => {{ v.error = String(e); }}).then(() => {{ v.plays = false; }}); }} }} {js}"
@@ -917,6 +923,7 @@ fn main() {
             voice::record,
             voice::never_mind,
             voice::recorded,
+            voice::write_down,
             voice::recordings_left,
             voice::discard,
             voice::show_lost,

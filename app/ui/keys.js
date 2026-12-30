@@ -30,7 +30,8 @@ const COMMANDS = {
   earlier: { key: '⌘↑', menu: 'Quote Earlier Message', can: () => !!$('reply'), run: () => quoteStep(-1) },
   later: { key: '⌘↓', menu: 'Quote Later Message', can: () => quoted.has(here()), run: () => quoteStep(1) },
   attach: { key: '⌘O', menu: 'Attach Files…', can: () => takesFiles(), run: () => attach(here(), 'pick') },
-  voice: { key: '⌘D', menu: 'Record Voice Message', can: () => takesVoice(), run: () => recordVoice() },
+  dictate: { key: '⌘D', menu: 'Dictate', can: () => !!here(), run: () => record(true) },
+  voice: { key: '⇧⌘D', menu: 'Record Voice Message', can: () => takesVoice(), run: () => record(false) },
   settle: { key: '⌘E', menu: 'Settle', ...onChat('⌘E') },
   snooze: { key: '⌘S', menu: 'Snooze…', ...onChat('⌘S') },
   mute: { key: '⇧⌘M', menu: 'Mute', ...onChat('⇧⌘M') },
@@ -66,9 +67,12 @@ const kbd = (key, cls) => el('kbd', { class: cls || '', 'aria-hidden': 'true', t
 // The same for screen readers: aria-keyshortcuts="Shift+Meta+M".
 const spoken = (key) => key.replace('⌃', 'Control+').replace('⌥', 'Alt+').replace('⇧', 'Shift+').replace('⌘', 'Meta+').replace('↩', 'Enter').replace('⇥', 'Tab').replace('esc', 'Escape').replace('⌫', 'Backspace');
 
+// That goes wherever you are, and whatever is on top.
+const endsRecording = (id) => !!live && (id === 'dictate' || id === 'voice');
+
 function run(id) {
-  const c = COMMANDS[id], ends = id === 'voice' && !!live; // that goes wherever you are, and whatever is on top
-  if (!ends && (document.querySelector('dialog[open]') || (c.can && !c.can()))) return false;
+  const c = COMMANDS[id];
+  if (!endsRecording(id) && (document.querySelector('dialog[open]') || (c.can && !c.can()))) return false;
   c.run();
   return true;
 }
@@ -105,8 +109,8 @@ function onKey(e) {
     onKey.held = setTimeout(() => { shownFor = listed().slice(0, 9).map((r) => r.dataset.id || r); document.body.classList.add('keys'); }, 350);
     return;
   }
-  const pressed = chord(e);
-  if (document.querySelector('.menu, dialog[open]') && !(live && pressed === COMMANDS.voice.key)) return; // they have their own
+  const pressed = chord(e), id = Object.keys(COMMANDS).find((k) => COMMANDS[k].key === pressed);
+  if (document.querySelector('.menu, dialog[open]') && !endsRecording(id)) return; // they have their own
   const typing = e.target.matches?.('input, textarea');
   if (pressed === '⌘Z') {
     // In a text with words in it, ⌘Z is about the words.
@@ -117,8 +121,7 @@ function onKey(e) {
   if (jump) { e.preventDefault(); press(rowsWithKeys()[jump[1] - 1]); return; }
   if (pressed === 'esc' && settingsPage.isOpen() && !(typing && e.target.value)) { e.preventDefault(); settingsPage.close(); return; }
   if (pressed === '⌘F') { e.preventDefault(); run('search'); return; } // what other apps call it
-  const id = Object.keys(COMMANDS).find((k) => COMMANDS[k].key === pressed);
-  if (id === 'voice' && e.repeat) { e.preventDefault(); return; } // held too long, it would start and stop
+  if ((id === 'dictate' || id === 'voice') && e.repeat) { e.preventDefault(); return; } // held too long, it would start and stop
   if (id && !(id === 'confirm' && typing)) { if (run(id)) e.preventDefault(); return; }
   // In the list: up and down, and from the search into it.
   const rows = listed().map((r) => r.querySelector('.main, .open'));
@@ -156,6 +159,7 @@ async function menuBar() {
   if (!M) return; // the test without a window
   const native = (key) => key.replace('⌃', 'Ctrl+').replace('⌥', 'Alt+').replace('⇧', 'Shift+').replace('⌘', 'Cmd+').replace('⇥', 'Tab').replace('↑', 'Up').replace('↓', 'Down');
   const updates = await invoke('updates').catch(() => null);
+  delete inMenu.voice; // it may be gone
   const part = async (p) => {
     if (!COMMANDS[p]) return M.PredefinedMenuItem.new({ item: p });
     // A single & would mark a letter, as on Windows, and be gone.
@@ -168,7 +172,7 @@ async function menuBar() {
     sub('File', 'CloseWindow'),
     sub('Edit', 'Undo', 'Redo', 'Separator', 'Cut', 'Copy', 'Paste', 'SelectAll', 'Separator', 'search'),
     sub('View', 'all', 'toreply', 'unread', 'official', 'filter', 'Separator', 'space-all', ...spaces().slice(0, 8).map((_, i) => `space-${i + 1}`), 'Separator', 'sidebar', 'Fullscreen'),
-    sub('Chat', 'reply', 'react', 'earlier', 'later', 'attach', 'voice', 'Separator', 'settle', 'snooze', 'mute', 'pin', 'move', 'agents', 'Separator', 'next', 'previous'),
+    sub('Chat', 'reply', 'react', 'earlier', 'later', 'attach', 'dictate', ...(recordsVoice() ? ['voice'] : []), 'Separator', 'settle', 'snooze', 'mute', 'pin', 'move', 'agents', 'Separator', 'next', 'previous'),
     windows,
   ]) });
   await bar.setAsAppMenu();
@@ -190,11 +194,12 @@ function menuFor(c) {
   say('agents', c && kept(c) ? 'Let Agents Read It' : 'Keep from Agents');
   inMenu.agents?.setEnabled(COMMANDS.agents.can());
   for (const id of ['reply', 'earlier', 'later']) inMenu[id]?.setEnabled(!!c);
+  inMenu.dictate?.setEnabled(!!c || !!live);
   inMenu.react?.setEnabled(!!c?.reactions);
   inMenu.attach?.setEnabled(!!c?.files);
   inMenu.voice?.setEnabled(!!c?.voice || !!live);
   if ($('attach')) $('attach').hidden = !c?.files;
-  if ($('voice')) $('voice').hidden = !c?.voice && !live;
+  showButtons();
 }
 
 function startKeys() {

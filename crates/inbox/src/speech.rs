@@ -119,24 +119,23 @@ const SANDBOX: &str = r#"(version 1)
 /// The name of that folder.
 const CACHE: &str = "org.local-inbox.speech";
 
-/// Longest one message may take. Most take less than a second.
-const PATIENCE: Duration = Duration::from_secs(1800);
-
-/// What is said in a sound; nothing if there are no words in it.
-pub fn transcribe(sound: &[u8]) -> Result<String> {
+/// What is said in a sound; nothing if there are no words in it. It may take so long
+/// at most; nearly always it is less than a second. `awaited`: the user sits there and
+/// waits for it, so it doesn't step back behind everything else.
+pub fn transcribe(sound: &[u8], longest: Duration, awaited: bool) -> Result<String> {
     let program = program().context("the program that writes speech down is missing")?;
     let model = Model::wanted();
     ensure!(model.there(), "the speech model isn’t here yet");
-    sokki::run_for(PATIENCE, in_sandbox(&program, &model.place())?.args(["transcribe", "-", "--model"]).arg(model.place().canonicalize()?), sound)
+    sokki::run_for(longest, in_sandbox(&program, &model.place(), awaited)?.args(["transcribe", "-", "--model"]).arg(model.place().canonicalize()?), sound)
 }
 
-fn in_sandbox(program: &Path, model: &Path) -> Result<Command> {
+fn in_sandbox(program: &Path, model: &Path, awaited: bool) -> Result<Command> {
     let (program, model) = (program.canonicalize()?, model.canonicalize()?);
     let cache = cache_dir()?.join(CACHE);
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&cache)?;
     // Whatever the user does on this Mac goes first.
     let mut command = Command::new("/usr/bin/nice");
-    command.args(["-n", "10", "/usr/bin/sandbox-exec", "-p", SANDBOX]);
+    command.args(["-n", if awaited { "0" } else { "10" }, "/usr/bin/sandbox-exec", "-p", SANDBOX]);
     for (name, path) in [("ME", &*program), ("DIR", program.parent().context("a program without a folder")?), ("MODEL", &*model), ("CACHE", &*cache)] {
         let mut value = std::ffi::OsString::from(name);
         value.push("=");
@@ -287,7 +286,7 @@ mod tests {
     fn everywhere_it_is_said_how_large_the_model_is_it_is_that_large() {
         let size = format!("{} MB", megabytes(MODEL.1));
         let here = |file| std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(file)).unwrap();
-        for file in ["crates/inbox/src/settings.rs", "README.md", "docs/architecture.md"] {
+        for file in ["crates/inbox/src/settings.rs", "app/ui/dictate.js", "README.md", "docs/architecture.md"] {
             assert!(here(file).contains(&size), "{file} doesn't say {size}");
         }
     }
@@ -302,7 +301,7 @@ mod tests {
         std::fs::write(&letter, "Dear Ada").unwrap();
         let does = |program: &str, args: &[&str]| {
             let run = |mut c: Command| c.args(args).stdin(Stdio::null()).output().unwrap().status.success();
-            (run(Command::new(program)), run(in_sandbox(Path::new(program), &model).unwrap()))
+            (run(Command::new(program)), run(in_sandbox(Path::new(program), &model, false).unwrap()))
         };
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port().to_string();

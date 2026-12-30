@@ -112,7 +112,7 @@ impl Mac {
         for var in ["DATA", "SECRETS", "LOGS", "AGENTS"] {
             c.env(format!("LOCAL_INBOX_{var}"), self.dir.path());
         }
-        c.env("LOCAL_INBOX_LABELS", "org.local-inbox-none").env("HOME", self.dir.path());
+        c.env("LOCAL_INBOX_LABELS", "org.local-inbox-none").env("HOME", self.dir.path()).env("TMPDIR", self.dir.path());
         c.args(args).env("LOCAL_INBOX_TRANSCRIBER", self.at("sokki"));
         c
     }
@@ -153,6 +153,21 @@ fn row(id: &str, done: i64, tries: i64) -> (String, i64, i64) {
     (id.to_string(), done, tries)
 }
 
+/// `inbox voice FILE` by hand, while the service writes a message down.
+#[test]
+fn two_at_once_each_get_their_own_words() {
+    let mac = Mac::new();
+    mac.sokki("#!/bin/sh\nsleep 1\ncat \"$2\"\n");
+    let all: Vec<_> = ["bis Donnerstag", "bis Freitag"].iter().enumerate().map(|(i, words)| {
+        let file = mac.at(&format!("{i}.ogg"));
+        std::fs::write(&file, words).unwrap();
+        (words, mac.command(&["voice", file.to_str().unwrap()]).stdout(std::process::Stdio::piped()).spawn().unwrap())
+    }).collect();
+    for (words, one) in all {
+        assert_eq!(String::from_utf8(one.wait_with_output().unwrap().stdout).unwrap().trim(), *words);
+    }
+}
+
 const WORDS: &[u8] = b"OggS words";
 const BROKEN: &[u8] = b"OggS broken";
 
@@ -165,7 +180,7 @@ fn no_message_is_given_up_because_sokki_cannot_work() {
         assert!(why.contains("no voice message can be written down now: the speech model isn't here yet"), "{why}");
     }
     assert_eq!(mac.tried(), ["$a", "$b", "$c", "$d"].map(|id| row(id, 0, 0)), "each had a turn, and none of them counts");
-    assert!(!mac.at("voice.tmp").exists());
+    assert!(std::fs::read_dir(mac.dir.path()).unwrap().flatten().all(|f| !f.file_name().to_string_lossy().starts_with("corvy-voice")), "no sound stays");
     let said = mac.run(&["settings", "voice-text"]).unwrap();
     assert!(said.contains("Sokki can’t write anything down right now"), "{said}");
 

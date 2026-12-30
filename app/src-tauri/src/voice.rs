@@ -1,7 +1,11 @@
-//! The voice messages the user records (recorder.rs listens). From its first moment
-//! a recording is a file in the reply field like any other (attach.rs): it can be
-//! sent before it is ready, even before it has ended, and then goes as soon as it
-//! is. What is different: nobody has it anywhere else, so it outlasts a restart.
+//! What the user says (recorder.rs listens): voice messages, and what they dictate.
+//! From its first moment a voice message is a file in the reply field like any other
+//! (attach.rs): it can be sent before it is ready, even before it has ended, and then
+//! goes as soon as it is. What is different: nobody has it anywhere else, so it
+//! outlasts a restart.
+//!
+//! What is dictated is never sent. It becomes words in the reply field, and is gone
+//! once they are there; until then it is kept like a voice message.
 //!
 //! Each lies in a folder of its own, `recordings/ID` in the data folder, only for
 //! the user to read, until it is sent or thrown away: `sound.wav`, `ready` (what
@@ -13,19 +17,21 @@
 //! for, the window offers to show it in the Finder.
 
 use anyhow::{anyhow, ensure, Context, Result};
-use inbox::config;
+use inbox::config::{self, Settings};
 use inbox::files::Ready;
 use inbox::sound;
 use inbox::store::Store;
 use inbox::voice::{Way, SHORTEST};
+use inbox::NoDictation;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::btree_map::{BTreeMap, Entry};
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 use tauri::{Emitter, Manager};
 
@@ -35,6 +41,9 @@ use crate::{attach, drafts, err, outbox, recorder, Res};
 struct About {
     chat_id: String,
     seconds: Option<f64>,
+    /// It is dictated: only its words are wanted.
+    #[serde(default)]
+    to_text: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -60,9 +69,9 @@ fn all() -> PathBuf {
 }
 
 impl Recording {
-    fn begin(chat_id: &str) -> Result<Recording> {
+    fn begin(chat_id: &str, to_text: bool) -> Result<Recording> {
         let id = format!("v{:x}", jiff::Timestamp::now().as_microsecond());
-        let recording = Recording { id, about: About { chat_id: chat_id.into(), seconds: None } };
+        let recording = Recording { id, about: About { chat_id: chat_id.into(), seconds: None, to_text } };
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(recording.folder())?;
         recording.save()?;
         Ok(recording)
@@ -149,6 +158,7 @@ fn my_turn() -> MutexGuard<'static, ()> {
 pub fn ready(chat: &str, folder: &Path) -> Result<Ready> {
     let id = folder.file_name().and_then(|name| name.to_str()).context("a folder without a name")?;
     let mut recording = Recording::load(id.into())?;
+    ensure!(!recording.about.to_text, "What you dictate isn’t sent.");
     recording.finish().map_err(|e| anyhow!("The recording can’t be read: {e:#}."))?;
     ensure!(recording.meant(), "It was too short to keep.");
     let store = Store::open_read(&config::index_path())?;
@@ -225,6 +235,24 @@ fn recordings() -> Vec<Recording> {
 
 /// What the window says in its own words.
 const NO_PERMISSION: &str = "no-permission";
+const NO_MODEL: &str = "no-model";
+
+/// The longest that can be dictated, in seconds. It is written down as a whole.
+const DICTATED: u32 = 600;
+
+/// How long a recording for this chat may be, or why there can't be one now.
+fn longest(store: &Store, chat: &str, to_text: bool) -> Result<u32, String> {
+    if to_text {
+        return inbox::can_dictate(store).map(|()| DICTATED).map_err(|why| match why {
+            NoDictation::Off => NO_MODEL.into(),
+            NoDictation::Because(why) => why,
+        });
+    }
+    if !Settings::load().record_voice {
+        return Err("Recording voice messages is turned off in the settings.".into());
+    }
+    way(store, chat).map(|way| way.longest).map_err(err)
+}
 
 /// How often the window went away.
 static AWAY: AtomicU64 = AtomicU64::new(0);
@@ -261,13 +289,14 @@ fn wanted(press: String) -> impl Fn() -> bool + Clone {
 }
 
 /// Starts a recording for this chat and returns its number. The first time, macOS
-/// asks the user whether Corvy may listen, and this waits for the answer.
+/// asks the user whether Corvy may listen, and this waits for the answer. `to_text`:
+/// only its words are wanted.
 #[tauri::command]
-pub async fn record(app: tauri::AppHandle, chat_id: String, press: String) -> Result<String, String> {
+pub async fn record(app: tauri::AppHandle, chat_id: String, press: String, to_text: bool) -> Result<String, String> {
     let wanted = wanted(press);
     tauri::async_runtime::spawn_blocking(move || {
         let store = Store::open_read(&config::index_path()).map_err(err)?;
-        let way = way(&store, &chat_id).map_err(err)?;
+        let longest = longest(&store, &chat_id, to_text)?;
         let source = recorder::Source::now()?;
         if !source.allowed() {
             return Err(NO_PERMISSION.into());
@@ -276,9 +305,9 @@ pub async fn record(app: tauri::AppHandle, chat_id: String, press: String) -> Re
         if !wanted() || !app.get_webview_window("main").is_some_and(|w| w.is_visible().unwrap_or(false)) {
             return Err(recorder::NOT_WANTED.into());
         }
-        let recording = Recording::begin(&chat_id).map_err(|e| format!("The recording can’t be kept: {e:#}."))?;
+        let recording = Recording::begin(&chat_id, to_text).map_err(|e| format!("The recording can’t be kept: {e:#}."))?;
         let tell = move |what| { let _ = app.emit("recording", what); };
-        if let Err(e) = recorder::start(source, &recording.id, &recording.sound(), way.longest, wanted, tell) {
+        if let Err(e) = recorder::start(source, &recording.id, &recording.sound(), longest, wanted, tell) {
             clear(&recording.folder());
             return Err(e);
         }
@@ -309,6 +338,49 @@ pub async fn recorded(app: tauri::AppHandle, id: String) -> Res {
     .map_err(err)?
 }
 
+/// Ends what is being dictated and returns its words, or null if it was too short to
+/// be meant. The sound stays until the window has the words where they belong, and
+/// says so (`detach`).
+#[tauri::command]
+pub async fn write_down(id: String) -> Res {
+    tauri::async_runtime::spawn_blocking(move || {
+        recorder::stop_only(&id); // at once, whoever is before it
+        in_turn(&id, || words(&id, inbox::write_down_dictated))
+    })
+    .await
+    .map_err(err)?
+}
+
+fn words(id: &str, listen: impl FnOnce(&Path) -> Result<String>) -> Res {
+    let mut found = recordings().into_iter().find(|r| r.id == id).context("It is gone.").map_err(err)?;
+    let whole = found.finish();
+    if !found.meant() {
+        attach::remove(id, Duration::ZERO);
+        return Ok(Value::Null);
+    }
+    whole.map_err(|e| format!("It can’t be read: {e:#}."))?;
+    listen(&found.sound()).map(Value::from).map_err(err)
+}
+
+/// What was said first is written down first: so its words are in the field first. A
+/// number tells when it began.
+fn in_turn<T>(id: &str, work: impl FnOnce() -> T) -> T {
+    static WAITING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    static NEXT: Condvar = Condvar::new();
+    let all = || WAITING.lock().unwrap_or_else(|broken| broken.into_inner());
+    struct Turn<'a>(&'a str);
+    impl Drop for Turn<'_> {
+        fn drop(&mut self) {
+            WAITING.lock().unwrap_or_else(|broken| broken.into_inner()).remove(self.0);
+            NEXT.notify_all();
+        }
+    }
+    all().insert(id.into());
+    let _turn = Turn(id);
+    drop(NEXT.wait_while(all(), |all| all.first().is_some_and(|first| first != id)));
+    work()
+}
+
 /// What waits in the reply fields since before the window was there: before Corvy
 /// last ended, or before the page was loaded anew. Then nothing shows that it
 /// still listens, so it stops. They aren't made ready yet: that may take long.
@@ -320,7 +392,7 @@ pub async fn recordings_left() -> Res {
             return Ok(json!({ "waiting": [], "lost": 0 })); // they belong to the Corvy that runs
         }
         recorder::stop();
-        let waiting: Vec<Value> = left().into_iter().filter(|r| !attach::goes(&r.id)).map(|r| json!({ "chat_id": r.about.chat_id, "card": r.card() })).collect();
+        let waiting: Vec<Value> = left().into_iter().filter(|r| !attach::goes(&r.id)).map(|r| json!({ "chat_id": r.about.chat_id, "to_text": r.about.to_text, "card": r.card() })).collect();
         Ok(json!({ "waiting": waiting, "lost": lost().len() }))
     })
     .await
@@ -371,9 +443,17 @@ mod tests {
     }
 
     fn record(seconds: f64) -> Recording {
-        let r = Recording::begin("!a:x").unwrap();
+        let r = Recording::begin("!a:x", false).unwrap();
         std::fs::write(r.sound(), sound::wav(&vec![0.1; (seconds * sound::RATE as f64) as usize])).unwrap();
         std::thread::sleep(Duration::from_millis(1));
+        r
+    }
+
+    fn dictate(seconds: f64) -> Recording {
+        let mut r = record(seconds);
+        r.about.to_text = true;
+        r.save().unwrap();
+        attach::recorded(&r.id, "!a:x", r.folder());
         r
     }
 
@@ -435,6 +515,38 @@ mod tests {
         std::fs::remove_file(all_of_it[0].sound()).unwrap();
         restore();
         assert!(lost().len() == 2 && !all_of_it[0].folder().exists());
+    }
+
+    /// The sound stays until the window says that the words are in the field, also over a
+    /// restart, and whatever goes wrong; and it can't be sent.
+    #[test]
+    fn what_is_dictated_becomes_words_and_waits_until_they_are_there() {
+        let (one, slip) = (dictate(2.0), dictate(0.3));
+        assert_eq!(words(&slip.id, |_| panic!("nobody has to listen to that")), Ok(Value::Null));
+        assert!(!slip.folder().exists());
+        assert_eq!(words(&one.id, |_| Err(anyhow!("Open Sokki."))), Err("Open Sokki.".into()));
+        assert_eq!(words(&one.id, |sound| Ok(format!("{:.0} seconds", sound::measure(sound)?.0))), Ok(json!("2 seconds")));
+        assert!(ready("!a:x", &one.folder()).unwrap_err().to_string().contains("isn’t sent"));
+        restore();
+        assert!(left().iter().any(|r| r.id == one.id && r.about.to_text), "until then it isn't gone");
+        attach::detach(one.id.clone());
+        assert!(!one.folder().exists());
+        assert_eq!(words(&one.id, |_| Ok(String::new())), Err("It is gone.".into()));
+        // One from before there was dictating.
+        assert!(!serde_json::from_str::<About>(r#"{"chat_id":"!a:x","seconds":2.0}"#).unwrap().to_text);
+    }
+
+    #[test]
+    fn what_was_said_first_is_written_down_first() {
+        let done = Mutex::new(vec![]);
+        std::thread::scope(|s| {
+            let work = |id, ms| { let done = &done; move || in_turn(id, || { std::thread::sleep(Duration::from_millis(ms)); done.lock().unwrap().push(id) }) };
+            for (id, ms) in [("v1", 300), ("v3", 0), ("v2", 50)] {
+                s.spawn(work(id, ms));
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        assert_eq!(*done.lock().unwrap(), ["v1", "v2", "v3"]);
     }
 
     /// Esc, and Corvy ends in the same moment: it is gone, though nobody has

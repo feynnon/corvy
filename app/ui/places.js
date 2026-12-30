@@ -393,7 +393,7 @@ const rowOfChat = (id) => document.querySelector(`#chats .row[data-id="${CSS.esc
 function drawHead(c) {
   const where = standing(c), all = access().networks.includes(c.network);
   const people = c.kind === 'group' && c.members.length ? `${c.members.length + 1} people` : '';
-  const drawn = [people, where, c.snoozed_until, spaceName(c.workspace), kept(c), all, !!c.reactions, !!c.files].join();
+  const drawn = [people, where, c.snoozed_until, spaceName(c.workspace), kept(c), all, !!c.reactions, !!c.files, !!c.voice && recordsVoice()].join();
   const same = state.info?.chat_id === c.chat_id && $('marks').dataset.drawn === drawn;
   state.info = c;
   drawToEnd();

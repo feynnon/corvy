@@ -1,12 +1,15 @@
-// Voice messages you record. The app listens (recorder.rs) and keeps what it heard,
-// also over a restart (voice.rs). A recording is a file in the field like any other:
-// it waits there and goes with ↩ (outbox.js), also before it is ready. Here are only
-// its button, the line while it is recorded, and its card.
+// Recording what you say: to dictate, or as a voice message if you turned that on in
+// the settings. The app listens (recorder.rs) and keeps what it heard, also over a
+// restart (voice.rs). A voice message is a file in the field like any other: it waits
+// there and goes with ↩ (outbox.js), also before it is ready. Here are the buttons,
+// the line while something is recorded, and the card of a voice message; what becomes
+// of what you dictate is in dictate.js.
 // Loaded after files.js, before app.js.
 'use strict';
 
 // The one that is being recorded, and never without its line in the window:
 //   chat     where it began; going to another one ends it
+//   toText   it is dictated
 //   press    which press it was, so that it can be called off before it has a number
 //   id       its number; none until the app listens
 //   levels   how loud it was every 50 ms, 0 to 100
@@ -14,22 +17,24 @@
 let live = null;
 let over = null; // the last one that ended by itself: that may be said before its number is known
 
-const takesVoice = () => !!here() && !!chat()?.voice;
-const NO_MICROPHONE = 'Corvy may not use the microphone. Allow it in System Settings under Privacy & Security, Microphone, then record again.';
+const recordsVoice = () => !!state.status?.records_voice; // the setting
+const takesVoice = () => !!here() && !!chat()?.voice && recordsVoice();
+const NO_MICROPHONE = 'Corvy may not use the microphone. Allow it in System Settings under Privacy & Security, Microphone, then try again.';
 const TOO_SHORT = 'That was too short to keep. Press once to start and once to stop.';
 const ENDED = {
   gone: 'The microphone was gone, so the recording ended there.',
-  silent: 'The microphone gave no sound. Choose another one in System Settings under Sound, then record again.',
+  silent: 'The microphone gave no sound. Choose another one in System Settings under Sound, then try again.',
   locked: 'The screen was locked, so the recording ended there.',
   slept: 'The Mac went to sleep, so the recording ended there.',
   long: 'The recording ended there: a voice message can’t be longer in this chat.',
 };
+const TEN_MINUTES = 'The recording ended there: ten minutes is the longest you can dictate at once.';
 
-// The button and its key: starts, and ends what is running. You see it at once,
+// A button and its key: starts, and ends what is running. You see it at once,
 // though it takes a moment until the app listens.
-async function recordVoice() {
+async function record(toText) {
   if (live) { stopRecording(); return; }
-  const chat = here(), it = live = { chat, press: Math.random().toString(36).slice(2), seconds: 0, levels: [] };
+  const chat = here(), it = live = { chat, toText, press: Math.random().toString(36).slice(2), seconds: 0, levels: [] };
   hush();
   trouble(chat);
   drawVoice();
@@ -37,14 +42,14 @@ async function recordVoice() {
   setTimeout(() => { if (live === it && !it.id) { it.asks = true; drawFiles(); } }, SOON);
   let id;
   try {
-    await recordVoice.ready;
+    await record.ready;
     if (live !== it) return;
-    id = await invoke('record', { chatId: chat, press: it.press });
+    id = await invoke('record', { chatId: chat, press: it.press, toText });
   } catch (e) {
     if (live !== it) return;
     live = null;
     drawVoice();
-    trouble(chat, e === 'no-permission' ? NO_MICROPHONE : String(e));
+    trouble(chat, { 'no-permission': NO_MICROPHONE, 'no-model': NO_MODEL }[e] || String(e));
     return;
   }
   // You thought better of it, and it began in the same moment.
@@ -53,20 +58,21 @@ async function recordVoice() {
   drawFiles();
   if (over === id || !inSight(it)) stopRecording();
 }
-recordVoice.ready = Promise.resolve(); // what is left from before is read first
+record.ready = Promise.resolve(); // what is left from before is read first
 
 // It is a card in the field at once, and can be sent; the app makes the message out
-// of it meanwhile. Before the app listens there is nothing to keep. `away`: you don't
+// of it meanwhile, or words if it is dictated. Before the app listens there is nothing to keep. `away`: you don't
 // want it; `why`: it ended by itself.
 function stopRecording(away, why) {
   const it = live;
   if (!it) return;
   live = null;
   drawVoice();
-  const { chat, press, id, seconds, levels } = it;
+  const { chat, toText, press, id, seconds, levels } = it;
   if (!id) { invoke('never_mind', { press }).catch(() => {}); return; }
-  const card = { id, name: 'Voice message', looks: 'voice', type: 'audio/wav', words: 0, duration: seconds * 1000, bars: inBars(levels) };
+  const card = toText ? { id, toText, duration: seconds * 1000 } : { id, name: 'Voice message', looks: 'voice', type: 'audio/wav', words: 0, duration: seconds * 1000, bars: inBars(levels) };
   if (away) { throwAway(chat, card); return; }
+  if (toText) { writeDown(chat, card, why); return; }
   make(chat, card, why);
   addRecording(chat, card);
   if (why) trouble(chat, why);
@@ -107,7 +113,7 @@ function addRecording(chat, card) {
 const SLIP = 700; // shorter than that it was never meant (inbox/src/voice.rs)
 function throwAway(chat, card) {
   card.making = null;
-  drop(chat, [card.id]);
+  if (card.toText) notInTheField(chat, card); else drop(chat, [card.id]);
   trouble(chat);
   if (here() === chat) $('reply').focus({ preventScroll: true });
   // In turn with what you send: if you take it back and press ↩, it is there again by then.
@@ -115,9 +121,10 @@ function throwAway(chat, card) {
   discard(false);
   if (card.duration < SLIP) { card.told.then(() => detach(card)); return; }
   const timer = setTimeout(() => detach(card), 6000);
-  toast('Recording discarded', () => {
+  toast(card.toText ? 'Dictation discarded' : 'Recording discarded', () => {
     clearTimeout(timer);
     discard(true);
+    if (card.toText) { writeDown(chat, card); return; }
     if (!card.ready) card.told.then(() => make(chat, card));
     addRecording(chat, card);
   });
@@ -128,7 +135,7 @@ const inSight = (it) => !!it.line?.getClientRects().length;
 function listened({ id, seconds, level, ended, why }) {
   if (ended) over = id;
   if (!live?.id || id !== live.id) return;
-  if (ended || !inSight(live)) { stopRecording(false, ENDED[why]); return; }
+  if (ended || !inSight(live)) { stopRecording(false, live.toText && why === 'long' ? TEN_MINUTES : ENDED[why]); return; }
   live.seconds = seconds;
   live.levels.push(level);
   drawLevels(live);
@@ -136,18 +143,32 @@ function listened({ id, seconds, level, ended, why }) {
 
 // --- what it looks like -----------------------------------------------------------
 
-const voiceButton = (c) => el('button', { type: 'button', id: 'voice', class: 'tool', hidden: !c.voice, onclick: () => run('voice') });
+// By their names in keys.js. While one of them runs, the other isn't there: both keys
+// end it.
+const BUTTONS = {
+  voice: { sign: 'audio', word: 'Voice', name: 'Record a voice message', stop: 'Stop recording', ends: 'Stop Recording' },
+  dictate: { sign: 'dictate', word: 'Dictate', name: 'Dictate', stop: 'Stop dictating', ends: 'Stop Dictating' },
+};
+const running = () => live && (live.toText ? 'dictate' : 'voice');
+const recordButtons = () => Object.keys(BUTTONS).map((id) => el('button', { type: 'button', id, class: 'tool', hidden: id === 'voice', onclick: () => run(id) }));
 
 function drawVoice() {
-  const b = $('voice'), on = !!live && live.chat === here();
-  inMenu.voice?.setText(live ? 'Stop Recording' : COMMANDS.voice.menu);
-  if (!b) return;
-  const { key } = COMMANDS.voice, name = on ? 'Stop recording' : 'Record a voice message';
-  for (const [k, v] of Object.entries({ 'aria-label': name, title: `${name} (${key})`, 'aria-keyshortcuts': spoken(key) })) b.setAttribute(k, v);
-  b.replaceChildren(on ? el('span', { class: 'on' }) : drawing('audio'), el('span', { class: 'word', text: on ? 'Stop' : 'Voice' }), kbd(key));
-  b.classList.toggle('listens', on);
-  b.hidden = !on && !takesVoice();
+  for (const [id, { sign, word, name, stop, ends }] of Object.entries(BUTTONS)) {
+    const b = $(id), on = running() === id, { key, menu } = COMMANDS[id];
+    inMenu[id]?.setText(on ? ends : menu);
+    if (!b) continue;
+    const says = on ? stop : name;
+    for (const [k, v] of Object.entries({ 'aria-label': says, title: `${says} (${key})`, 'aria-keyshortcuts': spoken(key) })) b.setAttribute(k, v);
+    b.replaceChildren(on ? el('span', { class: 'on' }) : drawing(sign), el('span', { class: 'word', text: on ? 'Stop' : word }), kbd(key));
+    b.classList.toggle('listens', on);
+  }
+  showButtons();
   drawFiles();
+}
+function showButtons() {
+  if (!$('voice')) return;
+  $('voice').hidden = live ? live.toText : !takesVoice();
+  $('dictate').hidden = !!live && !live.toText;
 }
 
 // Where its card will be, while it is recorded.
@@ -155,8 +176,8 @@ function recordingLine(chat) {
   const it = live?.chat === chat ? live : null;
   if (!it) return null;
   if (it.asks) return el('div', { class: 'line', role: 'listitem' }, el('span', { class: 'how', role: 'status', text: 'Waiting for the microphone…' }));
-  it.line ??= el('div', { class: 'line recording', role: 'listitem' }, el('span', { class: 'on', role: 'status', text: 'Recording' }), el('span', { class: 'time', role: 'timer', text: clock(0) }), levels(),
-    el('button', { type: 'button', class: 'act', 'aria-label': 'Discard the recording', title: 'Discard (esc)', 'aria-keyshortcuts': 'Escape', onclick: () => stopRecording(true) }, drawing('close'), kbd('esc')));
+  it.line ??= el('div', { class: 'line recording', role: 'listitem' }, el('span', { class: 'on', role: 'status', text: it.toText ? 'Dictating' : 'Recording' }), el('span', { class: 'time', role: 'timer', text: clock(0) }), levels(),
+    el('button', { type: 'button', class: 'act', 'aria-label': it.toText ? 'Discard what you said' : 'Discard the recording', title: 'Discard (esc)', 'aria-keyshortcuts': 'Escape', onclick: () => stopRecording(true) }, drawing('close'), kbd('esc')));
   return it.line;
 }
 
@@ -204,19 +225,20 @@ function drawLevels(it) {
 // was, least of all after a crash, so it is said.
 function startVoice() {
   listen('recording', (e) => listened(e.payload));
-  recordVoice.ready = invoke('recordings_left').catch(() => ({ waiting: [], lost: 0 })).then(({ waiting, lost }) => {
-    for (const { chat_id, card } of waiting) {
+  record.ready = invoke('recordings_left').catch(() => ({ waiting: [], lost: 0 })).then(({ waiting, lost }) => {
+    for (const { chat_id, card, to_text } of waiting) {
+      if (to_text) { writeDown(chat_id, { ...card, toText: true }); continue; }
       Object.assign(card, { whole: true });
       make(chat_id, card);
       addRecording(chat_id, card);
     }
-    stillThere([...new Set(waiting.map((one) => one.chat_id))].filter((id) => id !== here()), lost);
+    stillThere([...new Set(waiting.filter((one) => !one.to_text).map((one) => one.chat_id))].filter((id) => id !== here()), lost);
   });
 }
 async function stillThere(chats, lost) {
   if (!chats.length && !lost) return;
   const names = await Promise.all(chats.map((chatId) => invoke('chat', { chatId }).then((c) => c.title, () => 'another chat')));
   const says = [names.length && `${new Intl.ListFormat('en').format(names)}: a voice message you recorded waits there. It isn’t sent.`,
-    lost && (lost > 1 ? `${lost} voice messages you recorded are still here, but Corvy can’t say any more which chats they were for.` : 'A voice message you recorded is still here, but Corvy can’t say any more which chat it was for.')];
+    lost && (lost > 1 ? `${lost} recordings of yours are still here, but Corvy can’t say any more which chats they were for.` : 'A recording of yours is still here, but Corvy can’t say any more which chat it was for.')];
   notice(says.filter(Boolean).join(' '), false, lost && el('button', { type: 'button', class: 'btn', text: 'Show in Finder', onclick: () => invoke('show_lost').catch((e) => notice(String(e), true)) }));
 }

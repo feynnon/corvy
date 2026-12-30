@@ -1,7 +1,9 @@
 // Recording voice messages, part of ui-smoke.mjs: a stand-in for voice.rs and
 // recorder.rs, and what the window does with them. All made up, nothing listens.
+// What is dictated is recorded in the same way: dictate.mjs.
 import { join } from 'node:path';
 import { askedFor, recordingWaits } from './files.mjs';
+import { switchTo } from './settings.mjs';
 import { server, tell as tellSent } from './outbox.mjs';
 
 const RATE = 8000, LONG = 7;
@@ -21,11 +23,12 @@ export const SPEECH = (() => {
 // `late`: that came too late; `slow`: until then it isn't whole; `short`: only a
 // slip of the finger; `trouble`: why it can't be sent; `stops`: until then the
 // microphone goes on after a recording was discarded; `lost`: how many wait of which
-// nobody knows the chat.
-const mic = { asked: [], last: 1000, whole: new Map(), asks: null, off: new Set(), late: false, slow: null, fails: null, short: false, left: [], lost: 0, stops: null, trouble: undefined };
+// nobody knows the chat; `words`: what was said, or how it goes when that is written
+// down.
+export const mic = { asked: [], last: 1000, whole: new Map(), asks: null, off: new Set(), late: false, slow: null, fails: null, short: false, left: [], lost: 0, stops: null, trouble: undefined, words: () => '' };
 const cardOf = (id) => ({ id, name: 'Voice message', looks: 'voice', type: 'audio/wav', words: 0, duration: LONG * 1000 });
 export function recorder(cmd, args) {
-  if (!['record', 'never_mind', 'recorded', 'recordings_left', 'discard', 'show_lost', 'microphone_settings'].includes(cmd)) return undefined;
+  if (!['record', 'never_mind', 'recorded', 'write_down', 'recordings_left', 'discard', 'show_lost', 'microphone_settings'].includes(cmd)) return undefined;
   mic.asked.push({ cmd, ...args });
   switch (cmd) {
     case 'record': return (async () => {
@@ -46,7 +49,8 @@ export function recorder(cmd, args) {
       const { duration, ...card } = cardOf(args.id);
       return trouble ? { ...card, trouble } : { ...card, duration, size: 40_000 };
     })();
-    case 'recordings_left': return { waiting: mic.left, lost: mic.lost };
+    case 'write_down': return (async () => (mic.short ? null : mic.words(args.id)))();
+    case 'recordings_left': return { waiting: mic.left.map((one) => ({ to_text: false, ...one })), lost: mic.lost };
     case 'discard': return mic.stops;
     default: return null;
   }
@@ -67,7 +71,7 @@ export async function recording({ page, check, out, sent, open }) {
   const wrong = () => page.evaluate(() => document.querySelector('#unsent > div')?.innerText || '');
   const button = () => page.locator('#voice').innerText().then(plain);
   const shot = (name) => page.locator('.compose').screenshot({ path: join(out, name) });
-  const press = () => page.keyboard.press('Meta+d');
+  const press = () => page.keyboard.press('Meta+Shift+d');
   const listens = () => until(() => page.evaluate(() => !!live?.id));
   const record = async () => { await press(); await listens(); await speak(0, 3); };
   // What went: each message once, with its number. What stands in the chat last.
@@ -77,18 +81,28 @@ export async function recording({ page, check, out, sent, open }) {
   const news = () => page.evaluate(() => refreshMessages());
   const discarded = (id) => asked('discard').filter((a) => a.id === id).at(-1)?.back === false, gone = (id) => askedFor('detach').some((a) => a.id === id);
 
-  // A chat that takes none.
+  mic.asked.length = 0; // dictating came before
+  const v1 = `v${mic.last + 1}`;
+
+  // Only if you turned it on, and where the chat takes them.
+  const button_of_voice = () => page.locator('#voice').isVisible();
+  await open('Lea');
+  await press();
+  const off = !(await button_of_voice()) && !asked('record').length;
+  switchTo('voice-record', true);
+  await page.evaluate(() => { window.menusDrawn = 0; const again = menuBar.again; menuBar.again = () => { window.menusDrawn++; again(); }; return refreshStatus(); });
+  check(off && (await until(button_of_voice)) && (await page.evaluate(() => window.menusDrawn)) === 1, 'voice messages can’t be recorded until you turn that on; then the button is there, and the menu bar is drawn anew');
   await open('Jonas');
   await press();
-  check(!(await page.locator('#voice').isVisible()) && !asked('record').length, 'where a chat takes no voice messages there is no button for them, and ⌘D does nothing');
+  check(!(await button_of_voice()) && !asked('record').length, 'where a chat takes no voice messages there is no button for them, and ⇧⌘D does nothing');
 
   // Record, hear it, send it.
   await open('Lea');
-  check((await button()) === 'Voice ⌘D' && (await page.locator('#voice').getAttribute('aria-label')) === 'Record a voice message', 'beside Send is Voice, with its key');
+  check((await button()) === 'Voice ⇧⌘D' && (await page.locator('#voice').getAttribute('aria-label')) === 'Record a voice message', 'beside Send is Voice, with its key');
   let [asks, answered] = waits();
   mic.asks = asks;
   const at_once = await page.evaluate(() => { document.getElementById('voice').click(); return document.getElementById('files').innerText + document.getElementById('voice').innerText; }).then(plain);
-  check(at_once === 'Recording 0:00 escStop ⌘D', 'it is there with the click, before anyone answers: ' + at_once);
+  check(at_once === 'Recording 0:00 escStop ⇧⌘D', 'it is there with the click, before anyone answers: ' + at_once);
   await there('#files [role=status].how');
   check((await page.locator('#files').innerText()) === 'Waiting for the microphone…', 'if macOS asks whether Corvy may listen, it says so');
   const before = posted(), [first] = asked('record');
@@ -97,10 +111,10 @@ export async function recording({ page, check, out, sent, open }) {
   await press();
   answered();
   mic.asks = null;
-  check(called_off && (await listens()) && (await there(running)) && asked('never_mind').at(-1).press === first.press && asked('record').length === 2 && last() === 'v1001' && first.chatId === '!lea:x' && posted() === before, '↩ meanwhile calls it off and sends nothing, and the next press starts anew');
+  check(called_off && (await listens()) && (await there(running)) && asked('never_mind').at(-1).press === first.press && asked('record').length === 2 && last() === v1 && first.chatId === '!lea:x' && posted() === before, '↩ meanwhile calls it off and sends nothing, and the next press starts anew');
   await speak(0, 6.95);
   const strip = plain(await page.locator(running).innerText());
-  check(strip === 'Recording 0:06 esc' && (await button()) === 'Stop ⌘D', 'a recording shows its time, and the button ends it: ' + strip);
+  check(strip === 'Recording 0:06 esc' && (await button()) === 'Stop ⇧⌘D' && !(await page.locator('#dictate').isVisible()), 'a recording shows its time, and the button ends it: ' + strip);
   check(await page.evaluate(() => new Set(document.querySelector('.levels path').getAttribute('d').match(/v[\d.]+/g)).size > 10), 'and how loud it is');
   await tell({ id: 'v999', ended: true });
   check((await page.locator(running).count()) === 1, 'what is said about another one changes nothing');
@@ -116,7 +130,7 @@ export async function recording({ page, check, out, sent, open }) {
   let [slow, whole] = waits();
   mic.slow = slow;
   const ended = await page.evaluate(() => { document.getElementById('voice').click(); return [document.querySelector('#files .voice .time')?.textContent, document.querySelector('#files .voice .wave path')?.getAttribute('d').length > 100, document.querySelectorAll('#files .recording').length, document.getElementById('voice').innerText].join(); }).then(plain);
-  check(ended === '0:07,true,0,Voice ⌘D' && posted() === before, 'when it ends it waits in the field at once, with its length and its wave, and nothing is sent by itself: ' + ended);
+  check(ended === '0:07,true,0,Voice ⇧⌘D' && posted() === before, 'when it ends it waits in the field at once, with its length and its wave, and nothing is sent by itself: ' + ended);
   const drawn = await page.evaluate(() => document.querySelector('#files .voice .wave path').getAttribute('d'));
   await page.evaluate(() => { document.querySelector('#files .voice audio').muted = true; });
   await page.locator(card + ' .play').click();
@@ -129,10 +143,10 @@ export async function recording({ page, check, out, sent, open }) {
   await page.locator('#reply').focus();
   await page.evaluate(() => { window.itsPlayer = document.querySelector('#files .voice .sound'); });
   await page.keyboard.press('Enter');
-  check(await until(() => went('v1001').length === 1) && went('v1001')[0].chatId === '!lea:x' && !went('v1001')[0].text && (await said()) === 'sound 0:07' && !(await page.locator('#files > *').count()), '↩ sends it: it stands in the chat, and the field is empty');
+  check(await until(() => went(v1).length === 1) && went(v1)[0].chatId === '!lea:x' && !went(v1)[0].text && (await said()) === 'sound 0:07' && !(await page.locator('#files > *').count()), '↩ sends it: it stands in the chat, and the field is empty');
   check(await page.evaluate(() => [...document.querySelectorAll('audio')].every((a) => a.paused) && playing === null), 'and it stops playing');
   await news();
-  check(await until(() => page.evaluate(() => { const b = [...document.querySelectorAll('#msgs .msg')].at(-1); return b.id === 'm-$v1001' && b.querySelector('.sound') === window.itsPlayer; })), 'it is the same player all the way, also once the message is there');
+  check(await until(() => page.evaluate((v1) => { const b = [...document.querySelectorAll('#msgs .msg')].at(-1); return b.id === 'm-$' + v1 && b.querySelector('.sound') === window.itsPlayer; }, v1)), 'it is the same player all the way, also once the message is there');
 
   // ↩ while recording: ends it and sends it, after the words.
   await page.fill('#reply', 'Listen to this');
@@ -246,7 +260,7 @@ export async function recording({ page, check, out, sent, open }) {
   // Elsewhere meanwhile.
   await record();
   await open('Family');
-  check((await until(() => asked('recorded').at(-1).id === last())) && !(await page.locator('#files > *').count()) && (await button()) === 'Voice ⌘D', 'going to another chat ends the recording');
+  check((await until(() => asked('recorded').at(-1).id === last())) && !(await page.locator('#files > *').count()) && (await button()) === 'Voice ⇧⌘D', 'going to another chat ends the recording');
   await open('Lea');
   check(await there(card), 'which waits in its own');
   await page.keyboard.press('Meta+,');
@@ -285,12 +299,12 @@ export async function recording({ page, check, out, sent, open }) {
   await page.evaluate(() => { const c = state.info; c.voice = false; drawHead(c); document.body.append(el('dialog', { id: 'over' })); document.getElementById('over').showModal(); });
   const still = await page.locator('#voice').isVisible();
   await press();
-  check(still && (await page.evaluate(() => live)) === null, '⌘D ends it whatever lies over the window, and also if the chat takes none any more');
+  check(still && (await page.evaluate(() => live)) === null, '⇧⌘D ends it whatever lies over the window, and also if the chat takes none any more');
   await page.evaluate(() => { document.getElementById('over').remove(); state.info.voice = true; drawHead(state.info); });
   await page.locator(card + ' .away').click();
 
   // You leave while macOS asks, or think better of it: nobody listens behind your back.
-  for (const [how, act] of [['leave', () => open('Family')], ['press esc', () => page.keyboard.press('Escape')], ['press ⌘D again', press], ['press ↩', async () => { await page.keyboard.type('On my way'); await page.keyboard.press('Enter'); }], ['open the settings', () => page.keyboard.press('Meta+,')]]) {
+  for (const [how, act] of [['leave', () => open('Family')], ['press esc', () => page.keyboard.press('Escape')], ['press ⇧⌘D again', press], ['press ↩', async () => { await page.keyboard.type('On my way'); await page.keyboard.press('Enter'); }], ['open the settings', () => page.keyboard.press('Meta+,')]]) {
     for (const late of [false, true]) {
       const chatWas = await said();
       await page.evaluate(() => { document.getElementById('toast').replaceChildren(); });
@@ -326,7 +340,7 @@ export async function recording({ page, check, out, sent, open }) {
   await press();
   await listens();
   await tell({ id: last(), ended: true, why: 'silent' });
-  check(await until(async () => (await wrong()) === 'The microphone gave no sound. Choose another one in System Settings under Sound, then record again.') && !(await page.locator('#files > *').count()), 'if the microphone never gave anything it says so, and nothing waits');
+  check(await until(async () => (await wrong()) === 'The microphone gave no sound. Choose another one in System Settings under Sound, then try again.') && !(await page.locator('#files > *').count()), 'if the microphone never gave anything it says so, and nothing waits');
   mic.short = false;
   // So early that the window doesn't know its number yet.
   [asks, answered] = waits();
@@ -341,10 +355,10 @@ export async function recording({ page, check, out, sent, open }) {
 
   // Held too long, the key repeats.
   const starts = asked('record').length;
-  await page.evaluate(() => { for (const repeat of [false, true, true, true]) document.getElementById('reply').dispatchEvent(new KeyboardEvent('keydown', { key: 'd', metaKey: true, repeat, bubbles: true, cancelable: true })); });
+  await page.evaluate(() => { for (const repeat of [false, true, true, true]) document.getElementById('reply').dispatchEvent(new KeyboardEvent('keydown', { key: 'D', shiftKey: true, metaKey: true, repeat, bubbles: true, cancelable: true })); });
   await listens();
   await page.waitForTimeout(80);
-  check(asked('record').length === starts + 1 && (await page.locator(running).count()) === 1, '⌘D held too long starts it, and doesn’t end it');
+  check(asked('record').length === starts + 1 && (await page.locator(running).count()) === 1, '⇧⌘D held too long starts it, and doesn’t end it');
   await page.keyboard.press('Escape');
 
   // No microphone.
@@ -407,7 +421,7 @@ export async function recording({ page, check, out, sent, open }) {
   }
   mic.left = [];
   // Nobody can say any more which chat it was for.
-  for (const [n, says] of [[1, 'A voice message you recorded is still here, but Corvy can’t say any more which chat it was for.'], [2, '2 voice messages you recorded are still here, but Corvy can’t say any more which chats they were for.']]) {
+  for (const [n, says] of [[1, 'A recording of yours is still here, but Corvy can’t say any more which chat it was for.'], [2, '2 recordings of yours are still here, but Corvy can’t say any more which chats they were for.']]) {
     mic.lost = n;
     await page.evaluate(() => startVoice());
     check(await until(async () => plain(await page.locator('#notice span').innerText().catch(() => '')) === says), 'it says if there is one nobody knows the chat of: ' + n);

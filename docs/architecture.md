@@ -333,13 +333,17 @@ they were written, and one chat never waits for another.
   message whose file wasn't at the server yet says so. If there were words with it, the
   button says "Send only the words".
 
-**A voice message** is a file like the others, with these differences (`recorder.rs` and
-`voice.rs` in the app, `voice.js` in the window):
+**What the user says** is recorded by the app (`recorder.rs` and `voice.rs`, in the window
+`voice.js`). **Dictated** (`dictate.js`), it becomes words in the reply field and is never
+sent as a sound (`to_text` in `about.json`; `voice::ready` refuses it). **As a voice message**
+it is a file like the others; that is only offered if `voice-record` is on. Both are kept in
+the same way:
 
 - **It is recorded here.** `record` asks macOS for the microphone at the first press, never
   before, and starts. A recording has a folder of its own, `recordings/ID` in the data
   folder, only for the user to read: `sound.wav`, `ready` (what will be sent) and
-  `about.json` with the chat and the length. It is gone once it is sent or thrown away.
+  `about.json` with the chat and the length. It is gone once it is sent or thrown away, or
+  once its words are written down in the draft.
   Throwing it away counts at once, before anything is measured or encoded (`discard`:
   `about.json` is called `over.json` then), and can be taken back for six seconds, unless
   Corvy ends meanwhile. Quitting waits two seconds at most for the microphone to stop.
@@ -365,6 +369,14 @@ they were written, and one chat never waits for another.
   and goes. If it can't be read, or the disk is full, it waits with the reason, and the
   next try may work. If its `about.json` is broken or gone, nobody knows the chat; it isn't
   put into another one, but a notice offers to show it in the Finder (`show_lost`).
+- **Dictated words** come from `write_down_dictated` in the crate `inbox`: Sokki gets the
+  file itself, else `corvy-speech` does it, this time without stepping back behind other
+  programs, because the user sits there. A Sokki in a meeting isn't asked, it would answer
+  after it. Before anyone listens, `can_dictate` says whether somebody could write it down
+  now, and if not why. Several are done in the order they were said. The window puts the
+  words where the cursor is, writes the draft down and only then has the sound deleted
+  (`detach`): if Corvy ends in between, the words come once more, never not at all. ↩ sends
+  nothing while words are on their way.
 - **The bridge says what a voice message is.** The same state event as for files has an
   entry `org.matrix.msc3245.voice` with formats, size and length. Corvy takes the first of
   Opus in Ogg, AAC and AAC in MPEG-4 that the network keeps as it is (`Way` in

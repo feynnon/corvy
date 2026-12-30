@@ -20,6 +20,7 @@ import { attaching, filing, waitingPicture } from './files.mjs';
 import { recording, recorder, SPEECH } from './voice.mjs';
 import { keeping, sharing, shared } from './album.mjs';
 import { pointing, remember } from './pointer.mjs';
+import { dictating } from './dictate.mjs';
 import { things } from './things.mjs';
 import { drafting, reloading, restarting } from './drafts.mjs';
 import { forget, handedOver, posting, sending, server as outbox, withPosted } from './outbox.mjs';
@@ -87,7 +88,7 @@ function made(cmd, args) {
     case 'status': return {
       networks: CHATS.map((c) => ({ network: c.network, chats: 1, unread: c.unread, chats_still_loading_history: loading })),
       workspaces: spacesOf(CHATS), to_review: reviewing().length,
-      last_sync: lastLook ?? ago(0), agent_access: { networks: [...agentAccess(), ...keptNetworks], chats: [...kept] }, notices: notices(), maps: isOn('maps'),
+      last_sync: lastLook ?? ago(0), agent_access: { networks: [...agentAccess(), ...keptNetworks], chats: [...kept] }, notices: notices(), maps: isOn('maps'), records_voice: isOn('voice-record'),
     };
     // Slower than anything else, as when the bridges have just started.
     case 'accounts': return Promise.all([seen, new Promise((r) => setTimeout(r, 1500))]).then(() => accounts);
@@ -507,7 +508,7 @@ if (!REAL) {
   const item = (n) => page.getByRole('menuitem', { name: n }).click();
   const focus = () => page.evaluate(() => document.activeElement.id);
   check((await page.locator('#chat header button').count()) === 1 && !(await page.locator('#chat header kbd').count()), 'the header has one button and no keys');
-  check((await page.locator('.compose button').evaluateAll((all) => all.map((b) => b.id || b.type).join())) === 'attach,voice,submit', 'where you write there is only what is about the message');
+  check((await page.locator('.compose button:visible').evaluateAll((all) => all.map((b) => b.id || b.type).join())) === 'attach,dictate,submit', 'where you write there is only what is about the message');
   await more.click();
   const all = await lines();
   check(all.join() === 'Pin ⇧⌘P,Mute ⇧⌘M,Snooze… ⌘S,Settle ⌘E,Move to… In Work ⌥⌘M,Keep from agents They may read' && (await more.getAttribute('aria-expanded')) === 'true', 'it opens the chat’s menu, which says how things are: ' + all);
@@ -610,8 +611,8 @@ if (!REAL) {
   check(!twice.length, 'no key does two things' + twice);
   const keysOf = (s) => page.evaluate((x) => [...document.querySelectorAll(x)].map((k) => k.textContent).join(' '), s);
   await page.locator('#filter').click();
-  const shown = await keysOf('.menu kbd, .compose kbd');
-  check(shown === '⌘O ⌘D ↩ ⇧⌘A ⌥⌘2 ⌥⌘3 ⌥⌘4 ⇧⌘R ⇧⌘U ⇧⌘O', 'the buttons and menus show their keys: ' + shown);
+  const shown = await keysOf('.menu kbd, .compose button:not([hidden]) kbd');
+  check(shown === '⌘D ↩ ⇧⌘A ⌥⌘2 ⌥⌘3 ⌥⌘4 ⇧⌘R ⇧⌘U ⇧⌘O', 'the buttons and menus show their keys: ' + shown);
   await page.keyboard.press('Escape');
   await page.keyboard.press('Meta+2');
   check(await title('Family'), '⌘2 opens the second chat');
@@ -738,6 +739,7 @@ if (!REAL) {
   const open = async (name) => { await page.locator('#chats .row', { hasText: name }).locator('.main').click(); await title(name); await page.waitForFunction((n) => state.info?.title.includes(n), name); };
   await hands({ page, check, out, chats: CHATS, calls, open });
   await filing({ page, check, out, sent, open });
+  await dictating({ page, check, out, sent, open });
   await recording({ page, check, out, sent, open });
   await forget(page);
   await sharing({ page, check, out, sent, answers: slowly, family: CHATS[1], open });

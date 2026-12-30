@@ -52,12 +52,12 @@ const ACCOUNTS: &str = "Accounts";
 const APP: &str = "This app";
 
 /// What applies to all of Corvy. `agents.NETWORK` comes on top, for each network.
-pub const SWITCHES: [Switch; 6] = [
+pub const SWITCHES: [Switch; 7] = [
     Switch {
         name: "voice-text",
         part: MESSAGES,
         title: "Write down voice messages",
-        about: "On this Mac. The words stand below the sound, and search finds them. What it takes to understand speech is loaded once, 550 MB from GitHub; not if Sokki is there.",
+        about: "On this Mac. The words stand below the sound, and search finds them. What it takes to understand speech is loaded once, 550 MB from GitHub, for dictating too; not if Sokki is there.",
         field: |s| &mut s.voice_text,
         guard: None,
     },
@@ -72,6 +72,14 @@ pub const SWITCHES: [Switch; 6] = [
             then: "Voice messages were checked with Claude",
             means: "Their text leaves this Mac.",
         }),
+    },
+    Switch {
+        name: "voice-record",
+        part: MESSAGES,
+        title: "Record voice messages",
+        about: "Puts Voice (⇧⌘D) beside Dictate (⌘D) in chats that take voice messages. Off, because text is kinder to whoever gets it: they can read it anywhere and find it again.",
+        field: |s| &mut s.record_voice,
+        guard: None,
     },
     Switch {
         name: "picture-text",

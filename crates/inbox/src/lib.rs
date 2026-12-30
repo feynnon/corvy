@@ -346,8 +346,8 @@ impl Writer {
     /// What is said in a sound; nothing if there are no words in it.
     fn write_down(&self, sound: &[u8]) -> anyhow::Result<String> {
         match self {
-            Writer::Sokki(program) => as_file(sound, |file| sokki::transcribe(program, file)),
-            Writer::Corvy => speech::transcribe(sound),
+            Writer::Sokki(program) => as_file(sound, |file| sokki::transcribe(program, file, sokki::TIMEOUT)),
+            Writer::Corvy => speech::transcribe(sound, sokki::TIMEOUT, false),
         }
     }
 
@@ -358,7 +358,7 @@ impl Writer {
         anyhow::ensure!(free.is_none_or(|f| f >= 1 << 30), "the disk is full");
         match self {
             Writer::Sokki(program) => as_file(sokki::TONE, |tone| sokki::check(program, tone)),
-            Writer::Corvy => speech::transcribe(sokki::TONE).map(drop),
+            Writer::Corvy => speech::transcribe(sokki::TONE, sokki::TIMEOUT, false).map(drop),
         }
     }
 }
@@ -377,10 +377,67 @@ pub fn write_down(sound: &[u8]) -> anyhow::Result<String> {
         Some((_, all)) => {
             eprintln!("Loading what it takes to understand speech, once: {} MB…", speech::megabytes(all));
             speech::load(|| true)?;
-            speech::transcribe(sound)
+            speech::transcribe(sound, sokki::TIMEOUT, true)
         }
         None => Err(why),
     }
+}
+
+/// Those who could write down at once what the user dictates. Sokki would wait for the
+/// end of its meeting.
+fn at_once() -> Vec<Writer> {
+    let busy = !sokki::chosen() && sokki::in_meeting();
+    writers().into_iter().filter(|w| !busy || matches!(w, Writer::Corvy)).collect()
+}
+
+/// Why nothing can be dictated now.
+#[derive(Debug, PartialEq)]
+pub enum NoDictation {
+    /// The speech model isn't here, and isn't loaded either: `voice-text` is off.
+    Off,
+    /// As a sentence for the user.
+    Because(String),
+}
+
+/// Whether what the user dictates now can be written down. Asked before anyone listens:
+/// nobody should speak for nothing.
+pub fn can_dictate(store: &Store) -> Result<(), NoDictation> {
+    if !at_once().is_empty() {
+        return Ok(());
+    }
+    let because = |why: String| Err(NoDictation::Because(why));
+    if !writers().is_empty() {
+        return because("Sokki is busy with a meeting and can’t write down anything else until that is done. Dictate again then.".into());
+    }
+    match speech::loading().filter(|_| !sokki::chosen()) {
+        None => because("Nobody on this Mac can write down what is said.".into()),
+        Some(_) if !Settings::load().voice_text => Err(NoDictation::Off),
+        Some(_) if !speech::fits() => because("Dictating needs a speech model, and the disk is too full for it. Corvy tries again every 15 minutes.".into()),
+        Some(_) if !loading_failed(store).is_empty() => because("Dictating needs a speech model, and it couldn’t be loaded from GitHub. Corvy tries again every 15 minutes and goes on where it stopped.".into()),
+        Some((have, all)) => because(format!("Corvy is still loading what it takes to understand speech: {} of {} MB are here. Dictate once it is.", have / 1_000_000, speech::megabytes(all))),
+    }
+}
+
+/// What the user dictated into this file, by the first one who can write it down at
+/// once; nothing if there are no words in it. They wait for it, so nobody is waited for.
+pub fn write_down_dictated(sound: &std::path::Path) -> anyhow::Result<String> {
+    // A second of a recording has 96,000 bytes. An old Intel Mac needs half as long as it lasts.
+    let longest = std::time::Duration::from_secs(60 + std::fs::metadata(sound)?.len() / 96_000 * 2);
+    let mut why = anyhow::anyhow!("Nobody on this Mac can write it down right now.");
+    for writer in at_once() {
+        let (words, who) = match &writer {
+            Writer::Sokki(program) => (sokki::transcribe(program, sound, longest), "Sokki couldn’t write it down. Open Sokki to see whether it needs an update or is still loading something."),
+            Writer::Corvy => (speech::transcribe(&std::fs::read(sound)?, longest, true), "It couldn’t be written down."),
+        };
+        match words {
+            Ok(words) => return Ok(words),
+            Err(e) => {
+                eprintln!("what was dictated could not be written down: {e:#}");
+                why = anyhow::anyhow!("{who}");
+            }
+        }
+    }
+    Err(why)
 }
 
 /// Whether what is said can be written down on this Mac.
@@ -437,9 +494,13 @@ fn load_speech_model(asked: bool) -> anyhow::Result<()> {
     done.map(drop).map_err(|e| e.context("the speech model could not be loaded"))
 }
 
-/// Gives a sound to `work` as a file only the user can read, and deletes it.
+/// Gives a sound to `work` as a file only the user can read, and deletes it. Each has a
+/// name of its own: `inbox voice` by hand must not get what the service works on.
 fn as_file<T>(sound: &[u8], work: impl FnOnce(&std::path::Path) -> anyhow::Result<T>) -> anyhow::Result<T> {
-    let file = config::data_dir().join("voice.tmp");
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = LAST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // If Corvy ends in the middle, macOS clears it away there.
+    let file = std::env::temp_dir().join(format!("corvy-voice-{}-{n}", std::process::id()));
     let done = write_private(&file, sound).map_err(Into::into).and_then(|()| work(&file));
     let _ = std::fs::remove_file(&file);
     done

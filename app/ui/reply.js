@@ -29,13 +29,14 @@ async function keep(...changed) {
     const chats = [...unkept];
     unkept.clear();
     for (const chatId of chats) {
-      await inTurn('keep_draft', { chatId, text: drafts.get(chatId) || '', replyTo: quoted.get(chatId)?.id ?? null })
-        .then((trouble) => { failed.delete(chatId); lostSome(trouble); }, () => failed.add(chatId));
+      await writeDraft(chatId).then(() => failed.delete(chatId), () => failed.add(chatId));
     }
   }
   failed.forEach((chat) => unkept.add(chat));
   keeping = false;
 }
+
+const writeDraft = (chatId) => inTurn('keep_draft', { chatId, text: drafts.get(chatId) || '', replyTo: quoted.get(chatId)?.id ?? null }).then(lostSome);
 
 // Something that was written couldn't be read (drafts.rs).
 const lostSome = (trouble) => { if (typeof trouble === 'string') notice(trouble, true); };
@@ -87,20 +88,23 @@ function composer(c) {
   box.value = drafts.get(id) || '';
   const form = el('form', { class: 'compose', onsubmit: (e) => {
     e.preventDefault();
-    if (live?.chat === id) stopRecording(); // ↩ ends a recording and sends it
+    // ↩ ends a recording and sends it; what is dictated you read first.
+    const dictates = live?.chat === id && live.toText;
+    if (live?.chat === id) stopRecording();
+    if (dictates || wordsFirst(id)) return;
     sendNow(id, box.value);
   } },
   el('div', { id: 'quoted' }),
   el('div', { id: 'files', role: 'list', 'aria-label': 'Attached files' }),
   box,
-  el('div', { class: 'row2' }, attachButton(c), voiceButton(c),
+  el('div', { class: 'row2' }, attachButton(c), ...recordButtons(),
     el('button', { type: 'submit', title: 'Send (↩), new line (⇧↩)', 'aria-keyshortcuts': 'Enter' }, el('span', { text: 'Send' }), kbd('↩', 'fill'))));
   form.addEventListener('keydown', (e) => {
     if (e.isComposing) return;
     // Held a little too long somewhere else, ↩ repeats here: that sends nothing.
     if (e.target === box && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (!e.repeat) form.requestSubmit(); }
     if (e.key !== 'Escape') return;
-    if (live?.chat === id) { e.preventDefault(); stopRecording(true); } else if (quoted.has(id)) { e.preventDefault(); answerTo(null); }
+    if (live?.chat === id) { e.preventDefault(); stopRecording(true); } else if (beingWritten(id)) { e.preventDefault(); throwAway(id, beingWritten(id)); } else if (quoted.has(id)) { e.preventDefault(); answerTo(null); }
   });
   // A click anywhere in the frame is a click into the field.
   form.addEventListener('pointerdown', (e) => { if (!e.target.closest('button, textarea')) { e.preventDefault(); box.focus(); } });

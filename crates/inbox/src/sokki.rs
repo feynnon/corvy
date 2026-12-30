@@ -86,15 +86,12 @@ pub fn memory_free() -> bool {
 }
 
 /// Longest one run may take. Long voice messages take seconds.
-const TIMEOUT: Duration = Duration::from_secs(1800);
+pub const TIMEOUT: Duration = Duration::from_secs(1800);
 
-/// What is said in a sound file.
-pub fn transcribe(program: &Path, file: &Path) -> Result<String> {
-    let text = run(Command::new(program).arg("transcribe").arg(file), "")?;
-    if text.is_empty() {
-        bail!("no speech found");
-    }
-    Ok(text)
+/// What is said in a sound file; nothing if there are no words in it. It may take so
+/// long at most.
+pub fn transcribe(program: &Path, file: &Path, longest: Duration) -> Result<String> {
+    run_for(longest, Command::new(program).arg("transcribe").arg(file), b"")
 }
 
 /// A second of a plain tone, Ogg/Opus as in a voice message.
@@ -336,11 +333,11 @@ mod tests {
     fn a_transcriber_answers_fails_or_hears_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let ok = script(dir.path(), "echo \"  heard $1 ${2##*/} \"");
-        assert_eq!(transcribe(&ok, Path::new("/x/a.ogg")).unwrap(), "heard transcribe a.ogg");
+        assert_eq!(transcribe(&ok, Path::new("/x/a.ogg"), TIMEOUT).unwrap(), "heard transcribe a.ogg");
         let quiet = script(dir.path(), "exit 0");
-        assert_eq!(transcribe(&quiet, Path::new("a")).unwrap_err().to_string(), "no speech found");
+        assert_eq!(transcribe(&quiet, Path::new("a"), TIMEOUT).unwrap(), "", "no words are no failure");
         let broken = script(dir.path(), "echo one >&2; echo 'no model' >&2; exit 3");
-        assert_eq!(transcribe(&broken, Path::new("a")).unwrap_err().to_string(), "no model");
+        assert_eq!(transcribe(&broken, Path::new("a"), TIMEOUT).unwrap_err().to_string(), "no model");
         assert_eq!(check(&broken, Path::new("tone")).unwrap_err().to_string(), "no model");
         check(&script(dir.path(), "exit 0"), Path::new("tone")).expect("a tone has no words");
     }

@@ -280,9 +280,10 @@ fn a_voice_message_becomes_text() {
     let folder = inbox::config::data_dir().join("speech");
     std::fs::create_dir_all(&folder).unwrap();
     std::os::unix::fs::symlink(&model, folder.join("0000000000000000.gguf")).unwrap();
-    assert_eq!(inbox::speech::transcribe(inbox::sokki::TONE).unwrap(), "", "a sound without words is no failure");
+    let transcribe = |sound: &[u8]| inbox::speech::transcribe(sound, inbox::sokki::TIMEOUT, true);
+    assert_eq!(transcribe(inbox::sokki::TONE).unwrap(), "", "a sound without words is no failure");
     let began = std::time::Instant::now();
-    let text = inbox::speech::transcribe(&std::fs::read(sound).unwrap()).unwrap();
+    let text = transcribe(&std::fs::read(sound).unwrap()).unwrap();
     eprintln!("{:.2} s: {text}", began.elapsed().as_secs_f32());
     assert!(text.split_whitespace().count() > 5);
     // What the user records: the recording, and what each network gets out of it.
@@ -290,7 +291,7 @@ fn a_voice_message_becomes_text() {
     let (own, ready) = (folder.join("sound.wav"), folder.join("ready"));
     std::fs::write(&own, wav(&samples(&std::fs::canonicalize(std::env::var("CORVY_SPEECH_SOUND").unwrap()).unwrap()).unwrap())).unwrap();
     let words = |t: &str| t.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase()).collect::<std::collections::BTreeSet<_>>();
-    let heard = |file: &std::path::Path| inbox::speech::transcribe(&std::fs::read(file).unwrap()).unwrap();
+    let heard = |file: &std::path::Path| transcribe(&std::fs::read(file).unwrap()).unwrap();
     let same = |now: String, what: &str| {
         let missing = words(&text).difference(&words(&now)).count();
         assert!(missing * 10 <= words(&text).len(), "{what}: {now}");

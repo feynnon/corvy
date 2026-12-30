@@ -31,8 +31,9 @@ Everything else is the same.
   on this Mac.
 - **Send pictures, videos and files:** drag them in, paste them, or pick them. The
   place a photo was taken doesn't go with it.
-- **Record voice messages** (⌘D), listen to them before they go, and send them. That
-  needs nothing but Corvy.
+- **Dictate instead of typing** (⌘D): your words are written down on this Mac, and you
+  read them before you send them. Corvy can also record [voice
+  messages](#recording-voice-messages), if you turn that on.
 - **Text in pictures**, typed out by your Mac: a click on the picture's sign shows
   it, and you and your agents find it.
 - **Spaces for your chats.** Work and Private are there from the start, and you add
@@ -78,7 +79,8 @@ numbers of the first nine chats.
 | Write | ⌘R |
 | Send, new line | ↩, ⇧↩ |
 | Attach files | ⌘O, or ⌘V for what you copied |
-| Record a voice message, and stop; discard it | ⌘D, esc |
+| Dictate, and stop; discard it | ⌘D, esc |
+| Record a voice message, if you turned that on, and stop; discard it | ⇧⌘D, esc |
 | Answer an earlier message, a later one, none | ⌘↑, ⌘↓, esc |
 | React to the last message, or to the one you went up to; take it back in the list of who reacted | ⇧⌘E, ⌫ |
 | All chats, Needs reply, Unread, Official mail | ⇧⌘A, ⇧⌘R, ⇧⌘U, ⇧⌘O |
@@ -125,30 +127,44 @@ are still there after a restart, files are not.
   that it was too late.
 - 200 MB is the most for one file, less where the network takes less (Signal 100 MB).
 
-## Recording voice messages
+## Dictating
 
-Press **Voice** (⌘D) and speak; ⌘D again ends it. The recording then waits above your
-words: play it, send it with ↩, or throw it away with the cross. ↩ while you record ends
-it and sends it at once, and esc discards it, with a few seconds to take that back. Going
-to another chat ends it too, and it waits where you began. It arrives as a voice message, not
-as a file, and what you wrote beside it goes as a message of its own before it.
+Press **Dictate** (⌘D) and speak; ⌘D or ↩ ends it. A moment later your words are in the
+field, where the cursor is. **Nothing is sent before you have seen it:** ↩ only sends once
+the words are there. Esc discards what you said, with a few seconds to take that back. If
+you go to another chat meanwhile, the words wait where you began.
+
+What you say is written down [as in voice messages](#voice-messages): on this Mac, by
+Sokki if it is there, else by Corvy itself, in 25 languages. While the speech model for that
+is still being loaded, Dictate says so and doesn't listen. Ten minutes is the longest at once.
+The sound is deleted as soon as its words are in the field. If it couldn't be written down,
+it stays, and you can try again.
 
 The first time, macOS asks whether Corvy may use the microphone. Corvy listens only while
 the button says Stop; macOS shows its orange dot meanwhile. If you close the window, lock
 the screen, the Mac goes to sleep or the microphone is unplugged, the recording ends there,
-and what you said until then is kept. While you record, the screen doesn't go dark by
-itself, for the first ten minutes. A recording stays on this Mac, readable only by you,
-until you send it or throw it away. After a restart or a crash it is still there, and
-Corvy says in which chat. If it can't be sent, it stays in the chat as not sent, and you
-can still hear it.
+and what you said until then is kept. While Corvy listens, the screen doesn't go dark by
+itself, for the first ten minutes. What you said stays on this Mac, readable only by you,
+and is still there after a restart or a crash.
 
-Where a chat takes no voice messages, there is no button. The longest is what the network
-allows: five minutes on Slack, one minute on LinkedIn, an hour elsewhere. What was said is
-written down for you [as with those you get](#voice-messages); the others get only the
-recording.
+Any other program that types or pastes what you say works in the field too, as in every app.
 
-To dictate a text instead, use any program for that: what it types or pastes goes into the
-field, as in every app.
+## Recording voice messages
+
+Off, because text is kinder to whoever gets it: they can read it anywhere and find it again.
+If you want to, turn on **Record voice messages** in the [settings](#settings). Then there
+is **Voice** (⇧⌘D) beside Dictate, in chats that take voice messages. The key again ends the
+recording, and it waits above your words: play it, send it with ↩, or throw it away with the
+cross. ↩ while you record ends it and sends it at once. It arrives as a voice message, not
+as a file, and what you wrote beside it goes as a message of its own before it.
+
+A recording stays until you send it or throw it away. After a restart Corvy says in which
+chat one waits, also if you turned this off meanwhile. If it can't be sent, it stays in the
+chat as not sent, and you can still hear it.
+
+The longest is what the network allows: five minutes on Slack, one minute on LinkedIn, an
+hour elsewhere. What was said is written down for you [as with those you
+get](#voice-messages); the others get only the recording.
 
 ## Reacting with an emoji
 
@@ -196,7 +212,8 @@ itself which one is spoken.
   as soon as your first chats are there. GitHub sees that request like any other visit;
   nothing about you or your chats goes along. Corvy takes the file only if it is exactly
   the right one, and goes on where it stopped if the connection breaks. To load nothing,
-  turn **Write down voice messages** off in the [settings](#settings).
+  turn **Write down voice messages** off in the [settings](#settings); without the model
+  and without Sokki you can't dictate either.
 - **If you have [Sokki](https://sokki.org)**, Corvy uses the speech recognition you chose
   there and loads nothing of its own, unless Sokki can't do it.
 - **A sound from a stranger can't do harm:** it is read by a small program that may open
@@ -322,6 +339,7 @@ corvy settings --json               # for programs
 |---|---|---|
 | `voice-text` | Write down voice messages; without Sokki, loads 550 MB from GitHub once | on |
 | `voice-check` | Check voice messages with Claude; their text then leaves this Mac | off |
+| `voice-record` | Record voice messages, not only dictate | off |
 | `picture-text` | Read the text in pictures | on |
 | `sort-chats` | Sort new chats into Work and Private | on |
 | `maps` | Show places on a map; OpenFreeMap then learns their area | on |

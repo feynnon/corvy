@@ -140,6 +140,9 @@ pub struct Settings {
     /// looks names up on the web. Their text then leaves this Mac, so it is
     /// off unless the user turns it on.
     pub ask_claude: bool,
+    /// Offers to record voice messages. Off unless the user turns it on: whoever
+    /// gets text can read it anywhere.
+    pub record_voice: bool,
     /// Reads the text in pictures.
     pub picture_text: bool,
     /// Sorts new chats into Work and Private.
@@ -154,7 +157,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { voice_text: true, ask_claude: false, picture_text: true, sort_chats: true, maps: true, look_for_updates: true }
+        Settings { voice_text: true, ask_claude: false, record_voice: false, picture_text: true, sort_chats: true, maps: true, look_for_updates: true }
     }
 }
 
@@ -166,7 +169,7 @@ impl Settings {
     /// What is set. If the file can't be read, all of it is off: nobody knows
     /// then what the user turned off, so that waits until it can be.
     pub fn load() -> Settings {
-        let off = Settings { voice_text: false, ask_claude: false, picture_text: false, sort_chats: false, maps: false, look_for_updates: false };
+        let off = Settings { voice_text: false, ask_claude: false, record_voice: false, picture_text: false, sort_chats: false, maps: false, look_for_updates: false };
         Self::load_strictly().unwrap_or(off)
     }
 

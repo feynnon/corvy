@@ -440,7 +440,7 @@ form.compose:focus-within { border-color: var(--accent); }
 #files .line .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #files .line .how { flex-shrink: 0; margin-right: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
 /* A voice message, while it is recorded and until it is sent (voice.js). */
-#files .line:is(.recording, .voice) { height: 38px; }
+#files .line:is(.recording, .voice, .dictated) { height: 38px; }
 #files .recording .on { display: flex; align-items: center; gap: 8px; font-weight: 600; }
 #files .recording .on::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--alert); }
 #files .recording .time { min-width: 28px; color: var(--soft); font-variant-numeric: tabular-nums; }
