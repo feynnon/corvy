@@ -104,7 +104,11 @@ function callOff(chat) {
 function drawFiles() {
   const chat = here(), box = $('files');
   if (!box) return;
-  const all = inOrder(cardsOf(chat)), away = (f) => el('button', { type: 'button', class: 'away', 'aria-label': `Remove ${f.name}`, title: 'Remove', onclick: () => takeAway(chat, f) }, drawing('close'));
+  // What stays as it is isn't drawn again: a click may be on its way to it.
+  const all = inOrder(cardsOf(chat)), sign = JSON.stringify([chat, all, coming.has(chat)]);
+  if (box.sign === sign) return;
+  box.sign = sign;
+  const away = (f) => el('button', { type: 'button', class: 'away', 'aria-label': `Remove ${f.name}`, title: 'Remove', onclick: () => takeAway(chat, f) }, drawing('close'));
   const how = (f) => (f.ready ? '' : f.percent > 0 ? `${f.percent} %` : 'Preparing…');
   const tile = (f) => {
     const src = 'media://localhost/' + encodeURIComponent('attached/' + f.id);

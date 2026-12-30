@@ -91,6 +91,7 @@ export async function reading({ page, check, note }) {
 export async function hearing({ page, check, out, voice }) {
   const sign = signOf(voice), card = cardOf(page), word = (state) => voice.locator('mark.' + state);
   const size = () => voice.evaluate((b) => [b.offsetWidth, b.offsetHeight].join());
+  await voice.evaluate((b) => b.scrollIntoView({ block: 'center' })); // room on every side of it
   const said = await voice.innerText(), was = await size();
   check(said.includes('- the agenda\n- the room') && !said.includes('Original') && (await page.locator('.msg').getByText('Save', { exact: true }).count()) === 0, 'what was said stands in the chat, tidied and with its list, and nothing else');
   check((await word('done').innerText()) === 'Thursday' && (await word('maybe').innerText()) === 'agenda', 'words put right and unsure ones are marked');
@@ -129,13 +130,14 @@ export async function hearing({ page, check, out, voice }) {
   await card.getByText('Use', { exact: true }).click();
   check(back && (await marks('Thirsty,addenda')) && (await voice.innerText()).includes('Thirsty'), 'one is taken back, the other one taken');
   check((await card.locator('.fixes button').allInnerTexts()).join() === 'Redo,Undo' && (await sideOf(page)) === 'below', 'the card stays there meanwhile and says how it is now: ' + await sideOf(page));
-  await page.evaluate(() => { document.querySelector('#msgs .msg').style.height = '700px'; });
-  await page.waitForTimeout(100);
-  await voice.evaluate((b) => b.scrollIntoView({ block: 'center' }));
-  await page.evaluate(() => { document.querySelector('#msgs .msg').style.height = '660px'; });
-  await page.waitForTimeout(100);
-  check(['below', 'above'].includes(await sideOf(page)), 'and goes with the word when something above it gets another size: ' + await sideOf(page));
-  await page.evaluate(() => { document.querySelector('#msgs .msg').style.height = ''; });
+  // Not so much that the word goes out of sight: then the card would close.
+  const above = [];
+  for (const height of ['150px', '']) {
+    await page.evaluate((h) => { document.querySelector('#msgs .msg').style.height = h; }, height);
+    await page.waitForTimeout(100);
+    above.push(await sideOf(page));
+  }
+  check(above.every((side) => ['below', 'above'].includes(side)), 'and goes with the word when something above it gets another size: ' + above);
   await page.keyboard.press('Escape');
 }
 

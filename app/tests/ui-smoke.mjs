@@ -107,6 +107,7 @@ function made(cmd, args) {
       const said = (f) => (f.state === 'done' ? f.meant : f.heard);
       const voice = MESSAGES.find((m) => m.id === args.messageId);
       voice.text = `Hi, just calling about ${said(FIXES[0])}. I still need:\n\n- the ${said(FIXES[1])}\n- the room`;
+      setTimeout(() => page.evaluate(() => { changed(); }), 5); // the index has it, and says so
       return { text: voice.text, fixes: FIXES };
     }
     case 'set_agent_access': kept[args.allowed ? 'delete' : 'add'](args.chatId); return null;
@@ -405,6 +406,22 @@ if (!REAL) {
   });
   check(other.alone && other.quiet && other.drawn === 44, 'a recording plays in the same way, one sound at a time');
   await hearing({ page, check, out, voice });
+  // The message comes anew in the middle of a click on a marked word.
+  const anewAfter = await page.evaluate(async () => {
+    const word = document.getElementById('m-$voice').querySelector('mark');
+    $('msgs').scrollTop = $('msgs').scrollHeight; // only there what is new is drawn at once
+    const box = word.getBoundingClientRect(), centre = [box.x + box.width / 2, box.y + box.height / 2];
+    const mouse = (type) => { const at = document.elementsFromPoint(...centre).find((x) => x === word) || document.body; at.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0 })); return at; };
+    bubbles.clear();
+    refreshMessages();
+    mouse('pointerdown');
+    await new Promise((r) => setTimeout(r, 100));
+    if (mouse('pointerup') === word) word.click(); // else there is nothing left to click
+    for (let i = 0; i < 100 && word.isConnected; i++) await new Promise((r) => setTimeout(r, 20));
+    return !word.isConnected;
+  });
+  check(await page.waitForSelector('.written.over', { timeout: 3000 }).then(() => true, () => false) && anewAfter, 'a click counts, also if what is clicked is about to be drawn anew');
+  await page.keyboard.press('Escape');
   // What is said about how messages get here.
   const looked = () => page.evaluate(() => refreshStatus()).then(() => page.evaluate(() => ['stopped', 'loading'].map((id) => document.getElementById(id).innerText)));
   const minuteLater = () => page.evaluate(() => { stale.since -= 61e3; });
@@ -727,7 +744,14 @@ if (!REAL) {
   await refreshed();
   const row = (n) => page.locator('#chats .row', { hasText: n });
   const group = (id) => page.locator(`.group[data-group=${id}]`);
-  const press = async (n, what) => { await row(n).hover(); await row(n).locator(`[data-do=${what}]`).click(); };
+  // The buttons are there while the pointer is on the row, and the list may just be drawn anew.
+  const press = async (n, what) => {
+    for (let i = 0; i < 5; i++) {
+      await row(n).hover();
+      if (await row(n).locator(`[data-do=${what}]`).click({ timeout: 1500 }).then(() => true, () => false)) return;
+    }
+    throw new Error(`${what} can’t be pressed`);
+  };
   check((await page.locator('.row .name').first().innerText()).includes('Family'), 'a pinned chat is on top');
   check((await row('Family').locator('.top [data-kind=pin]').count()) === 1 && (await page.locator('.top [data-kind=pin]').count()) === 1, 'and has a pin');
   await press('Mira Sommer', 'settle');

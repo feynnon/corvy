@@ -457,7 +457,7 @@ async function renderList() {
       for (const c of chats) state.review.set(c.chat_id, c);
       renderReview();
     } else {
-      const chats = await invoke('list_chats', { view, network, query: null, workspace });
+      const chats = await calmly(() => invoke('list_chats', { view, network, query: null, workspace }));
       if (late()) return;
       state.chats = chats;
       drawList();
@@ -717,7 +717,7 @@ async function refreshMessages() {
   const atBottom = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 40;
   if (!atBottom) { state.behind = true; refreshReactions(); return; }
   state.fresh = state.behind = false;
-  const data = await invoke('read_chat', { chatId: id, before: null }).catch(() => null);
+  const data = await calmly(() => invoke('read_chat', { chatId: id, before: null }).catch(() => null));
   if (!data || state.chat !== id || $('msgs') !== msgs) return;
   // What arrives while you look elsewhere is new; what you watch arrive isn't.
   if (data.chat.unread && !document.hasFocus()) state.newFrom = firstNew(data.messages, data.chat.unread);
@@ -733,6 +733,22 @@ async function refreshMessages() {
   if (last && last.from !== 'me' && last.id !== state.seen && document.hasFocus()) {
     state.seen = last.id; // once, not with every change of the index
     invoke('mark_read', { chatId: id, eventId: last.id }).catch(() => { state.seen = null; });
+  }
+}
+
+// What is new waits while the mouse button is down: a click on something that was
+// drawn anew under it does nothing. Then it is read again, because the click may have
+// changed it. No longer than a slow click takes, though: who moves the window or
+// opens a menu never lets go here.
+const CLICK = 1000;
+let pressed = 0, presses = 0;
+addEventListener('pointerdown', (e) => { if (!e.button) { pressed = performance.now(); presses++; } }, true);
+for (const e of ['pointerup', 'pointercancel']) addEventListener(e, () => { pressed = 0; }, true);
+async function calmly(read) {
+  for (;;) {
+    while (pressed && performance.now() - pressed < CLICK) await new Promise((r) => setTimeout(r, 5));
+    const before = presses, data = await read();
+    if (presses === before) return data;
   }
 }
 

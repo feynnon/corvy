@@ -235,7 +235,14 @@ export async function filing({ page, check, out, sent, open }) {
     await page.fill('#reply', 'Never mind');
     count = sent.length;
     if (after) await page.keyboard.press('Enter');
-    await (after ? page.locator('.unsent').getByText('Cancel') : page.getByLabel('Stop getting the files')).click();
+    if (after) await page.locator('.unsent').getByText('Cancel').click();
+    else {
+      // Something is drawn in the middle of the click.
+      await page.getByLabel('Stop getting the files').hover();
+      await page.mouse.down();
+      await page.evaluate(() => drawFiles());
+      await page.mouse.up();
+    }
     check((await comes(async () => (await page.inputValue('#reply')) === 'Never mind')) && (await names()) === '' && !(await page.locator('.unsent').count()) && sent.length === count, `waiting for files can be stopped${after ? ', also after ↩' : ''}: nothing goes, and the words stay ${JSON.stringify([await page.inputValue('#reply'), await names(), await below(), sent.length - count])}`);
     const [let_go, left] = [await until('detach', far, 2), await names()];
     check(let_go && left === '', `and when they come after all, they are let go ${let_go} ${left}`);
