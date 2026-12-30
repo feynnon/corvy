@@ -24,7 +24,7 @@ docs/design.md how it looks and speaks.
 |---|---|
 | `crates/inbox` | index, MCP server, command line (`inbox`) |
 | `app/src-tauri` | the window's commands: reads the index, sends as the owner; `attach.rs` takes files that are dropped, pasted or picked, `outbox.rs` sends what you wrote, `drafts.rs` keeps what isn't sent yet, `recorder.rs` listens to the microphone and `voice.rs` keeps what was recorded |
-| `app/ui` | the window: plain HTML, CSS and JavaScript, no build step. `tokens.css` has every colour and size, `keys.js` every shortcut and the menu bar, `reply.js` the field you write in, `files.js` the files in it, `voice.js` recording a voice message, `outbox.js` what you sent until the index has it, `react.js` and `emoji.js` reactions, `sound.js` the player for voice messages, `album.js` pictures shared together and how a video looks, `viewer.js` a picture as large as the window, `things.js` stickers, files, contacts and what isn't on this Mac, `written.js` the card with what is written in a picture or was heard in a voice message, `places.js` settle, snooze, mute and pin, `settings.js` the settings, `map.js` draws maps, `location.js` places in the chat, `setup.js` the first screen, `update.js` new versions, `app.js` the rest |
+| `app/ui` | the window: plain HTML, CSS and JavaScript, no build step. `tokens.css` has every colour and size, `keys.js` every shortcut and the menu bar, `hints.js` what a button says about itself, `reply.js` the field you write in, `files.js` the files in it, `voice.js` recording a voice message, `outbox.js` what you sent until the index has it, `react.js` and `emoji.js` reactions, `sound.js` the player for voice messages, `album.js` pictures shared together and how a video looks, `viewer.js` a picture as large as the window, `things.js` stickers, files, contacts and what isn't on this Mac, `written.js` the card with what is written in a picture or was heard in a voice message, `places.js` settle, snooze, mute and pin, `settings.js` the settings, `map.js` draws maps, `location.js` places in the chat, `setup.js` the first screen, `update.js` new versions, `app.js` the rest |
 | `crates/inbox/src/voice.rs`, `sound.rs` | which format each network takes as a voice message, and turning a recording into it |
 | `crates/inbox/src/bridged.rs` | what a bridge's line stands for: a photo that didn't come, a poll, a comment, a contact |
 | `crates/inbox/src/watch.rs` | tells the window when the index changes |
@@ -55,7 +55,8 @@ so if it fails. `instant.mjs` fails otherwise; its limits only ever go down
 A change to the window comes with a check in `ui-smoke.mjs`; one to the index with a
 test beside the code. A button or a line of a menu that has a key shows it, from the
 table in `keys.js`. Whatever can be clicked has the hand from one rule in `style.css`
-and needs a `:hover` of its own; `pointer.mjs` finds what has none. What is about the
+and needs a `:hover` of its own; `pointer.mjs` finds what has none. The ring, the press
+and the hint come by themselves; `feel.mjs` finds what is too small or stays still. What is about the
 open chat goes into its menu (`chatMenu` in `places.js`), not into the header or the
 field you write in. Something new to set goes into the list in `settings.rs` and into
 the README's table, nowhere else.

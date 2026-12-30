@@ -65,7 +65,8 @@ when it comes, how it looks and how long it stays, the keyboard never gets it, a
   ago, unless the user pressed something in the 500 ms before (`components/Sidebar.shiftGuard.ts:3–7`). In Corvy such a click
   costs more: it opens a chat you didn't mean and tells its sender that you have read it. **Taken**, with a difference: a
   click that does nothing feels broken, so for 300 ms it goes to the chat that stood there. That is about as long as people
-  need to react to something they see. A button of the row does nothing then.
+  need to react to something they see. If the pointer has moved more than 6 since, the press is for what is there now: a
+  hand on its way corrects itself sooner than that. A button of the row does nothing then.
 - **Back to the end.** While you read further up, a small button above the field leads back and says what waits there
   (`chat/TimelineOverlays.tsx:27–54`, 24 high, in the middle, a press leaves the keyboard in the field). Corvy had none, and
   nothing said that something new had come below. **Taken.**
@@ -100,5 +101,9 @@ when it comes, how it looks and how long it stays, the keyboard never gets it, a
 
 T3 Code's best idea isn't a value. Whatever it wants everywhere it checks everywhere, for parts that don't exist yet. So
 `app/tests/feel.mjs` looks at each view that `ui-smoke.mjs` photographs and fails if something that can be clicked is smaller
-than 24, is only a sign and has no hint, has a `title` of the system, has no ring or one that is cut off, or doesn't answer a
-press. The hand and the ground under the pointer have `pointer.mjs`.
+than 24, is only a sign and doesn't say what it does, has no ring, one that is cut off or one below 3 to 1, doesn't answer a
+press, or fades. The rest (hints, menus, Undo, the search, a row that news moves) it tries out. The hand and the ground under
+the pointer have `pointer.mjs`.
+
+One thing WebKit does differently from Chromium: if what lies under the pointer changes while the button is down, the press
+ends. An invisible edge that keeps the click area as large as it was has to lie behind the button's words, not on them.

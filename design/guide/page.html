@@ -85,21 +85,28 @@ figcaption b { font-weight: 600; color: var(--text); }
 .pill { background: var(--new); color: var(--new-text); border-radius: 10px; padding: 0 7px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .btn { border: 1px solid var(--line); background: var(--bg); color: var(--text); border-radius: var(--r); padding: 5px 10px; font: 500 12px/1.4 var(--font); }
 .btn.main { background: var(--me); border-color: var(--me); color: #fff; font-weight: 600; }
-.btn, .ib, .over button { cursor: pointer; transition: background var(--quick); }
+.btn, .ib, .over button { cursor: pointer; }
+.btn, .ib { transition: scale var(--quick); } .btn:active, .ib:active, .p { scale: .97; } .btn:active, .ib:active { transition: none; }
 .btn:hover, .btn.h { background: var(--hover); } .btn.main:hover, .btn.main.h { background: var(--me-over); }
 .over { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 14px 16px; padding: 20px; min-height: 0; } .over > span { color: var(--soft); font-size: 13px; } .over small { color: var(--muted); font-size: 12px; }
-.over .sw2, .over .qu, .over .wd, .over .mi { all: unset; cursor: pointer; transition: background var(--quick); }
+.over .sw2, .over .qu, .over .wd, .over .mi { all: unset; cursor: pointer; }
 .over .sw2 { box-sizing: border-box; width: 28px; height: 16px; padding: 2px; border-radius: 999px; background: var(--edge); } .over .sw2::before { content: ""; display: block; width: 12px; height: 12px; border-radius: 50%; background: #fff; }
 .over .sw2:is(:hover, .h) { background: color-mix(in srgb, var(--text) 14%, var(--edge)); }
 .over .qu { padding-left: 8px; border-left: 2px solid currentColor; color: var(--soft); font-size: 12px; line-height: 18px; } .over .qu:is(:hover, .h) { color: var(--text); background: color-mix(in srgb, currentColor 8%, transparent); }
 .over .wd { text-decoration: underline dotted; text-underline-offset: 3px; } .over .wd:is(:hover, .h) { background: color-mix(in srgb, currentColor 14%, transparent); }
 .over .mi { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 12px 0 10px; border-radius: 8px; } .over .mi:is(:hover, .h) { background: color-mix(in srgb, var(--text) 9%, transparent); }
 .over > button { justify-self: start !important; white-space: nowrap; }
-.ib { all: unset; box-sizing: border-box; display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: var(--r); color: var(--soft); transition: background var(--quick); }
+.ib { all: unset; box-sizing: border-box; display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: var(--r); color: var(--soft); }
 .ib.word { width: auto; padding: 0 6px; font: 500 12px/1 var(--font); }
 .ib .k { width: 16px; height: 16px; color: inherit; }
 .ib:hover, .ib.h { background: var(--chip); color: var(--text); }
-.ib:focus-visible, .f { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ib:focus-visible, .btn:focus-visible, .f { outline: 2px solid var(--accent); outline-offset: -2px; } .btn.main:is(:focus-visible, .f) { outline-color: #fff; outline-offset: -4px; }
+.hand { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 24px 20px; padding: 24px 20px; min-height: 0; }
+.hand > div { display: flex; flex-direction: column; align-items: center; justify-content: space-between; gap: 12px; min-height: 108px; text-align: center; }
+.hand > div > span:first-child { flex: 1; display: flex; align-items: center; justify-content: center; gap: 12px; } .hand small { color: var(--soft); font-size: 12px; line-height: 1.4; } .hand small b { display: block; color: var(--text); font-weight: 600; }
+.hint { display: inline-flex; align-items: center; gap: 6px; padding: 4px 4px 4px 8px; border: 1px solid var(--float-line); border-radius: var(--r-in); background: var(--float); color: var(--text); box-shadow: 0 2px 8px rgb(0 0 0 / .14); font: 12px/18px var(--font); }
+.hinted { flex-direction: column; gap: 4px !important; } .toend { display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 12px; border: 1px solid var(--float-line); border-radius: 14px; background: var(--float); box-shadow: 0 2px 8px rgb(0 0 0 / .14); font: 500 12px/1 var(--font); } .toend .fresh { margin: 0; padding: 0; }
+.aim { display: grid; place-items: center; width: 24px; height: 24px; outline: 1px dashed var(--muted); } .aim i { display: grid; place-items: center; width: 18px; height: 18px; border-radius: 4px; background: var(--chip); } .aim svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
 .msg { align-self: flex-start; max-width: 82%; padding: 8px 12px; border-radius: var(--r-bubble); background: var(--bubble); border: 1px solid var(--line); line-height: 1.5; }
 .msg.me { align-self: flex-end; background: var(--me); border-color: transparent; color: var(--me-text); }
 .msg small { display: block; font-size: 11px; margin-top: 2px; color: var(--muted); }
@@ -353,6 +360,7 @@ tr.g td { padding-top: 26px; border-top: 0; font-weight: 600; }
     <tr><td>Ungelesen</td><td>Name fett, Text kräftiger, am Ende der Zeile das goldene Auge und „2 new“</td></tr>
     <tr><td>Neu im offenen Chat</td><td>goldene Linie „New“ über der ersten Nachricht, die du noch nicht gesehen hast. Sie bleibt, solange der Chat offen ist.</td></tr>
     <tr><td>Ausgewählt</td><td>blauer Grund über die ganze Zeile, kein Streifen am Rand</td></tr>
+    <tr><td>Gedrückt</td><td>derselbe blaue Grund, schon mit dem Druck</td></tr>
     <tr><td>Zeiger darüber</td><td>leicht abgesetzter Grund und die Hand, rechts erscheinen die Knöpfe</td></tr>
     <tr><td>Angeheftet</td><td>steht oben, mit einer Nadel hinter dem Namen</td></tr>
     <tr><td>Abgemeldet</td><td>eine Zeile über den Einstellungen nennt das Netzwerk, daneben „Connect“. Ohne Klick zu sehen.</td></tr>
@@ -376,13 +384,13 @@ tr.g td { padding-top: 26px; border-top: 0; font-weight: 600; }
     <button type="button" class="btn main">Send</button><button type="button" class="btn">Older messages</button><button type="button" class="btn f">Older messages</button>
     <span style="display:flex;gap:6px"><button type="button" class="ib" aria-label="Snooze">{{K snooze}}</button><button type="button" class="ib h" aria-label="Settle">{{K settle}}</button><button type="button" class="ib f" aria-label="Mute">{{K mute}}</button></span>
   </div>
-  <p style="margin-top:12px;font-size:14px;color:var(--soft)">Blau gefüllt ist höchstens ein Knopf im Fenster. Der Ring zeigt, wo die Tastatur steht, und wird nie ausgeblendet.</p>
+  <p style="margin-top:12px;font-size:14px;color:var(--soft)">Blau gefüllt ist höchstens ein Knopf im Fenster. Der Ring zeigt, wo die Tastatur steht. Er liegt innen am Rand, damit ihn nichts abschneidet, und ist auf Blau weiß.</p>
   <div class="pair">
     <figure class="yes"><div class="stage night" style="flex-direction:row;align-items:center;justify-content:space-between"><span style="display:flex;gap:8px;align-items:center;color:var(--muted);font-size:12px"><b style="font-weight:600;font-size:15px;color:var(--text)">Lea Krause</b><span class="tag">Work</span><span style="display:flex;gap:4px;align-items:center">{{K snooze}}Tue 09:00</span>{{K kept}}</span><button type="button" class="ib" aria-label="More">{{K dots}}</button></div><figcaption>{{YES}}<span><b>Richtig.</b> Eine Strichstärke, eine Größe, und nur, was nicht wie üblich ist.</span></figcaption></figure>
     <figure class="no"><div class="stage night" style="flex-direction:row;align-items:center;justify-content:space-between"><b style="font-weight:600;font-size:15px">Lea Krause</b><span style="display:flex;gap:12px;align-items:center;font-size:17px">📌<svg class="k" viewBox="0 0 16 16" style="width:22px;height:22px;stroke-width:.7">{{P mute}}</svg>⏰<span class="btn main" style="padding:4px 9px">✓</span></span></div><figcaption>{{NO}}<span><b>Falsch.</b> Emoji neben Linien, verschiedene Größen, ein zweiter blauer Knopf.</span></figcaption></figure>
   </div>
   <h3>Unter dem Zeiger</h3>
-  <p>Was man anklicken kann, sagt es vor dem Klick, immer doppelt: Der Zeiger wird zur Hand, und das Element selbst hebt sich ab. Das dauert 120 Millisekunden, und nichts verschiebt sich. Fahr hier darüber; rechts steht, wie es dann aussieht.</p>
+  <p>Was man anklicken kann, sagt es vor dem Klick, immer doppelt: Der Zeiger wird zur Hand, und das Element selbst hebt sich ab. Das ist sofort da, ohne Einblenden, und nichts verschiebt sich. Fahr hier darüber; rechts steht, wie es dann aussieht.</p>
   <div class="two">
     <div><h3>Nacht</h3><div class="stage night over">{{OVER}}</div></div>
     <div><h3>Tag</h3><div class="stage day over">{{OVER}}</div></div>
@@ -402,11 +410,29 @@ tr.g td { padding-top: 26px; border-top: 0; font-weight: 600; }
     <tr><td>Video</td><td>der normale Zeiger, die Hand nur über dem Dreieck</td></tr>
     <tr><td>Knopf, der gerade nicht geht</td><td>der normale Zeiger, nichts hebt sich ab</td></tr>
   </table></div>
+  <h3>Unter der Hand</h3>
+  <p>Was sich gut anfühlt, ist nachgesehen, nicht geraten: Diese Regeln kommen von T3 Code. Drück die Knöpfe ruhig.</p>
+  <div class="two">
+    <div><h3>Nacht</h3><div class="stage night hand">{{HAND}}</div></div>
+    <div><h3>Tag</h3><div class="stage day hand">{{HAND}}</div></div>
+  </div>
+  <div class="wide"><table class="states">
+    <tr><th>Was</th><th>Regel</th></tr>
+    <tr><td>Drücken</td><td>Ein Knopf gibt sofort auf 97 % nach und kommt in 120 ms zurück. Eine Zeile wird stattdessen <code>--active</code>, ein Bild bleibt, wie es ist. Ein Klick genau auf den Rand zählt.</td></tr>
+    <tr><td>Hinweis</td><td>Nach 600 ms Ruhe, der nächste sofort. Er sagt, was ein Zeichen tut, und sein Kürzel, und wiederholt nichts, was schon dasteht.</td></tr>
+    <tr><td>Menü</td><td>Es öffnet sich mit dem Druck. Drücken, hinziehen, loslassen wählt aus. Nur eine Zeile ist hervorgehoben, für Zeiger und Pfeiltasten gemeinsam.</td></tr>
+    <tr><td>Größe</td><td>Nichts ist kleiner als 24 × 24 zu treffen, auch wenn es kleiner aussieht. Zwischen zwei Zeilen gibt es keine tote Stelle.</td></tr>
+    <tr><td>Tastatur</td><td>Ein Ring von 2, innen am Rand, mit 3 zu 1. Bei Bildern ein Rahmen von 3.</td></tr>
+    <tr><td>Neues kommt</td><td>Rutscht die Liste unter dem ruhenden Zeiger im Moment des Klicks, zählt der Chat, der 300 ms vorher dort stand. Hältst du ⌘, bleiben die Nummern bei ihren Chats.</td></tr>
+    <tr><td>Undo</td><td>fünf Sekunden, und so lange der Zeiger darauf liegt</td></tr>
+    <tr><td>Suche</td><td>Der erste Treffer ist hervorgehoben: Ihn öffnet ↩.</td></tr>
+    <tr><td>Weiter oben im Chat</td><td>„To the end“ führt zurück, mit goldenem Auge, wenn dort Neues steht.</td></tr>
+  </table></div>
 </section>
 
 <section id="bewegung">
   <h2>Bewegung zeigt, wohin etwas ging</h2>
-  <p>Knöpfe antworten in 120 Millisekunden, eine Zeile verlässt die Liste in 180. Sonst steht alles still: Ein Chat öffnet sich ohne Effekt, und wer im System weniger Bewegung eingestellt hat, sieht gar keine. Probier es aus.</p>
+  <p>Ein gedrückter Knopf kommt in 120 Millisekunden zurück, eine Zeile verlässt die Liste in 180. Farben wechseln sofort. Sonst steht alles still: Ein Chat öffnet sich ohne Effekt, und wer im System weniger Bewegung eingestellt hat, sieht gar keine. Probier es aus.</p>
   <div class="pair">
     <figure class="yes"><div class="stage night demo" id="demo">{{DEMO}}<div class="toast" hidden role="status"><span>Settled</span><button type="button">Undo</button></div></div><figcaption>{{YES}}<span><b>Richtig.</b> Klick auf „Settle“: Die Zeile geht, die anderen rücken auf, „Undo“ holt sie zurück.</span></figcaption></figure>
     <figure class="no"><div class="stage night mid"><div class="msg" style="align-self:center;text-align:center">Are you sure you want to settle this chat?<span style="display:flex;gap:8px;justify-content:center;margin-top:12px"><span class="btn">Cancel</span><span class="btn main">Yes</span></span></div></div><figcaption>{{NO}}<span><b>Falsch.</b> Eine Rückfrage für etwas, das sich zurücknehmen lässt. Auch falsch: Hüpfen, Einblenden, Pulsieren.</span></figcaption></figure>

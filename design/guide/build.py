@@ -139,6 +139,12 @@ FILL = {
         ('Schalter', '<button type="button" class="sw2@" aria-label="off"></button>'),
         ('Zitat', '<button type="button" class="qu@">Morgen?</button>'),
         ('Wort', '<button type="button" class="wd@">Apfelkuchen</button>')]),
+    'HAND': ''.join(f'<div><span class="{cls}">{part}</span><small><b>{name}</b>{what}</small></div>' for name, what, cls, part in [
+        ('Gedrückt', 'links sonst, rechts 97 %', '', '<button type="button" class="btn main">Send</button><button type="button" class="btn main p">Send</button>'),
+        ('Hinweis', 'nach 600 ms, 4 daneben', 'hinted', f'<span class="hint">Filter <kbd>⇧⌘F</kbd></span><button type="button" class="ib h" aria-label="Filter">{K("filter")}</button>'),
+        ('Ring der Tastatur', '2 stark, innen am Rand', '', f'<button type="button" class="btn f">Reply</button><button type="button" class="btn main f">Send</button><button type="button" class="ib f" aria-label="Mute">{K("mute")}</button>'),
+        ('Zu treffen', '24 × 24, auch wenn es 18 aussieht', '', '<span class="aim"><i><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 2l6 6M8 2l-6 6"/></svg></i></span>'),
+        ('Zurück zum Ende', 'weiter oben im Chat', '', f'<span class="toend">To the end {fresh}</span>')]),
     'GLYPHS': ''.join(f'<div>{K(k)}{t}</div>' for k, t in LABELS.items()),
     'DEMO': ''.join(row(w, acts=acts('settle')) for w in ('jonas', 'lea', 'hills')),
     'MUTED yes': group('Muted', '1 unread') + row('neigh'),

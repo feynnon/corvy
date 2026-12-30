@@ -16,7 +16,7 @@ A raven brings the messages home and then gets out of the way.
 2. **Gold means: new for you.** It is the raven's eye. No button, tag or
    decoration is gold.
 3. **Everything can be taken back.** Do it at once and offer Undo for five
-   seconds instead of asking "Are you sure?".
+   seconds, and as long as the pointer is on it, instead of asking "Are you sure?".
 4. **What you do you see in the same frame; waiting happens behind it.** Nothing you
    press waits for the server, the index or the disk. What takes time goes on without
    you, and speaks up only if it takes long or fails (the owner's decision, 2026-12-30:
@@ -101,7 +101,8 @@ room in a small window, and the pictures stay large enough to know people by.
 
 [T3 Code](https://github.com/pingdotgg/t3code) (MIT) is the model for the parts of
 the window, not WhatsApp (the owner's decision, 2026-12-28). If a part isn't in this
-table, look it up there (`apps/web/src/components`) and take its shape and measures.
+table, look it up there (`apps/web/src/components`) and take its shape and measures;
+[what makes it easy to use](research/2026-12-30-t3-code-design.md) is looked up already.
 The messages are the exception: they follow WhatsApp, on every network (the owner's
 decision, 2026-12-29). Colours, gold, signs, icon and logos stay Corvy's.
 
@@ -112,7 +113,7 @@ decision, 2026-12-29). Colours, gold, signs, icon and logos stay Corvy's.
 | new in a row | the golden eye and "2 new" in `--new-ink`, under the time |
 | buttons of a row | their words, without keys: ⌘E is for the open chat, and its menu shows it. A click beside them opens the chat |
 | header | logo and network, a slash, the chat's name, what is not as usual about it, the people; at the right "…". No other button and no keys |
-| what is not as usual | beside the name in the header, in `--muted`, without a frame: the tag of its space, a pin, a crossed bell, a clock with the time, a tick, a crossed robot (kept from agents), the first five as in the list. Each has its name as a `title` and for VoiceOver. An active chat in Private that agents may read has none |
+| what is not as usual | beside the name in the header, in `--muted`, without a frame: the tag of its space, a pin, a crossed bell, a clock with the time, a tick, a crossed robot (kept from agents), the first five as in the list. Each has its name in a hint and for VoiceOver. An active chat in Private that agents may read has none |
 | messages | each in a bubble with corners of 16, at most three quarters wide, the time in the lower right corner: theirs at the left on `--bubble` with a `--line`, yours at the right on `--me`. The first of a few has a corner of 4 towards the one who wrote it; within ten minutes the next one follows 2 below, else 12 |
 | who wrote it | where several people write: a face of 30 beside the first bubble, the name at the top in it. With one person neither, the header says it; what the network itself says has its name |
 | picture in a message | 4 from the edges of the bubble, 420 × 320 at most |
@@ -139,6 +140,8 @@ decision, 2026-12-29). Colours, gold, signs, icon and logos stay Corvy's.
 | what is on its way | the bubble as it will stay, at once. Nothing says that it is on its way, because nearly always it has arrived before you could read that. After two seconds a clock of 12 stands in the place of the time, in the same room, so nothing moves. Files that aren't ready say so after 0.4 seconds below the bubble, at the right in `--muted`: "Preparing… 40 %", with Cancel, which puts the words back into the field |
 | what wasn't sent | it stays in the chat. Below its bubble, at the right in `--alert`, "Not sent." and why, and in `--text`, underlined, Try again and Delete. If it may have arrived it says "This may not have been sent.", never the other. The row in the list begins with "Not sent: " or "Maybe not sent: ". If another chat is open by then, a notice names the chat and the reason |
 | files that couldn't be taken | above the answer field in `--alert`, with the reason and a cross; the others stay in the field |
+| hint | what a sign does and its key, 4 from it: on `--float`, corners of 6, 4 and 8 inside, 12, at most 320 wide |
+| way to the end | further up in a chat than 300, "To the end" in the middle, 8 above the answer field, round, on `--float`; with the golden eye and "2 new" if messages have come there. A click leaves the keyboard in the field |
 | menu | on `--float`, corners of 12, 4 inside; 32 for each line, with sign, name and key. Where lines are chosen, the one that is on has a tick in the place of the sign. A hint that says what a click does ("Connect") has `--accent` |
 | filter | a menu: All chats; the spaces, with "2 new" and their key, and New space…; the networks as one row of logos, 34 high, the chosen one on `--active`; Needs reply, Unread, Official mail. A click on what is on turns it off. A right click on a space renames or deletes it |
 | what is on in the filter | a chip for each, 24 high, corners of 6, on `--active`: the network's logo, the name, a cross that takes only this one away |
@@ -161,11 +164,14 @@ decision, 2026-12-29). Colours, gold, signs, icon and logos stay Corvy's.
   on a pressed button.
 - [`app/ui/keys.js`](../app/ui/keys.js) is the only table of keys: buttons, menus and
   the menu bar take them from there.
-- Where there is no room, as on a sign alone, the key shows while ⌘ is held.
+- Where there is no room, as on a sign alone, the key is in its hint, and shows while ⌘
+  is held.
+- While ⌘ is held, ⌘1 to ⌘9 stay with their chats, whatever comes in: you read a number
+  and press it a moment later.
 - A key on a button does what that button does, here and now.
 
 ✓ Settle ⌘E
-✗ Settle (Cmd+E); a key that only the `title` knows
+✗ Settle (Cmd+E); a key that only the hint knows where there is room for it
 
 ## Icon
 
@@ -208,6 +214,8 @@ No state is told by colour alone, and none is faded out.
 | new in the open chat | a line in `--new-line` with "New" in gold above the first message you haven't seen; it stays while the chat is open |
 | open | `--active` across the row, no stripe at its side |
 | under the pointer | `--hover`, the hand, and the buttons at the right |
+| pressed | `--active` for what is as wide as its column, 97 % of its size for a button |
+| what ↩ opens | `--hover` on the first chat found, as long as the keyboard is in the search |
 | pinned | on top, with a pin after the name |
 | logged out | a line above the settings with the network and Connect, without a click |
 | nothing arrives any more | a line above the settings in `--alert`: since when, and what to do |
@@ -223,9 +231,15 @@ No state is told by colour alone, and none is faded out.
 
 - Signs are the `DRAWINGS` in `app/ui/app.js`: lines on a grid of 16, 1.3 wide,
   round ends, not filled; only play is, as everywhere. No emoji as a sign.
-- A button with only a sign is 28 high and has an `aria-label` and a `title`.
+- A button with only a sign is 28 high and has an `aria-label`, which is its hint too.
 - At most one button in the window is filled blue. Others have a `--line`.
-- The keyboard's place shows as a 2-point `--accent` ring, 2 points away.
+- Nothing is smaller than 24 × 24 to hit, whatever it looks like: a cross of 18 has an
+  edge of 3 around it that nobody sees. Between two rows no point is dead.
+- The keyboard's place shows as a ring of 2, inside the edge, where nothing that scrolls
+  can cut it off. It is `--accent`; what has a colour of its own names another with
+  `--ring`, with 3 to 1 on it. On a blue button it lies 2 further in: white at the edge
+  would by day only look like a smaller button. A picture has a frame of 3 on it, a line
+  of a menu its ground. One rule at the top of `app/ui/style.css` draws it for everything.
 
 ✓ four signs of one width and size
 ✗ 📌 next to a line drawing
@@ -234,7 +248,8 @@ No state is told by colour alone, and none is faded out.
 
 Whatever can be clicked says so before the click, in two ways at once: the pointer is
 the hand, and the thing itself stands out (the owner's decision, 2026-12-30; T3 Code
-does it, WhatsApp doesn't). It takes `--quick`, 120 ms, and nothing moves or grows.
+does it, WhatsApp doesn't). It is there in the same frame, without a fade, and nothing
+moves or grows.
 
 | Part | Under the pointer |
 |---|---|
@@ -260,14 +275,58 @@ does it, WhatsApp doesn't). It takes `--quick`, 120 ms, and nothing moves or gro
 ✓ a hand, and the row gets a ground
 ✗ an arrow over a button; a hand over something that stays as it is
 
+### Pressed
+
+- The answer comes with the press, not when you let go: a button gives way to 97 %
+  (`--press`) in the same frame and comes back in `--quick`. A row, a heading and Settings
+  get `--active` instead, and pictures stay as they are: what is large would jump.
+- It doesn't shrink away from under the pointer: a click on its very edge counts.
+- The words of the window can't be selected by a hand that slips. What people wrote,
+  what is in a field and what went wrong can.
+
+✓ a button that gives way under the finger
+✗ a button that looks the same until its work is done
+
+### Hints
+
+- What is only a sign says what it does and its key, once the pointer has rested on it for
+  600 ms; the next one, within 400 ms, at once. Also when the keyboard gets there. It goes
+  with a press, a key or the wheel, and a click never lands on it.
+- It repeats nothing that can be read already: no hint for a button with words, unless it
+  adds something or its words are cut off.
+- `aria-label` is enough, or a `title` where there is more to say; `app/ui/hints.js` shows
+  both in the app's own look. The system's hint, late and in its own, never comes.
+
+✓ "Filter ⇧⌘F" above the sign
+✗ "Settle" over a button that says Settle
+
+### Menus
+
+- A menu opens with the press. Press, move to a line and let go chooses it, as in macOS;
+  a click opens it and a second one closes it.
+- One line is on, never two: the pointer and the arrow keys move the same one.
+
+### What news moves
+
+- Something can come in between your look and your click. A press within 300 ms of rows
+  moving under a pointer that rests is for the chat that stood there. Whoever has moved
+  the pointer since, or waited, gets the one that is there now.
+- What you are about to use stays: Undo while the pointer is on it, the numbers while ⌘ is
+  held, the place you read at while messages come below.
+
+`app/tests/feel.mjs` looks at every view for something that is too small, only a sign
+without a hint, without a ring, without an answer to a press, or that fades, and tries out
+the rest.
+
 ## Motion
 
 Something moves only as the answer to a click, to show where a thing went: a
-button in `--quick`, a row that leaves in `--leave`. Opening a chat has no effect.
-With reduced motion both are 0 (`tokens.css` does that).
+button that comes back from a press in `--quick`, a row that leaves in `--leave`.
+Opening a chat has no effect, and grounds and colours change at once.
+With reduced motion both are 0 and nothing gives way (`tokens.css` does that).
 
 ✓ a settled row slides out, the rows below close up
-✗ messages that fade in, a badge that pulses
+✗ messages that fade in, a badge that pulses, a ground that comes slowly
 
 ## Words
 
