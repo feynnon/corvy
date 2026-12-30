@@ -92,7 +92,7 @@ export async function locations({ page, check, out, chats, slowly, switchMaps, o
   await settled();
   check((await page.locator('.map').count()) === 0 && it.squares.length === 0 && it.asked.length === 0, 'without maps nobody is asked for one, and none is drawn');
   const said = (await card('$mia').innerText()).replace(/\s+/g, ' ');
-  check(said.includes('Live location') && /Mia was here at \d.*\. Follow it in WhatsApp on your phone\./.test(said) && !/40\.|google|https/.test(said), 'a live location says who was where it begins and when, without numbers and links: ' + said);
+  check(said.includes('Live location') && /Mia was here at \d.*\. Follow it in WhatsApp on your phone\./.test(said) && !/40\.\d|google|https/.test(said), 'a live location says who was where it begins and when, without numbers and links: ' + said);
   check(!(await card('$old').innerText()).includes('Follow it'), 'one that is long over can’t be followed any more');
   const cafe = (await card('$cafe').innerText()).replace(/\s+/g, ' ');
   check(['Café Möwe', 'Ankergasse 4', 'The one with the blue door'].every((w) => cafe.includes(w)) && !cafe.includes('https'), 'a place has its name, its address and what was written with it');
