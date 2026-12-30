@@ -363,7 +363,7 @@ function chatRow(c, anywhere) {
   const last = c.last_message || {};
   const text = last.deleted ? 'Message deleted' : last.text || '';
   // In a group, who wrote it; the notices of a bridge have no author.
-  const from = c.unsent ? 'Not sent: ' : last.kind === 'notice' || !text ? '' : last.from === 'me' ? 'You: ' : c.kind === 'group' && last.from ? firstName(last.from) + ': ' : '';
+  const from = c.unsent ? c.unsent : last.kind === 'notice' || !text ? '' : last.from === 'me' ? 'You: ' : c.kind === 'group' && last.from ? firstName(last.from) + ': ' : '';
   const away = anywhere && { snoozed: 'snooze', muted: 'mute', settled: 'settle' }[c.state];
   const unread = c.unread && c.state !== 'muted';
   return el('div', { class: 'row' + (unread ? ' unread' : ''), 'aria-current': state.chat === c.chat_id, 'data-id': c.chat_id, 'data-state': c.state || 'active', oncontextmenu: (e) => chatMenu(c, e) },
@@ -567,7 +567,7 @@ function bubble(m, goesOn, named, all = [m]) {
   if (absent(m)) { b.classList.add('absent'); b.append(absentLine(all)); }
   if (m.deleted) b.append(el('span', { class: 'att', text: 'Message deleted' }));
   if (playable(m) && !isVoice(m)) b.append(el('div', { class: 'title', text: m.attachment.name }));
-  if (m.out?.waits) b.append(filesComing(m.out));
+  if (m.out && (m.out.waits || onlyFiles(m.out))) b.append(filesComing(m.out));
   if (isContact(m) && !m.out) b.append(...contact(m));
   else if (m.attachment) b.append(withSign(m, attachment(m)));
   if (m.place) b.append(...locations.parts(m));

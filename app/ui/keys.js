@@ -186,6 +186,5 @@ function startKeys() {
   menuBar.again();
   menuBar.drawn.then(() => { menuBar.ready = true; });
   startFiles();
-  startDrafts();
-  startOutbox();
+  startOutbox(startDrafts());
 }

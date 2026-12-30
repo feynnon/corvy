@@ -14,7 +14,8 @@
 //   text, to  the words, and the message they answer
 //   file      its card (files.js); cards and waits: files are still on their way to it
 //   event_id  the server has it, since `went`
-//   failed    why it wasn't sent; unsure: it may have been; lost: there is nothing to try again
+//   failed    why it wasn't sent; unsure: it may have been; lost: there is nothing to try
+//             again; cut: its files are gone, only the words could go
 const going = new Map();
 const lastHeard = new Map(); // chat → the number of the last thing Rust said about it
 const lastSent = new Map(); // chat → what you sent last, for the list, until the index has it
@@ -154,15 +155,23 @@ function areThere(chat, all) {
 
 // What is on its way when the window starts: from before a restart, or because
 // only the window was loaded anew.
-async function startOutbox() {
+// `kept`: the drafts are here.
+async function startOutbox(kept) {
   listen('outbox', (e) => heard(e.payload));
   (await invoke('outbox').catch(() => []))?.forEach?.(heard);
+  // Nobody fetches files any more for a window that is gone.
+  const left = [...going].flatMap(([chat, outs]) => outs.filter((o) => o.waits && !o.late).map((o) => [chat, o]));
+  await kept;
+  for (const [chat, o] of left) {
+    await takeBack(chat, [o], true);
+    notice(`${titleOf(chat)}: Nothing was sent. The files weren’t here yet.`, true);
+  }
 }
 
 // --- trying again, and not at all ----------------------------------------------------------
 
 async function tryAgain(chat, outs) {
-  for (const o of outs) Object.assign(o, { failed: null, toldSo: false, since: performance.now() });
+  for (const o of outs) Object.assign(o, { failed: null, toldSo: false, cut: false, since: performance.now() });
   redrawSent(chat);
   lookAgain(chat, outs);
   const known = outs.filter((o) => o.posted), rest = outs.filter((o) => !o.posted);
@@ -173,13 +182,17 @@ async function tryAgain(chat, outs) {
 // Deleted, or with `keep` into the field again: the words, what they answer, and
 // the files that wait there.
 async function takeBack(chat, outs, keep) {
-  const known = (o) => o.posted || !o.failed, maybe = outs.some((o) => o.unsure);
-  const ask = (o) => inTurn('take_back', { chatId: chat, id: o.id });
+  const known = (o) => o.posted || !o.failed, ask = (o) => inTurn('take_back', { chatId: chat, id: o.id });
+  // An earlier try may have arrived, though the answer didn't: only Rust knows that.
+  let maybe = outs.some((o) => o.unsure);
+  const say = () => notice(`${keep ? 'Back in the field' : 'Deleted here'}. It may have been sent all the same.`);
   for (const o of outs) {
     o.late?.forEach((one) => one.callOff());
     if (keep && known(o)) {
-      try { await ask(o); } catch (e) { notice(String(e), true); continue; } // it is out already
-    } else if (known(o)) ask(o).catch(() => {});
+      let it;
+      try { it = await ask(o); } catch (e) { notice(String(e), true); continue; } // it is out already
+      maybe ||= !!it?.unsure;
+    } else if (known(o)) ask(o).then((it) => { if (it?.unsure && !maybe) say(); }, () => {});
     setGoing(chat, goingIn(chat).filter((x) => x.id !== o.id));
     if (!keep) continue;
     const now = drafts.get(chat) || '', cards = (o.cards || []).filter((f) => !f.broken);
@@ -191,7 +204,7 @@ async function takeBack(chat, outs, keep) {
   const last = goingIn(chat).at(-1);
   if (last) lastSent.set(chat, last); else lastSent.delete(chat);
   redrawSent(chat);
-  if (maybe && !keep) notice('Deleted here. It may have been sent all the same.');
+  if (maybe) say();
   if (here() === chat) $('reply').focus({ preventScroll: true });
 }
 
@@ -212,13 +225,15 @@ function redrawSent(chat) {
 }
 
 // As the index will have it, so it is drawn by the same hands (app.js, album.js).
+const onlyFiles = (o) => !o.text && !o.file; // that aren't here yet, or no longer
+const anew = (o) => (o.cut ? 'Send only the words' : 'Try again');
 const KIND = { picture: 'image', video: 'video', sound: 'audio', voice: 'audio' };
 const GUESS = { picture: 'image/jpeg', video: 'video/mp4' }; // until it is ready
 function asMessage(o) {
   const f = o.file, m = { id: 'out-' + o.id, from: 'me', at: new Date(o.at).toISOString(), ts: o.at, text: o.text || '' };
   if (o.to) m.reply_to = { id: o.to.id, from: o.to.from, text: inShort(o.to), ...(o.to.kind ? { kind: o.to.kind } : {}) };
   if (f) Object.assign(m, { kind: KIND[f.looks] || 'file', attachment: { name: f.name, size: f.size, type: f.id ? f.type || GUESS[f.looks] : '', w: f.w, h: f.h, duration: f.duration, voice: f.looks === 'voice' } });
-  m.stands = [o.failed || '', !!o.unsure, !!o.lost, !!o.waits, !!f?.ready, isSlow(o), prepares(o), o.cards?.length || 0];
+  m.stands = [o.failed || '', !!o.unsure, !!o.lost, !!o.cut, !!o.waits, !!f?.ready, isSlow(o), prepares(o), o.cards?.length || 0];
   Object.defineProperty(m, 'out', { value: o }); // not part of what is compared
   return m;
 }
@@ -244,7 +259,7 @@ function belowSent(parts) {
   const button = (text, run) => el('button', { type: 'button', text, onclick: run });
   if (o?.failed) {
     return el('div', { class: 'unsent bad', role: 'alert' }, el('span', { text: howFailed(o) }), ' ',
-      outs.some((x) => !x.lost) && button('Try again', () => tryAgain(chat, outs.filter((x) => !x.lost))), ' ', button('Delete', () => takeBack(chat, outs)));
+      outs.some((x) => !x.lost) && button(anew(o), () => tryAgain(chat, outs.filter((x) => !x.lost))), ' ', button('Delete', () => takeBack(chat, outs)));
   }
   const slow = outs.filter(prepares);
   if (!slow.length) return null;
@@ -254,7 +269,7 @@ function belowSent(parts) {
 }
 
 const sentMenu = (m, at) => menu(at, 'Message', [
-  m.out.failed && !m.out.lost && { text: 'Try again', sign: 'front', run: () => tryAgain(state.shown, [m.out]) },
+  m.out.failed && !m.out.lost && { text: anew(m.out), sign: 'front', run: () => tryAgain(state.shown, [m.out]) },
   m.text && { text: 'Copy text', key: '⌘C', sign: 'copy', run: () => navigator.clipboard.writeText(m.text).catch((x) => notice(String(x), true)) },
   m.out.failed ? { text: 'Delete', sign: 'close', run: () => takeBack(state.shown, [m.out]) }
     : onItsWay(m.out) && { text: 'Don’t send', sign: 'close', run: () => takeBack(state.shown, [m.out], true) },
@@ -319,9 +334,9 @@ function listWithSent(chats) {
     const m = asMessage(newest), at = Math.max(newest.at, c.ts || 0);
     out.splice(i, 1);
     const place = newest.at > (c.ts || 0) ? out.findIndex((x) => last(x) < at) : i;
-    out.splice(place < 0 ? out.length : place, 0, { ...c, ts: at, unsent: !!unsent, woke_at: undefined,
+    out.splice(place < 0 ? out.length : place, 0, { ...c, ts: at, unsent: unsent && (unsent.unsure ? 'Maybe not sent: ' : 'Not sent: '), woke_at: undefined,
       last_activity: new Date(at).toISOString(), state: c.settled_itself ? 'active' : c.state,
-      last_message: { from: 'me', at: m.at, text: inShort(m, 160), ...(m.kind ? { kind: m.kind } : {}) } });
+      last_message: { from: 'me', at: m.at, text: inShort(m, 160) || (onlyFiles(newest) ? 'Files' : ''), ...(m.kind ? { kind: m.kind } : {}) } });
   }
   return out;
 }

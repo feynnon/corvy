@@ -251,7 +251,10 @@ const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, col
 page.setDefaultTimeout(8000);
 outbox.page = page;
 const errors = [];
-page.on('pageerror', (e) => { errors.push(String(e)); if (process.env.DEBUG) console.log(e); });
+// What a page still asked for when it is loaded anew is broken off. That is no error
+// of the window: WebKit only calls it one, by this name.
+const brokenOff = (e) => /\/invoke due to access control checks/.test(e);
+page.on('pageerror', (e) => { if (!brokenOff(e)) errors.push(String(e)); if (process.env.DEBUG) console.log(e); });
 const missing = [];
 page.on('response', (r) => { if (r.status() >= 400 && !r.url().includes('/media/')) missing.push(r.url()); });
 let failed = false;

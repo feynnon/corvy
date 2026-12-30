@@ -30,23 +30,30 @@ async function keep(...changed) {
     unkept.clear();
     for (const chatId of chats) {
       await inTurn('keep_draft', { chatId, text: drafts.get(chatId) || '', replyTo: quoted.get(chatId)?.id ?? null })
-        .then(() => failed.delete(chatId), () => failed.add(chatId));
+        .then((trouble) => { failed.delete(chatId); lostSome(trouble); }, () => failed.add(chatId));
     }
   }
   failed.forEach((chat) => unkept.add(chat));
   keeping = false;
 }
 
+// Something that was written couldn't be read (drafts.rs).
+const lostSome = (trouble) => { if (typeof trouble === 'string') notice(trouble, true); };
+
 // What was there when Corvy last ended. What was written since then counts more.
 async function startDrafts() {
   addEventListener('blur', () => { keep(); hurry(); });
-  const kept = await invoke('drafts').catch(() => ({}));
+  const kept = await invoke('drafts').catch(() => {
+    notice('Corvy can’t read what you had written and not sent. It isn’t lost, but what you write now is kept only until you quit.', true);
+    return {};
+  });
   for (const [chat, { text, reply_to }] of Object.entries(kept)) {
     if (drafts.has(chat) || quoted.has(chat)) continue;
     drafts.was(chat, text);
     if (reply_to) quoted.was(chat, reply_to);
     drawStarted(chat);
   }
+  lostSome(await invoke('drafts_trouble').catch(() => null));
 }
 
 function drawStarted(chat) {

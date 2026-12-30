@@ -25,14 +25,23 @@ pub fn encode(s: &str) -> String {
     out
 }
 
+/// The server is on this Mac: if it takes nothing for so long, it hangs.
+const TAKES: Duration = Duration::from_secs(30);
+
 impl Client {
     pub fn new(homeserver: &str, token: &str) -> Client {
+        Client::patient(homeserver, token, TAKES)
+    }
+
+    /// `takes`: how long the server may take nothing of what is sent.
+    fn patient(homeserver: &str, token: &str, takes: Duration) -> Client {
         Client {
             hs: homeserver.trim_end_matches('/').to_string(),
             token: token.to_string(),
             agent: ureq::AgentBuilder::new()
                 .timeout_connect(Duration::from_secs(5))
                 .timeout_read(Duration::from_secs(90))
+                .timeout_write(takes)
                 .build(),
         }
     }
@@ -125,7 +134,7 @@ impl std::error::Error for Away {}
 
 /// The server is there, but doesn't do what was asked.
 #[derive(Debug)]
-pub struct Refused(u16, String);
+pub struct Refused(pub u16, pub String);
 
 impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -174,6 +183,12 @@ pub fn passes(e: &anyhow::Error) -> bool {
     e.is::<Away>() || e.is::<NoAnswer>() || e.downcast_ref::<Refused>().is_some_and(|r| matches!(r.0, 429 | 502 | 503 | 504))
 }
 
+/// Whether the server may have done it all the same: it gave no answer, or one
+/// about a trouble of its own, which may have come after it was done.
+pub fn maybe_done(e: &anyhow::Error) -> bool {
+    e.is::<NoAnswer>() || e.downcast_ref::<Refused>().is_some_and(|r| r.0 >= 500)
+}
+
 /// Why something didn't go out, as a sentence for the window.
 pub fn reason(e: &anyhow::Error) -> String {
     let why = if let Some(Away(why)) = e.downcast_ref() {
@@ -182,7 +197,8 @@ pub fn reason(e: &anyhow::Error) -> String {
         "Corvy’s server gave no answer".into()
     } else if let Some(Refused(code, said)) = e.downcast_ref() {
         let said: Value = serde_json::from_str(said).unwrap_or_default();
-        format!("Corvy’s server refused it ({})", said["error"].as_str().map_or(code.to_string(), str::to_string))
+        let did = if *code >= 500 { "had a problem" } else { "refused it" };
+        format!("Corvy’s server {did} ({})", said["error"].as_str().map_or(code.to_string(), str::to_string))
     } else {
         format!("{e:#}")
     };
@@ -425,7 +441,7 @@ mod tests {
             assert_eq!(one.join().unwrap(), "PUT /_matrix/client/v3/rooms/%21r%3Ax/send/m.room.message/1767-0.5-0 HTTP/1.1");
             sent
         };
-        let no = |sent: Result<String>| { let e = sent.unwrap_err(); (passes(&e), e.is::<NoAnswer>(), reason(&e)) };
+        let no = |sent: Result<String>| { let e = sent.unwrap_err(); (passes(&e), maybe_done(&e), reason(&e)) };
         assert_eq!(asked("HTTP/1.1 200 OK\r\nContent-Length: 17\r\n\r\n{\"event_id\":\"$e\"}").unwrap(), "$e");
         let none = (true, true, "Corvy’s server gave no answer.".to_string());
         assert_eq!(no(asked("")), none);
@@ -433,7 +449,25 @@ mod tests {
         assert_eq!(no(asked("HTTP/1.1 403 Forbidden\r\nContent-Length: 27\r\n\r\n{\"error\":\"You left the chat\"}")), (false, false, "Corvy’s server refused it (403).".into()));
         assert_eq!(no(asked("HTTP/1.1 403 Forbidden\r\nContent-Length: 29\r\n\r\n{\"error\":\"You left the chat\"}")), (false, false, "Corvy’s server refused it (You left the chat).".into()));
         assert_eq!(no(asked("HTTP/1.1 429 Slow down\r\nContent-Length: 2\r\n\r\n{}")), (true, false, "Corvy’s server refused it (429).".into()));
+        // It may have stored the message before something went wrong.
+        assert_eq!(no(asked("HTTP/1.1 500 Oh\r\nContent-Length: 33\r\n\r\n{\"error\":\"Internal server error\"}")), (false, true, "Corvy’s server had a problem (Internal server error).".into()));
+        assert_eq!(no(asked("HTTP/1.1 503 Going\r\nContent-Length: 2\r\n\r\n{}")), (true, true, "Corvy’s server had a problem (503).".into()));
         let gone = Client::new("http://127.0.0.1:1", "token");
         assert_eq!(no(gone.send_message("!r:x", &serde_json::json!({}), "1")), (true, false, "Corvy’s server isn’t running right now.".into()));
+    }
+
+    #[test]
+    fn a_server_that_takes_nothing_does_not_hold_up_a_file_for_good() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = Client::patient(&format!("http://{}", server.local_addr().unwrap()), "token", Duration::from_millis(200));
+        let sent = std::thread::spawn(move || client.upload(std::io::repeat(1), 64 << 20, "video/mp4"));
+        let _hangs = server.accept().unwrap();
+        let start = std::time::Instant::now();
+        while !sent.is_finished() {
+            assert!(start.elapsed() < Duration::from_secs(20), "it still waits");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let e = sent.join().unwrap().unwrap_err();
+        assert!(passes(&e), "it is worth another try: {e:#}");
     }
 }

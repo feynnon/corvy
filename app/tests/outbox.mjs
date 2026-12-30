@@ -53,7 +53,13 @@ export function posting(cmd, args, sent) {
       return said(chat);
     }
     case 'again': outsOf(chat).filter((o) => o.id === args.id || o.failed).forEach((o) => { o.failed = null; go(chat, o); }); return said(chat);
-    case 'take_back': server.taken.push(args.id); server.outs.set(chat, outsOf(chat).filter((o) => o.id !== args.id)); return said(chat);
+    case 'take_back': {
+      const it = outsOf(chat).find((o) => o.id === args.id);
+      server.taken.push(args.id);
+      server.outs.set(chat, outsOf(chat).filter((o) => o !== it));
+      return { unsure: !!(it?.unsure || it?.tried) };
+    }
+    case 'drafts_trouble': return server.lost || null;
     case 'outbox': return [...server.outs.keys()].filter((c) => outsOf(c).length).map(said);
     default: return undefined;
   }
@@ -162,15 +168,24 @@ export async function sending({ page, check, out, sent, chats, open }) {
   await press('Did you get this?');
   await comes(() => outsOf(LEA).some((o) => o.text.startsWith('Did')));
   await tell(LEA, { failed: 'Corvy’s server gave no answer.', unsure: true });
-  check(await comes(async () => (await below()).startsWith('This may not have been sent. Corvy’s server gave no answer.')), 'what may have arrived isn’t called not sent');
+  check(await comes(async () => (await below()).startsWith('This may not have been sent. Corvy’s server gave no answer.')) && (await top()).includes('Maybe not sent: Did you get this?'), 'what may have arrived isn’t called not sent, in the list neither');
   await page.locator('.unsent').getByText('Delete').click();
   check(!(await below()) && !(await last()).startsWith('Did you') && (await page.locator('#notice').innerText()).startsWith('Deleted here. It may have been sent all the same.') && await comes(() => !outsOf(LEA).some((o) => o.text.startsWith('Did'))), 'and when you delete it, that it may be there all the same');
   await page.locator('#notice .act').click();
+  // The answer was lost, and it is about to be tried again: the same goes for that.
+  await press('See you at 7');
+  await comes(() => outsOf(LEA).some((o) => o.text === 'See you at 7'));
+  outsOf(LEA).at(-1).tried = true;
+  await page.locator('#msgs .msg').last().click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Don’t send' }).click();
+  check(await comes(async () => (await page.locator('#notice').innerText()).startsWith('Back in the field. It may have been sent all the same.')) && (await page.inputValue('#reply')) === 'See you at 7', 'what comes back into the field says so too, if it may have arrived');
+  await page.locator('#notice .act').click();
+  await page.fill('#reply', '');
   await press('On second thoughts');
   await comes(() => outsOf(LEA).length);
   await page.locator('#msgs .msg').last().click({ button: 'right' });
   await page.getByRole('menuitem', { name: 'Don’t send' }).click();
-  check(await comes(async () => (await page.inputValue('#reply')) === 'On second thoughts') && !(await last()).startsWith('On second'), 'what hasn’t gone yet can be taken back into the field');
+  check(await comes(async () => (await page.inputValue('#reply')) === 'On second thoughts') && !(await last()).startsWith('On second') && !(await page.locator('#notice .notice').count()), 'what hasn’t gone yet can be taken back into the field');
   await page.fill('#reply', '');
 
   // In another chat you hear of it below the list; back there it stands in the chat.
@@ -188,6 +203,30 @@ export async function sending({ page, check, out, sent, chats, open }) {
   check((await last()) === 'From another chat' && (await below()).startsWith('Not sent. Signal is logged out.'), 'and so does the chat');
   await page.locator('.unsent').getByText('Delete').click();
   await comes(() => !outsOf(LEA).length);
+
+  // After a restart the files are gone. What is left says so, and what it would send.
+  const closed = { posted: true, failed: 'Corvy was closed before its files were here.', unsure: false, event_id: null };
+  server.outs.set(LEA, [{ ...closed, id: 'a', at: Date.now(), text: 'From the lake', cut: true }, { ...closed, id: 'b', at: Date.now(), text: '', lost: true }]);
+  server.lost = 'Corvy couldn’t read all of what you had written and not sent.';
+  await page.reload();
+  await page.waitForSelector('.row');
+  check(await comes(async () => (await page.locator('#notice').innerText()).startsWith(server.lost)), 'if some of what was written can’t be read, it says so');
+  server.lost = null;
+  await page.locator('#notice .act').click();
+  await open('Lea');
+  check((await below()) === 'Not sent. Corvy was closed before its files were here. Send only the words Delete|Not sent. Corvy was closed before its files were here. Delete' && (await last(2)) === 'From the lake|Files', 'files that a restart took are said to be gone, and that only the words would go ' + (await last(2)));
+  await shot('13-files-gone.png');
+  await page.evaluate(() => { going.clear(); });
+  // Only the window was loaded anew: nobody fetches the files any more.
+  server.outs.set(LEA, [{ id: 'c', at: Date.now(), text: 'And these', waits: true, failed: null, event_id: null }]);
+  const went = sent.length;
+  await page.reload();
+  await page.waitForSelector('.row');
+  const told = await comes(async () => (await page.locator('#notice').innerText()).includes('Nothing was sent. The files weren’t here yet.'));
+  await open('Lea');
+  check(told && (await page.inputValue('#reply')) === 'And these' && !outsOf(LEA).length && sent.length === went, 'what waited for files when the window was loaded anew is back in the field');
+  await page.locator('#notice .act').click();
+  await page.fill('#reply', '');
 
   // Someone reads further up when a message comes: it is there once they are back.
   const theirs = (text) => { const now = Date.now(); server.there.set(LEA, [...(server.there.get(LEA) || []), { id: '$' + now, from: 'Lea Krause', at: new Date(now).toISOString(), ts: now, text }]); };

@@ -7,13 +7,15 @@
 
 use crate::outbox::{self, File, Out};
 use crate::Res;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
-use std::io::Write;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{ErrorKind, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 
 #[derive(Default, Serialize, Deserialize)]
 struct Draft {
@@ -21,16 +23,11 @@ struct Draft {
     text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reply_to: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "each")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", skip_deserializing)]
     out: Vec<Out>,
     /// Until 0.3 a text that may have arrived stayed in the field.
     #[serde(default, skip_serializing)]
     unsure: Option<Value>,
-}
-
-/// One that can't be read takes no other along.
-fn each<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Out>, D::Error> {
-    Ok(Vec::<Value>::deserialize(d)?.into_iter().filter_map(|out| serde_json::from_value(out).ok()).collect())
 }
 
 type Drafts = BTreeMap<String, Draft>;
@@ -47,10 +44,59 @@ pub fn path() -> PathBuf {
     FOLDER.with(|folder| folder.path().join("drafts.json"))
 }
 
-/// One that can't be read is as good as none, and takes no other along.
-fn read(at: &Path) -> Drafts {
-    let all: BTreeMap<String, Value> = std::fs::read(at).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-    all.into_iter().filter_map(|(chat, draft)| Some((chat, serde_json::from_value::<Draft>(draft).ok()?.up_to_date()))).collect()
+fn my_turn() -> MutexGuard<'static, ()> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    ONE_AT_A_TIME.lock().unwrap_or_else(|broken| broken.into_inner())
+}
+
+/// Files that were put aside, until the window has said so.
+static ASIDE: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Only where there is no file nothing was written. One that can't be read now is
+/// an error, never a reason to begin anew: the next write would take all of it
+/// along. What is broken for good, all of it or a part, is put aside as it was.
+fn read(at: &Path) -> std::io::Result<Drafts> {
+    let mut bytes = std::fs::read(at);
+    for _ in 0..3 {
+        if bytes.as_ref().is_ok() || bytes.as_ref().is_err_and(|e| e.kind() == ErrorKind::NotFound) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        bytes = std::fs::read(at);
+    }
+    let bytes = match bytes {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Drafts::new()),
+        bytes => bytes?,
+    };
+    let (mut good, mut broken) = (Drafts::new(), false);
+    match serde_json::from_slice::<BTreeMap<String, Value>>(&bytes) {
+        Ok(all) => for (chat, mut draft) in all {
+            let outs = draft.get_mut("out").map(Value::take).unwrap_or(json!([]));
+            let outs: Vec<Option<Out>> = outs.as_array().into_iter().flatten().map(|out| serde_json::from_value(out.clone()).ok()).collect();
+            broken |= outs.iter().any(Option::is_none);
+            match serde_json::from_value::<Draft>(draft) {
+                Ok(draft) => { good.insert(chat, Draft { out: outs.into_iter().flatten().collect(), ..draft }.up_to_date()); }
+                Err(_) => broken = true,
+            }
+        },
+        Err(_) => broken = true,
+    }
+    if broken {
+        let name = |n: usize| at.with_file_name(if n == 1 { "drafts-broken.json".into() } else { format!("drafts-broken-{n}.json") });
+        let aside = (1..).map(name).find(|to| !to.exists()).expect("there is always a next number");
+        std::fs::rename(at, &aside)?;
+        ASIDE.lock().unwrap_or_else(|broken| broken.into_inner()).push(aside);
+        write(at, &good)?;
+    }
+    Ok(good)
+}
+
+/// Says once that something couldn't be read, and where it is now.
+fn trouble(at: &Path) -> Option<String> {
+    let mut aside = ASIDE.lock().unwrap_or_else(|broken| broken.into_inner());
+    let place = aside.iter().rposition(|x| x.parent() == at.parent())?;
+    let name = aside.remove(place).file_name()?.to_string_lossy().into_owned();
+    Some(format!("Corvy couldn’t read all of what you had written and not sent. As it was, it is in the file “{name}” in Corvy’s data folder."))
 }
 
 /// The old file stays until the new one is whole. One that Corvy didn't get to
@@ -58,14 +104,20 @@ fn read(at: &Path) -> Drafts {
 fn write(at: &Path, all: &Drafts) -> std::io::Result<()> {
     let new = at.with_extension("json.tmp");
     let _ = std::fs::remove_file(&new);
-    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?.write_all(&serde_json::to_vec(all)?)?;
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?;
+    file.write_all(&serde_json::to_vec(all)?)?;
+    // What is in it is on the disk before its name is, also if the power goes.
+    // This takes 0.7 ms, sync_all 5: that waits for the disk to have it all.
+    // SAFETY: the descriptor is open, and this takes nothing else.
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_BARRIERFSYNC) } == -1 {
+        file.sync_all()?;
+    }
     std::fs::rename(new, at)
 }
 
 fn change(at: &Path, chat: &str, how: impl FnOnce(&mut Draft)) -> std::io::Result<()> {
-    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|broken| broken.into_inner());
-    let mut all = read(at);
+    let _turn = my_turn();
+    let mut all = read(at)?;
     let mut draft = all.remove(chat).unwrap_or_default();
     how(&mut draft);
     if !draft.text.is_empty() || !draft.out.is_empty() {
@@ -124,20 +176,23 @@ impl Draft {
     }
 }
 
-/// What stands in the reply field now, for a restart.
+/// What stands in the reply field now, for a restart. Answers with what the
+/// window has to say about what was there, if anything.
 #[tauri::command(async)]
 pub fn keep_draft(chat_id: String, text: String, reply_to: Option<String>) -> Res {
     if !outbox::tested() {
         change(&path(), &chat_id, |draft| draft.put(text, reply_to)).map_err(crate::err)?;
     }
-    Ok(Value::Null)
+    Ok(json!(trouble(&path())))
 }
 
-/// The messages on their way from this chat. `posted`: the field is empty, as
-/// what stood there is one of them now.
-pub fn queue(at: &Path, chat: &str, out: &[Out], posted: bool) -> std::io::Result<()> {
+/// The messages on their way from this chat, without those that are `gone`. One
+/// that is neither couldn't be read when Corvy started: it stays. `posted`: the
+/// field is empty, as what stood there is one of them now.
+pub fn queue(at: &Path, chat: &str, out: &[Out], gone: &BTreeSet<String>, posted: bool) -> std::io::Result<()> {
     change(at, chat, |draft| {
-        draft.out = out.to_vec();
+        draft.out.retain(|o| !gone.contains(&o.id) && out.iter().all(|new| new.id != o.id));
+        draft.out.extend(out.iter().cloned());
         if posted {
             draft.put(String::new(), None);
         }
@@ -145,25 +200,34 @@ pub fn queue(at: &Path, chat: &str, out: &[Out], posted: bool) -> std::io::Resul
 }
 
 /// Those that were on their way when Corvy last ended.
-pub fn queued(at: &Path) -> Vec<(String, Vec<Out>)> {
-    read(at).into_iter().filter(|(_, d)| !d.out.is_empty()).map(|(chat, d)| (chat, d.out)).collect()
+pub fn queued(at: &Path) -> std::io::Result<Vec<(String, Vec<Out>)>> {
+    let _turn = my_turn();
+    Ok(read(at)?.into_iter().filter(|(_, d)| !d.out.is_empty()).map(|(chat, d)| (chat, d.out)).collect())
 }
 
 /// What stood in the fields: chat → `text`, and `reply_to`, the message it
 /// answers as the chat shows it now. Without it if that one was deleted.
 #[tauri::command(async)]
-pub fn drafts() -> Value {
-    waiting(message)
+pub fn drafts() -> Res {
+    waiting(message).map_err(crate::err)
 }
 
-fn waiting(message: impl Fn(&str, &str) -> Option<Value>) -> Value {
-    let all = read(&path()).into_iter().filter(|(_, d)| !d.text.is_empty());
-    all.map(|(chat, d)| {
+fn waiting(message: impl Fn(&str, &str) -> Option<Value>) -> std::io::Result<Value> {
+    let all = {
+        let _turn = my_turn();
+        read(&path())?
+    };
+    let one = |(chat, d): (String, Draft)| {
         let answers = d.reply_to.and_then(|id| message(&chat, &id));
         (chat, json!({ "text": d.text, "reply_to": answers }))
-    })
-    .collect::<serde_json::Map<_, _>>()
-    .into()
+    };
+    Ok(all.into_iter().filter(|(_, d)| !d.text.is_empty()).map(one).collect::<serde_json::Map<_, _>>().into())
+}
+
+/// What the window has to say when it starts, if some of it couldn't be read.
+#[tauri::command(async)]
+pub fn drafts_trouble() -> Value {
+    json!(trouble(&path()))
 }
 
 /// A message of a chat, unless it was deleted.
@@ -178,7 +242,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     fn texts(at: &Path) -> Vec<(String, String, Option<String>)> {
-        read(at).into_iter().map(|(chat, d)| (chat, d.text, d.reply_to)).collect()
+        read(at).unwrap().into_iter().map(|(chat, d)| (chat, d.text, d.reply_to)).collect()
     }
 
     #[test]
@@ -200,14 +264,38 @@ mod tests {
         assert_eq!(texts(&at), [ada]);
         write("!ada:x", "", None);
         assert_eq!(std::fs::read_to_string(&at).unwrap(), "{}");
-        // One that is broken is begun anew, and a single text in it alone.
-        for broken in ["{\"!ada:x\": {\"te", "{\"!ada:x\": {\"text\": 1}, \"!lea:x\": null, \"!ben:x\": {\"text\": \"Hi\"}}"] {
+    }
+
+    /// What can't be read is neither thrown away nor written over.
+    #[test]
+    fn a_file_that_cannot_be_read_takes_nothing_along() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = dir.path().join("drafts.json");
+        let hi = ("!ben:x".to_string(), "Hi".to_string(), None);
+        // Broken for good: put aside as it was, and said once. What is whole in it stays.
+        for (n, broken, stays) in [
+            (1, "{\"!ada:x\": {\"te", false),
+            (2, "{\"!ada:x\": {\"text\": 1}, \"!lea:x\": null, \"!ben:x\": {\"text\": \"Hi\"}}", true),
+            (3, "{\"!ben:x\": {\"text\": \"Hi\", \"out\": [{\"id\": 1}, {\"id\": \"2\", \"text\": \"And\"}, null]}}", true),
+            (4, "", false),
+        ] {
+            write(&at, &Drafts::new()).unwrap();
             std::fs::write(&at, broken).unwrap();
-            if !broken.contains("Hi") {
-                write("!ben:x", "Hi", None);
-            }
-            assert_eq!(texts(&at), [("!ben:x".into(), "Hi".into(), None)]);
+            assert_eq!(texts(&at), Vec::from_iter(stays.then(|| hi.clone())));
+            let aside = dir.path().join(if n == 1 { "drafts-broken.json".to_string() } else { format!("drafts-broken-{n}.json") });
+            assert_eq!(std::fs::read_to_string(&aside).unwrap(), broken);
+            assert_eq!(std::fs::metadata(&aside).unwrap().permissions().mode() & 0o777, 0o600);
+            assert!(trouble(&at).unwrap().contains(aside.file_name().unwrap().to_str().unwrap()));
+            assert_eq!(trouble(&at), None);
         }
+        // It may be readable again in a moment: until then nothing is written.
+        change(&at, "!ben:x", |d| d.put("Hi".into(), None)).unwrap();
+        let may = |mode| std::fs::set_permissions(&at, std::fs::Permissions::from_mode(mode)).unwrap();
+        may(0o000);
+        assert!(change(&at, "!ada:x", |d| d.put("Hello".into(), None)).is_err() && queued(&at).is_err());
+        may(0o600);
+        assert_eq!(texts(&at), [hi]);
+        assert_eq!(trouble(&at), None);
     }
 
     #[test]
@@ -215,17 +303,18 @@ mod tests {
         let chat = "!ada:x";
         let keep = |text: &str| { keep_draft(chat.into(), text.into(), Some("$q".into())).unwrap(); };
         let out = |id: &str| Out { id: id.into(), text: "Hi".into(), ..Default::default() };
-        let there = || (texts(&path()), queued(&path()).into_iter().flat_map(|(_, all)| all).map(|o| o.id).collect::<Vec<_>>());
+        let none = BTreeSet::new();
+        let there = || (texts(&path()), queued(&path()).unwrap().into_iter().flat_map(|(_, all)| all).map(|o| o.id).collect::<Vec<_>>());
         keep("Hi");
-        assert_eq!(waiting(|chat, id| Some(json!([chat, id]))), json!({ chat: { "text": "Hi", "reply_to": [chat, "$q"] } }));
+        assert_eq!(waiting(|chat, id| Some(json!([chat, id]))).unwrap(), json!({ chat: { "text": "Hi", "reply_to": [chat, "$q"] } }));
         // One step: it is never in both places, and never in none.
-        queue(&path(), chat, &[out("1")], true).unwrap();
+        queue(&path(), chat, &[out("1")], &none, true).unwrap();
         assert_eq!(there(), (vec![(chat.into(), String::new(), None)], vec!["1".to_string()]));
-        assert_eq!(waiting(|_, _| None), json!({}));
+        assert_eq!(waiting(|_, _| None).unwrap(), json!({}));
         keep("And");
-        queue(&path(), chat, &[out("1"), out("2")], false).unwrap();
+        queue(&path(), chat, &[out("1"), out("2")], &none, false).unwrap();
         assert_eq!(there(), (vec![(chat.into(), "And".into(), Some("$q".into()))], vec!["1".to_string(), "2".into()]));
-        queue(&path(), chat, &[], false).unwrap();
+        queue(&path(), chat, &[], &["1", "2"].map(String::from).into(), false).unwrap();
         keep("");
         assert_eq!(there(), (vec![], vec![]));
         // One that can't be read is left out, alone.
@@ -241,7 +330,7 @@ mod tests {
             let when = json!({ "secs_since_epoch": now - days * 86_400, "nanos_since_epoch": 0 });
             let all = json!({ "!ada:x": { "text": text, "reply_to": "$q", "unsure": { "content": content, "txn": "app1", "when": when } } });
             std::fs::write(path(), all.to_string()).unwrap();
-            (texts(&path())[0].1.clone(), queued(&path()).pop().map(|(_, mut all)| all.remove(0)))
+            (texts(&path())[0].1.clone(), queued(&path()).unwrap().pop().map(|(_, mut all)| all.remove(0)))
         };
         let ok = json!({ "msgtype": "m.text", "body": "Ok", "m.relates_to": { "m.in_reply_to": { "event_id": "$q" } } });
         let (field, out) = left("Ok ", 1, ok.clone());

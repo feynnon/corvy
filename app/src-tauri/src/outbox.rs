@@ -16,11 +16,11 @@
 
 use inbox::config::{self, Owner};
 use inbox::files::Packing;
-use inbox::matrix::{passes, reason, text_message, Client, NoAnswer};
+use inbox::matrix::{maybe_done, passes, reason, text_message, Client};
 use inbox::store::Store;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -63,12 +63,33 @@ pub struct Out {
     /// Its file is gone, so there is nothing to try again.
     #[serde(skip_serializing_if = "is_not")]
     pub lost: bool,
+    /// Its files are gone, but there were words with them: only those could go.
+    #[serde(skip_serializing_if = "is_not")]
+    pub cut: bool,
     /// What the server calls it, once it has it.
     #[serde(skip)]
     pub event: Option<(String, Instant)>,
     /// Since when it is being tried.
     #[serde(skip)]
     pub since: Option<Instant>,
+    /// Since when this Corvy has it. That clock stands still while the Mac sleeps.
+    #[serde(skip)]
+    pub here: Option<Instant>,
+}
+
+impl Out {
+    /// For how long of the time since ↩ the Mac slept, or Corvy didn't run.
+    fn missed(&self) -> Duration {
+        let ago = Duration::from_millis((now() - self.at).max(0) as u64);
+        ago.saturating_sub(self.here.map_or(Duration::ZERO, |here| here.elapsed()))
+    }
+
+    /// `what`: "The Mac slept" or "Corvy was closed". An earlier try may have
+    /// arrived; then only the answer is missing.
+    fn too_late(&mut self, what: &str) {
+        let before = if self.unsure { "the answer came" } else { "it went out" };
+        (self.failed, self.away) = (Some(format!("{what} before {before}.")), true);
+    }
 }
 
 fn is_not(b: &bool) -> bool {
@@ -113,8 +134,9 @@ pub struct Pace {
     pub most: Duration,
     /// For so long after the last ↩ in a chat, while nobody answers.
     pub patience: Duration,
-    /// Nothing older goes by itself, after a restart or after the Mac slept: by
-    /// then you may have said it elsewhere.
+    /// If the Mac slept or Corvy was closed for longer since ↩, it doesn't go by
+    /// itself any more: by then you may have said it elsewhere. A message that
+    /// only waits behind a long video goes, however long that takes.
     pub young: Duration,
 }
 
@@ -135,6 +157,8 @@ struct Chat {
     /// Went a moment ago.
     went: Vec<Out>,
     known: VecDeque<String>,
+    /// Went or were taken back, and may still be on the disk.
+    gone: BTreeSet<String>,
     /// Somebody is at it.
     works: bool,
     /// This one is out, and the answer isn't there yet.
@@ -166,7 +190,7 @@ impl Chat {
 
     /// Whether it is worth trying again by itself.
     fn hopes(&self, pace: &Pace) -> bool {
-        let new = |o: &Out| o.failed.is_none() && o.since.is_none_or(|s| s.elapsed() < pace.patience) && now() - o.at < pace.young.as_millis() as i64;
+        let new = |o: &Out| o.failed.is_none() && o.since.is_none_or(|s| s.elapsed() < pace.patience) && o.missed() < pace.young;
         self.outs.iter().any(new)
     }
 
@@ -176,7 +200,7 @@ impl Chat {
             .chain(&self.outs)
             .map(|o| {
                 json!({ "id": o.id, "at": o.at, "text": o.text, "reply_to": o.reply_to, "file": o.file, "waits": o.waits,
-                    "failed": o.failed, "unsure": o.failed.is_some() && o.unsure, "lost": o.lost, "event_id": o.event.as_ref().map(|(id, _)| id) })
+                    "failed": o.failed, "unsure": o.failed.is_some() && o.unsure, "lost": o.lost, "cut": o.cut, "event_id": o.event.as_ref().map(|(id, _)| id) })
             })
             .collect()
     }
@@ -198,8 +222,12 @@ impl Outbox {
     /// With what was still on its way when Corvy last ended. `start` sends it.
     pub fn open(at: PathBuf, way: Box<dyn Way>, pace: Pace) -> Arc<Outbox> {
         let mut chats = BTreeMap::new();
-        for (chat, outs) in drafts::queued(&at) {
-            let outs: Vec<Out> = outs.into_iter().filter_map(|o| after_a_restart(o, &pace)).collect();
+        let left = drafts::queued(&at).unwrap_or_else(|e| {
+            eprintln!("drafts.json can't be read: {e}");
+            vec![] // it stays as it is (drafts::queue), for the next start
+        });
+        for (chat, outs) in left {
+            let outs: Vec<Out> = outs.into_iter().map(|o| after_a_restart(o, &pace)).collect();
             let known = outs.iter().map(|o| o.id.clone()).collect();
             chats.insert(chat, Chat { outs, known, ..Default::default() });
         }
@@ -222,9 +250,12 @@ impl Outbox {
     fn change<T>(&self, chat: &str, posted: bool, how: impl FnOnce(&mut Chat) -> T) -> T {
         let mut chats = self.lock();
         let c = chats.entry(chat.into()).or_default();
+        let before: Vec<String> = c.outs.iter().map(|o| o.id.clone()).collect();
         let done = how(c);
-        if let Err(e) = drafts::queue(&self.at, chat, &c.outs, posted) {
-            eprintln!("drafts.json can't be written: {e}");
+        c.gone.extend(before.into_iter().filter(|id| c.outs.iter().all(|o| o.id != *id)));
+        match drafts::queue(&self.at, chat, &c.outs, &c.gone, posted) {
+            Ok(()) => c.gone.clear(),
+            Err(e) => eprintln!("drafts.json can't be read or written: {e}"),
         }
         c.went.retain(|o| o.event.as_ref().is_some_and(|(_, when)| when.elapsed() < RECENT));
         let shown = json!(c.shown());
@@ -244,16 +275,16 @@ impl Outbox {
             if parts.iter().any(|p| c.known.contains(&p.id)) {
                 return;
             }
-            let at = match instead.map(|id| c.place(id)) {
-                None => c.outs.len(),
-                Some(Some(place)) => { c.outs.remove(place); place }
+            let now = Some(Instant::now());
+            let (at, here) = match instead.map(|id| c.place(id)) {
+                None => (c.outs.len(), now),
+                Some(Some(place)) => (place, c.outs.remove(place).here),
                 Some(None) => return, // taken back meanwhile
             };
             c.known.extend(parts.iter().map(|p| p.id.clone()));
             c.known.drain(..c.known.len().saturating_sub(KNOWN));
             c.stirred += 1;
-            let since = Some(Instant::now());
-            c.outs.splice(at..at, parts.into_iter().map(|p| Out { since, ..p }));
+            c.outs.splice(at..at, parts.into_iter().map(|p| Out { since: now, here, ..p }));
         });
         self.go(chat);
     }
@@ -268,7 +299,8 @@ impl Outbox {
             let (mut again, rest): (Vec<Out>, Vec<Out>) =
                 std::mem::take(&mut c.outs).into_iter().partition(|o| o.id == id || (away && o.away && o.failed.is_some()));
             for o in &mut again {
-                (o.failed, o.away, o.since, o.at) = (None, false, Some(Instant::now()), now());
+                (o.failed, o.away, o.cut, o.at) = (None, false, false, now());
+                (o.since, o.here) = (Some(Instant::now()), Some(Instant::now()));
             }
             c.outs = rest;
             c.outs.append(&mut again);
@@ -278,7 +310,8 @@ impl Outbox {
     }
 
     /// The user doesn't want it any more. One that is out can't be taken back.
-    pub fn take_back(self: &Arc<Self>, chat: &str, id: &str) -> Result<(), String> {
+    /// Says whether an earlier try may have arrived all the same.
+    pub fn take_back(self: &Arc<Self>, chat: &str, id: &str) -> Result<bool, String> {
         let gone = self.change(chat, false, |c| {
             if c.goes.as_deref() == Some(id) {
                 return Err("It is on its way already.".to_string());
@@ -286,11 +319,12 @@ impl Outbox {
             c.stirred += 1;
             Ok(c.place(id).map(|place| c.outs.remove(place)))
         })?;
+        let unsure = gone.as_ref().is_some_and(|o| o.unsure);
         if let Some(file) = gone.and_then(|o| o.file) {
             self.way.done(&file.id, false);
         }
         self.go(chat); // it may have held up the others
-        Ok(())
+        Ok(unsure)
     }
 
     /// These messages are in the index. If one is among those nobody knew the
@@ -374,6 +408,12 @@ impl Outbox {
 
     /// One try with one message.
     fn one(&self, chat: &str, out: Out) {
+        if out.missed() >= self.pace.young {
+            let late = |o: &&mut Out| o.failed.is_none() && !o.waits && o.missed() >= self.pace.young;
+            return self.change(chat, false, |c| {
+                c.outs.iter_mut().filter(late).for_each(|o| o.too_late("The Mac slept"));
+            });
+        }
         let packed = match &out.content {
             Some(content) => Ok(Packed::Whole(content.clone())),
             None => self.way.pack(chat, &out),
@@ -398,7 +438,7 @@ impl Outbox {
             Ok(event) => self.has(chat, &out.id, event),
             Err(e) => {
                 // An earlier try may have arrived, whatever this one met.
-                let unsure = out.unsure || e.is::<NoAnswer>();
+                let unsure = out.unsure || maybe_done(&e);
                 self.change(chat, false, |c| {
                     c.goes = None;
                     c.find(&out.id).into_iter().for_each(|o| o.unsure = unsure);
@@ -419,6 +459,7 @@ impl Outbox {
                 reply_to: file.reply_to.take(),
                 at: file.at,
                 since: file.since,
+                here: file.here,
                 ..Default::default()
             };
             c.known.push_back(text.id.clone());
@@ -463,30 +504,26 @@ fn said(chat: &str, out: &Value) -> Value {
 }
 
 /// What becomes of a message that was on its way when Corvy ended. Its file is
-/// gone, unless the server has it already; a text never is.
-fn after_a_restart(mut o: Out, pace: &Pace) -> Option<Out> {
-    if o.waits {
-        o.waits = false;
-        o.failed = Some("Its files were still being fetched when Corvy was closed.".into());
-        return (!o.text.is_empty()).then_some(o);
-    }
-    if let Some(file) = &mut o.file {
-        // The next file gets that number.
-        file.id.clear();
-        if o.content.is_none() {
-            let gone = format!("“{}” was still being prepared when Corvy was closed.", file.name);
-            (o.failed, o.away, o.lost) = (Some(gone), false, o.text.is_empty());
-            if !o.lost {
-                o.file = None;
-            }
-            return Some(o);
+/// gone, unless the server has it already; a text never is. Nothing goes without
+/// a word: if there is nothing left to send, it says so.
+fn after_a_restart(mut o: Out, pace: &Pace) -> Out {
+    (o.since, o.here) = (Some(Instant::now()), Some(Instant::now()));
+    let gone = match &mut o.file {
+        _ if o.waits => Some("Corvy was closed before its files were here.".to_string()),
+        Some(file) => {
+            file.id.clear(); // the next file gets that number
+            o.content.is_none().then(|| format!("“{}” was still being prepared when Corvy was closed.", file.name))
         }
+        None => None,
+    };
+    if gone.is_some() {
+        (o.failed, o.away, o.waits) = (gone, false, false);
+        (o.lost, o.cut) = (o.text.is_empty(), !o.text.is_empty());
+        o.file.take_if(|_| o.cut);
+    } else if o.failed.is_none() && o.missed() >= pace.young {
+        o.too_late("Corvy was closed");
     }
-    if o.failed.is_none() && now() - o.at >= pace.young.as_millis() as i64 {
-        (o.failed, o.away) = (Some("Corvy was closed before it went out.".into()), true);
-    }
-    o.since = Some(Instant::now());
-    Some(o)
+    o
 }
 
 // --- in the app -------------------------------------------------------------------
@@ -579,9 +616,7 @@ pub fn again(chat_id: String, id: String) -> Res {
 
 #[tauri::command(async)]
 pub fn take_back(chat_id: String, id: String) -> Res {
-    let outbox = outbox_or()?;
-    outbox.take_back(&chat_id, &id)?;
-    Ok(outbox.of(&chat_id))
+    Ok(json!({ "unsure": outbox_or()?.take_back(&chat_id, &id)? }))
 }
 
 /// Everything that isn't sent yet, when the window starts: also when only the
@@ -605,7 +640,7 @@ pub fn outbox() -> Res {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use inbox::matrix::Away;
+    use inbox::matrix::{Away, NoAnswer, Refused};
     use std::sync::atomic::AtomicBool;
 
     /// What the server does with the next message.
@@ -619,6 +654,8 @@ mod tests {
         Deaf,
         /// Isn't there.
         Gone,
+        /// Takes it, and then something goes wrong on its side.
+        Stumbles,
     }
     use Mood::*;
 
@@ -654,14 +691,16 @@ mod tests {
                 Some(Refuses) => anyhow::bail!("the chat was closed"),
                 Some(Gone) => return Err(Away("Corvy’s server isn’t running right now".into()).into()),
                 Some(Deaf) => return Err(NoAnswer("broken off".into()).into()),
-                Some(Silent) | None => {}
+                Some(Silent | Stumbles) | None => {}
             }
             let mut got = self.got.lock().unwrap();
             if !got.iter().any(|(known, _)| known == id) {
                 got.push((id.into(), content["body"].as_str().unwrap().into()));
             }
-            if mood == Some(Silent) {
-                return Err(NoAnswer("broken off".into()).into());
+            match mood {
+                Some(Silent) => return Err(NoAnswer("broken off".into()).into()),
+                Some(Stumbles) => return Err(Refused(500, r#"{"error":"Internal server error"}"#.into()).into()),
+                _ => {}
             }
             Ok(format!("${id}"))
         }
@@ -706,10 +745,13 @@ mod tests {
             Outbox::open(dir.path().join("drafts.json"), Box::new(server.clone()), pace)
         }
 
+        fn pace(&mut self) -> &mut Pace {
+            &mut Arc::get_mut(&mut self.outbox).expect("nobody is at it").pace
+        }
+
         /// Nobody answers, and nobody waits any longer.
         fn patience(&mut self, patience: Duration) {
-            let outbox = Arc::get_mut(&mut self.outbox).expect("nobody is at it");
-            outbox.pace.patience = patience;
+            self.pace().patience = patience;
         }
 
         /// As after a restart: only what was written down is known, and it was
@@ -739,7 +781,7 @@ mod tests {
         }
 
         fn written(&self) -> Vec<Out> {
-            drafts::queued(&self.dir.path().join("drafts.json")).into_iter().flat_map(|(_, all)| all).collect()
+            drafts::queued(&self.dir.path().join("drafts.json")).unwrap().into_iter().flat_map(|(_, all)| all).collect()
         }
     }
 
@@ -792,7 +834,7 @@ mod tests {
         until("it is asked", || c.server.asked.load(Ordering::Relaxed) == 1);
         // It is out, so it can't be taken back. The one after it can.
         assert_eq!(c.outbox.take_back(CHAT, "1").unwrap_err(), "It is on its way already.");
-        c.outbox.take_back(CHAT, "2").unwrap();
+        assert!(!c.outbox.take_back(CHAT, "2").unwrap(), "it never went out");
         assert!(c.stand().is_empty(), "nothing is said to have failed");
         drop(hangs);
         all_done(&c);
@@ -897,6 +939,63 @@ mod tests {
         assert_eq!(c.outbox.of(CHAT)["out"][0]["event_id"], "$1");
     }
 
+    /// The answer was lost, and before the next try the user takes it back.
+    #[test]
+    fn what_is_taken_back_says_if_it_may_have_arrived() {
+        for (mood, unsure) in [(Silent, true), (Deaf, true), (Gone, false)] {
+            let mut c = Corvy::new();
+            (c.pace().pause, c.pace().most) = (Duration::from_secs(60), Duration::from_secs(60));
+            c.server.moods(&[mood]);
+            c.post("1", "See you at 7");
+            until("the first try is over", || c.outbox.lock()[CHAT].tries == 1);
+            assert_eq!(c.outbox.take_back(CHAT, "1").unwrap(), unsure);
+            all_done(&c);
+            assert_eq!(c.server.got().len(), usize::from(mood == Silent), "it isn't tried again");
+            assert!(c.stand().is_empty() && c.written().is_empty());
+        }
+    }
+
+    /// Tuwunel may answer with an error after it has stored the message.
+    #[test]
+    fn a_trouble_of_the_server_says_nothing_about_the_message() {
+        let c = Corvy::new();
+        c.server.moods(&[Stumbles]);
+        c.post("1", "One");
+        c.post("2", "Two");
+        all_done(&c);
+        assert_eq!(c.stand(), ["1?: Corvy’s server had a problem (Internal server error)."]);
+        c.outbox.again(CHAT, "1");
+        all_done(&c);
+        assert_eq!(c.server.got(), ["One", "Two"], "as the same message");
+    }
+
+    #[test]
+    fn what_the_mac_slept_through_does_not_go_by_itself() {
+        let c = Corvy::new();
+        let hours = |h: i64| now() - h * 3_600_000;
+        c.outbox.post(CHAT, vec![Out { at: hours(8), ..out("1", "On my way") }, Out { at: hours(8), ..out("2", "Bread?") }], None);
+        c.post("3", "Good morning");
+        all_done(&c);
+        assert_eq!(c.server.got(), ["Good morning"]);
+        assert_eq!(c.stand(), ["1", "2"].map(|id| format!("{id}: The Mac slept before it went out.")));
+        // One word sends them, as after a server that was away.
+        c.outbox.again(CHAT, "1");
+        all_done(&c);
+        assert_eq!(c.server.got(), ["Good morning", "On my way", "Bread?"]);
+        // To wait behind another one, however long, isn't sleeping.
+        let mut c = Corvy::new();
+        c.pace().young = Duration::from_millis(100);
+        let hangs = c.server.hangs.lock().unwrap();
+        c.post("1", "A long video");
+        c.outbox.post(CHAT, vec![Out { waits: true, ..out("2", "") }], None);
+        c.post("3", "And this");
+        std::thread::sleep(Duration::from_millis(300));
+        c.outbox.post(CHAT, vec![Out { at: now() - 300, ..file("2-0", "b.jpg", "picture", "") }], Some("2"));
+        drop(hangs);
+        all_done(&c);
+        assert_eq!(c.server.got(), ["A long video", " [b.jpg]", "And this"]);
+    }
+
     /// Corvy ended while the message was out. The server got it, or it didn't.
     #[test]
     fn after_a_crash_or_a_restart_the_same_message_goes_again() {
@@ -913,7 +1012,7 @@ mod tests {
             let mut left = c.written();
             (left[0].failed, left[0].away) = (None, false);
             assert!(left[0].unsure && left[0].content.is_some());
-            drafts::queue(&at, CHAT, &left, false).unwrap();
+            drafts::queue(&at, CHAT, &left, &BTreeSet::new(), false).unwrap();
             assert_eq!(first.got().len(), usize::from(arrived));
 
             c.restart(Duration::from_secs(5));
@@ -924,11 +1023,11 @@ mod tests {
             assert!(c.written().is_empty());
 
             // Much later it stands there, and says what is known.
-            drafts::queue(&at, CHAT, &left, false).unwrap();
+            drafts::queue(&at, CHAT, &left, &BTreeSet::new(), false).unwrap();
             c.restart(Duration::from_secs(3600));
             c.outbox.start();
             all_done(&c);
-            assert_eq!(c.stand(), ["1?: Corvy was closed before it went out."]);
+            assert_eq!(c.stand(), ["1?: Corvy was closed before the answer came."]);
             c.outbox.again(CHAT, "1");
             all_done(&c);
             assert_eq!(c.server.got(), ["One"]);
@@ -947,21 +1046,26 @@ mod tests {
         let written = std::fs::read(c.dir.path().join("drafts.json")).unwrap();
         drop(hangs);
         until("it has gone", || c.server.got().len() == 3);
+        all_done(&c);
         std::fs::write(c.dir.path().join("drafts.json"), written).unwrap();
         c.server.got.lock().unwrap().clear();
         c.restart(Duration::ZERO);
         assert_eq!(c.stand(), [
             "1: “a.jpg” was still being prepared when Corvy was closed.",
             "2: “b.jpg” was still being prepared when Corvy was closed.",
-            "3: Its files were still being fetched when Corvy was closed.",
+            "3: Corvy was closed before its files were here.",
+            "4: Corvy was closed before its files were here.",
         ]);
+        let shown = c.outbox.of(CHAT);
+        let which = |what: &str| shown["out"].as_array().unwrap().iter().filter(|o| o[what] == true).map(|o| o["id"].as_str().unwrap()).collect::<Vec<_>>();
+        assert_eq!((which("cut"), which("lost")), (vec!["1", "3"], vec!["2", "4"]), "only the words are left, or nothing");
         c.outbox.start();
         for id in ["1", "2", "3"] {
             c.outbox.again(CHAT, id);
         }
         all_done(&c);
         assert_eq!(c.server.got(), ["First", "Look", "And these"]);
-        assert_eq!(c.stand().len(), 1, "a file without a text can only be deleted");
+        assert_eq!(c.stand().len(), 2, "files without a text can only be deleted");
     }
 
     #[test]
@@ -995,8 +1099,34 @@ mod tests {
         may(0o500);
         c.post("1", "One");
         all_done(&c);
+        c.post("2", "Two");
         may(0o700);
-        assert_eq!(c.server.got(), ["One"]);
+        all_done(&c);
+        assert_eq!(c.server.got(), ["One", "Two"]);
+        // What went or was deleted meanwhile is gone with the next that can be.
+        c.outbox.post("!ben:x", vec![Out { waits: true, ..out("3", "Three") }], None);
+        may(0o500);
+        c.outbox.take_back("!ben:x", "3").unwrap();
+        may(0o700);
+        assert_eq!(c.written().len(), 1);
+        c.outbox.post("!ben:x", vec![Out { waits: true, ..out("4", "Four") }], None);
+        assert_eq!(c.written().iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["4"]);
+    }
+
+    /// The file can't be read when Corvy starts: what is in it isn't lost for it.
+    #[test]
+    fn what_could_not_be_read_at_the_start_stays_for_the_next_one() {
+        let mut c = Corvy::new();
+        c.outbox.post(CHAT, vec![Out { waits: true, ..out("1", "One") }], None);
+        let at = c.dir.path().join("drafts.json");
+        let may = |mode| std::fs::set_permissions(&at, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+        may(0o000);
+        c.outbox = Corvy::opened(&c.dir, &c.server);
+        c.outbox.post(CHAT, vec![Out { waits: true, ..out("2", "Two") }], None);
+        may(0o600);
+        assert_eq!(c.written().iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["1"], "nothing was written over it");
+        c.outbox.post(CHAT, vec![Out { waits: true, ..out("3", "Three") }], None);
+        assert_eq!(c.written().iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["1", "2", "3"]);
     }
 
     #[test]

@@ -862,6 +862,7 @@ fn main() {
             attach::forget_drop,
             drafts::keep_draft,
             drafts::drafts,
+            drafts::drafts_trouble,
             outbox::post,
             outbox::again,
             outbox::take_back,

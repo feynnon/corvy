@@ -101,7 +101,7 @@ function fileRow(m) {
   return m.out ? el('div', { class: 'thing file' }, what) : saveButton(m, 'thing file', what);
 }
 // What you sent before all its files were here (outbox.js).
-const filesComing = ({ cards }) => el('div', { class: 'thing' }, drawing('attach'),
+const filesComing = ({ cards = [] }) => el('div', { class: 'thing' }, drawing('attach'),
   el('span', {}, cards.map((f) => el('span', { class: 'name', text: f.name })), el('span', { class: cards.length ? 'how' : 'name', text: cards.length ? 'and more to come' : 'Files' })));
 
 // Someone's voice; a song or a recording from elsewhere has its name above it.
