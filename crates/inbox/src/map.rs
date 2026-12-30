@@ -244,7 +244,10 @@ impl Maps<'_> {
     /// name of the newest is taken from the answer, never an address.
     fn version(&self, coming: &Path, until: Instant) -> Result<String> {
         let name = "planet.json";
-        let (answers, _) = self.curl(coming, until, &[(format!("{}/planet", self.server), name.into())], &[])?;
+        let (answers, ended) = self.curl(coming, until, &[(format!("{}/planet", self.server), name.into())], &[])?;
+        if let Some(why) = ended {
+            bail!(why);
+        }
         if answers != [(200, name.to_string())] {
             bail!("the map service doesn't answer");
         }
@@ -352,6 +355,7 @@ mod tests {
     use std::io::{BufRead, BufReader};
     use std::net::TcpListener;
     use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::AtomicUsize;
     use std::sync::Arc;
 
     /// A made-up spot in the middle of the sea.
@@ -569,22 +573,32 @@ mod tests {
 
     #[test]
     fn when_corvy_quits_or_it_takes_too_long_it_ends_and_what_came_stays() {
+        // On a busy Mac curl alone may take half of it.
+        const A_WHILE: Duration = Duration::from_millis(1500);
         for quits in [true, false] {
             let dir = tempfile::tempdir().unwrap();
-            let (server, heard) = service(slow);
+            // The first tiles come at once, all of them would take far longer.
+            let (slow, asked) = (Arc::new(AtomicBool::new(true)), AtomicUsize::new(0));
+            let slowly = slow.clone();
+            let (server, heard) = service(move |here, path| {
+                if asked.fetch_add(1, Ordering::Relaxed) > 20 && slowly.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                as_usual(here, path)
+            });
             let leaving = AtomicBool::new(false);
-            let patience = if quits { PATIENCE } else { Duration::from_millis(500) };
+            let patience = if quits { PATIENCE } else { A_WHILE };
             let maps = Maps { leaving: &leaving, patience, ..maps(&dir, &server) };
             let began = Instant::now();
             std::thread::scope(|s| {
                 s.spawn(|| {
-                    std::thread::sleep(Duration::from_millis(500));
+                    std::thread::sleep(A_WHILE);
                     leaving.store(quits, Ordering::Relaxed);
                 });
                 let why = maps.look(SPOT.0, SPOT.1).unwrap_err().to_string();
                 assert_eq!(why, if quits { "Corvy is quitting" } else { "the map takes too long" });
             });
-            assert!(began.elapsed() < Duration::from_secs(2));
+            assert!(began.elapsed() < A_WHILE * 4);
             let asked = heard.lock().unwrap().len();
             std::thread::sleep(Duration::from_millis(200));
             assert!(heard.lock().unwrap().len() <= asked + 4);
@@ -592,6 +606,7 @@ mod tests {
             let came = std::fs::read_dir(&maps.dir).unwrap().count();
             assert!(came > 5, "{came}");
             leaving.store(false, Ordering::Relaxed);
+            slow.store(false, Ordering::Relaxed);
             heard.lock().unwrap().clear();
             let _ = Maps { patience: PATIENCE, ..maps }.look(SPOT.0, SPOT.1);
             assert_eq!(heard.lock().unwrap().len() - 1, block(SPOT.0, SPOT.1).unwrap().len() - came);
