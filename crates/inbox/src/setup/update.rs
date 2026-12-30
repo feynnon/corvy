@@ -55,6 +55,9 @@ pub(super) fn went_well() -> Result<()> {
 /// Looks again at those that didn't start the last time.
 pub(super) fn those_that_did_not_start() -> Result<()> {
     let Some(mut seen) = Seen::load().filter(|s| !s.late.is_empty()) else { return Ok(()) };
+    // One that was removed since is none that doesn't run.
+    let there = services();
+    seen.late.retain(|s| there.contains(s));
     seen.late = not_steady(&seen.late, PATIENCE);
     seen.save()?;
     say(&seen.late)

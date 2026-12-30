@@ -100,6 +100,11 @@ fn move_into(app: &Path, folder: &Path) -> Result<PathBuf> {
     if there.exists() && !is_corvy(&there) {
         bail!("{} is another app. Give it another name or put it somewhere else, then try again.", there.display());
     }
+    let half = |f: &fs::DirEntry| f.file_name().to_str()?.strip_prefix(".Corvy-")?.strip_suffix(".app")?.parse::<u32>().ok();
+    for f in fs::read_dir(folder)?.flatten().filter(|f| half(f).is_some_and(|by| !is_running(by))) {
+        // Whoever was copying it was cut off.
+        let _ = fs::remove_dir_all(f.path());
+    }
     let new = folder.join(format!(".Corvy-{}.app", std::process::id()));
     let copied = must_run("/usr/bin/ditto", &[app.as_os_str(), new.as_os_str()]).and_then(|()| {
         // macOS has checked this app and the user has agreed to open it. With the
@@ -121,6 +126,10 @@ fn move_into(app: &Path, folder: &Path) -> Result<PathBuf> {
 fn is_corvy(app: &Path) -> bool {
     let said = Command::new("/usr/bin/plutil").args(["-extract", "CFBundleIdentifier", "raw", "-o", "-"]).arg(app.join("Contents/Info.plist")).output();
     said.is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == APP_ID)
+}
+
+fn is_running(process: u32) -> bool {
+    must_run("/bin/ps", &["-p".as_ref(), process.to_string().as_ref()]).is_ok()
 }
 
 fn must_run(program: &str, args: &[&std::ffi::OsStr]) -> Result<()> {
@@ -264,8 +273,11 @@ fn can_run() -> Result<()> {
 
 /// With setup.lock held.
 fn run_alone(start: &[&str], say: &dyn Fn(Step)) -> Result<()> {
-    // Without an account there is nothing yet that could be lost.
-    if config::app_bundle().is_some() && Owner::load().is_ok() {
+    if config::app_bundle().is_some() && (takeover::is_going_back() || takeover::is_due()) {
+        // Its login may be lost, and without one no bridge answers.
+        if Owner::load().is_err() && server_answers() {
+            register_owner()?;
+        }
         if takeover::is_going_back() {
             takeover::finish_going_back()?;
         }
@@ -378,7 +390,6 @@ fn set_up(start: &[&str], say: &dyn Fn(Step)) -> Result<()> {
     }
     let mut news = renew_config(SERVER)?;
     secret("registration-token", 40)?;
-    secret("owner-password", 40)?;
     let puppets = data.join("appservices/doublepuppet.yaml");
     if !puppets.exists() {
         write_file(&puppets, &fill(include_str!("../../../config/doublepuppet.yaml.in"), &[])?, 0o600)?;
@@ -614,6 +625,8 @@ fn registered(bridge: &str) -> PathBuf {
     config::data_dir().join("appservices").join(format!("{bridge}.yaml"))
 }
 
+const PASSWORD: &str = "owner-password";
+
 /// Creates @owner:inbox.localhost with the registration token, or logs in to
 /// it, and keeps the login in owner.json.
 fn register_owner() -> Result<()> {
@@ -624,27 +637,33 @@ fn register_owner() -> Result<()> {
         Err(e) => Err(anyhow!("the server doesn't answer: {e}")),
     };
     let (_, first) = post("register", json!({ "username": "owner", "password": "x" }))?;
-    let (ok, reply) = post("register", json!({
-        "username": "owner",
-        "password": secret("owner-password", 40)?,
-        "initial_device_display_name": "Corvy",
-        "auth": {
-            "type": "m.login.registration_token",
-            "token": secret("registration-token", 40)?,
-            "session": first["session"],
-        },
-    }))?;
-    let (ok, reply) = if reply["errcode"] == "M_USER_IN_USE" {
-        // It is there, but its login in owner.json was lost.
-        post("login", json!({
+    let is_there = first["errcode"] == "M_USER_IN_USE";
+    // A new password would be of no use to an account that is there.
+    let password = if is_there { kept_secret(PASSWORD)? } else { Some(secret(PASSWORD, 40)?) };
+    let (ok, reply) = match password {
+        // Its login in owner.json was lost.
+        Some(password) if is_there => post("login", json!({
             "type": "m.login.password",
             "identifier": { "type": "m.id.user", "user": "owner" },
-            "password": secret("owner-password", 40)?,
+            "password": password,
             "initial_device_display_name": "Corvy",
-        }))?
-    } else {
-        (ok, reply)
+        }))?,
+        Some(password) => post("register", json!({
+            "username": "owner",
+            "password": password,
+            "initial_device_display_name": "Corvy",
+            "auth": {
+                "type": "m.login.registration_token",
+                "token": secret("registration-token", 40)?,
+                "session": first["session"],
+            },
+        }))?,
+        None => (false, json!({ "errcode": "M_FORBIDDEN" })),
     };
+    if is_there && reply["errcode"] == "M_FORBIDDEN" {
+        let file = config::secrets_dir().join(PASSWORD);
+        bail!("Corvy can't get at your chats on this Mac, because their password is missing or wrong. Nothing is lost: put {} back from a backup, then try again.", file.display());
+    }
     if !ok || !reply["access_token"].is_string() {
         bail!("could not create the local account: {} {}", reply["errcode"], reply["error"]);
     }
@@ -764,22 +783,25 @@ fn write_beside(path: &Path, text: &str, mode: u32) -> Result<PathBuf> {
     Ok(tmp)
 }
 
-/// A secret of `len` random hex digits, made if it is missing.
-fn secret(name: &str, len: usize) -> Result<String> {
+/// A secret, if it is there. One that can't be read is still needed.
+fn kept_secret(name: &str) -> Result<Option<String>> {
     let path = config::secrets_dir().join(name);
     match fs::read_to_string(&path) {
-        Ok(s) if !s.is_empty() => return Ok(s),
-        // One that is there but can't be read is still needed.
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            return Err(e).with_context(|| format!("{} can't be read", path.display()));
-        }
-        _ => {}
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e).with_context(|| format!("{} can't be read", path.display())),
+        text => Ok(text.ok().filter(|s| !s.is_empty())),
+    }
+}
+
+/// A secret of `len` random hex digits, made if it is missing.
+fn secret(name: &str, len: usize) -> Result<String> {
+    if let Some(s) = kept_secret(name)? {
+        return Ok(s);
     }
     let mut bytes = vec![0u8; len.div_ceil(2)];
     fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
     let mut s: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
     s.truncate(len);
-    write_file(&path, &s, 0o600)?;
+    write_file(&config::secrets_dir().join(name), &s, 0o600)?;
     Ok(s)
 }
 
@@ -1276,9 +1298,16 @@ mod tests {
         };
         is(&app, APP_ID);
         fs::write(app.join("version"), "new").unwrap();
-        fs::create_dir_all(&folder).unwrap();
+        // One was cut off at this before; another one is at it right now.
+        let left = |by: u32| folder.join(format!(".Corvy-{by}.app"));
+        let (cut_off, at_work) = (left(99_999_999), left(std::os::unix::process::parent_id()));
+        for half in [&cut_off, &at_work] {
+            fs::create_dir_all(half.join("Contents")).unwrap();
+        }
         let there = move_into(&app, &folder).unwrap();
         assert_eq!(fs::read_to_string(there.join("version")).unwrap(), "new");
+        assert!(!cut_off.exists() && at_work.exists());
+        fs::remove_dir_all(at_work).unwrap();
 
         fs::write(there.join("version"), "old").unwrap();
         fs::write(app.join("secret"), "x").unwrap();

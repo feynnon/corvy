@@ -110,6 +110,9 @@ Corvy.app/Contents
   - `inbox setup --undo` goes back later, for good. The copy isn't used for that, it
     would lose what came since: if an old program doesn't open the data any more,
     everything goes forward to the app in the same way.
+  - If only the login to the server is lost (`owner.json`), the window shows the first
+    screen, but it logs in again and takes over as usual. Without the password in
+    `owner-password` nobody gets at the chats: it says so and makes no new one.
   - `tests/takeover.sh` and `tests/takeover-trouble.sh` go through all of that.
 - **Deleting everything** (`setup::uninstall`) looks at all three folders before it
   touches anything. Each has to be called `local-inbox`, hold what Corvy puts there,
@@ -117,7 +120,8 @@ Corvy.app/Contents
   are logged out, the services stopped, the folders moved to the Trash.
 - **Updates** (`app/src-tauri/src/updates.rs`): Tauri's updater, one question a day
   to `latest.json` of the newest release on GitHub, signature checked against the
-  key in `tauri.conf.json`. Without a key there, the app has no updates.
+  key in `tauri.conf.json`, and the version and processor against what was announced and
+  what this Mac runs. Without a key there, the app has no updates.
 - **A release** is built by GitHub for both processors, without keys
   (`.github/workflows/build.yml`), then signed, notarised and packed on the
   maintainer's Mac (`scripts/release.sh`). Why: [research](research/2026-12-28-install.md).

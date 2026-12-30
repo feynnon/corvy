@@ -517,6 +517,10 @@ updated_to_a_broken_one() {
   open_app 190
   is "the window says what is missing since the update" yes "$([[ "$(said)" == *"Signal did not start after Corvy was updated."* ]] && echo yes || said)"
   refused "Signal did not start after Corvy was updated" inbox setup
+  mv "$agents/$labels.mautrix-signal.plist" "$home/"; launchctl bootout "gui/$uid/$labels.mautrix-signal"; sleep 3
+  open_app 15
+  is "… but not once Signal is removed" yes "$([[ "$(said)" != *"did not start"* ]] && echo yes || said)"
+  mv "$home/$labels.mautrix-signal.plist" "$agents/"; launchctl bootstrap "gui/$uid" "$agents/$labels.mautrix-signal.plist"
   repaired mautrix-signal; touch "$programs/inbox"
   open_app 90
   within 5 "the next version puts it right" all_up
@@ -602,11 +606,34 @@ newer_than_the_app() {
   is "… and nothing was touched" "$before 7" "$(pids) $(from "$data/bin/")"
 }
 
+# The login to the server is lost. The window shows its first screen then, as if
+# there was nothing yet; but it is taken over like any other.
+login_lost() {
+  local before; before="$(pids)"
+  rm "$secrets/owner.json"; mv "$secrets/owner-password" "$home/"
+  refused "their password is missing or wrong. Nothing is lost: put $secrets/owner-password back" inbox setup
+  is "… and no new one is made" "" "$(ls "$secrets" | grep owner)"
+  echo wrong > "$secrets/owner-password"
+  refused "their password is missing or wrong" inbox setup
+  mv "$home/owner-password" "$secrets/"
+  instead_of mautrix-signal 1.0 <<<'exit 1'
+  refused "what runs for Signal is newer than what the app has. Everything goes on as before." inbox setup
+  is "… and nothing was touched" "$before 7" "$(pids) $(from "$data/bin/")"
+  repaired mautrix-signal; rm "$secrets/owner.json"
+  inbox setup 2>/dev/null
+  is "the app takes over" "moved $all 7" "$(jq -r .stage "$kept/stage.json") $(services) $(from "$mine/")"
+  is "… with a copy" yes "$([[ -s "$kept/data/tuwunel/db/CURRENT" ]] && echo yes)"
+  sums="$(sums)" device="$(matrix GET account/whoami | jq -r .device_id)"
+  nothing_lost
+  inbox setup --undo
+  as_before "… and there is a way back"
+}
+
 cases=("$@")
 (( $# )) || cases=(not_opened port_taken killed_once another_copy quit_before_the_check slow_before dead_before no_room no_room_any_more
   power_cut power_cut_on_the_way_back migrated_and_failed server_migrated_and_failed server_nobody_watched server_that_answered
   migrated_and_undone newer_than_the_app updated_meanwhile newer_server_meanwhile cut_off_from_the_data copy_that_stays no_way_back
-  only_slow one_stays quit_in_between updated_to_a_broken_one removed_meanwhile deleted_while_it_waits without_programs)
+  only_slow one_stays quit_in_between updated_to_a_broken_one removed_meanwhile deleted_while_it_waits without_programs login_lost)
 bad=()
 for c in "${cases[@]}"; do
   echo "--- ${c//_/ }"
