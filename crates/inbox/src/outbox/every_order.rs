@@ -11,7 +11,7 @@
 
 use super::*;
 use crate::turns::{self, At, Go, World};
-use inbox::matrix::{Away, NoAnswer, Refused};
+use crate::matrix::{Away, NoAnswer, Refused};
 use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashSet;
@@ -758,7 +758,7 @@ impl<'a> Run<'a> {
                 (self.typed, self.last) = (true, None);
                 let everyone = self.everyone.clone();
                 self.sets_out(Window, move || {
-                    drafts::keep_draft(chat.into(), words.into(), None).unwrap();
+                    drafts::keep(chat, words.into(), None).unwrap();
                     everyone.street().things.insert(words, Thing { chat, by: Window, place: 0, stands: Stands::Typed, maybe: false, answers: false, draft: true, slept: Duration::ZERO });
                 });
             }
@@ -978,7 +978,7 @@ impl<'a> Run<'a> {
         let next = self.plan.written.get(self.pressed).map_or("", |w| w.words);
         let queued: Vec<Out> = drafts::queued(&drafts::path()).unwrap().into_iter().flat_map(|(_, outs)| outs).collect();
         let left: Vec<&str> = queued.iter().flat_map(|o| names(&json!(o))).collect();
-        let field: Vec<(String, String)> = drafts::drafts().unwrap().as_object().unwrap().iter().map(|(chat, d)| (chat.clone(), d["text"].as_str().unwrap().into())).collect();
+        let field: Vec<(String, String)> = drafts::waiting(|_, _| None).unwrap().as_object().unwrap().iter().map(|(chat, d)| (chat.clone(), d["text"].as_str().unwrap().into())).collect();
         let street = &mut *self.everyone.street();
         street.excused |= street.warned[0];
         let warned = std::mem::take(&mut street.warned);
@@ -1534,8 +1534,8 @@ fn and_so_they_do_in_long_ways_at_random() {
 }
 
 /// To look for more, in every order or at random:
-/// PLANS="hi ho crash, voice back anew" cargo test -p corvy-app looks_around -- --nocapture
-/// RUNS=20000 FIRST=250 cargo test -p corvy-app looks_around -- --nocapture
+/// PLANS="hi ho crash, voice back anew" cargo test -p inbox looks_around -- --nocapture
+/// RUNS=20000 FIRST=250 cargo test -p inbox looks_around -- --nocapture
 #[test]
 fn looks_around() {
     let (plans, runs) = (std::env::var("PLANS").ok(), from_shell("RUNS"));

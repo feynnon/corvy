@@ -23,8 +23,8 @@ docs/design.md how it looks and speaks.
 
 | | |
 |---|---|
-| `crates/inbox` | index, MCP server, command line (`inbox`) |
-| `app/src-tauri` | the window's commands: reads the index, sends as the owner; `attach.rs` takes files that are dropped, pasted, picked or passed on from a message, `outbox.rs` sends what you wrote, `drafts.rs` keeps what isn't sent yet, `recorder.rs` listens to the microphone and `voice.rs` keeps what was recorded |
+| `crates/inbox` | index, MCP server, command line (`inbox`); `outbox.rs` is the queue that sends what you wrote, `drafts.rs` keeps what isn't sent yet |
+| `app/src-tauri` | the window's commands: reads the index, sends as the owner; `attach.rs` takes files that are dropped, pasted, picked or passed on from a message, `outbox.rs` and `drafts.rs` pass what you wrote on to the queue, `recorder.rs` listens to the microphone and `voice.rs` keeps what was recorded |
 | `app/ui` | the window: plain HTML, CSS and JavaScript, no build step. `tokens.css` has every colour and size, `keys.js` every shortcut and the menu bar, `hints.js` what a button says about itself, `reply.js` the field you write in, `files.js` the files in it, `forward.js` passing something on to another chat, `voice.js` recording what you say, `dictate.js` words out of it, `outbox.js` what you sent until the index has it, `react.js` and `emoji.js` reactions, `sound.js` the player for voice messages, `album.js` pictures shared together and how a video looks, `viewer.js` a picture as large as the window, `things.js` stickers, files, contacts and what isn't on this Mac, `written.js` the card with what is written in a picture or was heard in a voice message, `places.js` settle, snooze, mute and pin, `settings.js` the settings, `map.js` draws maps, `location.js` places in the chat, `setup.js` the first screen, `update.js` new versions, `app.js` the rest |
 | `crates/inbox/src/voice.rs`, `sound.rs` | which format each network takes as a voice message, and turning a recording into it |
 | `crates/inbox/src/passing.rs` | whether a message's file can go on into another chat, and which chats don't take it |
@@ -43,7 +43,7 @@ bundle id): renaming it would lose people's logins.
 ```sh
 cargo test --workspace
 cd app && bun install && node tests/ui-smoke.mjs   # the window in headless WebKit; SCHEME=dark, OUT=folder for pictures
-PLANS="hi ho crash" cargo test -p corvy-app looks_around -- --nocapture   # sending in every order (outbox/every_order.rs)
+PLANS="hi ho crash" cargo test -p inbox looks_around -- --nocapture   # sending in every order (outbox/every_order.rs)
 node app/tests/instant.mjs                         # what you do shows in the next picture; how: press.js, also in the built app
 app/tests/window.sh X,Y                            # the built app, on a display nobody looks at; macOS brings a window outside all of them back
 scripts/build-app.sh && tests/setup.sh build/$(uname -m)/Corvy.app   # installs it in folders of its own, 5 minutes

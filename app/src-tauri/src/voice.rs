@@ -35,7 +35,7 @@ use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 use tauri::{Emitter, Manager};
 
-use crate::{attach, drafts, err, outbox, recorder, Res};
+use crate::{attach, err, outbox, recorder, Res};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct About {
@@ -93,7 +93,7 @@ impl Recording {
         let _ = std::fs::remove_file(&new);
         let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?;
         file.write_all(&serde_json::to_vec(&self.about)?)?;
-        drafts::before_its_name(&file)?;
+        inbox::drafts::before_its_name(&file)?;
         Ok(std::fs::rename(new, path)?)
     }
 

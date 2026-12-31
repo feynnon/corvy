@@ -6,6 +6,7 @@ pub mod change;
 pub mod cli;
 pub mod config;
 pub mod contacts;
+pub mod drafts;
 pub mod files;
 /// Reads any sound from memory. It is the code of `corvy-speech`, which has to do
 /// without files for the same reason.
@@ -24,6 +25,7 @@ pub mod passing;
 pub mod mcp;
 pub mod note;
 pub mod ocr;
+pub mod outbox;
 pub mod picture;
 pub mod place;
 pub mod query;
@@ -38,6 +40,8 @@ pub mod speech;
 pub mod store;
 pub mod sync;
 pub mod terminal;
+#[cfg(test)]
+mod turns;
 pub mod video;
 pub mod voice;
 /// Built on kqueue, and only the window needs it.

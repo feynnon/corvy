@@ -432,7 +432,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "block2",
- "corosensei",
  "flate2",
  "inbox",
  "jiff",
@@ -1541,6 +1540,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "block2",
+ "corosensei",
  "jiff",
  "libc",
  "objc2",

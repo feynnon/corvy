@@ -51,12 +51,11 @@ Checked after every single step:
 To look for more:
 
 ```sh
-PLANS="hi ho crash, voice back anew" cargo test -p corvy-app looks_around -- --nocapture   # every order; MOST=100000 stops there
-RUNS=20000 FIRST=250 cargo test -p corvy-app looks_around -- --nocapture                    # at random, with other numbers
+PLANS="hi ho crash, voice back anew" cargo test -p inbox looks_around -- --nocapture   # every order; MOST=100000 stops there
+RUNS=20000 FIRST=250 cargo test -p inbox looks_around -- --nocapture                    # at random, with other numbers
 ```
 
-If the queue moves to another crate, both files move with it: `every_order.rs` is a child of `outbox.rs` and looks into it,
-and needs nothing of the app besides `drafts.rs`. A second one who hands over messages is there already (`Other`, the words
+All of it moved from the app to the crate `inbox` later that day, with these tests as they were. A second one who hands over messages is there already (`Other`, the words
 `too` and `also` in a plan), and calls `post` at the same time as the window.
 
 ## What was found

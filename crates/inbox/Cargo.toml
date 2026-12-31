@@ -40,5 +40,7 @@ objc2-image-io = { version = "0.3", default-features = false, features = ["std",
 objc2-vision = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "VNObservation", "VNRecognizeTextRequest", "VNRequest", "VNRequestHandler", "VNTypes", "VNDefines", "VNRequestRevisionProviding"] }
 
 [dev-dependencies]
+# Threads that take turns as a test wants it (src/turns.rs).
+corosensei = "0.3"
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 tempfile = "3"
