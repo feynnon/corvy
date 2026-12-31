@@ -32,7 +32,16 @@ export async function programsAsk({ page, check, out, calls }) {
   const until = async (is) => { for (let i = 0; i < 100 && !(await is()); i++) await page.waitForTimeout(20); return is(); };
   const changes = async (change) => { change(); await page.evaluate(() => window.__heard.programs()); };
   const program = (key, name, may, more = {}) => ({ key, name, may, at: Date.now() - 60e3, until: may === 'asks' ? Date.now() + 600e3 : null, instead: false, ...more });
-  const READ = 800; // before that a click doesn't count
+  // Before that a click doesn't count, nor right after something has moved.
+  const calm = () => page.evaluate(() => new Promise((done) => {
+    let last, since;
+    const look = () => {
+      const now = [...document.querySelectorAll('#asks .told, .srow')].map((x) => { const { left, top, width } = x.getBoundingClientRect(); return [left, top, width].join(); }).join(' ');
+      if (now !== last) [last, since] = [now, performance.now()];
+      if (performance.now() - since > 800) done(); else requestAnimationFrame(look);
+    };
+    look();
+  }));
 
   await page.locator('#chats .row', { hasText: 'Lea' }).locator('.main').click();
   await page.locator('#chat .title', { hasText: 'Lea Krause' }).waitFor();
@@ -54,7 +63,7 @@ export async function programsAsk({ page, check, out, calls }) {
   await page.keyboard.press('Meta+b');
   check(await card.isVisible(), 'it is there without the column too');
   await page.keyboard.press('Meta+b');
-  await page.waitForTimeout(READ);
+  await calm();
   it.slow = 400;
   await button('Allow').click();
   check((await card.count()) === 0 && !it.told.length, 'an answer shows at once');
@@ -66,15 +75,36 @@ export async function programsAsk({ page, check, out, calls }) {
   await changes(() => { it.list.unshift(program('k2', 'Phone', 'asks', { instead: true })); });
   await card.waitFor();
   check((await card.innerText()).includes('The “Phone” that may write until now stops then.'), 'one that takes the place of another says so');
-  await page.waitForTimeout(READ);
+  await calm();
   it.list[0] = program('k3', 'Phone', 'asks', { instead: true });
   await button('Don’t allow').click();
-  check((await until(async () => (await says.innerText()).includes('“Phone” has asked anew in the meantime'))) && (await card.count()) === 1 && it.list[0].may === 'asks', 'an answer counts only for the key that was asked about');
+  check((await until(async () => (await says.innerText()).includes('“Phone” has asked anew in the meantime'))) && (await until(async () => (await card.count()) === 1)) && it.list[0].may === 'asks', 'an answer counts only for the key that was asked about');
   it.broken = 'the disk is full';
-  await page.waitForTimeout(READ);
+  await calm();
   await button('Don’t allow').click();
   check((await until(async () => (await says.innerText()).includes('Nothing has changed for “Phone”: the disk is full'))) && (await until(async () => (await card.count()) === 1)), 'one that can’t be written down is said, and the question is there again');
   it.broken = null;
+  // It is moved by what stands below it: a double click there would meet it.
+  const told = (all) => page.evaluate((all) => { state.status.notices = all; renderSide(); }, all);
+  await told([{ key: 'space:x', title: 'A space was deleted', means: '', at: new Date().toISOString(), note: 'n1' }]);
+  await page.evaluate(() => document.querySelector('#told .btn:last-child').addEventListener('click', () => { state.status.notices = []; renderSide(); }));
+  await calm();
+  const from = await page.locator('#told .btn').last().boundingBox();
+  const at = [from.x + 8, from.y + from.height / 2], decided = it.told.length;
+  await page.mouse.click(...at);
+  await page.waitForTimeout(150);
+  const under = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('#asks .btn')?.textContent, at);
+  await page.mouse.click(...at);
+  await page.waitForTimeout(100);
+  check(!!under && it.told.length === decided && (await card.count()) === 1, 'a second click after the card below has gone, and the question stands in its place, doesn’t count: on ' + under);
+  await calm();
+  await page.evaluate(() => document.querySelector('#asks .btn').dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 })));
+  check(it.told.length === decided && (await card.count()) === 1, 'nor does the second one of a double click');
+  // A name as long and wide as it may be.
+  await changes(() => { it.list[0] = program('k5', 'W'.repeat(40), 'asks'); });
+  await page.waitForFunction(() => document.querySelector('#asks')?.textContent.includes('WWW'));
+  const fits = await card.evaluate((c) => [c.scrollWidth, c.clientWidth]);
+  check(fits[0] <= fits[1], 'the longest name is there as a whole ' + fits);
   await changes(() => { it.list[0].until = Date.now() + 300; it.list[0].name = 'Phone 2'; });
   await page.waitForFunction(() => document.querySelector('#asks')?.textContent.includes('Phone 2'));
   check(await until(async () => (await card.count()) === 0), 'after ten minutes it goes by itself');
@@ -92,6 +122,17 @@ export async function programsAsk({ page, check, out, calls }) {
   check((await button('Stop Tablet', row('k4')).count()) === 1 && (await until(() => it.list[2].may === 'yes')), 'after a no you can still say yes');
   await button('Don’t allow', row('k3')).click();
   check((await until(() => it.list[0].may === 'no')) && !(await says.innerText()).includes('Watch'), 'and a no there says nothing more');
+  // A question comes above it in this moment, and the page moves.
+  await calm();
+  const stop = await button('Stop Phone', row('k1')).boundingBox(), maps = await box.locator('[data-id="maps"] .switch').boundingBox();
+  const before = it.told.length, set = calls.filter((c) => c === 'set_setting').length;
+  await changes(() => { it.list.unshift(program('k6', 'Another', 'asks', { until: null })); });
+  await row('k6').waitFor();
+  for (const spot of [stop, maps]) await page.mouse.click(spot.x + spot.width / 2, spot.y + spot.height / 2);
+  await page.waitForTimeout(50);
+  check(it.told.length === before && calls.filter((c) => c === 'set_setting').length === set, 'what was clicked in the settings in the moment they moved doesn’t count');
+  await changes(() => { it.list.shift(); });
+  await calm();
   await button('Stop Phone', row('k1')).click();
   check((await row('k1').innerText()).includes('Stopped at') && (await row('k1').getByRole('button').count()) === 0 && (await until(() => it.list[1].may === 'ended')), 'one click stops a program at once');
 

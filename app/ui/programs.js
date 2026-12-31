@@ -6,10 +6,14 @@
 const programs = (() => {
   // `list`: as the app knows them. `sent`: what they sent, null while nobody looks.
   // `chosen`: what was just clicked, until the app has it. `lines`: those that are drawn.
-  const now = { list: [], sent: null, read: false, more: false, wrong: '', lines: null, chosen: new Map(), card: null, asked: 0 };
-  // A card comes by itself, in a place where something else to click may have been: what
-  // is clicked before you can have read it doesn't count.
-  const READ = 700;
+  const now = { list: [], sent: null, read: false, more: false, wrong: '', lines: null, chosen: new Map(), card: null, asked: 0, page: null };
+  // What comes by itself, or is moved by something else, stands where something else to click
+  // was a moment ago: what is clicked before you can have read it doesn't count, nor does
+  // the second click of a double one. In the settings that is so for all of the page.
+  const READ = 700, NEVER = -READ;
+  const moved = { card: NEVER, page: NEVER };
+  const meant = (e, where) => e.detail < 2 && performance.now() - moved[where] >= READ;
+  const placeOf = (x) => { const { left, top, width } = x.getBoundingClientRect(); return [left, top, width].map(Math.round).join(); };
 
   const shown = () => now.list.map((p) => ({ ...p, ...now.chosen.get(p.key) }));
 
@@ -18,8 +22,21 @@ const programs = (() => {
     const list = await invoke('programs').catch(() => null);
     if (!list || mine !== now.asked) return; // what was last known stays
     now.list = list;
+    const before = standing();
     draw();
+    const after = standing();
+    if (before && [...after].some(([id, place]) => before.get(id) !== place)) moved.page = performance.now();
   }
+  // Where the rows of the settings stand on their page, however far that is scrolled.
+  function standing() {
+    if (!settingsPage.isOpen()) return null;
+    const from = now.page.getBoundingClientRect().top - now.page.scrollTop;
+    return new Map([...now.page.querySelectorAll('.srow')].map((r) => [r.dataset.id, Math.round(r.getBoundingClientRect().top - from)]));
+  }
+  function justMoved(e) {
+    if (performance.now() - moved.page < READ && e.target.closest?.('.srow')) e.stopPropagation();
+  }
+  document.addEventListener('click', justMoved, true);
 
   // At once in the picture; if it didn't work it is as before, and says so.
   async function answer(p, may, how) {
@@ -41,6 +58,15 @@ const programs = (() => {
 
   // --- the question -----------------------------------------------------------------
 
+  // Something above or below it has another size now.
+  let place;
+  function looksWhere() {
+    const at = $('asks').firstChild && placeOf($('asks').firstChild);
+    if (at !== place) moved.card = performance.now();
+    place = at;
+  }
+  const sizes = new ResizeObserver(looksWhere);
+
   let over;
   function drawQuestion() {
     const p = shown().find((p) => p.may === 'asks' && p.until > Date.now());
@@ -49,12 +75,15 @@ const programs = (() => {
     const key = p ? [p.key, p.name, p.instead].join() : null;
     if (key === now.card) return;
     now.card = key;
+    sizes.disconnect();
     if (!p) return $('asks').replaceChildren();
-    const from = performance.now();
-    const does = (text, yes) => el('button', { type: 'button', class: 'btn', onclick: () => { if (performance.now() - from > READ) decide(p, yes); } }, text);
+    const does = (text, yes) => el('button', { type: 'button', class: 'btn', onclick: (e) => { looksWhere(); if (meant(e, 'card')) decide(p, yes); } }, text);
     $('asks').replaceChildren(el('div', { class: 'told' }, el('b', { text: `“${p.name}” wants to write in your name` }),
       el('span', { text: 'It can then send in all your chats without asking you each time. Allow it only if you are setting it up right now.' + (p.instead ? ` The “${p.name}” that may write until now stops then.` : '') }),
       el('div', {}, does('Allow', true), does('Don’t allow', false))));
+    moved.card = performance.now();
+    place = placeOf($('asks').firstChild);
+    for (const x of [$('chats'), ...$('asks').parentElement.children]) sizes.observe(x);
   }
 
   // --- in the settings ----------------------------------------------------------------
@@ -70,10 +99,11 @@ const programs = (() => {
   function rows(row, button) {
     const all = shown();
     if (!all.length) return [];
+    const does = (text, run, more) => button(text, (e) => { if (meant(e, 'page')) run(); }, more);
     const can = {
-      asks: (p) => [button('Allow', () => decide(p, true)), button('Don’t allow', () => decide(p, false))],
-      yes: (p) => [button('Stop', () => stop(p), { 'aria-label': `Stop ${p.name}` })],
-      no: (p) => [button('Allow', () => decide(p, true))],
+      asks: (p) => [does('Allow', () => decide(p, true)), does('Don’t allow', () => decide(p, false))],
+      yes: (p) => [does('Stop', () => stop(p), { 'aria-label': `Stop ${p.name}` })],
+      no: (p) => [does('Allow', () => decide(p, true))],
     };
     const looks = now.sent !== null;
     return [
@@ -141,7 +171,10 @@ const programs = (() => {
     drawQuestion();
     settingsPage.draw();
   }
-  const opened = () => Object.assign(now, { sent: null, more: false, wrong: '', read: false, lines: new Drawn() });
+  // The settings are, on this page.
+  function opened(page) {
+    Object.assign(now, { sent: null, more: false, wrong: '', read: false, lines: new Drawn(), page });
+  }
 
   return { load, rows, refresh: () => refresh(), opened };
 })();

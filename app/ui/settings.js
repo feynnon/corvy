@@ -245,7 +245,7 @@ const settingsPage = (() => {
     mark();
     menuFor(null);
     page.focus({ preventScroll: true });
-    programs.opened();
+    programs.opened(page);
     commandLine();
     load();
     refreshAccounts().then(draw);
