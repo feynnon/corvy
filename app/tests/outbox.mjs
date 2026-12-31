@@ -1,7 +1,7 @@
 // What you send, part of ui-smoke.mjs: a stand-in for outbox.rs, and what the
 // window does with a message until it is there. All made up.
 import { join } from 'node:path';
-import { keptIn } from './drafts.mjs';
+import { breaks, keptIn } from './drafts.mjs';
 
 // `mood` is what becomes of what is sent: 'takes', 'away' (nobody is there),
 // 'refuses', or 'silent' (nothing is heard of it). `outs`: what waits, by chat;
@@ -312,6 +312,13 @@ export async function sending({ page, check, out, sent, chats, open }) {
   await page.evaluate(() => { const o = { id: 'never', at: Date.now(), text: 'Never got there', to: null, failed: 'No.' }; setGoing('!lea:x', [o]); redrawSent('!lea:x'); });
   await page.locator('.unsent').getByText('Try again').click();
   check(await comes(() => server.posts.at(-1).parts[0].id === 'never') && server.posts.at(-1).stays && keptIn(LEA) === 'Half a thought', 'nor does what is tried again take the draft with it');
+  // The program that always runs has found that what was written down is broken.
+  server.lost = 'Corvy couldn’t read all of what you had written and not sent.';
+  breaks();
+  await page.evaluate(() => window.__heard.outbox({ payload: { trouble: true } }));
+  check(await comes(async () => (await page.locator('#notice').innerText()).startsWith(server.lost)) && await comes(() => keptIn(LEA) === 'Half a thought'), 'what another program finds broken the window says, and writes down again what stands in the field');
+  server.lost = null;
+  await page.locator('#notice .act').click();
   await page.fill('#reply', '');
   await comes(() => !keptIn(LEA));
   await forget(page);

@@ -40,6 +40,13 @@ const writeDraft = (chatId) => inTurn('keep_draft', { chatId, text: drafts.get(c
 
 // Something that was written couldn't be read (shelf.rs).
 const lostSome = (trouble) => { if (typeof trouble === 'string') notice(trouble, true); };
+// And it was another program that found so. What stands in the fields goes into the new one.
+async function foundBroken() {
+  const trouble = await invoke('drafts_trouble').catch(() => null);
+  if (!trouble) return;
+  lostSome(trouble);
+  keep(...drafts.keys());
+}
 
 // What was there when Corvy last ended. What was written since then counts more.
 async function startDrafts() {

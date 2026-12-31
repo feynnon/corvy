@@ -8,6 +8,8 @@ import { mic } from './voice.mjs';
 const file = { kept: {}, writes: 0, slow: 0, full: false };
 /** What is written down for this chat. */
 export const keptIn = (chat) => file.kept[chat]?.text;
+/** The file is broken, and another one has taken its place. */
+export const breaks = () => { file.kept = {}; };
 export function drafting(cmd, args) {
   if (cmd === 'post' && !args.stays) delete file.kept[args.chatId]; // the same step in the app
   if (cmd === 'keep_draft') {

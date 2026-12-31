@@ -11,6 +11,11 @@
 //! hears of it. Each change of that has a number of its own, so that it can say which one
 //! it has seen. And which programs may do that lies here too (programs.rs): so a key ends
 //! in one step with what still waits.
+//!
+//! A file that is broken for good stays where it is and as it was, and the next number
+//! takes its place: `outbox-2.sqlite`. It isn't renamed, as others may have it open in
+//! this moment, with what SQLite keeps beside it: under a name that changes hands, a
+//! program that opens the new one would take the old one's log for its own.
 
 use crate::outbox::{asks_now, gone, sent, Out};
 use crate::programs::{ended, who, May, Program};
@@ -125,17 +130,25 @@ impl Lies {
 }
 
 pub struct Shelf {
+    /// The first one. If it breaks, the next takes its place (`numbered`).
     at: PathBuf,
     /// How long it waits for another program that is at it.
     patience: Duration,
-    /// With which file it is.
-    db: Mutex<Option<(Connection, u64)>>,
+    db: Mutex<Option<Open>>,
     /// The window couldn't get what stood in the fields when it started; and the chats
     /// that have such a text, once that can be read. The window doesn't know of it,
     /// so nothing it says takes its place: it is there at the next start.
     unseen: Mutex<Option<Option<BTreeSet<String>>>>,
-    /// What the user has to hear, until the window has said so.
+    /// What the user has to hear, until the window has said so. What another program has
+    /// found lies in the table of the same name.
     says: Mutex<VecDeque<String>>,
+}
+
+struct Open {
+    db: Connection,
+    /// Which one it is, and which file.
+    n: u32,
+    file: u64,
 }
 
 /// Raised only when an older Corvy would lose or misread something: it leaves
@@ -166,6 +179,8 @@ const SCHEMA: &str = "
   CREATE INDEX IF NOT EXISTS outs_handed_in ON outs (over) WHERE by IS NOT NULL;
   CREATE INDEX IF NOT EXISTS outs_leave ON outs (chat) WHERE leaves IS NOT NULL;
   CREATE TABLE IF NOT EXISTS programs (key TEXT PRIMARY KEY, one TEXT NOT NULL) WITHOUT ROWID;
+  -- What the window has to say to the user.
+  CREATE TABLE IF NOT EXISTS says (n INTEGER PRIMARY KEY, what TEXT NOT NULL);
   -- Changed by whoever wants the others to look.
   CREATE TABLE IF NOT EXISTS stirred (one INTEGER PRIMARY KEY CHECK (one = 1), times INTEGER NOT NULL);
 ";
@@ -194,21 +209,51 @@ impl Shelf {
         crate::config::data_dir().join("outbox.sqlite")
     }
 
+    fn numbered(&self, n: u32) -> PathBuf {
+        let name = self.at.file_stem().unwrap_or_default().to_string_lossy();
+        if n == 1 { self.at.clone() } else { self.at.with_file_name(format!("{name}-{n}.sqlite")) }
+    }
+
+    /// Which one counts: the last there is. If nobody can say which that is, none does: in one
+    /// that broke may lie what has gone since.
+    fn last(&self) -> std::io::Result<u32> {
+        let name = self.at.file_stem().unwrap_or_default().to_string_lossy();
+        let number = |file: &str| file.strip_prefix(&*name)?.strip_prefix('-')?.strip_suffix(".sqlite")?.parse().ok();
+        let mut last = 1;
+        match std::fs::read_dir(self.at.parent().unwrap_or(Path::new("."))) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            all => for file in all? {
+                last = last.max(file?.file_name().to_str().and_then(number).unwrap_or(1));
+            },
+        }
+        Ok(last)
+    }
+
+    /// Nothing in this one can be read, ever. Whoever says so first or last: there is one
+    /// that comes next.
+    fn breaks(&self, n: u32) -> std::io::Result<()> {
+        std::fs::OpenOptions::new().append(true).create(true).mode(0o600).open(self.numbered(n + 1)).map(drop)
+    }
+
     /// Where two make it at the same time, SQLite says no to one of them without waiting.
-    fn open(&self) -> anyhow::Result<(Connection, u64)> {
+    fn open(&self) -> anyhow::Result<Open> {
         let start = Instant::now();
+        let mut broken = false;
         loop {
-            match self.opens() {
+            let n = self.last()?;
+            match self.opens(n) {
                 Err(e) if code(&e) == Some(ErrorCode::DatabaseBusy) && start.elapsed() < self.patience => std::thread::sleep(Duration::from_millis(10)),
+                Err(e) if is_broken(&e) && !std::mem::replace(&mut broken, true) => self.breaks(n)?,
                 done => return done,
             }
         }
     }
 
-    fn opens(&self) -> anyhow::Result<(Connection, u64)> {
+    fn opens(&self, n: u32) -> anyhow::Result<Open> {
+        let at = self.numbered(n);
         // SQLite would let others read it.
-        std::fs::OpenOptions::new().append(true).create(true).mode(0o600).open(&self.at)?;
-        let mut db = Connection::open(&self.at)?;
+        std::fs::OpenOptions::new().append(true).create(true).mode(0o600).open(&at)?;
+        let mut db = Connection::open(&at)?;
         db.busy_timeout(self.patience)?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "FULL")?;
@@ -218,14 +263,19 @@ impl Shelf {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if version(&tx)? == 0 {
             tx.execute_batch(SCHEMA)?;
+            if n > 1 {
+                tx.execute("INSERT INTO says (what) VALUES (?1)", [told(&self.numbered(n - 1))])?;
+            }
             tx.pragma_update(None, "user_version", VERSION)?;
         }
         tx.commit()?;
-        Ok((db, self.which()?))
+        Ok(Open { db, n, file: std::fs::metadata(&at)?.ino() })
     }
 
-    fn which(&self) -> std::io::Result<u64> {
-        Ok(std::fs::metadata(&self.at)?.ino())
+    /// Whether this is still the one that counts. All of Corvy may have been deleted, too.
+    fn counts(&self, open: &Open) -> bool {
+        let there = std::fs::metadata(self.numbered(open.n)).is_ok_and(|now| now.ino() == open.file);
+        there && matches!(std::fs::exists(self.numbered(open.n + 1)), Ok(false))
     }
 
     /// `f` gets what lies there now, and nobody else changes it meanwhile.
@@ -235,38 +285,29 @@ impl Shelf {
 
     fn in_one_step<T>(&self, how: TransactionBehavior, f: impl FnOnce(&Connection) -> anyhow::Result<T>) -> anyhow::Result<T> {
         let mut slot = held(&self.db);
-        // Another program may have put it aside, or all of Corvy was deleted.
-        slot.take_if(|(_, which)| self.which().ok() != Some(*which));
+        slot.take_if(|open| !self.counts(open));
         if slot.is_none() {
-            *slot = Some(self.open().or_else(|e| if is_broken(&e) { self.puts_aside()?; self.open() } else { Err(e) })?);
+            *slot = Some(self.open()?);
         }
+        let open = slot.as_mut().expect("it is open");
         let done = (|| {
-            let tx = slot.as_mut().expect("it is open").0.transaction_with_behavior(how)?;
+            let tx = open.db.transaction_with_behavior(how)?;
             anyhow::ensure!(version(&tx)? <= VERSION, "a newer Corvy has written it");
             let done = f(&tx)?;
             tx.commit()?;
             Ok(done)
         })();
+        // Somebody may have found in this very moment that it is broken: then what was
+        // written into it doesn't count.
+        let done = done.and_then(|done| if self.counts(open) { Ok(done) } else { Err(anyhow::anyhow!("another one has taken its place")) });
         if let Err(e) = &done {
+            let n = open.n;
             *slot = None; // the next one looks again what there is
             if is_broken(e) {
-                self.puts_aside()?;
+                self.breaks(n)?;
             }
         }
         done
-    }
-
-    /// Nothing in it can be read, ever: it is kept as it was, beside a new one.
-    fn puts_aside(&self) -> anyhow::Result<()> {
-        let name = |n: usize| self.at.with_file_name(if n == 1 { "outbox-broken.sqlite".into() } else { format!("outbox-broken-{n}.sqlite") });
-        let to = (1..).map(name).find(|to| !to.exists()).expect("there is always a next number");
-        std::fs::rename(&self.at, &to)?;
-        for more in ["-wal", "-shm"] {
-            let with = |at: &Path| { let mut name = at.as_os_str().to_owned(); name.push(more); PathBuf::from(name) };
-            let _ = std::fs::rename(with(&self.at), with(&to));
-        }
-        self.say(told(&to));
-        Ok(())
     }
 
     /// Changes what lies there of a chat, in one step or not at all. `asked`: numbers
@@ -464,9 +505,18 @@ impl Shelf {
         if made_up::is_there() {
             return made_up::each_change(tell);
         }
-        self.in_one_step(TransactionBehavior::Deferred, |_| Ok(()))?; // it is there from now on
         #[cfg(target_os = "macos")]
-        return crate::watch::each_change_and(&self.at, |_| tell());
+        loop {
+            self.in_one_step(TransactionBehavior::Deferred, |_| Ok(()))?; // it is there from now on
+            let (n, mut enough) = (self.last()?, false);
+            crate::watch::each_change_and(&self.numbered(n), |_| {
+                enough = !tell();
+                !enough && self.last().is_ok_and(|last| last == n)
+            })?;
+            if enough {
+                return Ok(());
+            }
+        }
         #[cfg(not(target_os = "macos"))]
         {
             while tell() {
@@ -512,9 +562,23 @@ impl Shelf {
         held(&self.says).push_back(what);
     }
 
-    /// What the user has to hear, each thing once.
+    /// Whether there is something the user has to hear.
+    pub fn has_trouble(&self) -> bool {
+        #[cfg(test)]
+        if made_up::is_there() {
+            return false;
+        }
+        let first = |db: &Connection| Ok(db.query_row("SELECT EXISTS (SELECT 1 FROM says)", [], |r| r.get(0))?);
+        !held(&self.says).is_empty() || self.in_one_step(TransactionBehavior::Deferred, first).unwrap_or(false)
+    }
+
+    /// What the user has to hear, each thing once. For the window: whoever asks says it.
     pub fn trouble(&self) -> Option<String> {
-        held(&self.says).pop_front()
+        if !self.has_trouble() {
+            return None;
+        }
+        let first = |db: &Connection| Ok(db.query_row("DELETE FROM says WHERE n = (SELECT min(n) FROM says) RETURNING what", [], |r| r.get(0)).optional()?);
+        held(&self.says).pop_front().or_else(|| self.within(first).ok().flatten())
     }
 }
 
@@ -676,6 +740,10 @@ pub mod tests {
         Out { id: id.into(), text: format!("Hi {id}"), ..Default::default() }
     }
 
+    fn breaks(at: &Path) {
+        std::fs::write(at, "This is no database, and it is longer than the header of one would be: a hundred bytes or more.").unwrap();
+    }
+
     /// Each chat as "its field | the numbers that wait".
     fn there(shelf: &Shelf) -> Vec<String> {
         let ids = |lies: &Lies| lies.outs.iter().map(|o| o.id.clone()).collect::<Vec<_>>().join(" ");
@@ -753,23 +821,81 @@ pub mod tests {
     fn what_is_broken_is_put_aside_and_what_is_newer_is_left_alone() {
         let (dir, shelf) = shelf();
         let at = dir.path().join("outbox.sqlite");
-        std::fs::write(&at, "This is no database, and it is longer than the header of one would be: a hundred bytes or more.").unwrap();
+        breaks(&at);
+        // The program that always runs finds it first.
+        let service = Shelf::new(at.clone());
+        assert!(there(&service).is_empty());
         shelf.keep(ADA, "Hi".into(), None).unwrap();
-        assert!(shelf.trouble().unwrap().contains("“outbox-broken.sqlite”") && shelf.trouble().is_none());
-        assert!(std::fs::read_to_string(dir.path().join("outbox-broken.sqlite")).unwrap().starts_with("This is no"));
-        assert_eq!(there(&shelf), ["!ada:x Hi | "]);
-        // It was fine when it was opened, and somebody else put it aside meanwhile.
-        std::fs::rename(&at, dir.path().join("elsewhere")).unwrap();
-        shelf.keep(BEN, "Hey".into(), None).unwrap();
-        assert_eq!(there(&Shelf::new(at.clone())), ["!ben:x Hey | "]);
-        shelf.keep(BEN, "".into(), None).unwrap();
+        assert!(shelf.has_trouble() && shelf.trouble().unwrap().contains("“outbox.sqlite”"), "the window says so all the same");
+        assert!(!shelf.has_trouble() && shelf.trouble().is_none() && service.trouble().is_none(), "once");
+        assert!(std::fs::read_to_string(&at).unwrap().starts_with("This is no"), "it stays as it was");
+        assert_eq!((there(&shelf), there(&service)), (vec!["!ada:x Hi | ".to_string()], vec!["!ada:x Hi | ".to_string()]));
+        // The next one breaks too, while it is open.
+        let next = dir.path().join("outbox-2.sqlite");
+        for more in ["-wal", "-shm"] {
+            std::fs::remove_file(dir.path().join(format!("outbox-2.sqlite{more}"))).unwrap();
+        }
+        breaks(&next);
+        let anew = Shelf::new(at.clone());
+        anew.keep(BEN, "Hey".into(), None).unwrap();
+        assert_eq!(there(&service), ["!ben:x Hey | "], "whoever had it open sees the new one");
+        assert!(shelf.trouble().unwrap().contains("“outbox-2.sqlite”"));
+        // All of Corvy was deleted meanwhile.
+        for file in std::fs::read_dir(&dir).unwrap().flatten() {
+            std::fs::remove_file(file.path()).unwrap();
+        }
         shelf.keep(ADA, "Hi".into(), None).unwrap();
+        assert_eq!((there(&Shelf::new(at.clone())), at.exists()), (vec!["!ada:x Hi | ".to_string()], true));
         // A newer Corvy was here, and this one is an older one that came back.
         Connection::open(&at).unwrap().pragma_update(None, "user_version", VERSION + 1).unwrap();
         assert!(shelf.keep(ADA, "Ho".into(), None).unwrap_err().to_string().contains("newer Corvy"));
         assert!(Shelf::new(at.clone()).all().is_err());
         Connection::open(&at).unwrap().pragma_update(None, "user_version", VERSION).unwrap();
         assert_eq!(there(&shelf), ["!ada:x Hi | "]);
+    }
+
+    /// Several programs find it broken in the same moment: one new one takes its place, and
+    /// what is written into that is there.
+    #[test]
+    fn what_is_good_is_never_put_aside_with_it() {
+        for _ in 0..30 {
+            let dir = tempfile::tempdir().unwrap();
+            let at = dir.path().join("outbox.sqlite");
+            breaks(&at);
+            let writes = |who: usize| {
+                let shelf = Shelf::new(at.clone());
+                (0..5).map(|n| format!("{who}-{n}")).filter(|id| shelf.change(ADA, &[], |lies| lies.outs.push(out(id))).is_ok()).collect::<Vec<_>>()
+            };
+            let written: Vec<String> = std::thread::scope(|all| {
+                let all: Vec<_> = (0..5).map(|who| all.spawn(move || writes(who))).collect();
+                all.into_iter().flat_map(|one| one.join().unwrap()).collect()
+            });
+            let there = Shelf::new(at.clone()).all().unwrap().remove(0).1.outs;
+            let lost: Vec<&String> = written.iter().filter(|id| there.iter().all(|o| o.id != **id)).collect();
+            assert!(lost.is_empty() && !written.is_empty(), "{lost:?} were written down");
+            let mut files: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|file| file.file_name().into_string().unwrap()).filter(|name| name.ends_with(".sqlite")).collect();
+            files.sort();
+            assert_eq!(files, ["outbox-2.sqlite", "outbox.sqlite"]);
+        }
+    }
+
+    /// Whoever hears of changes hears of those in the new one, too.
+    #[test]
+    fn others_hear_of_it_also_after_it_broke() {
+        let (dir, shelf) = shelf();
+        let (tx, heard) = std::sync::mpsc::channel();
+        let other = Shelf::new(dir.path().join("outbox.sqlite"));
+        std::thread::spawn(move || other.each_change(|| tx.send(other.all().map_or(9, |all| all.len())).is_ok()));
+        assert_eq!(heard.recv_timeout(Duration::from_secs(20)).unwrap(), 0);
+        std::fs::File::create(dir.path().join("outbox-2.sqlite")).unwrap(); // somebody found it broken
+        shelf.keep(ADA, "Hi".into(), None).unwrap();
+        while heard.recv_timeout(Duration::from_secs(20)).unwrap() != 1 {}
+        std::thread::sleep(Duration::from_millis(500));
+        while heard.try_recv().is_ok() {}
+        let start = Instant::now();
+        shelf.keep(BEN, "Hey".into(), None).unwrap();
+        while heard.recv_timeout(Duration::from_secs(20)).unwrap() != 2 {}
+        assert!(start.elapsed() < Duration::from_secs(2), "at once: {:?}", start.elapsed());
     }
 
     /// What another program hands in is heard at once, and also a mere knock.

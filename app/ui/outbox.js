@@ -235,6 +235,7 @@ function areThere(chat, all) {
 async function startOutbox(kept) {
   listen('outbox', ({ payload }) => {
     if (!payload?.trouble) return heard(payload);
+    if (payload.trouble === true) return foundBroken();
     if (payload.back) mayStillGo++;
     notice(payload.trouble, true);
   });

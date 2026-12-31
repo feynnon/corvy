@@ -94,6 +94,7 @@ pub fn window(outbox: &Arc<Outbox>, folder: &Path) {
                 while !outbox.look() {
                     sleep(SOON);
                 }
+                outbox.says_trouble();
                 true
             });
             eprintln!("what others hand in is seen later: {:#}", hears.err().unwrap_or_else(|| anyhow::anyhow!("it ended")));

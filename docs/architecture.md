@@ -465,8 +465,14 @@ Corvy's programs can be at it. In memory is only what couldn't be written down.
 - **What is over** leaves its number and what the server calls it, for good; its text goes
   a minute later. So no number is ever taken for a new message.
 - **If it can't be read** when the window starts, the window doesn't know the texts in it.
-  They stay for the next start, whatever is written or sent in those chats meanwhile. One
-  that is broken for good is put aside as `outbox-broken.sqlite`, and the window says so.
+  They stay for the next start, whatever is written or sent in those chats meanwhile.
+- **If it is broken for good** it stays where it is and as it is, and `outbox-2.sqlite` takes
+  its place, then `-3`: the last one counts. Whichever program finds it so makes the next, two
+  of them make the same one, and what was written in the moment before counts only if it still
+  is the last. In the new one lies what the window has to say about it, also hours later (`says`).
+  The old one isn't renamed: others have it open, and SQLite's log beside it has a name, not a
+  number. While the name changed hands, a program that opened the new file took the old one's
+  log, and one was ended by macOS because its memory was cut off.
 - **Its version** (`user_version`) goes up when an older Corvy would lose or misread
   something. An older one then leaves it alone and says so.
 - **`drafts.json`**, where all this lay before, is taken over at the first start

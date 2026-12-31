@@ -539,6 +539,13 @@ impl Outbox {
         }
     }
 
+    /// The window says what another program has found: that something couldn't be read.
+    pub fn says_trouble(&self) {
+        if self.shelf.has_trouble() {
+            self.way.tell(&json!({ "trouble": true }));
+        }
+    }
+
     /// Another program may have changed what is written down. If it says no, something couldn't be read or
     /// written, and it should look again soon.
     pub fn look(self: &Arc<Self>) -> bool {
