@@ -529,7 +529,8 @@ impl Drop for Lock {
 /// reads finds it as it was before.
 pub mod shelf {
     use super::*;
-    use crate::shelf::{Known, Lies};
+    use crate::programs::{ended, who, May, Program};
+    use crate::shelf::{Heard, Known, Lies};
     use anyhow::{bail, Result};
     use serde::{Deserialize, Serialize};
 
@@ -537,6 +538,8 @@ pub mod shelf {
     struct All {
         chats: BTreeMap<String, Lies>,
         over: BTreeMap<String, Known>,
+        heard: BTreeMap<String, Heard>,
+        programs: Vec<Program>,
     }
 
     pub fn is_there() -> bool {
@@ -564,37 +567,118 @@ pub mod shelf {
     }
 
     pub fn change<T>(at: &Path, chat: &str, asked: &[&str], how: impl FnOnce(&mut Lies) -> T) -> Result<T> {
+        in_one_step(at, |all| {
+            let (done, changed) = all.changes(chat, asked, how);
+            (Ok(done), changed)
+        })
+    }
+
+    /// `f` also says whether it has changed anything.
+    fn in_one_step<T>(at: &Path, f: impl FnOnce(&mut All) -> (Result<T>, bool)) -> Result<T> {
         let me = me().expect("it is a world");
         let _alone = me.locks(at, For::One, true, TURNS);
         let mut all = what_lies(&me, at)?;
-        let mut before = all.chats.remove(chat).unwrap_or_default();
-        before.went.retain(|out| out.event.as_ref().is_some_and(|(_, when)| when.elapsed() < crate::outbox::RECENT));
-        let waits = |id: &str| all.chats.values().chain([&before]).flat_map(|lies| &lies.outs).any(|o| o.id == id).then_some(Known::Waits);
-        let known = asked.iter().filter_map(|id| Some((id.to_string(), waits(id).or_else(|| all.over.get(*id).cloned())?))).collect();
-        let mut lies = Lies { known, ..before.clone() };
-        let done = how(&mut lies);
-        lies.known.clear();
+        let (done, changed) = f(&mut all);
         if me.world.inner().fine {
             stop("writes it down");
         }
-        if lies == before {
-            return Ok(done);
+        if changed {
+            if me.world.inner().full {
+                me.world.inner().failed += 1;
+                bail!("the disk is full");
+            }
+            me.world.inner().files.insert(at.into(), serde_json::to_vec(&all)?);
+            me.wrote();
         }
-        if me.world.inner().full {
-            me.world.inner().failed += 1;
-            bail!("the disk is full");
+        done
+    }
+
+    pub fn change_for<T>(at: &Path, key: &str, chat: &str, id: &str, how: impl FnOnce(&mut Lies, &Program) -> T) -> Result<Option<(T, Option<Heard>)>> {
+        in_one_step(at, |all| {
+            let Some(program) = all.may(key) else { return (Ok(None), false) };
+            let (done, changed) = all.changes(chat, &[id], |lies| how(lies, &program));
+            (Ok(Some((done, all.heard.get(id).cloned()))), changed)
+        })
+    }
+
+    pub fn programs<T>(at: &Path, how: impl FnOnce(&mut Vec<Program>) -> T) -> Result<T> {
+        in_one_step(at, |all| {
+            let before = all.programs.clone();
+            let done = how(&mut all.programs);
+            for by in ended(&before, &all.programs) {
+                for chat in all.chats.keys().cloned().collect::<Vec<_>>() {
+                    all.changes(&chat, &[], |lies| lies.ends(&by));
+                }
+            }
+            let changed = all.programs != before;
+            (Ok(done), changed)
+        })
+    }
+
+    pub fn news(at: &Path, key: &str) -> Result<Option<Vec<(String, Heard)>>> {
+        in_one_step(at, |all| {
+            let new = |by: String| all.heard.iter().filter(|(_, heard)| heard.by == by && heard.v > heard.seen).map(|(id, heard)| (id.clone(), heard.clone())).collect();
+            (Ok(all.may(key).map(|program| new(who(&program.name)))), false)
+        })
+    }
+
+    pub fn heard(at: &Path, id: &str) -> Result<Option<Heard>> {
+        in_one_step(at, |all| (Ok(all.heard.get(id).cloned()), false))
+    }
+
+    /// For the test itself: what the programs hear, whoever is at it.
+    pub fn all_heard(at: &Path) -> BTreeMap<String, Heard> {
+        what_lies(&me().expect("it is a world"), at).unwrap().heard
+    }
+
+    impl All {
+        fn may(&self, key: &str) -> Option<Program> {
+            self.programs.iter().find(|p| p.key == key && p.may == May::Yes).cloned()
         }
-        for out in before.outs.iter().filter(|out| lies.outs.iter().all(|o| o.id != out.id)) {
-            all.over.insert(out.id.clone(), Known::Back);
+
+        /// Says whether anything is different now, too.
+        fn changes<T>(&mut self, chat: &str, asked: &[&str], how: impl FnOnce(&mut Lies) -> T) -> (T, bool) {
+            let all = self;
+            let mut before = all.chats.remove(chat).unwrap_or_default();
+            before.went.retain(|out| out.event.as_ref().is_some_and(|(_, when)| when.elapsed() < crate::outbox::RECENT));
+            let waits = |id: &str| all.chats.values().chain([&before]).flat_map(|lies| &lies.outs).any(|o| o.id == id).then_some(Known::Waits);
+            let known = asked.iter().filter_map(|id| Some((id.to_string(), waits(id).or_else(|| all.over.get(*id).cloned())?))).collect();
+            let heard: BTreeMap<_, _> = asked.iter().filter_map(|id| Some((id.to_string(), all.heard.get(*id)?.clone()))).collect();
+            let mut lies = Lies { known, heard: heard.clone(), ..before.clone() };
+            let done = how(&mut lies);
+            lies.known.clear();
+            let theirs: Vec<_> = std::mem::take(&mut lies.heard).into_iter().filter(|(id, now)| heard[id] != *now).collect();
+            if lies == before && theirs.is_empty() {
+                all.chats.insert(chat.into(), lies);
+                return (done, false);
+            }
+            for (id, is) in lies.said(&before) {
+                let out = lies.outs.iter().chain(&lies.went).chain(&before.outs).find(|o| o.id == id).expect("it is one of these");
+                let by = who(out.by.as_deref().unwrap_or_default());
+                let new = Heard { by, chat: chat.into(), sum: out.sum.clone(), v: 0, is: Default::default(), seen: 0, leaves: None };
+                all.says(&id, new, is);
+            }
+            for (id, now) in theirs {
+                all.says(&id, now.clone(), now.is.clone());
+                all.heard.entry(id).and_modify(|heard| heard.leaves = now.leaves);
+            }
+            for out in before.outs.iter().filter(|out| lies.outs.iter().all(|o| o.id != out.id)) {
+                all.over.insert(out.id.clone(), Known::Back);
+            }
+            for out in &lies.went {
+                all.over.insert(out.id.clone(), Known::Went(out.event.as_ref().map(|(event, _)| event.clone()).unwrap_or_default()));
+            }
+            lies.outs.iter().for_each(|out| { all.over.remove(&out.id); });
+            all.chats.insert(chat.into(), lies);
+            (done, true)
         }
-        for out in &lies.went {
-            all.over.insert(out.id.clone(), Known::Went(out.event.as_ref().map(|(event, _)| event.clone()).unwrap_or_default()));
+
+        fn says(&mut self, id: &str, new: Heard, is: serde_json::Value) {
+            let heard = self.heard.entry(id.into()).or_insert(new);
+            if heard.is_new(&is) {
+                (heard.is, heard.v) = (is, heard.v + 1);
+            }
         }
-        lies.outs.iter().for_each(|out| { all.over.remove(&out.id); });
-        all.chats.insert(chat.into(), lies);
-        me.world.inner().files.insert(at.into(), serde_json::to_vec(&all)?);
-        me.wrote();
-        Ok(done)
     }
 
     impl Me {

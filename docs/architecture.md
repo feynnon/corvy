@@ -370,6 +370,23 @@ it in: that one could take it back meanwhile. What became of a file only the win
 comes in with its number, "This may not have been sent" goes away by itself (`finds`),
 also in a chat you don't open. The window learns it from `outbox.sqlite`.
 
+**Other programs of the user** send through `inbox door` ([its lines](door.md)). They start it
+and talk to it over stdin and stdout, so there is no port, and they never have Corvy's login.
+What they hand in lies in `outbox.sqlite` with the rest and goes the same way: the same queue,
+the same number for good, the same order.
+
+- **Each has a key it made itself**, and the user says yes in the window. Corvy keeps a
+  checksum of it in `outbox.sqlite` (`programs.rs`), beside what waits. So a key ends in one
+  step with its messages: what isn't out in that moment goes nowhere by itself.
+- **The door remembers nothing.** Each request is one step with `outbox.sqlite`, which checks
+  the key, the number and what becomes of it. It may end at any time, like whoever started it.
+- **What a program hears of a message** lies beside it as well and has a number that goes up
+  with each change, whoever changed it: the window, the program that sends, or a bridge that
+  says minutes later that the network refused it (`hears_refusals`).
+- **A message that may have gone with another login** isn't tried again by itself. The server
+  knows a number only for the login that gave it, so after setting Corvy up anew the same
+  message could arrive twice. It says so, and *Try again* sends it.
+
 **What the user says** is recorded by the app (`recorder.rs` and `voice.rs`, in the window
 `voice.js`). **Dictated** (`dictate.js`), it becomes words in the reply field and is never
 sent as a sound (`to_text` in `about.json`; `voice::ready` refuses it). **As a voice message**

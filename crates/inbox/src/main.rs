@@ -31,6 +31,7 @@ Set up and keep running:
                                the Trash (--services: only stop them)
   inbox login BRIDGE [--flow F] Connect an account (whatsapp, signal, …)
   inbox mcp                    MCP server on stdio (agents start this)
+  inbox door                   How another program of yours sends, on stdio: docs/door.md
   inbox index                  Keep the index in sync (launchd runs this)
   inbox index --once           One sync pass, then exit
   inbox voice [FILE]           Write down waiting voice messages now, or what is said in a file
@@ -62,6 +63,7 @@ fn run() -> Result<()> {
     match cmd.as_str() {
         known if inbox::cli::has(known) => inbox::cli::run(&args),
         "mcp" => inbox::mcp::serve(),
+        "door" => inbox::door::serve(),
         "login" => {
             let Some(bridge) = args.get(1) else { bail!("inbox login BRIDGE") };
             let flow = args.iter().position(|a| a == "--flow").and_then(|i| args.get(i + 1));
@@ -160,6 +162,7 @@ fn index(once: bool) -> Result<()> {
         let queue = inbox::sender::outbox_of_the_service(&folder);
         outbox = Some(queue.clone());
         std::thread::spawn(move || inbox::sender::service(&queue, &folder));
+        std::thread::spawn(inbox::door::clears);
         std::thread::spawn(inbox::watch_logins);
         std::thread::spawn(inbox::write_down_voice_messages);
         std::thread::spawn(inbox::read_pictures);
@@ -197,6 +200,9 @@ fn index(once: bool) -> Result<()> {
                 more = m;
                 if let Some(outbox) = &outbox {
                     outbox.finds(|chat, number| store.sent_as(chat, number).ok().flatten());
+                    if let Err(e) = inbox::door::hears_refusals(&outbox.shelf, &store) {
+                        eprintln!("what the networks refused is said later: {e:#}");
+                    }
                 }
             }
             Err(e) => {

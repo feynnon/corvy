@@ -3,7 +3,7 @@
 
 use inbox::config::{self, Owner};
 use inbox::files::Packing;
-use inbox::matrix::{text_message, Client};
+use inbox::matrix::Client;
 use inbox::outbox::{Field, Out, Outbox, Packed, Way, PACE, RECENT};
 use inbox::sender;
 use inbox::shelf::{Known, Shelf};
@@ -21,7 +21,7 @@ struct ToServer(tauri::AppHandle);
 
 impl Way for ToServer {
     fn pack(&self, chat: &str, out: &Out) -> anyhow::Result<Packed> {
-        let Some(file) = &out.file else { return Ok(Packed::Whole(text_message(&out.text, None, out.reply_to.as_deref()))) };
+        let Some(file) = &out.file else { return sender::pack(chat, out) };
         let ready = attach::ready(&self.0, chat, &file.id).map_err(anyhow::Error::msg)?;
         let owner = Owner::load()?;
         let store = Store::open_read(&config::index_path())?;
@@ -33,9 +33,12 @@ impl Way for ToServer {
         Ok(Packed::Whole(packing.file(chat, &ready, &out.text, out.reply_to.as_deref())?))
     }
 
-    fn send(&self, chat: &str, content: &Value, id: &str) -> anyhow::Result<String> {
-        let owner = Owner::load()?;
-        Client::new(&owner.homeserver, &owner.access_token).send_message(chat, content, id)
+    fn send(&self, chat: &str, out: &Out, content: &Value) -> anyhow::Result<String> {
+        sender::send(chat, out, content)
+    }
+
+    fn login(&self) -> Option<String> {
+        sender::login()
     }
 
     fn still(&self, chat: &str, file: &str, message: &str) -> bool {

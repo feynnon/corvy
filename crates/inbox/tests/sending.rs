@@ -4,160 +4,43 @@
 //! Every order of the steps is gone through elsewhere (outbox/every_order.rs); here it is
 //! about the locks of macOS, the file and the connection.
 
+mod corvy;
+
+use corvy::{until, Program, Server, ADA};
 use inbox::config::Owner;
 use inbox::matrix::{text_message, Client};
-use inbox::outbox::{Field, File, Out, Outbox, Packed, Way, PACE};
+use inbox::outbox::{Code, Field, File, Out, Outbox, Packed, Way, PACE};
 use inbox::sender;
 use inbox::shelf::{Known, Shelf};
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
-
-const ADA: &str = "!ada:x";
-
-#[derive(Default)]
-struct Seen {
-    /// Number, what is in it, and whether the window made it ready.
-    got: Vec<(String, String, bool)>,
-    /// The number of each question, again if it was asked again.
-    asked: Vec<String>,
-    /// How many wait for an answer, and the most there ever were.
-    now: usize,
-    most: usize,
-    /// It takes what comes and gives no answer.
-    hangs: bool,
-}
-
-#[derive(Clone)]
-struct Server {
-    at: String,
-    seen: Arc<(Mutex<Seen>, Condvar)>,
-}
-
-impl Server {
-    fn new() -> Server {
-        let listens = TcpListener::bind("127.0.0.1:0").unwrap();
-        let server = Server { at: format!("http://{}", listens.local_addr().unwrap()), seen: Default::default() };
-        let all = server.clone();
-        std::thread::spawn(move || for stream in listens.incoming() {
-            let server = all.clone();
-            std::thread::spawn(move || server.answers(stream.unwrap()));
-        });
-        server
-    }
-
-    fn seen(&self) -> MutexGuard<'_, Seen> {
-        self.seen.0.lock().unwrap()
-    }
-
-    fn hangs(&self, hangs: bool) {
-        self.seen().hangs = hangs;
-        self.seen.1.notify_all();
-    }
-
-    fn got(&self) -> Vec<String> {
-        self.seen().got.iter().map(|(_, text, _)| text.clone()).collect()
-    }
-
-    fn answers(&self, mut stream: TcpStream) {
-        let mut reads = BufReader::new(stream.try_clone().unwrap());
-        let (mut first, mut length) = (String::new(), 0);
-        if reads.read_line(&mut first).unwrap_or(0) == 0 {
-            return;
-        }
-        for line in reads.by_ref().lines().map_while(Result::ok).take_while(|line| !line.is_empty()) {
-            if let Some(l) = line.to_lowercase().strip_prefix("content-length:") {
-                length = l.trim().parse().unwrap();
-            }
-        }
-        let mut body = vec![0; length];
-        reads.read_exact(&mut body).unwrap();
-        let asked = first.split(' ').nth(1).unwrap();
-        let answer = match asked.split_once("/send/m.room.message/") {
-            Some((_, number)) => self.takes(number, &serde_json::from_slice(&body).unwrap()),
-            None if asked.contains("/sync?") => self.has_new(asked),
-            None => json!({}),
-        }
-        .to_string();
-        // Who asked may be gone.
-        let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len());
-    }
-
-    fn takes(&self, number: &str, content: &Value) -> Value {
-        let mut seen = self.seen();
-        seen.asked.push(number.into());
-        seen.now += 1;
-        seen.most = seen.most.max(seen.now);
-        if !seen.got.iter().any(|(known, ..)| known == number) {
-            seen.got.push((number.into(), content["body"].as_str().unwrap().into(), content["window"] == true));
-        }
-        let mut seen = self.seen.1.wait_while(seen, |seen| seen.hangs).unwrap();
-        seen.now -= 1;
-        json!({ "event_id": format!("${number}") })
-    }
-
-    /// What this program hears of what was sent, by its own number.
-    fn has_new(&self, asked: &str) -> Value {
-        let since = asked.split_once("since=").map_or(0, |(_, since)| since.split('&').next().unwrap().parse().unwrap());
-        std::thread::sleep(Duration::from_millis(if since == 0 { 0 } else { 200 }));
-        let got = &self.seen().got;
-        let one = |(number, text, _): &(String, String, bool)| {
-            json!({ "type": "m.room.message", "event_id": format!("${number}"), "sender": "@owner:x", "origin_server_ts": 1_798_000_000_000_i64,
-                "content": { "msgtype": "m.text", "body": text }, "unsigned": { "transaction_id": number } })
-        };
-        let new: Vec<Value> = got.iter().skip(since).map(one).collect();
-        json!({ "next_batch": got.len().to_string(), "rooms": { "join": { ADA: { "timeline": { "events": new } } } } })
-    }
-}
-
-/// Killed when it isn't needed any more, or in the middle of a test.
-struct Program(Child);
-
-impl Drop for Program {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 struct Corvy {
-    dir: tempfile::TempDir,
-    /// Not there if it is the real one.
-    server: Server,
+    all: corvy::Corvy,
     /// What other programs hand over with. It never sends.
     door: Arc<Outbox>,
 }
 
+impl std::ops::Deref for Corvy {
+    type Target = corvy::Corvy;
+    fn deref(&self) -> &corvy::Corvy {
+        &self.all
+    }
+}
+
 impl Corvy {
     fn new() -> Corvy {
-        let (dir, server) = (tempfile::tempdir().unwrap(), Server::new());
-        let owner = json!({ "homeserver": server.at, "user_id": "@owner:x", "access_token": "made-up" });
-        Corvy::with(dir, server, &owner)
+        Corvy::with(corvy::Corvy::new())
     }
 
-    fn with(dir: tempfile::TempDir, server: Server, owner: &Value) -> Corvy {
-        std::fs::write(dir.path().join("owner.json"), owner.to_string()).unwrap();
-        let door = Outbox::open(Shelf::new(dir.path().join("outbox.sqlite")), Box::new(Window::new(dir.path())), PACE);
-        Corvy { dir, server, door }
-    }
-
-    fn within(&self, mut program: Command) -> Command {
-        for var in ["DATA", "SECRETS", "LOGS", "AGENTS"] {
-            program.env(format!("LOCAL_INBOX_{var}"), self.dir.path());
-        }
-        program.env("LOCAL_INBOX_LABELS", "org.local-inbox-none").env("HOME", self.dir.path()).env("LOCAL_INBOX_TRANSCRIBER", "/usr/bin/true");
-        program.stderr(Stdio::null());
-        program
-    }
-
-    /// The program that always runs.
-    fn service(&self) -> Program {
-        let mut program = self.within(Command::new(env!("CARGO_BIN_EXE_inbox")));
-        Program(program.arg("index").spawn().unwrap())
+    fn with(all: corvy::Corvy) -> Corvy {
+        let door = Outbox::open(Shelf::new(all.folder().join("outbox.sqlite")), Box::new(Window::new(all.folder())), PACE);
+        Corvy { all, door }
     }
 
     /// `a_window` below, in a program of its own.
@@ -177,28 +60,18 @@ impl Corvy {
     }
 
     fn went(&self, number: &str) -> bool {
-        matches!(self.door.shelf.knows_of(number).unwrap(), Some(Known::Went(event)) if event == format!("${number}"))
+        matches!(self.shelf.knows_of(number).unwrap(), Some(Known::Went(event)) if event == format!("${number}"))
     }
 }
 
-impl Program {
-    /// ↩ in the window.
-    fn presses(&mut self, number: &str) {
-        writeln!(self.0.stdin.as_mut().unwrap(), "{number}").unwrap();
-    }
+/// ↩ in the window.
+fn presses(window: &mut Program, number: &str) {
+    writeln!(window.0.stdin.as_mut().unwrap(), "{number}").unwrap();
 }
 
 fn out(number: &str) -> Out {
     let file = number.starts_with("file").then(|| File { id: format!("f-{number}"), name: "a.pdf".into(), ..Default::default() });
     Out { id: number.into(), at: jiff::Timestamp::now().as_millisecond(), text: format!("Hi {number}"), file, ..Default::default() }
-}
-
-fn until(what: &str, is: impl Fn() -> bool) {
-    let start = Instant::now();
-    while !is() {
-        assert!(start.elapsed() < Duration::from_secs(30), "{what}");
-        std::thread::sleep(Duration::from_millis(10));
-    }
 }
 
 /// The window's way. Only it has the files, and only as long as it runs.
@@ -219,9 +92,9 @@ impl Way for Window {
         content["window"] = true.into();
         Ok(Packed::Whole(content))
     }
-    fn send(&self, chat: &str, content: &Value, id: &str) -> anyhow::Result<String> {
+    fn send(&self, chat: &str, out: &Out, content: &Value) -> anyhow::Result<String> {
         let owner: Owner = serde_json::from_str(&std::fs::read_to_string(self.folder.join("owner.json"))?)?;
-        Client::new(&owner.homeserver, &owner.access_token).send_message(chat, content, id)
+        Client::new(&owner.homeserver, &owner.access_token).send_message(chat, content, &out.id)
     }
     fn still(&self, _: &str, _: &str, message: &str) -> bool {
         self.files.lock().unwrap().iter().any(|of| of == message)
@@ -284,31 +157,31 @@ fn a_window_takes_over_once_the_answer_is_there_and_gives_back_when_it_is_killed
     corvy.hands_over("1");
     until("it is asked", || corvy.server.seen().now == 1);
     let mut window = corvy.window();
-    assert!(is_open(corvy.dir.path()));
-    window.presses("2");
-    window.presses("file3");
+    assert!(is_open(corvy.folder()));
+    presses(&mut window, "2");
+    presses(&mut window, "file3");
     std::thread::sleep(Duration::from_secs(1));
     assert_eq!(corvy.server.seen().asked, ["1"], "nobody overtakes what is out");
     corvy.server.hangs(false);
     until("the window goes on", || corvy.went("file3"));
     corvy.hands_over("4");
     until("the window sends what others hand over", || corvy.went("4"));
-    assert_eq!(corvy.server.seen().got.iter().map(|(number, _, window)| (number.as_str(), *window)).collect::<Vec<_>>(),
+    assert_eq!(corvy.server.seen().got().into_iter().map(|(number, _, window)| (number, window)).collect::<Vec<_>>(),
         [("1", false), ("2", true), ("file3", true), ("4", true)]);
     // It is killed while it waits for the answer. The file is at the server by then, so
     // the other one can send the same message again. What had no time to get ready it
     // leaves for the next window.
     corvy.server.hangs(true);
-    window.presses("file5");
-    window.presses("6");
+    presses(&mut window, "file5");
+    presses(&mut window, "6");
     until("it is asked", || corvy.server.seen().now == 1);
     corvy.hands_over("7");
     drop(window);
     corvy.server.hangs(false);
     until("the other one goes on", || corvy.went("7"));
-    assert!(!is_open(corvy.dir.path()) && corvy.went("file5") && corvy.went("6"));
+    assert!(!is_open(corvy.folder()) && corvy.went("file5") && corvy.went("6"));
     let seen = corvy.server.seen();
-    assert_eq!(seen.got.iter().skip(4).map(|(number, _, window)| (number.as_str(), *window)).collect::<Vec<_>>(), [("file5", true), ("6", false), ("7", false)]);
+    assert_eq!(seen.got().into_iter().skip(4).map(|(number, _, window)| (number, window)).collect::<Vec<_>>(), [("file5", true), ("6", false), ("7", false)]);
     assert_eq!((seen.asked.len(), seen.most), (8, 1), "each once, but for the one it was killed with, and never two at the same time");
 }
 
@@ -317,14 +190,14 @@ fn a_window_takes_over_once_the_answer_is_there_and_gives_back_when_it_is_killed
 fn what_the_index_has_is_known_to_have_arrived() {
     let corvy = Corvy::new();
     let mut window = corvy.window(); // so that the other one doesn't send
-    window.presses("0");
+    presses(&mut window, "0");
     until("it is there", || corvy.went("0"));
-    corvy.server.seen().got.push(("1".into(), "Hi 1".into(), true));
-    let failed = |number: &str| Out { failed: Some("No answer.".into()), away: true, unsure: true, ..out(number) };
-    corvy.door.shelf.change(ADA, &[], |lies| lies.outs = vec![failed("1"), failed("2")]).unwrap();
+    corvy.server.has("1", "Hi 1");
+    let failed = |number: &str| Out { failed: Some("No answer.".into()), code: Some(Code::Away), unsure: true, ..out(number) };
+    corvy.shelf.change(ADA, &[], |lies| lies.outs = vec![failed("1"), failed("2")]).unwrap();
     let _service = corvy.service();
     until("it is found", || corvy.went("1"));
-    let left = corvy.door.shelf.all().unwrap().remove(0).1.outs;
+    let left = corvy.shelf.all().unwrap().remove(0).1.outs;
     assert_eq!(left.iter().map(|o| (o.id.as_str(), o.failed.is_some())).collect::<Vec<_>>(), [("2", true)]);
     assert_eq!(corvy.server.seen().asked, ["0"], "and nothing goes by itself");
 }
@@ -393,11 +266,11 @@ fn the_real_server_has_each_number_once() {
 
     // The program that always runs, with the real server.
     owner["homeserver"] = server.at.clone().into();
-    let corvy = Corvy::with(tempfile::tempdir().unwrap(), Server::new(), &owner);
+    let corvy = Corvy::with(corvy::Corvy::with(tempfile::tempdir().unwrap(), Server::new(), &owner));
     let hands_over = |number: &str| corvy.door.post(&room, vec![out(number)], None, Field::Stays);
-    let is = |number: &str| corvy.door.shelf.knows_of(number).unwrap();
+    let is = |number: &str| corvy.shelf.knows_of(number).unwrap();
     // This one it has already, and the answer got lost.
-    corvy.door.shelf.change(&room, &[], |lies| lies.outs = vec![Out { failed: Some("No answer.".into()), unsure: true, ..out("1") }]).unwrap();
+    corvy.shelf.change(&room, &[], |lies| lies.outs = vec![Out { failed: Some("No answer.".into()), unsure: true, ..out("1") }]).unwrap();
     let service = corvy.service();
     until("it finds it in the index", || is("1") == Some(Known::Went(first.clone())));
     let numbers: Vec<String> = (2..20).map(|n| n.to_string()).collect();

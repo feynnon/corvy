@@ -1,0 +1,242 @@
+//! What the tests with real programs share: Corvy's server as far as sending needs it,
+//! made up, and a folder with programs that use it.
+#![allow(dead_code, reason = "each test uses a part of it")]
+
+use inbox::shelf::Shelf;
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+pub const ADA: &str = "!ada:x";
+pub const BEN: &str = "!ben:x";
+/// What the bridge says, it says as this one.
+pub const BOT: &str = "@bot:x";
+/// What was in Ada's chat before.
+pub const HELLO: &str = "$hello";
+
+#[derive(Default)]
+pub struct Seen {
+    /// All that happened, with its chat, as the index hears of it.
+    pub events: Vec<(String, Value)>,
+    /// The numbers it knows, with the login that gave them: another login has its own.
+    known: Vec<(String, String, String)>,
+    /// The number of each question, again if it was asked again.
+    pub asked: Vec<String>,
+    /// How many wait for an answer, and the most there ever were.
+    pub now: usize,
+    pub most: usize,
+    /// It takes what comes and gives no answer.
+    hangs: bool,
+    /// It takes no message, for this reason.
+    pub refuses: Option<&'static str>,
+    /// What a bridge says about its login. None: it isn't there.
+    pub login: Option<&'static str>,
+}
+
+impl Seen {
+    /// Messages: number, what is in it, and whether the window made it ready.
+    pub fn got(&self) -> Vec<(&str, &str, bool)> {
+        let messages = self.events.iter().map(|(_, event)| event).filter(|event| event["type"] == "m.room.message" && event["sender"] == "@owner:x");
+        messages.map(|event| (event["unsigned"]["transaction_id"].as_str().unwrap(), event["content"]["body"].as_str().unwrap(), event["content"]["window"] == true)).collect()
+    }
+
+    fn takes(&mut self, by: &str, chat: &str, kind: &str, number: &str, content: Value) -> String {
+        if let Some((.., event)) = self.known.iter().find(|(whose, known, _)| whose == by && known == number) {
+            return event.clone();
+        }
+        let before = self.known.iter().filter(|(_, known, _)| known == number).count();
+        let id = if before == 0 { format!("${number}") } else { format!("${number}-{before}") };
+        self.known.push((by.into(), number.into(), id.clone()));
+        let mut event = json!({ "type": kind, "event_id": id, "sender": "@owner:x", "origin_server_ts": jiff::Timestamp::now().as_millisecond(),
+            "content": content, "unsigned": { "transaction_id": number } });
+        if let Some(gone) = event["content"]["redacts"].as_str().map(String::from) {
+            event["redacts"] = gone.into();
+        }
+        self.events.push((chat.into(), event));
+        id
+    }
+}
+
+#[derive(Clone)]
+pub struct Server {
+    pub at: String,
+    seen: Arc<(Mutex<Seen>, Condvar)>,
+}
+
+impl Server {
+    pub fn new() -> Server {
+        let listens = TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = Server { at: format!("http://{}", listens.local_addr().unwrap()), seen: Default::default() };
+        server.seen().events.push((ADA.into(), json!({ "type": "m.room.message", "event_id": HELLO, "sender": "@ada:x", "origin_server_ts": 1_798_000_000_000_i64,
+            "content": { "msgtype": "m.text", "body": "Hello" } })));
+        server.listens(listens);
+        server
+    }
+
+    pub fn listens(&self, listens: TcpListener) {
+        let all = self.clone();
+        std::thread::spawn(move || for stream in listens.incoming() {
+            let server = all.clone();
+            std::thread::spawn(move || server.answers(stream.unwrap()));
+        });
+    }
+
+    pub fn seen(&self) -> MutexGuard<'_, Seen> {
+        self.seen.0.lock().unwrap()
+    }
+
+    pub fn hangs(&self, hangs: bool) {
+        self.seen().hangs = hangs;
+        self.seen.1.notify_all();
+    }
+
+    pub fn got(&self) -> Vec<String> {
+        self.seen().got().into_iter().map(|(_, text, _)| text.into()).collect()
+    }
+
+    /// It has this one, and nobody heard of it.
+    pub fn has(&self, number: &str, text: &str) {
+        self.seen().takes("made-up", ADA, "m.room.message", number, json!({ "msgtype": "m.text", "body": text }));
+    }
+
+    /// The bridge writes this about a message.
+    pub fn notices(&self, chat: &str, about: &str, text: &str) {
+        let n = self.seen().events.len();
+        self.seen().events.push((chat.into(), json!({ "type": "m.room.message", "event_id": format!("$notice{n}"), "sender": BOT, "origin_server_ts": 1_798_000_000_000_i64 + n as i64,
+            "content": { "msgtype": "m.notice", "body": text, "m.relates_to": { "m.in_reply_to": { "event_id": about } } } })));
+    }
+
+    fn answers(&self, mut stream: TcpStream) {
+        let mut reads = BufReader::new(stream.try_clone().unwrap());
+        let (mut first, mut length, mut by) = (String::new(), 0, String::new());
+        if reads.read_line(&mut first).unwrap_or(0) == 0 {
+            return;
+        }
+        for line in reads.by_ref().lines().map_while(Result::ok).take_while(|line| !line.is_empty()) {
+            match line.split_once(": ") {
+                Some((name, value)) if name.eq_ignore_ascii_case("content-length") => length = value.trim().parse().unwrap(),
+                Some((name, value)) if name.eq_ignore_ascii_case("authorization") => by = value.trim_start_matches("Bearer ").into(),
+                _ => {}
+            }
+        }
+        let mut body = vec![0; length];
+        reads.read_exact(&mut body).unwrap();
+        let asked = first.split(' ').nth(1).unwrap().to_string();
+        let content = || serde_json::from_slice::<Value>(&body).unwrap_or_default();
+        let parts: Vec<String> = asked.split('/').map(|part| part.replace("%21", "!").replace("%3A", ":").replace("%24", "$")).collect();
+        let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+        let (status, answer) = match parts.as_slice() {
+            [.., "rooms", chat, "send", kind, number] => self.takes(&by, chat, kind, number, content()),
+            [.., "rooms", chat, "redact", event, number] => self.takes(&by, chat, "m.room.redaction", number, json!({ "redacts": event })),
+            _ if asked.contains("/sync?") => ("200 OK", self.has_new(&asked)),
+            _ if asked.contains("/whoami") => match self.seen().login {
+                Some(state) => ("200 OK", json!({ "logins": [{ "state": { "state_event": state } }] })),
+                None => ("503 Service Unavailable", json!({})),
+            },
+            _ => ("200 OK", json!({})),
+        };
+        let answer = answer.to_string();
+        // Who asked may be gone.
+        let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len());
+    }
+
+    fn takes(&self, by: &str, chat: &str, kind: &str, number: &str, content: Value) -> (&'static str, Value) {
+        let mut seen = self.seen();
+        seen.asked.push(number.into());
+        if let Some(why) = seen.refuses {
+            return ("403 Forbidden", json!({ "errcode": "M_FORBIDDEN", "error": why }));
+        }
+        seen.now += 1;
+        seen.most = seen.most.max(seen.now);
+        let event = seen.takes(by, chat, kind, number, content);
+        let mut seen = self.seen.1.wait_while(seen, |seen| seen.hangs).unwrap();
+        seen.now -= 1;
+        ("200 OK", json!({ "event_id": event }))
+    }
+
+    /// What this program hears of what was sent, by its own number.
+    fn has_new(&self, asked: &str) -> Value {
+        let since = asked.split_once("since=").map(|(_, since)| since.split('&').next().unwrap().parse::<usize>().unwrap());
+        std::thread::sleep(Duration::from_millis(if since.is_none() { 0 } else { 200 }));
+        let events = &self.seen().events;
+        let mut chats = json!({});
+        for (chat, bridge, each) in [(ADA, "whatsapp", 1), (BEN, "signal", 0)] {
+            let new: Vec<&Value> = events.iter().skip(since.unwrap_or(0)).filter(|(of, _)| of == chat).map(|(_, event)| event).collect();
+            chats[chat] = json!({ "timeline": { "events": new } });
+            if since.is_none() {
+                chats[chat]["state"] = json!({ "events": [
+                    { "type": "m.bridge", "state_key": "x", "content": { "protocol": { "id": bridge }, "bridgebot": BOT } },
+                    { "type": "com.beeper.room_features", "state_key": "", "content": { "reaction": if each > 0 { 2 } else { 0 }, "reaction_count": each } },
+                ] });
+            }
+        }
+        json!({ "next_batch": events.len().to_string(), "rooms": { "join": chats } })
+    }
+}
+
+/// Killed when it isn't needed any more, or in the middle of a test.
+pub struct Program(pub Child);
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+pub struct Corvy {
+    pub dir: tempfile::TempDir,
+    /// Not there if it is the real one.
+    pub server: Server,
+    pub shelf: Shelf,
+}
+
+impl Corvy {
+    pub fn new() -> Corvy {
+        let server = Server::new();
+        let owner = json!({ "homeserver": server.at, "user_id": "@owner:x", "access_token": "made-up" });
+        Corvy::with(tempfile::tempdir().unwrap(), server, &owner)
+    }
+
+    pub fn with(dir: tempfile::TempDir, server: Server, owner: &Value) -> Corvy {
+        std::fs::write(dir.path().join("owner.json"), owner.to_string()).unwrap();
+        let shelf = Shelf::new(dir.path().join("outbox.sqlite"));
+        Corvy { dir, server, shelf }
+    }
+
+    pub fn within(&self, mut program: Command) -> Command {
+        for var in ["DATA", "SECRETS", "LOGS", "AGENTS"] {
+            program.env(format!("LOCAL_INBOX_{var}"), self.dir.path());
+        }
+        program.env("LOCAL_INBOX_LABELS", "org.local-inbox-none").env("HOME", self.dir.path()).env("LOCAL_INBOX_TRANSCRIBER", "/usr/bin/true");
+        program.stderr(Stdio::null());
+        program
+    }
+
+    pub fn program(&self, what: &str) -> Command {
+        let mut program = self.within(Command::new(env!("CARGO_BIN_EXE_inbox")));
+        program.arg(what);
+        program
+    }
+
+    /// The program that always runs.
+    pub fn service(&self) -> Program {
+        Program(self.program("index").spawn().unwrap())
+    }
+
+    pub fn folder(&self) -> &Path {
+        self.dir.path()
+    }
+}
+
+pub fn until(what: &str, is: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !is() {
+        assert!(start.elapsed() < Duration::from_secs(30), "{what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}

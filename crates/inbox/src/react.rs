@@ -1,15 +1,17 @@
-//! Reacting to a message with an emoji, as the owner. Only the app does this:
-//! a reaction is a message in the user's name, so there is no command and no
-//! MCP tool for it.
+//! Reacting to a message with an emoji, as the owner. Only the app does this, and
+//! another program of the user through the door: a reaction is a message in the user's
+//! name, so there is no command and no MCP tool for it.
 //!
 //! The server has the reaction first, then the index: the window shows it at
 //! once instead of after the next sync. If the bridge can't pass it on, its
 //! notice takes it out of the index again (`Store::reaction_failed`).
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use rusqlite::OptionalExtension;
+use serde_json::{json, Value};
 
 use crate::matrix::Client;
+use crate::outbox::Reacts;
 use crate::store::{Reaction, Store, FAILED};
 
 /// Emojis are written with and without this sign that asks for the coloured
@@ -22,6 +24,28 @@ pub fn same(a: &str, b: &str) -> bool {
 
 /// A flag of a region or a family with skin tones is about this long.
 const LONGEST: usize = 24;
+
+/// Why a message can't be given an emoji.
+#[derive(Debug, PartialEq)]
+pub enum No {
+    Emoji,
+    /// The chat doesn't take it.
+    Here(String),
+    /// There is no message to react to.
+    Message(&'static str),
+}
+
+impl std::fmt::Display for No {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            No::Emoji => write!(f, "that is not an emoji"),
+            No::Here(why) => write!(f, "{why}"),
+            No::Message(why) => write!(f, "{why}"),
+        }
+    }
+}
+
+impl std::error::Error for No {}
 
 pub struct Reacting<'a> {
     pub store: &'a Store,
@@ -36,91 +60,134 @@ impl Reacting<'_> {
     /// Gives a message this emoji. Where the network has room for one per
     /// person, the bridge takes the old one away once the new one has arrived.
     pub fn react(&self, room: &str, message: &str, emoji: &str) -> Result<()> {
-        let odd = |c: char| c.is_ascii_alphabetic() || c.is_whitespace() || c.is_control();
-        if emoji.is_empty() || emoji.chars().count() > LONGEST || emoji.chars().any(odd) {
-            bail!("that is not an emoji");
-        }
-        let allowed = self.store.reactions_allowed(room)?;
-        if allowed.each < 1 {
-            bail!("this chat takes no reactions");
-        }
-        if allowed.only.is_some_and(|only| !only.iter().any(|o| same(o, emoji))) {
-            bail!("this chat doesn’t take {emoji}");
-        }
+        takes(self.store, room, emoji)?;
         self.there(room, message)?;
-        let mine = self.mine(room, message)?;
-        if mine.last().is_some_and(|(_, key)| same(key, emoji)) || (allowed.each > 1 && mine.iter().any(|(_, k)| same(k, emoji))) {
-            return Ok(());
-        }
-        if allowed.each > 1 && mine.len() as i64 >= allowed.each {
-            bail!("this chat takes {} reactions from you on one message", allowed.each);
-        }
-        self.ready(room)?;
-        let id = self.client.react(room, message, emoji, &txn())?;
-        self.store.insert_reaction(&Reaction {
-            event_id: id,
-            room_id: room.into(),
-            target: message.into(),
-            sender: self.owner.into(),
-            key: emoji.into(),
-            ts: jiff::Timestamp::now().as_millisecond(),
-        })?;
-        Ok(())
+        self.does(room, &Reacts { to: message.into(), emoji: emoji.into(), on: true })
     }
 
-    /// Takes it back. Where one person has one reaction, all of the user's go:
-    /// while one is being changed there are two, and the bridge knows only one
-    /// of them. It says nothing about the other.
+    /// Takes it back.
     pub fn take_back(&self, room: &str, message: &str, emoji: &str) -> Result<()> {
-        let one = self.store.reactions_allowed(room)?.each <= 1;
-        let mut mine = self.mine(room, message)?;
-        mine.retain(|(_, key)| one || same(key, emoji));
-        if !mine.is_empty() {
+        self.does(room, &Reacts { to: message.into(), emoji: emoji.into(), on: false })
+    }
+
+    fn does(&self, room: &str, what: &Reacts) -> Result<()> {
+        let how = how(self.store, self.owner, room, what)?;
+        if how["is"].is_null() {
             self.ready(room)?;
         }
-        for (id, _) in mine {
-            let redaction = self.client.redact(room, &id, &txn())?;
-            self.store.take_back(&id, &redaction)?;
+        self.goes(room, what, &how, &txn()).map(drop)
+    }
+
+    /// Does what `how` says, with this number: the same again changes nothing. Returns
+    /// what the server calls it, or nothing if there was nothing to do. If only the index
+    /// can't have it now, it comes there from the server.
+    pub fn goes(&self, room: &str, what: &Reacts, how: &Value, number: &str) -> Result<String> {
+        if let Some(there) = how["is"].as_str() {
+            return Ok(there.into());
         }
-        Ok(())
+        if how["gives"] == true {
+            let id = self.client.react(room, &what.to, &what.emoji, number)?;
+            let reaction = Reaction {
+                event_id: id.clone(),
+                room_id: room.into(),
+                target: what.to.clone(),
+                sender: self.owner.into(),
+                key: what.emoji.clone(),
+                ts: jiff::Timestamp::now().as_millisecond(),
+            };
+            noted(self.store.insert_reaction(&reaction));
+            return Ok(id);
+        }
+        let mut last = String::new();
+        for (n, id) in how["takes"].as_array().context("nobody said how")?.iter().filter_map(Value::as_str).enumerate() {
+            let number = if n == 0 { number.to_string() } else { format!("{number}-{n}") };
+            last = self.client.redact(room, id, &number)?;
+            noted(self.store.take_back(id, &last));
+        }
+        Ok(last)
     }
 
-    fn ready(&self, room: &str) -> Result<()> {
-        let network: Option<String> =
-            self.store.db.query_row("SELECT network FROM rooms WHERE room_id = ?1", [room], |r| r.get(0)).optional()?.flatten();
-        network.map_or(Ok(()), |n| (self.ready)(&n))
+    pub fn ready(&self, room: &str) -> Result<()> {
+        self.store.network(room)?.map_or(Ok(()), |n| (self.ready)(&n))
     }
 
-    /// Whether the network has this message, so that there is something to
-    /// react to. About a reaction to one it doesn't have, a bridge stays silent.
     fn there(&self, room: &str, message: &str) -> Result<()> {
-        let row: Option<(bool, bool)> = self
-            .store
-            .db
-            .query_row(
-                "SELECT redacted, EXISTS(SELECT 1 FROM events n WHERE n.kind = 'notice' AND n.reply_to = e.event_id
-                   AND (n.body LIKE ?3 || ' Your message was not%' OR n.body LIKE ?3 || ' Your message may not%'))
-                 FROM events e WHERE event_id = ?1 AND room_id = ?2 AND replaces IS NULL",
-                [message, room, FAILED],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        match row {
-            None => bail!("no such message in this chat"),
-            Some((true, _)) => bail!("the message was deleted"),
-            Some((_, true)) => bail!("this message may not have arrived, so there is nothing to react to"),
-            _ => Ok(()),
-        }
+        there(self.store, room, message)
     }
+}
 
-    /// The user's reactions to a message, oldest first.
-    fn mine(&self, room: &str, message: &str) -> Result<Vec<(String, String)>> {
-        let mut st = self
-            .store
-            .db
-            .prepare_cached("SELECT event_id, key FROM reactions WHERE target = ?1 AND room_id = ?2 AND sender = ?3 ORDER BY rowid")?;
-        let rows = st.query_map([message, room, self.owner], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        Ok(rows.collect::<Result<_, _>>()?)
+/// Whether this is an emoji, and the chat takes it.
+pub fn takes(store: &Store, room: &str, emoji: &str) -> Result<()> {
+    let odd = |c: char| c.is_ascii_alphabetic() || c.is_whitespace() || c.is_control();
+    if emoji.is_empty() || emoji.chars().count() > LONGEST || emoji.chars().any(odd) {
+        bail!(No::Emoji);
+    }
+    let allowed = store.reactions_allowed(room)?;
+    if allowed.each < 1 {
+        bail!(No::Here("this chat takes no reactions".into()));
+    }
+    if allowed.only.is_some_and(|only| !only.iter().any(|o| same(o, emoji))) {
+        bail!(No::Here(format!("this chat doesn’t take {emoji}")));
+    }
+    Ok(())
+}
+
+/// Whether the network has this message, so that there is something to
+/// react to. About a reaction to one it doesn't have, a bridge stays silent.
+pub fn there(store: &Store, room: &str, message: &str) -> Result<()> {
+    let row: Option<(bool, bool)> = store
+        .db
+        .query_row(
+            "SELECT redacted, EXISTS(SELECT 1 FROM events n WHERE n.kind = 'notice' AND n.reply_to = e.event_id
+               AND (n.body LIKE ?3 || ' Your message was not%' OR n.body LIKE ?3 || ' Your message may not%'))
+             FROM events e WHERE event_id = ?1 AND room_id = ?2 AND replaces IS NULL",
+            [message, room, FAILED],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    match row {
+        None => bail!(No::Message("no such message in this chat")),
+        Some((true, _)) => bail!(No::Message("the message was deleted")),
+        Some((_, true)) => bail!(No::Message("this message may not have arrived, so there is nothing to react to")),
+        _ => Ok(()),
+    }
+}
+
+/// What has to go to the server for that. `gives`: the emoji. `takes`: these reactions
+/// back. `is`: nothing, it is there already, and this is what it is called.
+///
+/// Where one person has one reaction, all of the user's are taken back: while one is
+/// being changed there are two, and the bridge knows only one of them. It says nothing
+/// about the other.
+pub fn how(store: &Store, owner: &str, room: &str, what: &Reacts) -> Result<Value> {
+    let each = store.reactions_allowed(room)?.each;
+    let mut mine = mine(store, owner, room, &what.to)?;
+    if !what.on {
+        mine.retain(|(_, key)| each <= 1 || same(key, &what.emoji));
+        return Ok(if mine.is_empty() { json!({ "is": "" }) } else { json!({ "takes": mine.into_iter().map(|(id, _)| id).collect::<Vec<_>>() }) });
+    }
+    let newest = mine.iter().rposition(|(_, key)| same(key, &what.emoji)).filter(|n| each > 1 || n + 1 == mine.len());
+    if let Some(n) = newest {
+        return Ok(json!({ "is": mine[n].0 }));
+    }
+    if each > 1 && mine.len() as i64 >= each {
+        bail!(No::Here(format!("this chat takes {each} reactions from you on one message")));
+    }
+    Ok(json!({ "gives": true }))
+}
+
+/// The user's reactions to a message, oldest first.
+fn mine(store: &Store, owner: &str, room: &str, message: &str) -> Result<Vec<(String, String)>> {
+    let mut st = store
+        .db
+        .prepare_cached("SELECT event_id, key FROM reactions WHERE target = ?1 AND room_id = ?2 AND sender = ?3 ORDER BY rowid")?;
+    let rows = st.query_map([message, room, owner], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+fn noted<T>(done: Result<T>) {
+    if let Err(e) = done {
+        eprintln!("the index hears of a reaction later: {e:#}");
     }
 }
 

@@ -6,6 +6,7 @@ pub mod change;
 pub mod cli;
 pub mod config;
 pub mod contacts;
+pub mod door;
 pub mod drafts;
 pub mod files;
 /// Reads any sound from memory. It is the code of `corvy-speech`, which has to do
@@ -29,6 +30,7 @@ pub mod ocr;
 pub mod outbox;
 pub mod picture;
 pub mod place;
+pub mod programs;
 pub mod query;
 pub mod react;
 mod renew;
@@ -183,7 +185,7 @@ pub fn can_send(network: &str, owner: &Owner) -> anyhow::Result<()> {
     };
     let Some((why, passes)) = why else { return Ok(()) };
     let why = format!("{} {why}", network_name(network));
-    Err(if passes { matrix::Away(why).into() } else { anyhow::anyhow!(why) })
+    Err(if passes { matrix::Away(why).into() } else { matrix::LoggedOut(why).into() })
 }
 
 /// Why nothing goes out, and whether that passes by itself. A short break in the

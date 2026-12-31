@@ -15,10 +15,13 @@
 //! open one has to take its lock for a moment. That is done only in one step with what
 //! lies in `outbox.sqlite`, so that a window that starts in this very moment gets it.
 
-use crate::config::Owner;
-use crate::matrix::{text_message, Client};
+use crate::config::{index_path, Owner};
+use crate::matrix::{text_message, Away, Client, LoggedOut, NotNow};
 use crate::outbox::{Out, Outbox, Packed, Way, PACE};
+use crate::programs::checksum;
+use crate::react::{how, Reacting};
 use crate::shelf::Shelf;
+use crate::store::Store;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -138,13 +141,61 @@ pub fn outbox_of_the_service(folder: &Path) -> Arc<Outbox> {
     Outbox::open(Shelf::new(folder.join("outbox.sqlite")), Box::new(Words(folder.into())), PACE)
 }
 
+/// What goes to the server of a text or a reaction.
+pub fn pack(chat: &str, out: &Out) -> anyhow::Result<Packed> {
+    Ok(Packed::Whole(match &out.reacts {
+        Some(what) => how(&Store::open_read(&index_path())?, &Owner::load()?.user_id, chat, what)?,
+        None => text_message(&out.text, None, out.reply_to.as_deref()),
+    }))
+}
+
+/// Gives the server what `pack` made, or what became of a file.
+pub fn send(chat: &str, out: &Out, content: &Value) -> anyhow::Result<String> {
+    let owner = Owner::load()?;
+    if out.unsure && out.login.as_ref().is_some_and(|with| *with != name(&owner)) {
+        anyhow::bail!(Away("Corvy is being set up anew".into())); // in this very moment
+    }
+    let client = Client::new(&owner.homeserver, &owner.access_token);
+    let can = |network: &str| crate::can_send(network, &owner);
+    let Some(what) = &out.reacts else {
+        // The window lets the bridge say so, in the chat. Another program may not see that,
+        // and after this it can still go with the same number.
+        if out.by.is_some()
+            && !out.unsure
+            && let Some(network) = Store::open_read(&index_path())?.network(chat)?
+        {
+            can(&network).or_else(|e| if e.is::<LoggedOut>() { Err(e) } else { Ok(()) })?;
+        }
+        return client.send_message(chat, content, &out.id);
+    };
+    let store = Store::open(&index_path())?;
+    let reacting = Reacting { store: &store, client: &client, owner: &owner.user_id, ready: &can };
+    if content["is"].is_null() && !out.unsure {
+        // Nothing should wait for a reaction.
+        reacting.ready(chat).map_err(|e| match e.downcast::<Away>() {
+            Ok(Away(why)) => NotNow(why).into(),
+            Err(e) => e,
+        })?;
+    }
+    reacting.goes(chat, what, content, &out.id)
+}
+
+/// Which login sends, without saying it.
+pub fn login() -> Option<String> {
+    Some(name(&Owner::load().ok()?))
+}
+
+fn name(owner: &Owner) -> String {
+    checksum(&owner.access_token)[..16].into()
+}
+
 /// The way of what has no file. Files are where the window is, until the server has them.
 struct Words(PathBuf);
 
 impl Way for Words {
-    fn pack(&self, _: &str, out: &Out) -> anyhow::Result<Packed> {
+    fn pack(&self, chat: &str, out: &Out) -> anyhow::Result<Packed> {
         anyhow::ensure!(self.can(out), "Its file is where Corvy’s window is.");
-        Ok(Packed::Whole(text_message(&out.text, None, out.reply_to.as_deref())))
+        pack(chat, out)
     }
 
     fn can(&self, out: &Out) -> bool {
@@ -159,9 +210,12 @@ impl Way for Words {
         false
     }
 
-    fn send(&self, chat: &str, content: &Value, id: &str) -> anyhow::Result<String> {
-        let owner = Owner::load()?;
-        Client::new(&owner.homeserver, &owner.access_token).send_message(chat, content, id)
+    fn send(&self, chat: &str, out: &Out, content: &Value) -> anyhow::Result<String> {
+        send(chat, out, content)
+    }
+
+    fn login(&self) -> Option<String> {
+        login()
     }
 
     /// Copies of files end with the window. A recording doesn't, and waits for the next.

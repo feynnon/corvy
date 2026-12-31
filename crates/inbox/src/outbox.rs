@@ -17,7 +17,7 @@
 //! Several of Corvy's programs have such a queue over the same messages. All can hand
 //! over, take back and try again; only one of them sends (sender.rs).
 
-use crate::matrix::{maybe_done, passes, reason, Away};
+use crate::matrix::{maybe_done, passes, reason, Away, LoggedOut, NotNow, Refused};
 use crate::moment::Moment;
 use crate::shelf::{Known, Lies, Shelf};
 use serde::{Deserialize, Serialize};
@@ -61,12 +61,12 @@ pub struct Out {
     /// It is out in this moment, and the answer isn't there yet.
     #[serde(skip_serializing_if = "is_not")]
     pub goes: bool,
-    /// Why it wasn't sent, as a sentence. It stays until the user decides.
+    /// Why it wasn't sent, as a sentence, and as a program understands it. It stays
+    /// until the user decides.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failed: Option<String>,
-    /// It failed only because nobody was there, and so did all after it.
-    #[serde(skip_serializing_if = "is_not")]
-    pub away: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<Code>,
     /// Its file is gone, so there is nothing to try again.
     #[serde(skip_serializing_if = "is_not")]
     pub lost: bool,
@@ -82,9 +82,62 @@ pub struct Out {
     /// Since when somebody has it who can send it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub here: Option<Moment>,
-    /// The program that handed it in, if it wasn't Corvy's window.
+    /// The program that handed it in, if it wasn't Corvy's window (door.rs).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
+    /// Of one that was handed in: when that was, in milliseconds. `at` is what the
+    /// program says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub came: Option<i64>,
+    /// Of one that was handed in: a checksum of what is in it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub sum: String,
+    /// Of one that was handed in: why it is still waiting, if somebody isn't there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held: Option<String>,
+    /// The key of the program it is from has ended. Only the user can send it now.
+    #[serde(skip_serializing_if = "is_not")]
+    pub asks: bool,
+    /// It is no message but a reaction.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reacts: Option<Reacts>,
+    /// With which login on Corvy's server it was tried: another one it doesn't know by
+    /// this number.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub login: Option<String>,
+}
+
+/// An emoji for a message, or that it is taken back.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Reacts {
+    pub to: String,
+    pub emoji: String,
+    pub on: bool,
+}
+
+/// Why something wasn't sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Code {
+    /// Nobody was there, and so it was for all after it.
+    Away,
+    LoggedOut,
+    /// The Mac slept, or Corvy was closed, and so it was for all that waited.
+    Late,
+    Login,
+    Refused,
+    Other,
+}
+
+impl Code {
+    fn of(e: &anyhow::Error) -> Code {
+        match () {
+            _ if passes(e) || e.is::<NotNow>() => Code::Away,
+            _ if e.is::<LoggedOut>() => Code::LoggedOut,
+            _ if e.is::<Refused>() => Code::Refused,
+            _ => Code::Other,
+        }
+    }
 }
 
 impl Out {
@@ -100,7 +153,7 @@ impl Out {
 
     /// For how long of the time since ↩ the Mac slept, or Corvy didn't run.
     fn missed(&self) -> Duration {
-        let ago = Duration::from_millis((now() - self.at).max(0) as u64);
+        let ago = Duration::from_millis((now() - self.came.unwrap_or(self.at)).max(0) as u64);
         ago.saturating_sub(self.here.map_or(Duration::ZERO, |here| here.elapsed()))
     }
 
@@ -108,8 +161,79 @@ impl Out {
     /// arrived; then only the answer is missing.
     fn too_late(&mut self, what: &str) {
         let before = if self.unsure { "the answer came" } else { "it went out" };
-        (self.failed, self.away) = (Some(format!("{what} before {before}.")), true);
+        self.fails(format!("{what} before {before}."), Code::Late);
     }
+
+    fn fails(&mut self, why: String, code: Code) {
+        (self.failed, self.code, self.held) = (Some(why), Some(code), None);
+    }
+
+    /// It failed only because nobody was there.
+    fn met_nobody(&self) -> bool {
+        self.failed.is_some() && matches!(self.code, Some(Code::Away | Code::Late))
+    }
+
+    /// The user wants it tried once more. It counts as written now.
+    fn begins_anew(&mut self) {
+        if self.code == Some(Code::Login) {
+            self.login = None; // they know that it may arrive twice
+        }
+        (self.failed, self.code, self.cut, self.asks) = (None, None, false, false);
+        (self.at, self.came) = (now(), None);
+        (self.since, self.here) = (Some(Moment::now()), Some(Moment::now()));
+    }
+
+    /// What the program that handed it in hears of it, beside its number.
+    pub fn is(&self) -> Value {
+        let mut is = match (&self.event, &self.failed) {
+            (Some((event, _)), _) => return sent(event),
+            (_, Some(_)) if self.asks => json!({ "state": "asks" }),
+            (_, Some(why)) => json!({ "state": "failed", "code": self.code.unwrap_or(Code::Other), "why": why, "again": !self.lost }),
+            _ => return match &self.held {
+                Some(why) => json!({ "state": "waits", "code": Code::Away, "why": why }),
+                None => json!({ "state": "waits" }),
+            },
+        };
+        if self.unsure {
+            is["unsure"] = true.into();
+        }
+        is
+    }
+}
+
+/// The server has it. A reaction may need no new event, and then there is no name for it.
+pub fn sent(event: &str) -> Value {
+    if event.is_empty() { json!({ "state": "sent" }) } else { json!({ "state": "sent", "event_id": event }) }
+}
+
+/// It was taken back. `unsure`: it may have arrived all the same.
+pub fn gone(unsure: bool) -> Value {
+    if unsure { json!({ "state": "gone", "unsure": true }) } else { json!({ "state": "gone" }) }
+}
+
+/// What becomes of those whose program may not write any more, unless they are out in
+/// this moment: a message asks the user, a reaction goes.
+pub fn asks_now(outs: &mut Vec<Out>) {
+    outs.retain_mut(|o| {
+        if o.asks && !o.goes {
+            let by = o.by.as_deref().unwrap_or_default();
+            (o.failed, o.code, o.held) = (Some(format!("“{by}” may not write in your name any more.")), None, None);
+        }
+        !o.asks || o.goes || o.reacts.is_none()
+    });
+}
+
+/// This one is wanted once more; if nobody was there for it, all of `those` that stand
+/// there for the same reason go too, in their order. They come after all others: after
+/// what has gone since.
+pub fn tries_again(outs: &mut Vec<Out>, id: &str, those: impl Fn(&Out) -> bool) -> bool {
+    let Some(one) = outs.iter().find(|o| o.id == id && o.failed.is_some() && !o.lost && those(o)) else { return false };
+    let away = one.met_nobody();
+    let (mut again, rest): (Vec<Out>, Vec<Out>) = std::mem::take(outs).into_iter().partition(|o| o.id == id || (away && o.met_nobody() && those(o)));
+    again.iter_mut().for_each(Out::begins_anew);
+    *outs = rest;
+    outs.append(&mut again);
+    true
 }
 
 fn is_not(b: &bool) -> bool {
@@ -150,8 +274,13 @@ pub trait Way: Send + Sync {
     fn shows(&self) -> bool {
         true
     }
-    /// Returns what the server calls it.
-    fn send(&self, chat: &str, content: &Value, id: &str) -> anyhow::Result<String>;
+    /// Returns what the server calls it. If an earlier try may have arrived (`out.unsure`),
+    /// only with the same login (`out.login`).
+    fn send(&self, chat: &str, out: &Out, content: &Value) -> anyhow::Result<String>;
+    /// With which login it sends, if that is known.
+    fn login(&self) -> Option<String> {
+        None
+    }
     /// Whether no window is open. If one is, it knows better what became of files. Asked
     /// while nobody else can change what lies there.
     fn closed(&self) -> bool {
@@ -241,7 +370,8 @@ impl Chat {
 
     fn went(&mut self, id: &str, event: String) -> Option<Out> {
         let mut out = self.outs.remove(self.place(id)?);
-        (out.content, out.failed, out.unsure, out.goes) = (None, None, false, false);
+        (out.content, out.failed, out.code, out.held) = (None, None, None, None);
+        (out.unsure, out.goes, out.asks) = (false, false, false);
         out.event = Some((event, Moment::now()));
         self.went.push(out.clone());
         Some(out)
@@ -266,7 +396,9 @@ impl Chat {
             outs.retain(|o| !over(o));
             for o in &mut outs {
                 // Whoever sends knows it better, except what others did before that.
-                match lies.outs.iter().find(|there| there.id == o.id) {
+                let there = lies.outs.iter().find(|there| there.id == o.id);
+                o.asks |= there.is_some_and(|there| there.asks);
+                match there {
                     Some(there) if left.is_none() => *o = there.clone(),
                     Some(there) if !self.read => o.unsure |= there.unsure,
                     _ => {}
@@ -280,7 +412,11 @@ impl Chat {
             if !self.unsaved {
                 (self.outs, self.went) = (outs, lies.went.clone());
             } else if left.is_some() && !self.read {
-                self.outs.splice(0..0, outs); // from before
+                // From before: each stands where it lies there, behind the one before it.
+                for new in outs {
+                    let before = lies.outs.iter().take_while(|o| o.id != new.id).filter_map(|o| self.place(&o.id)).last();
+                    self.outs.insert(before.map_or(0, |place| place + 1), new);
+                }
             } else {
                 self.outs.extend(outs);
             }
@@ -309,6 +445,7 @@ impl Chat {
         let recent = self.went.iter().filter(|o| o.event.as_ref().is_some_and(|(_, when)| when.elapsed() < RECENT));
         recent
             .chain(&self.outs)
+            .filter(|o| o.reacts.is_none())
             .map(|o| {
                 json!({ "id": o.id, "at": o.at, "text": o.text, "reply_to": o.reply_to, "file": o.file, "waits": o.waits,
                     "failed": o.failed, "unsure": o.failed.is_some() && o.unsure, "lost": o.lost, "cut": o.cut, "event_id": o.event.as_ref().map(|(id, _)| id) })
@@ -318,11 +455,11 @@ impl Chat {
 }
 
 #[cfg(not(test))]
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     jiff::Timestamp::now().as_millisecond()
 }
 #[cfg(test)]
-use crate::turns::wall as now;
+pub(crate) use crate::turns::wall as now;
 
 /// What stood in the reply field when something is handed over.
 #[derive(Clone, Copy, PartialEq)]
@@ -331,6 +468,15 @@ pub enum Field {
     /// between the two would leave it in both places or in none.
     Emptied,
     Stays,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Any,
+    /// While another program sends, it is done only if it can be written down.
+    ForAll,
+    /// The last before something goes out: nothing else is done in between.
+    Last,
 }
 
 pub struct Outbox {
@@ -393,13 +539,12 @@ impl Outbox {
         }
     }
 
-    /// Another program may have changed what is written down. Whatever it did counts
-    /// like something the user did here. If it says no, something couldn't be read or
+    /// Another program may have changed what is written down. If it says no, something couldn't be read or
     /// written, and it should look again soon.
     pub fn look(self: &Arc<Self>) -> bool {
         let Ok(there) = self.shelf.all() else { return false };
         let there: BTreeMap<String, Lies> = there.into_iter().collect();
-        let changed: Vec<(String, Vec<Out>)> = {
+        let changed: Vec<String> = {
             let chats = self.lock();
             let nothing = Lies::default();
             let sends = self.sends.load(Ordering::Relaxed);
@@ -409,16 +554,9 @@ impl Outbox {
                 !c.unsaved && (!sends || seen_to()) && c.outs == lies.outs && lies.went.iter().all(|went| c.went.iter().any(|o| o.id == went.id))
             };
             let new = there.iter().filter(|(chat, lies)| !chats.contains_key(*chat) && !lies.outs.is_empty()).map(|(chat, _)| chat);
-            let new = new.map(|chat| (chat.clone(), vec![]));
-            chats.iter().filter(|(chat, c)| !same(chat, c)).map(|(chat, c)| (chat.clone(), c.outs.clone())).chain(new).collect()
+            chats.iter().filter(|(chat, c)| !same(chat, c)).map(|(chat, _)| chat).chain(new).cloned().collect()
         };
-        for (chat, before) in &changed {
-            self.change(chat, Field::Stays, |c| {
-                if c.outs != *before {
-                    (c.stirred, c.tries) = (c.stirred + 1, 0);
-                }
-            });
-        }
+        changed.iter().for_each(|chat| self.change(chat, Field::Stays, |_| ()));
         changed.is_empty() || !self.lock().values().any(|c| c.unsaved)
     }
 
@@ -439,16 +577,16 @@ impl Outbox {
     /// `how` also hears what these numbers are already, in whatever chat. Says beside
     /// what that says whether all of it is written down.
     fn change_knowing<T>(self: &Arc<Self>, chat: &str, ids: &[&str], field: Field, how: impl FnOnce(&mut Chat, &BTreeMap<String, Known>) -> T) -> (T, bool) {
-        self.change_or_not(chat, ids, field, false, how).expect("it is done in any case")
+        self.change_or_not(chat, ids, field, Kind::Any, how).expect("it is done in any case")
     }
 
     /// Something that is on its way changes. While another program sends, that is so only
     /// if it is written down. Else nothing happens.
     fn change_for_all<T>(self: &Arc<Self>, chat: &str, how: impl FnOnce(&mut Chat) -> T) -> Option<T> {
-        self.change_or_not(chat, &[], Field::Stays, true, |c, _| how(c)).map(|(done, _)| done)
+        self.change_or_not(chat, &[], Field::Stays, Kind::ForAll, |c, _| how(c)).map(|(done, _)| done)
     }
 
-    fn change_or_not<T>(self: &Arc<Self>, chat: &str, ids: &[&str], field: Field, for_all: bool, how: impl FnOnce(&mut Chat, &BTreeMap<String, Known>) -> T) -> Option<(T, bool)> {
+    fn change_or_not<T>(self: &Arc<Self>, chat: &str, ids: &[&str], field: Field, kind: Kind, how: impl FnOnce(&mut Chat, &BTreeMap<String, Known>) -> T) -> Option<(T, bool)> {
         let knows = field == Field::Emptied && self.shelf.knows(chat);
         let mut chats = self.lock();
         let c = chats.entry(chat.into()).or_default();
@@ -461,18 +599,25 @@ impl Outbox {
         let shows = self.way.shows();
         let mut how = Some(how);
         let sends = self.sends.load(Ordering::Relaxed);
-        let before = (for_all && !sends).then(|| c.clone());
+        let before = (kind == Kind::ForAll && !sends).then(|| c.clone());
         let left = || sends.then_some(|o| after_a_restart(o, &self.pace, chat, &*self.way));
         let mut does = |c: &mut Chat, known: &BTreeMap<String, Known>| {
+            asks_now(&mut c.outs); // the key may have ended before that could be written down here
             let before: Vec<(String, bool)> = c.outs.iter().map(|o| (o.id.clone(), o.outlasts())).collect();
             let done = how.take().expect("it is done once")(c, known);
+            asks_now(&mut c.outs);
             let off: Vec<(String, bool)> = before.into_iter().filter(|(id, _)| c.place(id).is_none()).collect();
             c.gone.extend(off.iter().map(|(id, _)| id.clone()));
             (done, off)
         };
         let (mut done, mut over) = (None, vec![]);
         let written = self.shelf.change(chat, &ids, |lies| {
+            let lay = c.outs.clone();
             c.takes(Some(lies), shows, left());
+            // What another program did counts like something the user did here.
+            if c.outs != lay {
+                (c.stirred, c.tries) = (c.stirred + 1, 0);
+            }
             over = files.iter().filter(|(id, _)| c.place(id).is_none() && matches!(lies.known.get(id), Some(Known::Went(_)))).map(|(_, file)| file).collect();
             done = Some(does(c, &lies.known));
             (lies.outs, lies.went) = (c.outs.clone(), c.went.clone());
@@ -531,7 +676,7 @@ impl Outbox {
             self.go(chat);
         }
         over.into_iter().for_each(|file| self.way.done(file, true));
-        if saved && behind {
+        if saved && behind && kind != Kind::Last {
             self.catch_up();
         }
         Some((done, saved))
@@ -578,24 +723,15 @@ impl Outbox {
         self.change_knowing(chat, &ids, field, post).1
     }
 
-    /// The user wants this one tried again; if nobody was there for it, all that
-    /// stand there for the same reason go too, in their order. It counts as
-    /// written now: it comes after what has gone since. Only what the window has said
+    /// The user wants this one tried again (`tries_again`). Only what the window has said
     /// already counts: that one wasn't sent, and that it has lost its file.
     pub fn again(self: &Arc<Self>, chat: &str, id: &str) {
         self.change_for_all(chat, |c| {
             let told = std::mem::take(&mut c.told);
             let said = |o: &Out| told.as_array().into_iter().flatten().any(|t| t["id"] == o.id.as_str() && t["failed"].is_string() && t["cut"] == o.cut);
-            let one = c.find(id).filter(|o| o.failed.is_some() && !o.lost && said(o)).map(|o| o.away);
-            let Some(away) = one else { return c.told = told };
-            let (mut again, rest): (Vec<Out>, Vec<Out>) =
-                std::mem::take(&mut c.outs).into_iter().partition(|o| o.id == id || (away && o.away && o.failed.is_some() && said(o)));
-            for o in &mut again {
-                (o.failed, o.away, o.cut, o.at) = (None, false, false, now());
-                (o.since, o.here) = (Some(Moment::now()), Some(Moment::now()));
+            if !tries_again(&mut c.outs, id, said) {
+                return c.told = told;
             }
-            c.outs = rest;
-            c.outs.append(&mut again);
             (c.stirred, c.tries) = (c.stirred + 1, 0);
         });
     }
@@ -710,7 +846,7 @@ impl Outbox {
             while catch_unwind(AssertUnwindSafe(work)).is_err() {
                 me.change(&chat, Field::Stays, |c| {
                     c.outs.iter_mut().for_each(|o| o.goes = false);
-                    c.outs.iter_mut().filter(|o| o.failed.is_none() && !o.waits).for_each(|o| o.failed = Some("Corvy made a mistake.".into()));
+                    c.outs.iter_mut().filter(|o| o.failed.is_none() && !o.waits).for_each(|o| o.fails("Corvy made a mistake.".into(), Code::Other));
                 });
             }
         });
@@ -743,6 +879,12 @@ impl Outbox {
                 c.outs.iter_mut().filter(late).for_each(|o| o.too_late("The Mac slept"));
             });
         }
+        let login = self.way.login();
+        if out.unsure && out.login.is_some() && login.is_some() && out.login != login {
+            return self.change(chat, Field::Stays, |c| {
+                c.same(&out).into_iter().for_each(|o| o.fails("Corvy was set up anew before the answer came.".into(), Code::Login));
+            });
+        }
         let packed = match &out.content {
             Some(content) => Ok(Packed::Whole(content.clone())),
             None => self.way.pack(chat, &out),
@@ -754,7 +896,7 @@ impl Outbox {
         };
         // The last moment to take it back. What is written down now goes again if
         // Corvy ends before the answer is there.
-        let (goes, saved) = self.change_knowing(chat, &[], Field::Stays, |c, _| {
+        let goes = self.change_or_not(chat, &[], Field::Stays, Kind::Last, |c, _| {
             // Another program does from now on, or another one is before it by now.
             if self.first(c).is_none_or(|first| first.id != out.id) {
                 return false;
@@ -764,15 +906,19 @@ impl Outbox {
             if o.missed() >= self.pace.young {
                 return false; // the Mac slept while it was made ready: the next round says so
             }
-            (o.unsure, o.goes) = (true, true);
+            (o.unsure, o.goes, o.login) = (true, true, login.clone());
             true
         });
+        let (goes, saved) = goes.expect("it is done in any case");
         if !goes {
+            if saved {
+                self.catch_up();
+            }
             return;
         }
         // What others handed in they can take back, by what is written down.
         let answer = if saved || (self.way.shows() && out.by.is_none()) {
-            self.way.send(chat, &content, &out.id)
+            self.way.send(chat, &out, &content)
         } else {
             Err(Away("Corvy can’t write anything down right now".into()).into())
         };
@@ -782,7 +928,9 @@ impl Outbox {
                 // An earlier try may have arrived, whatever this one met.
                 let unsure = out.unsure || maybe_done(&e);
                 self.change(chat, Field::Stays, |c| {
-                    c.find(&out.id).into_iter().for_each(|o| (o.unsure, o.goes) = (unsure, false));
+                    let Some(o) = c.find(&out.id) else { return };
+                    (o.unsure, o.goes) = (unsure, false);
+                    o.held = (o.by.is_some() && passes(&e)).then(|| reason(&e));
                 });
                 self.failed(chat, &out, &e);
             }
@@ -837,7 +985,7 @@ impl Outbox {
             }
             c.tries = 0;
             for o in c.outs.iter_mut().filter(|o| o.failed.is_none() && ((o.id == out.id && o.since == out.since) || (away && !o.waits))) {
-                (o.failed, o.away) = (Some(reason(e)), away);
+                o.fails(reason(e), Code::of(e));
             }
         });
     }
@@ -877,7 +1025,7 @@ fn after_a_restart(mut o: Out, pace: &Pace, chat: &str, way: &dyn Way) -> (Out, 
         None => None,
     };
     if gone.is_some() {
-        (o.failed, o.away, o.waits) = (gone, false, false);
+        (o.failed, o.code, o.waits) = (gone, Some(Code::Other), false);
         (o.lost, o.cut) = (o.text.is_empty(), !o.text.is_empty());
         o.file.take_if(|_| o.cut);
     } else if o.failed.is_none() && (o.missed() >= pace.young || (o.content.is_none() && !way.can(&o))) {
@@ -940,7 +1088,7 @@ mod tests {
             })
         }
 
-        fn send(&self, _: &str, content: &Value, id: &str) -> anyhow::Result<String> {
+        fn send(&self, _: &str, Out { id, .. }: &Out, content: &Value) -> anyhow::Result<String> {
             self.asked.fetch_add(1, Ordering::Relaxed);
             drop(self.hangs.lock().unwrap());
             let mood = if self.away.load(Ordering::Relaxed) { Some(Gone) } else { self.moods.lock().unwrap().pop_front() };
@@ -1346,7 +1494,7 @@ mod tests {
             all_done(&c);
             // As it was written down right before it went.
             let mut left = c.written();
-            (left[0].failed, left[0].away) = (None, false);
+            (left[0].failed, left[0].code) = (None, None);
             assert!(left[0].unsure && left[0].content.is_some());
             c.outbox.shelf.change(CHAT, &[], |lies| lies.outs = left.clone()).unwrap();
             assert_eq!(first.got().len(), usize::from(arrived));

@@ -1,7 +1,7 @@
 //! `drafts.json`: where Corvy kept until the end of 2026 what was written and not
 //! sent. It is taken over once (`moves`) and lies on a shelf since (shelf.rs).
 
-use crate::outbox::{File, Out};
+use crate::outbox::{Code, File, Out};
 use crate::shelf::{told, Shelf};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -85,7 +85,11 @@ fn read(at: &Path) -> std::io::Result<(Drafts, Option<PathBuf>)> {
     match serde_json::from_slice::<BTreeMap<String, Value>>(&bytes) {
         Ok(all) => for (chat, mut draft) in all {
             let outs = draft.get_mut("out").map(Value::take).unwrap_or(json!([]));
-            let outs: Vec<Option<Out>> = outs.as_array().into_iter().flatten().map(|out| serde_json::from_value(out.clone()).ok()).collect();
+            let one = |out: &Value| {
+                let code = (out["away"] == true).then_some(Code::Away);
+                serde_json::from_value(out.clone()).ok().map(|out| Out { code, ..out })
+            };
+            let outs: Vec<Option<Out>> = outs.as_array().into_iter().flatten().map(one).collect();
             broken |= outs.iter().any(Option::is_none);
             match serde_json::from_value::<Draft>(draft) {
                 Ok(draft) => { good.insert(chat, Draft { out: outs.into_iter().flatten().collect(), ..draft }.up_to_date()); }
@@ -176,7 +180,7 @@ impl Draft {
             content: Some(content.clone()),
             unsure: true,
             failed: Some("Corvy’s server gave no answer.".into()),
-            away: true,
+            code: Some(Code::Away),
             ..Default::default()
         });
         self.text.clear();

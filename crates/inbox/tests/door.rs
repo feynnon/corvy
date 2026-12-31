@@ -1,0 +1,603 @@
+//! `docs/door.md`, line by line, with the real programs: `inbox door`, and `inbox index`,
+//! which sends while no window is open. The server is made up, and so is the bridge.
+//! Every order of the steps is gone through elsewhere (outbox/every_order.rs).
+
+mod corvy;
+
+use corvy::{until, Corvy, Program, ADA, BEN, HELLO};
+use inbox::outbox::{Out, Outbox, Packed, Way, PACE};
+use inbox::programs::checksum;
+use inbox::shelf::Shelf;
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Write};
+use std::process::Stdio;
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// What a program has made for itself.
+const KEY: &str = "5a11ad0000000000000000000000000000000000000000000000000000000001";
+const OTHER: &str = "5a11ad0000000000000000000000000000000000000000000000000000000002";
+
+struct Door {
+    program: Program,
+    lines: Receiver<Value>,
+    /// What came by itself while it waited for an answer.
+    news: Vec<Value>,
+    n: u64,
+}
+
+impl Door {
+    fn of(corvy: &Corvy) -> Door {
+        let mut program = corvy.program("door").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let (tell, lines) = channel();
+        let out = BufReader::new(program.stdout.take().unwrap());
+        std::thread::spawn(move || out.lines().map_while(Result::ok).all(|line| tell.send(serde_json::from_str(&line).expect("each line is JSON")).is_ok()));
+        Door { program: Program(program), lines, news: vec![], n: 0 }
+    }
+
+    /// With a key that may write. Says what it hears first, too.
+    fn with(corvy: &Corvy, key: &str) -> Door {
+        let mut door = Door::of(corvy);
+        door.says(json!({ "hello": 1, "key": key }));
+        let hello = door.hears();
+        assert_eq!(hello["agent"], false, "{hello}");
+        door
+    }
+
+    fn says(&mut self, line: Value) {
+        self.writes(&line.to_string());
+    }
+
+    fn writes(&mut self, line: &str) {
+        writeln!(self.program.0.stdin.as_mut().unwrap(), "{line}").unwrap();
+    }
+
+    fn hears(&mut self) -> Value {
+        self.lines.recv_timeout(Duration::from_secs(30)).expect("it says something")
+    }
+
+    /// Nothing more comes: it has ended by itself.
+    fn is_over(&mut self) {
+        assert_eq!(self.lines.recv_timeout(Duration::from_secs(30)), Err(std::sync::mpsc::RecvTimeoutError::Disconnected));
+        assert!(self.program.0.wait().unwrap().success());
+    }
+
+    fn asks(&mut self, mut line: Value) -> Value {
+        self.n += 1;
+        line["n"] = self.n.into();
+        self.says(line);
+        loop {
+            let mut heard = self.hears();
+            if heard["n"] == self.n {
+                heard.as_object_mut().unwrap().remove("n");
+                return heard;
+            }
+            assert!(heard["n"].is_null(), "one answer each: {heard}");
+            self.news.push(heard);
+        }
+    }
+
+    fn is(&mut self, line: Value) -> Value {
+        let heard = self.asks(line);
+        assert!(heard["is"].is_object(), "{heard}");
+        heard["is"].clone()
+    }
+
+    fn no(&mut self, line: Value) -> String {
+        let heard = self.asks(line);
+        assert!(heard["why"].as_str().is_some_and(|why| why.ends_with('.') && !why.contains('\n')), "a whole sentence: {heard}");
+        heard["no"].as_str().unwrap_or_else(|| panic!("{heard}")).into()
+    }
+
+    /// What comes by itself about this one, until it is that.
+    fn until(&mut self, id: &str, state: &str) -> Value {
+        loop {
+            let news = if self.news.is_empty() { self.hears() } else { self.news.remove(0) };
+            assert!(news["n"].is_null() && news["is"].is_object(), "{news}");
+            if news["is"]["id"] == id && news["is"]["state"] == state {
+                return news["is"].clone();
+            }
+        }
+    }
+}
+
+fn now() -> i64 {
+    jiff::Timestamp::now().as_millisecond()
+}
+
+fn number(n: &str) -> String {
+    format!("made-up-number-{n}")
+}
+
+fn text(n: &str, chat: &str) -> Value {
+    json!({ "do": "send", "id": number(n), "chat_id": chat, "text": format!("Hi {n}"), "at": 1_798_700_000_000_i64 })
+}
+
+fn react(n: &str, chat: &str, to: &str, emoji: &str, on: bool) -> Value {
+    json!({ "do": "react", "id": number(n), "chat_id": chat, "event_id": to, "emoji": emoji, "on": on })
+}
+
+fn of(what: &str, n: &str) -> Value {
+    json!({ "do": what, "id": number(n) })
+}
+
+/// The user says yes or no in the window.
+fn decides(corvy: &Corvy, key: &str, yes: bool) {
+    assert!(corvy.shelf.decides(&checksum(key), yes).unwrap());
+}
+
+/// This program may write, without a word.
+fn lets_in(corvy: &Corvy, key: &str, name: &str) {
+    corvy.shelf.programs(|all| inbox::programs::asks(all, &checksum(key), name, now())).unwrap();
+    decides(corvy, key, true);
+}
+
+/// The index knows the chats, and nobody sends yet.
+fn with_chats() -> Corvy {
+    let corvy = Corvy::new();
+    assert!(corvy.program("index").arg("--once").status().unwrap().success());
+    corvy
+}
+
+/// One program may write there.
+fn with_phone() -> (Corvy, Door) {
+    let corvy = with_chats();
+    lets_in(&corvy, KEY, "Phone");
+    let door = Door::with(&corvy, KEY);
+    (corvy, door)
+}
+
+fn waiting(corvy: &Corvy, chat: &str) -> Vec<Out> {
+    corvy.shelf.all().unwrap().into_iter().find(|(of, _)| of == chat).map(|(_, lies)| lies.outs).unwrap_or_default()
+}
+
+/// Corvy's window, as far as it is needed here. It never sends.
+struct Window;
+
+impl Way for Window {
+    fn pack(&self, _: &str, _: &Out) -> anyhow::Result<Packed> { unreachable!() }
+    fn send(&self, _: &str, _: &Out, _: &Value) -> anyhow::Result<String> { unreachable!() }
+    fn still(&self, _: &str, _: &str, _: &str) -> bool { false }
+    fn done(&self, _: &str, _: bool) {}
+    fn note(&self, _: &str, _: bool) {}
+    fn tell(&self, _: &Value) {}
+}
+
+fn window(corvy: &Corvy) -> Arc<Outbox> {
+    Outbox::open(Shelf::new(corvy.folder().join("outbox.sqlite")), Box::new(Window), PACE)
+}
+
+// --- who is at the door ---
+
+#[test]
+fn a_program_asks_once_and_the_yes_is_for_its_key() {
+    let corvy = Corvy::new();
+    let mut door = Door::of(&corvy);
+    door.says(json!({ "hello": 1, "ask": "Phone", "key": KEY, "something": "new" }));
+    assert_eq!(door.hears(), json!({ "ask": "waits", "in": "window" }));
+    // Whoever hands in something now hears that nobody has said yes.
+    assert_eq!(door.no(text("1", ADA)), "asked");
+    let another = |line: Value| { let mut other = Door::of(&corvy); other.says(line); let no = other.hears()["no"].clone(); other.is_over(); no };
+    assert_eq!(another(json!({ "hello": 1, "key": KEY })), "asked");
+    assert_eq!(another(json!({ "hello": 1, "ask": "Watch", "key": OTHER })), "asked", "one question at a time");
+    decides(&corvy, KEY, true);
+    let hello = door.hears();
+    assert_eq!(hello, json!({ "hello": 1, "as": "Phone", "agent": false, "can": ["send", "react", "again", "take_back", "seen", "revoke"], "most": { "text": 30000 } }));
+    // From then on without asking, and asking does no harm.
+    Door::with(&corvy, KEY);
+    let mut door = Door::of(&corvy);
+    door.says(json!({ "hello": 1, "ask": "Another name", "key": KEY }));
+    assert_eq!(door.hears()["as"], "Phone");
+    let kept = std::fs::read(corvy.folder().join("outbox.sqlite")).unwrap();
+    let wal = std::fs::read(corvy.folder().join("outbox.sqlite-wal")).unwrap_or_default();
+    let has = |bytes: &[u8]| bytes.windows(KEY.len()).any(|part| part == KEY.as_bytes());
+    assert!(!has(&kept) && !has(&wal), "Corvy keeps a checksum only");
+}
+
+#[test]
+fn a_no_holds_for_the_name_and_silence_is_none() {
+    let corvy = Corvy::new();
+    let asks = |name: &str, key: &str| { let mut door = Door::of(&corvy); door.says(json!({ "hello": 1, "ask": name, "key": key })); door };
+    let mut door = asks("Phone", KEY);
+    door.hears();
+    decides(&corvy, KEY, false);
+    assert_eq!(door.hears()["no"], "denied");
+    door.is_over();
+    for (name, key) in [("Phone", KEY), ("PHONE", OTHER)] {
+        let mut door = asks(name, key);
+        assert_eq!(door.hears()["no"], "denied", "nobody is asked again");
+        door.is_over();
+    }
+    // In the settings the user can still say yes, to the key that came last.
+    assert!(!corvy.shelf.decides(&checksum(KEY), true).unwrap());
+    decides(&corvy, OTHER, true);
+    Door::with(&corvy, OTHER);
+
+    // Ten minutes go by, all but a moment.
+    let earlier = |by: i64| corvy.shelf.programs(|all| all.iter_mut().filter(|p| p.name == "Watch").for_each(|p| p.asked -= by)).unwrap();
+    asks("Watch", KEY).hears();
+    earlier(599_000);
+    let mut door = asks("Watch", KEY);
+    assert_eq!(door.hears()["in"], "window");
+    assert_eq!(door.hears()["no"], "nobody");
+    door.is_over();
+    assert_eq!(asks("Watch", KEY).hears()["in"], "settings");
+    earlier(24 * 3_600_000);
+    assert_eq!(asks("Watch", KEY).hears()["in"], "window", "a day later it may ask once more");
+}
+
+#[test]
+fn a_wrong_key_is_nobody_and_no_key_an_agent() {
+    let corvy = with_chats();
+    let first = |line: &str| { let mut door = Door::of(&corvy); door.writes(line); (door.hears(), door) };
+    let (no, mut door) = first(&json!({ "hello": 1, "key": KEY }).to_string());
+    assert_eq!((no["no"].as_str(), &no["n"]), (Some("key"), &Value::Null));
+    door.is_over();
+    for bad in [json!({ "hello": 1, "key": "abc" }), json!({ "hello": 1, "key": KEY.to_uppercase() }), json!({ "hello": 1, "key": 5 }),
+        json!({ "hello": 1, "key": KEY, "ask": "two\nlines" }), json!({ "hello": 1, "key": KEY, "ask": "" }), json!({ "n": 1, "do": "send" }), json!([1])] {
+        let (no, mut door) = first(&bad.to_string());
+        assert_eq!(no["no"], "bad", "{bad}");
+        door.is_over();
+    }
+    assert_eq!(first("not JSON").0["no"], "bad");
+    let (hello, mut door) = first(r#"{"hello":1}"#);
+    assert_eq!((&hello["agent"], &hello["can"]), (&true.into(), &json!([])));
+    // Until the user has said what agents may.
+    assert_eq!(door.no(text("1", ADA)), "not_here");
+    assert_eq!(door.no(react("2", ADA, HELLO, "👍", true)), "not_here");
+    assert_eq!(door.no(json!({ "do": "revoke" })), "unknown");
+    assert!(waiting(&corvy, ADA).is_empty());
+}
+
+#[test]
+fn when_a_key_ends_open_doors_close_and_nothing_goes_any_more() {
+    let (corvy, mut door) = with_phone();
+    let mut second = Door::with(&corvy, KEY);
+    for line in [text("1", ADA), react("2", ADA, HELLO, "👍", true), text("3", BEN)] {
+        assert_eq!(door.is(line)["state"], "waits");
+    }
+    // It isn't ended while that can't be written down.
+    let db = rusqlite::Connection::open(corvy.folder().join("outbox.sqlite")).unwrap();
+    db.pragma_update(None, "user_version", 99).unwrap();
+    assert_eq!(door.no(json!({ "do": "revoke" })), "later");
+    db.pragma_update(None, "user_version", 1).unwrap();
+    assert_eq!(door.asks(json!({ "do": "revoke" })), json!({ "ok": {} }));
+    door.is_over();
+    loop {
+        let heard = second.hears();
+        if heard["is"].is_null() {
+            assert_eq!((heard["no"].as_str(), &heard["n"]), (Some("key"), &Value::Null));
+            break;
+        }
+    }
+    second.is_over();
+    let mut door = Door::of(&corvy);
+    door.says(json!({ "hello": 1, "ask": "Phone", "key": KEY }));
+    assert_eq!(door.hears()["no"], "key", "an ended key stays ended");
+
+    // Somebody sends, and it isn't that.
+    let _service = corvy.service();
+    lets_in(&corvy, OTHER, "phone");
+    let mut door = Door::with(&corvy, OTHER);
+    assert_eq!(door.until(&number("2"), "gone")["unsure"], Value::Null);
+    door.until(&number("1"), "asks");
+    door.until(&number("3"), "asks");
+    door.is(text("4", ADA));
+    door.until(&number("4"), "sent");
+    assert_eq!(corvy.server.got(), ["Hi 4"]);
+    // The new key can take them back, and not send them.
+    assert_eq!(door.no(of("again", "1")), "locked");
+    assert_eq!(door.is(text("1", ADA))["state"], "asks", "the same number changes nothing");
+    assert_eq!(door.is(of("take_back", "1"))["state"], "gone");
+    // Only the user can, in the window.
+    window(&corvy).again(BEN, &number("3"));
+    door.until(&number("3"), "sent");
+    assert_eq!(corvy.server.got(), ["Hi 4", "Hi 3"]);
+}
+
+// --- handing in ---
+
+#[test]
+fn what_is_handed_in_goes_once_and_in_its_order() {
+    let (corvy, mut door) = with_phone();
+    corvy.shelf.keep(ADA, "half a sentence".into(), None).unwrap();
+    let mut first = text("1", ADA);
+    (first["text"], first["reply_to"], first["new"]) = ("  Hi 1\n".into(), HELLO.into(), json!({ "in": "a later version" }));
+    assert_eq!(door.is(first.clone()), json!({ "id": number("1"), "v": 1, "state": "waits" }));
+    let ids: Vec<String> = (2..8).map(|n| n.to_string()).collect();
+    for n in &ids {
+        assert_eq!(door.is(text(n, if n == "5" { BEN } else { ADA }))["state"], "waits");
+    }
+    // Killed at any time: the same again changes nothing.
+    drop(door);
+    let _service = corvy.service();
+    let mut door = Door::with(&corvy, KEY);
+    door.is(first.clone());
+    for n in &ids {
+        door.is(text(n, if n == "5" { BEN } else { ADA }));
+    }
+    until("all have gone", || corvy.server.got().len() == 7);
+    let sent = loop {
+        let is = door.is(first.clone());
+        if is["state"] == "sent" { break is }
+    };
+    assert_eq!(sent["event_id"], format!("${}", number("1")));
+    assert_eq!(door.is(first.clone()), sent, "it stays known for good");
+    let in_ada: Vec<String> = corvy.server.got().into_iter().filter(|text| text != "Hi 5").collect();
+    assert_eq!(in_ada, ["Hi 1", "Hi 2", "Hi 3", "Hi 4", "Hi 6", "Hi 7"]);
+    let (_, event) = corvy.server.seen().events.iter().find(|(_, event)| event["content"]["body"] == "Hi 1").cloned().unwrap();
+    assert_eq!(event["content"]["m.relates_to"]["m.in_reply_to"]["event_id"], HELLO);
+    assert_eq!(corvy.shelf.all().unwrap().into_iter().find(|(chat, _)| chat == ADA).unwrap().1.field.text, "half a sentence", "what the user is writing stays");
+    // This number is that message.
+    let changed = |name: &str, to: Value| { let mut line = first.clone(); line[name] = to; line };
+    for other in [changed("text", "Something else".into()), changed("chat_id", BEN.into()), changed("reply_to", Value::Null)] {
+        assert_eq!(door.no(other), "taken");
+    }
+    assert_eq!(door.is(changed("at", 5.into())), sent, "when it was written isn't part of it");
+    lets_in(&corvy, OTHER, "Watch");
+    let mut watch = Door::with(&corvy, OTHER);
+    assert_eq!(watch.no(first), "taken");
+    assert_eq!((watch.no(of("again", "1")), watch.no(of("take_back", "1"))), ("no_message".into(), "no_message".into()));
+    assert_eq!((door.no(of("again", "1")), door.no(of("take_back", "1"))), ("too_late".into(), "too_late".into()));
+}
+
+#[test]
+fn what_cant_be_taken_over_says_why() {
+    let (corvy, mut door) = with_phone();
+    let with = |name: &str, to: Value| { let mut line = text("1", ADA); line[name] = to; line };
+    let long = |bytes: usize| "ä".repeat(bytes / 2);
+    for (line, no) in [
+        (with("chat_id", "!nobody:x".into()), "no_chat"),
+        (with("reply_to", "$nothing".into()), "no_message"),
+        (with("text", long(30_002).into()), "too_long"),
+        (with("text", " \n".into()), "bad"),
+        (with("text", Value::Null), "bad"),
+        (with("chat_id", Value::Null), "bad"),
+        (with("id", "short".into()), "bad"),
+        (with("id", "a number with spaces".into()), "bad"),
+        (with("do", "fly".into()), "unknown"),
+        (react("1", ADA, "$nothing", "👍", true), "no_message"),
+        (react("1", ADA, HELLO, "Hi", true), "bad"),
+        (react("1", BEN, HELLO, "👍", true), "no_message"),
+        (of("again", "1"), "no_message"),
+        (of("take_back", "1"), "no_message"),
+        (json!({ "do": "again" }), "bad"),
+        (json!({ "do": "seen" }), "bad"),
+    ] {
+        assert_eq!(door.no(line.clone()), no, "{}", line.to_string().chars().take(200).collect::<String>());
+    }
+    // Ben's network has no reactions.
+    corvy.server.seen().events.push((BEN.into(), json!({ "type": "m.room.message", "event_id": "$ben", "sender": "@ben:x", "origin_server_ts": 1_798_000_000_000_i64, "content": { "msgtype": "m.text", "body": "Hello" } })));
+    assert!(corvy.program("index").arg("--once").status().unwrap().success());
+    assert_eq!(door.no(react("1", BEN, "$ben", "👍", true)), "not_here");
+    // What can't be read has no number, and what has none gets no answer.
+    door.writes("{\"n\":1,");
+    door.writes(&format!("{{\"n\":1,\"do\":\"send\",\"text\":\"{}\"}}", "x".repeat(1 << 20)));
+    door.says(json!({ "something": "new" }));
+    door.writes("");
+    for _ in 0..2 {
+        let no = door.hears();
+        assert_eq!((no["no"].as_str(), &no["n"]), (Some("bad"), &Value::Null));
+    }
+    // None of it has used up the number. The longest goes.
+    assert_eq!(door.is(with("text", long(30_000).into()))["state"], "waits");
+    assert_eq!(waiting(&corvy, ADA).len(), 1);
+}
+
+#[test]
+fn a_reaction_comes_and_goes() {
+    let (corvy, mut door) = with_phone();
+    let _service = corvy.service();
+    door.is(react("1", ADA, HELLO, "👍", true));
+    let sent = door.until(&number("1"), "sent");
+    assert_eq!(sent["event_id"], format!("${}", number("1")));
+    door.is(react("2", ADA, HELLO, "👍", false));
+    door.until(&number("2"), "sent");
+    // To what has just been sent, and isn't in the index yet, too.
+    door.is(text("3", ADA));
+    let to = door.until(&number("3"), "sent")["event_id"].as_str().unwrap().to_string();
+    door.is(react("4", ADA, &to, "🎉", true));
+    door.until(&number("4"), "sent");
+    let events: Vec<(String, String)> = corvy.server.seen().events[1..].iter().map(|(_, event)| {
+        let what = [&event["redacts"], &event["content"]["m.relates_to"]["key"], &event["content"]["body"]].into_iter().find_map(Value::as_str).unwrap();
+        (event["type"].as_str().unwrap().into(), what.into())
+    }).collect();
+    let is = |kind: &str, what: &str| (kind.to_string(), what.to_string());
+    assert_eq!(events, [is("m.reaction", "👍"), is("m.room.redaction", &format!("${}", number("1"))), is("m.room.message", "Hi 3"), is("m.reaction", "🎉")]);
+    assert_eq!(door.no(react("4", ADA, &to, "👍", true)), "taken");
+    // Taking back what isn't there is done already.
+    door.is(react("5", ADA, HELLO, "👍", false));
+    assert_eq!(door.until(&number("5"), "sent")["event_id"], Value::Null);
+}
+
+#[test]
+fn after_later_the_order_in_a_chat_holds() {
+    let (corvy, mut door) = with_phone();
+    let db = rusqlite::Connection::open(corvy.folder().join("outbox.sqlite")).unwrap();
+    let newer = |newer: bool| db.pragma_update(None, "user_version", if newer { 99 } else { 1 }).unwrap();
+    newer(true);
+    assert_eq!((door.no(text("1", ADA)), door.no(text("2", ADA)), door.no(of("take_back", "9"))), ("later".into(), "later".into(), "later".into()));
+    newer(false);
+    assert_eq!(door.no(text("3", ADA)), "later", "one before it isn't there yet");
+    assert_eq!(door.is(text("4", BEN))["state"], "waits", "that is about one chat");
+    assert_eq!(door.no(text("2", ADA)), "later");
+    door.is(text("1", ADA));
+    assert_eq!(door.no(text("3", ADA)), "later", "2 comes next");
+    // Whoever takes that back lets the others go on.
+    assert_eq!(door.no(of("take_back", "2")), "no_message");
+    door.is(text("3", ADA));
+    assert_eq!(waiting(&corvy, ADA).iter().map(|out| out.text.as_str()).collect::<Vec<_>>(), ["Hi 1", "Hi 3"]);
+    // The door knows it for one conversation.
+    newer(true);
+    assert_eq!(door.no(text("5", ADA)), "later");
+    newer(false);
+    assert_eq!(Door::with(&corvy, KEY).is(text("6", ADA))["state"], "waits");
+}
+
+// --- what becomes of it ---
+
+#[test]
+fn what_waits_says_why_and_can_be_taken_back() {
+    let (corvy, mut door) = with_phone();
+    // Nobody is at the server's place.
+    let owner = |at: &str, token: &str| std::fs::write(corvy.folder().join("owner.json"), json!({ "homeserver": at, "user_id": "@owner:x", "access_token": token }).to_string()).unwrap();
+    owner("http://127.0.0.1:1", "made-up");
+    let service = corvy.service();
+    door.is(text("1", ADA));
+    let why = loop {
+        let is = door.until(&number("1"), "waits");
+        if is["code"] == "away" { break is["why"].as_str().unwrap().to_string() }
+    };
+    assert!(why.ends_with('.'), "{why}");
+    // Not in the very moment in which it is tried.
+    let gone = loop {
+        let heard = door.asks(of("take_back", "1"));
+        if heard["no"] != "too_late" { break heard }
+    };
+    assert_eq!(gone["is"]["state"], "gone");
+    assert_eq!(door.is(text("1", ADA))["state"], "gone", "it doesn't come back");
+    // The window takes one back.
+    door.is(text("2", ADA));
+    let window = window(&corvy);
+    until("it is taken back", || window.take_back(ADA, &number("2"), "Hi 2").is_ok());
+    assert_eq!(door.until(&number("2"), "gone")["unsure"], Value::Null);
+    drop(service);
+
+    // It is out, and the answer doesn't come.
+    owner(&corvy.server.at, "made-up");
+    corvy.server.hangs(true);
+    door.is(text("3", ADA));
+    let service = corvy.service();
+    until("it is asked", || !corvy.server.seen().asked.is_empty());
+    assert_eq!(door.no(of("take_back", "3")), "too_late");
+    // Corvy ends meanwhile, and is set up anew: nobody can know whether it arrived.
+    drop(service);
+    corvy.server.hangs(false);
+    owner(&corvy.server.at, "another");
+    let _service = corvy.service();
+    let is = door.until(&number("3"), "failed");
+    // The index finds it by its number, if the server still says that.
+    assert!(matches!(is["code"].as_str(), Some("login")) && is["unsure"] == true && is["again"] == true, "{is}");
+}
+
+#[test]
+fn what_failed_stands_there_until_somebody_decides() {
+    let (corvy, mut door) = with_phone();
+    corvy.server.seen().refuses = Some("No messages here");
+    let _service = corvy.service();
+    door.is(text("1", ADA));
+    let is = door.until(&number("1"), "failed");
+    assert_eq!((is["code"].as_str(), &is["again"], &is["unsure"]), (Some("refused"), &true.into(), &Value::Null), "{is}");
+    corvy.server.seen().refuses = None;
+    assert_eq!(door.is(of("again", "1"))["state"], "waits");
+    door.until(&number("1"), "sent");
+    drop(_service);
+
+    // The Mac slept, or Corvy was closed. What the user wrote stays where it is.
+    door.is(text("2", ADA));
+    door.is(text("3", ADA));
+    let old = now() - 700_000;
+    corvy.shelf.change(ADA, &[], |lies| {
+        lies.outs.iter_mut().for_each(|out| out.came = Some(old));
+        lies.outs.insert(0, Out { id: "the-users-own".into(), text: "Hi from me".into(), at: old, ..Default::default() });
+    }).unwrap();
+    let _service = corvy.service();
+    for n in ["2", "3"] {
+        assert_eq!(door.until(&number(n), "failed")["code"], "late");
+    }
+    door.is(of("again", "3"));
+    door.until(&number("2"), "sent");
+    door.until(&number("3"), "sent");
+    assert_eq!(corvy.server.got(), ["Hi 1", "Hi 2", "Hi 3"]);
+    assert_eq!(waiting(&corvy, ADA).iter().map(|out| out.id.as_str()).collect::<Vec<_>>(), ["the-users-own"]);
+}
+
+#[test]
+fn a_network_without_login_says_so() {
+    let (corvy, mut door) = with_phone();
+    // The bridges have the ports after the server's; WhatsApp is the second.
+    let bridge = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    std::fs::write(corvy.folder().join("port"), (bridge.local_addr().unwrap().port() - 2).to_string()).unwrap();
+    std::fs::write(corvy.folder().join("provisioning-whatsapp"), "made-up").unwrap();
+    corvy.server.listens(bridge);
+    corvy.server.seen().login = Some("BAD_CREDENTIALS");
+    let _service = corvy.service();
+    door.is(text("1", ADA));
+    let is = door.until(&number("1"), "failed");
+    assert_eq!((is["code"].as_str(), is["why"].as_str()), (Some("logged_out"), Some("WhatsApp is logged out. Connect it again first.")), "{is}");
+    door.is(react("2", ADA, HELLO, "👍", true));
+    assert_eq!(door.until(&number("2"), "failed")["code"], "logged_out");
+    // The bridge isn't there at all: a message waits for it at the server, a reaction would be lost.
+    corvy.server.seen().login = None;
+    door.is(of("again", "2"));
+    assert_eq!(door.until(&number("2"), "failed")["code"], "away");
+    corvy.server.seen().login = Some("CONNECTED");
+    door.is(of("again", "1"));
+    door.is(of("again", "2"));
+    door.until(&number("1"), "sent");
+    door.until(&number("2"), "sent");
+    assert_eq!(corvy.server.seen().events.len(), 3);
+}
+
+#[test]
+fn what_the_network_refuses_after_all_is_heard_and_leaves_the_chat() {
+    let (corvy, mut door) = with_phone();
+    let _service = corvy.service();
+    for n in ["1", "2", "3"] {
+        door.is(text(n, ADA));
+        door.until(&number(n), "sent");
+    }
+    door.is(react("4", ADA, HELLO, "👍", true));
+    door.until(&number("4"), "sent");
+    let called = |n: &str| format!("${}", number(n));
+    corvy.server.notices(ADA, &called("1"), "⚠️ Your message was not bridged: it is too long");
+    let is = door.until(&number("1"), "failed");
+    assert_eq!(is, json!({ "id": number("1"), "v": is["v"], "state": "failed", "code": "refused", "why": "WhatsApp didn’t take it: it is too long.", "event_id": called("1"), "again": false }));
+    assert_eq!(door.is(text("1", ADA)), is, "and it isn't sent again");
+    assert_eq!(door.no(of("again", "1")), "too_late");
+    corvy.server.notices(ADA, &called("2"), "⚠️ Your message may not have been bridged: nobody answered");
+    assert_eq!(door.until(&number("2"), "failed")["unsure"], true);
+    corvy.server.notices(ADA, &called("4"), "⚠️ Your reaction was not bridged: no");
+    assert_eq!(door.until(&number("4"), "failed")["code"], "refused");
+    // The server has it, so taking it back takes it out of the chat.
+    let left = |n: &str| corvy.server.seen().events.iter().filter(|(chat, event)| chat == ADA && event["redacts"] == called(n)).count();
+    assert_eq!(left("1"), 0);
+    assert_eq!(door.is(of("take_back", "1"))["state"], "gone");
+    until("it leaves the chat", || left("1") == 1);
+    assert_eq!(door.is(of("take_back", "2")), json!({ "id": number("2"), "v": 4, "state": "gone", "unsure": true }));
+    until("it leaves the chat", || left("2") == 1);
+    assert_eq!(door.no(of("take_back", "3")), "too_late");
+    assert_eq!((left("1"), left("3")), (1, 0));
+}
+
+#[test]
+fn what_wasnt_seen_is_said_after_every_hello() {
+    let (corvy, mut door) = with_phone();
+    let service = corvy.service();
+    for n in ["1", "2"] {
+        door.is(text(n, ADA));
+        door.until(&number(n), "sent");
+    }
+    drop((door, service));
+    let mut door = Door::with(&corvy, KEY);
+    let (first, second) = (door.hears()["is"].clone(), door.hears()["is"].clone());
+    assert_eq!([&first["id"], &second["id"]], [&json!(number("1")), &json!(number("2"))], "in their order");
+    // An older state was seen: the newest wasn't.
+    let v = first["v"].as_i64().unwrap();
+    let seen = |n: &str, v: i64| json!({ "do": "seen", "of": { number(n): v } });
+    assert_eq!(door.asks(seen("1", v - 1)), json!({ "ok": {} }));
+    door.asks(seen("2", 1000));
+    door.asks(json!({ "do": "seen", "of": { "somebody-else-has-it": 5 } }));
+    let mut door = Door::with(&corvy, KEY);
+    assert_eq!(door.hears()["is"], first);
+    door.asks(seen("1", v));
+    let mut door = Door::with(&corvy, KEY);
+    door.is(text("3", ADA));
+    assert!(door.news.is_empty(), "nothing is new: {:?}", door.news);
+    // What changes later is new again, also if more was seen than there was.
+    let _service = corvy.service();
+    door.until(&number("3"), "sent");
+    corvy.server.notices(ADA, &format!("${}", number("2")), "⚠️ Your message was not bridged: no");
+    assert_eq!(door.until(&number("2"), "failed")["code"], "refused");
+}

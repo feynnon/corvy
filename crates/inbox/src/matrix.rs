@@ -132,6 +132,30 @@ impl std::fmt::Display for Away {
 
 impl std::error::Error for Away {}
 
+/// Like `Away`, for something that nothing else should wait for.
+#[derive(Debug)]
+pub struct NotNow(pub String);
+
+impl std::fmt::Display for NotNow {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl std::error::Error for NotNow {}
+
+/// The user is logged out of the network, so nothing goes there.
+#[derive(Debug)]
+pub struct LoggedOut(pub String);
+
+impl std::fmt::Display for LoggedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl std::error::Error for LoggedOut {}
+
 /// The server is there, but doesn't do what was asked.
 #[derive(Debug)]
 pub struct Refused(pub u16, pub String);

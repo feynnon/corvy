@@ -1023,6 +1023,33 @@ impl Store {
         Ok(self.db.query_row(sql, [event_id], |r| r.get(0)).optional()?)
     }
 
+    /// Which network a chat is on.
+    pub fn network(&self, room: &str) -> Result<Option<String>> {
+        Ok(self.db.query_row("SELECT network FROM rooms WHERE room_id = ?1", [room], |r| r.get(0)).optional()?.flatten())
+    }
+
+    /// Why the network didn't take something the user sent, or took back, in the bridge's
+    /// words, and whether that isn't sure.
+    pub fn refusal(&self, event_id: &str) -> Result<Option<(String, bool)>> {
+        let from_bridge = "n.kind = 'notice' AND n.sender = (SELECT bridge_bot FROM rooms r WHERE r.room_id = n.room_id)";
+        let about = format!("SELECT n.body FROM events n WHERE n.reply_to = ?1 AND {from_bridge}
+            AND (n.body LIKE ?2 || ' Your message was not%' OR n.body LIKE ?2 || ' Your message may not%')");
+        let mut said: Option<String> = self.db.query_row(&about, [event_id, FAILED], |r| r.get(0)).optional()?;
+        if said.is_none() {
+            // Of a reaction the notice is about the message by now (`reaction_failed`).
+            let over = "SELECT target, key FROM reactions_over o WHERE (event_id = ?1 AND redaction IS NULL)
+                OR (redaction = ?1 AND EXISTS (SELECT 1 FROM reactions r WHERE r.event_id = o.event_id))";
+            let over: Option<(String, String)> = self.db.query_row(over, [event_id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+            let Some((target, key)) = over else { return Ok(None) };
+            let about = format!("SELECT n.body FROM events n WHERE n.reply_to = ?1 AND {from_bridge} AND n.body LIKE ?2 || ' Your ' || ?3 || ' %' ORDER BY n.ts DESC LIMIT 1");
+            said = Some(self.db.query_row(&about, [target.as_str(), FAILED, &key], |r| r.get(0)).optional()?.unwrap_or_default());
+        }
+        Ok(said.map(|said| {
+            let why = said.split_once(": ").map(|(_, why)| why.trim().to_string()).unwrap_or_default();
+            (why, said.contains(" may not have "))
+        }))
+    }
+
     /// What the message is called that this program sent with that number (outbox.rs).
     pub fn sent_as(&self, room: &str, number: &str) -> Result<Option<String>> {
         let sql = "SELECT event_id FROM events WHERE room_id = ?1 AND txn = ?2";

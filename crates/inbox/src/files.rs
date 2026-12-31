@@ -8,7 +8,6 @@
 //! the bridge (`Packing`).
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
-use rusqlite::OptionalExtension;
 use serde_json::{json, Map, Value};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -508,9 +507,7 @@ impl Packing<'_> {
     /// Puts the file onto the local server and returns the message with it.
     pub fn file(&self, room: &str, file: &Ready, text: &str, reply_to: Option<&str>) -> Result<Value> {
         self.taken(room)?;
-        let network: Option<String> =
-            self.store.db.query_row("SELECT network FROM rooms WHERE room_id = ?1", [room], |r| r.get(0)).optional()?.flatten();
-        network.map_or(Ok(()), |n| (self.ready)(&n))?;
+        self.store.network(room)?.map_or(Ok(()), |n| (self.ready)(&n))?;
         let bytes = std::fs::File::open(&file.path).with_context(|| format!("{} isn’t on this Mac any more", file.called()))?;
         // Only a video needs the small one: the bridges can't make it here.
         let small = match &file.small {

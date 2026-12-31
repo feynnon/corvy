@@ -1,7 +1,7 @@
 # The door: how other programs on this Mac send
 
-*Agreed first, built next. Until the code is there this page is the plan, then it is
-the description, and `crates/inbox/tests/door.rs` checks its lines.*
+*Built on 2026-12-31 (`crates/inbox/src/door.rs`). `crates/inbox/tests/door.rs` checks these
+lines with the real programs. What isn't there yet stands [at the end](#next-in-the-same-form).*
 
 A program of the same user starts `inbox door` and talks to it in lines of JSON over
 stdin and stdout. It gets no port, no login and no token. What it hands in goes into
@@ -38,7 +38,7 @@ or `no`. What happens later comes by itself, as `is` without `n`.
 → {"n":6,"do":"revoke"}
 
 ← {"n":1,"is":{"id":"…","v":1,"state":"waits"}}
-←       {"is":{"id":"…","v":2,"state":"waits","code":"away","why":"WhatsApp isn’t running right now."}}
+←       {"is":{"id":"…","v":2,"state":"waits","code":"away","why":"Corvy’s server isn’t running right now."}}
 ←       {"is":{"id":"…","v":3,"state":"sent","event_id":"$…"}}
 ←       {"is":{"id":"…","v":4,"state":"failed","code":"refused","why":"…","event_id":"$…","again":false}}
 ← {"n":5,"ok":{}}
@@ -62,7 +62,7 @@ or `no`. What happens later comes by itself, as `is` without `n`.
 | `state` | |
 |---|---|
 | `asks` | It lies in the chat and waits for the user: it is from an agent, or from a program whose key has ended. |
-| `waits` | It is on the disk and goes by itself. With `code: away`, the server or the network isn't there right now. |
+| `waits` | It is on the disk and goes by itself. With `code: away`, Corvy's server isn't there right now, or the disk is full. |
 | `sent` | The server has it. That isn't the last word: the network can still refuse it. |
 | `failed` | It stands there until somebody decides. |
 | `gone` | Taken back, here or in the window, or the user said no. |
@@ -71,7 +71,7 @@ or `no`. What happens later comes by itself, as `is` without `n`.
 
 | `code` | |
 |---|---|
-| `away` | Nobody was there for a minute. |
+| `away` | Nobody was there for a minute. A reaction doesn't wait at all if its network isn't there: nothing should wait behind it. |
 | `logged_out` | The network has to be connected again on the Mac. |
 | `late` | The Mac slept, or Corvy didn't run, for more than ten minutes. |
 | `login` | It may have arrived, and Corvy has another login by now, so the server wouldn't know it again. |
@@ -80,7 +80,9 @@ or `no`. What happens later comes by itself, as `is` without `n`.
 
 - **`unsure: true`**: it may have arrived all the same. Also with `gone`.
 - **`again`** says whether *try again* works for this one. If not, a new try is a new
-  message with a new number.
+  message with a new number. If nobody was there (`away`, `late`), trying one again sends all
+  of this program in that chat that stand there for this reason, in their order. What the user
+  wrote stays: only they can say that it still goes.
 - **`v`** goes up with each change. `seen` names the one that was seen, so nothing that
   changed meanwhile gets lost.
 - **After `hello`** comes the state of every message of this caller that isn't `seen`
@@ -117,14 +119,15 @@ and while the user hasn't decided about the key. A `no` to `hello` ends the door
 - **Only `no: key` says something about the key.** After `later`, `other`, `bad` or
   `unknown` it is as good as before. `later` to `revoke`: it hasn't ended yet, try again.
 - **After `later` the order holds.** Until that number is there, every new number in the
-  same chat gets `later` too, also if it could be written down by then. Taking it back
+  same chat gets `later` too, also if it could be written down by then, and stands behind it. Taking it back
   ends that (`no_message`: it was never here). The door knows this for one conversation;
   in the next one the order in which things are handed in counts.
 
 ## Who is at the door
 
 - **Without a key: an agent.** The rules for agents hold: only chats they may see,
-  and what they write waits for the user.
+  and what they write waits for the user. Until the user can say which agents may write
+  where, `can` is empty and every `send` gets `not_here`.
 - **With a key: the user**, writing with another program. What it hands in goes out
   without a question.
 - **With a wrong or ended key: nobody** (`no: key`). It doesn't become an agent, or the
@@ -148,7 +151,8 @@ in a file of its own (0600) and then asks once, on the same line, whether they a
   environment variable or a log. One that isn't 64 hexadecimal digits is `bad`; whether
   it is random, the door can't see.
 - **The name** has 1 to 40 characters in one line, and upper and lower case are the same.
-  There is one question at a time in the window, and one for each name. If another key
+  There is one question at a time in the window, and one for each name: it is about the key
+  that asked last. If another key
   asks under a name that may write already, the question says that it takes its place:
   after a yes the old key has ended, and to the door the two are the same program.
 - **After a no** every `ask` under that name gets `denied` at once, and nobody is asked.
