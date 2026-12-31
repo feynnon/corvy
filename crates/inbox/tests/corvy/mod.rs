@@ -37,6 +37,8 @@ pub struct Seen {
     pub busy: bool,
     /// What a bridge says about its login. None: it isn't there.
     pub login: Option<&'static str>,
+    /// Chats that were read, and up to which message.
+    pub read: Vec<(String, String)>,
 }
 
 impl Seen {
@@ -134,6 +136,10 @@ impl Server {
         let (status, answer) = match parts.as_slice() {
             [.., "rooms", chat, "send", kind, number] => self.takes(&by, chat, kind, number, content()),
             [.., "rooms", chat, "redact", event, number] => self.takes(&by, chat, "m.room.redaction", number, json!({ "redacts": event })),
+            [.., "rooms", chat, "read_markers"] => {
+                self.seen().read.push((chat.to_string(), content()["m.read"].as_str().unwrap().into()));
+                ("200 OK", json!({}))
+            }
             _ if asked.contains("/sync?") => ("200 OK", self.has_new(&asked)),
             _ if asked.contains("/whoami") => match self.seen().login {
                 Some(state) => ("200 OK", json!({ "logins": [{ "state": { "state_event": state } }] })),

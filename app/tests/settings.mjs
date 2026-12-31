@@ -195,16 +195,26 @@ export async function settingUp({ page, check, out, calls, latest, accounts, kep
   await page.locator('#reply').waitFor();
   check(find('picture-text').changed === null && find('sort-chats').note === '3', 'once the page was closed it is no news any more, but only what stood there');
   Object.assign(find('sort-chats'), { changed: null, note: null });
+  // Another program of the user, by its name, whatever that is.
+  await bar.click();
+  await byCommand(() => Object.assign(find('maps'), { on: false, by: '<b>Phone</b>', ...changed('p') }));
+  await row('maps').locator('.changed').waitFor();
+  check(/^Changed .+ by “<b>Phone<\/b>”\s*Undo$/.test((await row('maps').locator('.changed').innerText()).trim()), 'what another program changed says which one it was');
+  await row('maps').getByText('Undo').click();
+  await page.waitForFunction(() => !document.querySelector('[data-id="maps"] .changed'));
+  check(await on('maps'), 'and can be taken back in the same way');
+  delete find('maps').by;
+  await bar.click();
 
   // What lets others see more is said without opening anything.
   const at = new Date().toISOString();
   await byCommand(() => {
     Object.assign(find('voice-check'), { on: true, changed: at, note: '4' });
     it.told = [{ key: 'voice-check', title: 'Voice messages are now checked with Claude', means: 'Their text leaves this Mac.', at, until: null, note: '4' },
-      { key: 'agents.signal', title: 'Agents could read Signal', means: '', at, until: at, note: '5' }];
+      { key: 'agents.signal', title: 'Agents could read Signal', means: '', at, until: at, by: 'Phone', note: '5' }];
   });
   await told.first().waitFor();
-  check(/Their text leaves this Mac\. Changed at .+ on the command line, by an agent or by you\./.test(await told.first().innerText()) && /From .+ to .+\. Changed on/.test(await told.nth(1).innerText()), 'what a command let others see is said in the column, also when it is over');
+  check(/Their text leaves this Mac\. Changed at .+ on the command line, by an agent or by you\./.test(await told.first().innerText()) && /From .+ to .+\. Changed by “Phone”\./.test(await told.nth(1).innerText()), 'what a command let others see is said in the column, also when it is over');
   await page.screenshot({ path: join(out, '4-told.png') });
   await page.keyboard.press('Meta+b');
   check(await told.first().isVisible(), 'also without the column');

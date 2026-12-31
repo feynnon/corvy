@@ -3,8 +3,8 @@
 //! What is set lies in `settings.json`, and for what agents may read in
 //! `agent-access.json`. Each is on or off.
 //!
-//! What a command changed is noted in the index until the user has seen it in
-//! the window. Whatever a command turns on that lets others see more is always
+//! What a command changed, or another program at the door (door.rs), is noted in the
+//! index until the user has seen it in the window. Whatever a command turns on that lets others see more is always
 //! noted, whoever turned it off before. So is the end of a space.
 //!
 //! What stands with one chat (muted, pinned, its workspace) is not in here:
@@ -140,14 +140,16 @@ pub enum What {
 
 /// Who changes it.
 #[derive(Clone, Copy, PartialEq)]
-pub enum By {
+pub enum By<'a> {
     /// The user, in the window.
     Window,
     /// Anyone with a shell: the user or one of their agents.
     Command,
+    /// Another program of the user, of this name.
+    Program(&'a str),
 }
 
-/// What a command changed, for the user to see. Times in ms.
+/// What a command or another program changed, for the user to see. Times in ms.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Note {
     at: i64,
@@ -155,6 +157,9 @@ struct Note {
     was: bool,
     /// It let someone see more until then, and is now as it was.
     until: Option<i64>,
+    /// The program that did it. None: a command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    by: Option<String>,
 }
 
 impl Note {
@@ -193,6 +198,11 @@ impl What {
             return Ok(What::Network(n.into()));
         }
         SWITCHES.iter().find(|s| s.name == key).map(What::Switch).with_context(|| format!("no setting is called {key:?}"))
+    }
+
+    /// Whether only the window turns it on: what agents see. Anyone can turn it off.
+    pub fn is_locked(&self) -> bool {
+        matches!(self, What::Network(_) | What::Chat(_))
     }
 
     /// Whether on lets someone see more than off.
@@ -252,19 +262,20 @@ pub(crate) fn noted_space(id: &str) -> String {
     noted(&What::Space(id.into()).key())
 }
 
-/// What to note after a command changed something from `was` to `on`.
-fn note_after(before: Option<Note>, was: bool, on: bool, guarded: bool, now: i64) -> Option<Note> {
+/// What to note after a command, or the program `by`, changed something from `was` to `on`.
+fn note_after(before: Option<Note>, was: bool, on: bool, guarded: bool, by: Option<String>, now: i64) -> Option<Note> {
     if guarded && on {
         // Always news, also if the user had it on before a command turned it
         // off: that was their last word.
         let at = before.filter(|n| !n.was).map_or(now, |n| n.at);
-        return Some(Note { at, was: false, until: None });
+        return Some(Note { at, was: false, until: None, by });
     }
-    let (at, was) = before.map_or((now, was), |n| (n.at, n.was));
+    let (at, was, turned_on) = before.map_or((now, was, None), |n| (n.at, n.was, n.by));
     if on != was {
-        Some(Note { at, was, until: None })
+        Some(Note { at, was, until: None, by })
     } else if guarded && !on {
-        Some(Note { at, was, until: Some(now) })
+        // Who let someone see more, not who ended that.
+        Some(Note { at, was, until: Some(now), by: turned_on })
     } else {
         None
     }
@@ -297,7 +308,8 @@ fn change(store: &Store, what: &What, on: bool, by: By) -> Result<bool> {
     let before = what.note(store)?;
     let note = match by {
         By::Window => None,
-        By::Command => note_after(before.clone(), was, on, what.guarded(), now()),
+        By::Command => note_after(before.clone(), was, on, what.guarded(), None, now()),
+        By::Program(name) => note_after(before.clone(), was, on, what.guarded(), Some(name.into()), now()),
     };
     // A new note first and an old one gone last: whatever happens in between,
     // nothing is changed that the user isn't told of.
@@ -397,7 +409,7 @@ pub fn notices(r: &Reader) -> Result<Vec<Value>> {
             }
             What::Space(_) => continue,
         };
-        out.push(json!({ "key": key, "title": title, "means": means, "at": time(n.at), "until": n.until.map(time), "note": n.token() }));
+        out.push(json!({ "key": key, "title": title, "means": means, "at": time(n.at), "until": n.until.map(time), "by": n.by, "note": n.token() }));
     }
     Ok(out)
 }
@@ -488,6 +500,7 @@ pub fn list(r: &Reader) -> Result<(Vec<Value>, Vec<String>)> {
                     "waits": waits.as_ref().map(|(why, _)| why),
                     "helps": waits.as_ref().map(|(_, helps)| helps).filter(|h| !h.is_empty()),
                     "changed": note.as_ref().map(|n| time(n.at)),
+                    "by": note.as_ref().and_then(|n| n.by.clone()),
                     "note": note.map(|n| n.token()),
                 }));
             }
@@ -511,6 +524,7 @@ pub fn list(r: &Reader) -> Result<(Vec<Value>, Vec<String>)> {
                     "waits": null,
                     "helps": null,
                     "changed": note.as_ref().map(|n| time(n.at)),
+                    "by": note.as_ref().and_then(|n| n.by.clone()),
                     "note": note.map(|n| n.token()),
                 }));
             }
@@ -576,7 +590,8 @@ mod tests {
 
     #[test]
     fn a_note_keeps_how_the_user_had_it() {
-        let note = |at, was, until| Some(Note { at, was, until });
+        let note = |at, was, until| Some(Note { at, was, until, by: None });
+        let note_after = |before, was, on, guarded, now| note_after(before, was, on, guarded, None, now);
         // An agent lets others see more: the user hears of it, …
         let open = note_after(None, false, true, true, 1);
         assert_eq!(open, note(1, false, None));
@@ -592,5 +607,20 @@ mod tests {
         // For everything else, back is back.
         assert_eq!(note_after(note(1, false, None), true, false, false, 5), None);
         assert_eq!(note_after(note(1, true, None), false, true, false, 5), None);
+    }
+
+    #[test]
+    fn a_note_says_which_program_it_was() {
+        let phone = || Some("Phone".to_string());
+        let on = note_after(None, false, true, true, phone(), 1).unwrap();
+        assert_eq!((on.by.as_deref(), on.until), (Some("Phone"), None));
+        // A command ends it: it was still the phone that let someone see more.
+        let over = note_after(Some(on), true, false, true, None, 5).unwrap();
+        assert_eq!((over.by.as_deref(), over.until), (Some("Phone"), Some(5)));
+        // Now a command does.
+        assert_eq!(note_after(Some(over), false, true, true, None, 7).unwrap().by, None);
+        // One from before there were programs is still understood, and goes back as it was.
+        let old = r#"{"at":1,"was":false,"until":null}"#;
+        assert_eq!(serde_json::from_str::<Note>(old).unwrap().token(), old);
     }
 }

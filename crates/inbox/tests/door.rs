@@ -191,7 +191,7 @@ fn a_program_asks_once_and_the_yes_is_for_its_key() {
     assert_eq!(another(json!({ "hello": 1, "ask": "Watch", "key": OTHER })), "asked", "one question at a time");
     decides(&corvy, KEY, true);
     let hello = door.hears();
-    assert_eq!(hello, json!({ "hello": 1, "as": "Phone", "agent": false, "can": ["send", "react", "again", "take_back", "seen", "revoke"], "most": { "text": 30000 } }));
+    assert_eq!(hello, json!({ "hello": 1, "as": "Phone", "agent": false, "can": ["send", "react", "again", "take_back", "seen", "revoke", "settings", "set", "put", "read"], "most": { "text": 30000 } }));
     // From then on without asking, and asking does no harm.
     Door::with(&corvy, KEY);
     let mut door = Door::of(&corvy);
@@ -674,4 +674,123 @@ fn what_wasnt_seen_is_said_after_every_hello() {
     door.until(&number("3"), "sent");
     corvy.server.notices(ADA, &format!("${}", number("2")), "⚠️ Your message was not bridged: no");
     assert_eq!(door.until(&number("2"), "failed")["code"], "refused");
+}
+
+/// What the window and `corvy settings` say about one.
+fn setting(corvy: &Corvy, name: &str) -> Value {
+    let said = corvy.program("settings").args([name, "--json"]).output().unwrap();
+    serde_json::from_slice(&said.stdout).unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+#[test]
+fn settings_are_changed_under_the_name_of_the_program() {
+    let (corvy, mut door) = with_phone();
+    let set = |name: &str, on: bool| json!({ "do": "set", "name": name, "on": on });
+    let shown = |door: &mut Door, name: &str| {
+        let heard = door.asks(json!({ "do": "settings" }));
+        assert_eq!(heard["ok"]["trouble"], json!([]));
+        heard["ok"]["settings"].as_array().unwrap().iter().find(|s| s["name"] == name).unwrap_or_else(|| panic!("{name} is missing in {heard}")).clone()
+    };
+    let maps = shown(&mut door, "maps");
+    assert_eq!((&maps["on"], &maps["locked"], &maps["protects_you"]), (&true.into(), &false.into(), &true.into()));
+    assert!(["title", "about", "part"].iter().all(|word| maps[word].as_str().is_some_and(|text| !text.is_empty())), "{maps}");
+    assert!(maps.get("note").is_none(), "what the window answers with is its own: {maps}");
+
+    assert_eq!(door.asks(set("maps", false)), json!({ "ok": {} }));
+    assert_eq!(door.asks(set("maps", false)), json!({ "ok": {} }), "the same again");
+    assert_eq!(shown(&mut door, "maps")["on"], false);
+    let maps = setting(&corvy, "maps");
+    assert_eq!((&maps["on"], &maps["by"]), (&false.into(), &"Phone".into()), "the window says who it was: {maps}");
+    // What lets others see more goes, and the user is told until they have answered.
+    assert_eq!(door.asks(set("voice-check", true)), json!({ "ok": {} }));
+    assert_eq!(setting(&corvy, "voice-check")["by"], "Phone");
+
+    // What agents see gets less here, never more.
+    let agents = shown(&mut door, "agents.signal");
+    assert_eq!((&agents["on"], &agents["locked"], &agents["network"]), (&true.into(), &true.into(), &"signal".into()));
+    assert_eq!(door.asks(set("agents.signal", true)), json!({ "ok": {} }), "it is on already");
+    assert_eq!(door.asks(set("agents.signal", false)), json!({ "ok": {} }));
+    assert_eq!(door.no(set("agents.signal", true)), "locked");
+    assert_eq!(setting(&corvy, "agents.signal")["on"], false);
+    assert_eq!(door.no(set("agents.chess", false)), "no_setting");
+    assert_eq!(door.no(set("agents", true)), "no_setting");
+    assert_eq!(door.no(json!({ "do": "set", "name": "maps" })), "bad");
+    assert_eq!(door.no(json!({ "do": "set", "name": "maps", "on": "yes" })), "bad");
+
+    // One file is broken: what is in the other can still be seen and set.
+    std::fs::write(corvy.folder().join("agent-access.json"), "{").unwrap();
+    assert_eq!(door.no(set("agents.signal", false)), "later");
+    assert_eq!(door.asks(set("picture-text", false)), json!({ "ok": {} }));
+    let heard = door.asks(json!({ "do": "settings" }));
+    assert_eq!(heard["ok"]["trouble"].as_array().map(Vec::len), Some(1), "{heard}");
+    assert!(heard["ok"]["settings"].as_array().unwrap().iter().any(|s| s["name"] == "picture-text" && s["on"] == false));
+    // Nothing of that is for agents, or for a key that has ended.
+    let mut agent = Door::of(&corvy);
+    agent.says(json!({ "hello": 1 }));
+    agent.hears();
+    assert_eq!(agent.no(json!({ "do": "settings" })), "unknown");
+    assert_eq!(agent.no(set("maps", true)), "unknown");
+    corvy.shelf.programs(|all| inbox::programs::ends(all, &checksum(KEY), now())).unwrap();
+    door.says(json!({ "n": 99, "do": "set", "name": "maps", "on": true }));
+    assert_eq!(door.hears()["no"], "key");
+    door.is_over();
+    assert_eq!(setting(&corvy, "maps")["on"], false);
+}
+
+#[test]
+fn a_chat_is_put_away_up_to_what_was_seen() {
+    let (corvy, mut door) = with_phone();
+    let put = |how: &str| json!({ "do": "put", "chat_id": ADA, "how": how });
+    let stands = || {
+        let said = corvy.program("chat").arg(ADA).output().unwrap();
+        serde_json::from_slice::<Value>(&said.stdout).unwrap()["state"].clone()
+    };
+    for (how, state) in [("pin", "pinned"), ("mute", "muted"), ("unmute", "pinned"), ("settle", "settled"), ("front", "pinned"), ("unpin", "active")] {
+        assert_eq!(door.asks(put(how)), json!({ "ok": {} }));
+        assert_eq!(stands(), state, "{how}");
+    }
+    let snooze = |until: i64| json!({ "do": "put", "chat_id": ADA, "how": "snooze", "until": until });
+    assert_eq!(door.asks(snooze(now() + 3_600_000)), json!({ "ok": {} }));
+    assert_eq!(stands(), "snoozed");
+    assert_eq!(door.asks(snooze(now() - 1)), json!({ "ok": {} }), "its time has come already");
+    assert_eq!(stands(), "active");
+
+    // On the way here something came that the user hasn't seen there.
+    corvy.server.seen().events.push((ADA.into(), json!({ "type": "m.room.message", "event_id": "$newer", "sender": "@ada:x", "origin_server_ts": now(),
+        "content": { "msgtype": "m.text", "body": "One more thing" } })));
+    assert!(corvy.program("index").arg("--once").status().unwrap().success());
+    let up_to = |mut line: Value, event: &str| { line["event_id"] = event.into(); line };
+    assert_eq!(door.asks(up_to(put("settle"), HELLO)), json!({ "ok": {} }));
+    assert_eq!(stands(), "active", "it comes back at once");
+    assert_eq!(door.asks(up_to(put("settle"), "$newer")), json!({ "ok": {} }));
+    assert_eq!(stands(), "settled");
+
+    // The same for what was read: the server would count the newer one as read as well.
+    let read = |event: &str| json!({ "do": "read", "chat_id": ADA, "event_id": event });
+    assert_eq!(door.no(read(HELLO)), "too_late");
+    assert!(corvy.server.seen().read.is_empty());
+    assert_eq!(door.asks(read("$newer")), json!({ "ok": {} }));
+    assert_eq!(corvy.server.seen().read, [(ADA.into(), "$newer".into())]);
+
+    for (line, why) in [
+        (put("away"), "bad"), (put("snooze"), "bad"), (json!({ "do": "put", "how": "pin" }), "bad"), (json!({ "do": "put", "chat_id": "!none:x", "how": "pin" }), "no_chat"),
+        (up_to(put("settle"), "$none"), "no_message"), (json!({ "do": "read", "chat_id": ADA }), "bad"), (read("$none"), "no_message"),
+        (json!({ "do": "read", "chat_id": BEN, "event_id": HELLO }), "no_message"),
+    ] {
+        assert_eq!(door.no(line.clone()), why, "{line}");
+    }
+    // What was asked for is still done if the caller goes, and what it hands in doesn't wait for it.
+    door.says(json!({ "n": 50, "do": "put", "chat_id": ADA, "how": "pin" }));
+    drop(door.program.0.stdin.take());
+    assert_eq!(door.hears(), json!({ "n": 50, "ok": {} }));
+    door.is_over();
+}
+
+#[test]
+fn without_the_server_nothing_is_read_and_it_says_later() {
+    let nobody = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let (corvy, mut door) = with_phone();
+    let owner = json!({ "homeserver": format!("http://{nobody}"), "user_id": "@owner:x", "access_token": "made-up" });
+    std::fs::write(corvy.folder().join("owner.json"), owner.to_string()).unwrap();
+    assert_eq!(door.no(json!({ "do": "read", "chat_id": ADA, "event_id": HELLO })), "later");
 }

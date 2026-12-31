@@ -1418,6 +1418,12 @@ impl Store {
     /// Puts chats somewhere in the list. Returns where they were, for
     /// `put_back`. `now` in ms.
     pub fn put(&self, rooms: &[String], how: Put, now: i64) -> Result<Vec<Before>> {
+        self.put_seen(rooms, how, None, now)
+    }
+
+    /// `seen`: when the last message came that the user had before them. What is newer
+    /// brings the chat back at once. None: all that is here.
+    pub fn put_seen(&self, rooms: &[String], how: Put, seen: Option<i64>, now: i64) -> Result<Vec<Before>> {
         // As in `set_fix`.
         let tx = rusqlite::Transaction::new_unchecked(&self.db, rusqlite::TransactionBehavior::Immediate)?;
         let mut before = Vec::new();
@@ -1442,7 +1448,7 @@ impl Store {
             if let Some((place, until)) = place {
                 p.place = place.into();
                 p.until = until;
-                p.seen = last.unwrap_or(0);
+                p.seen = seen.or(last).unwrap_or(0);
             }
             p.at = now;
             self.set_place(room, Some(&p))?;

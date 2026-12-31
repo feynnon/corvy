@@ -388,6 +388,10 @@ the same number for good, the same order.
   step with its messages: what isn't out in that moment goes nowhere by itself. The window
   hears of a question through the file, like of a message, and is the only one that answers:
   there is no command for it, on the command line either.
+- **What doesn't lie on the shelf** (settings, where a chat stands, what was read) is done in a
+  thread of its own, `door/beside.rs`: a busy index or a server that is slow holds up nothing the
+  user writes. `read` is only passed on for the newest message, because Tuwunel sets the count of
+  unread ones to 0 whichever message it is told about (`read_markers.rs` in its source).
 - **The door remembers nothing.** Each request is one step with `outbox.sqlite`, which checks
   the key, the number and what becomes of it. It may end at any time, like whoever started it.
 - **What a program hears of a message** lies beside it as well and has a number that goes up
@@ -642,7 +646,9 @@ is always a note, whatever stood there before: another command may have turned i
 because the user asked. Such a note stays until they press Undo or Keep it, also if a
 command turned it off again meanwhile; the others go when the settings were open. The
 window sends the note back with the answer, and an answer to a note that has changed
-since does nothing: the user hasn't seen the new one.
+since does nothing: the user hasn't seen the new one. What another program changes at the
+door is noted in the same way, with its name; what agents may read it can only turn off
+(`is_locked`).
 
 `change.rs` has the commands, also those for one chat (`mute`, `pin`, `snooze`,
 `settle`, `workspace`, `agents`), and `spaces` to make, rename and delete them. They call

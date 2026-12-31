@@ -1,0 +1,182 @@
+//! What another program can do at the door besides sending: change the settings, put a
+//! chat somewhere else in the list, say what was read. None of that lies on the shelf. It
+//! needs the index or the server, and they may take their time: so it is done beside the
+//! conversation, one after the other, and what the user writes meanwhile waits for none of it.
+
+use super::{ended, later, no, say, says_no, No};
+use crate::config::{index_path, AgentAccess, Owner};
+use crate::matrix::{passes, reason, Client};
+use crate::outbox::now;
+use crate::programs::{May, Program};
+use crate::query::{Reader, A_CHAT_SQL};
+use crate::settings::{self, By, What};
+use crate::shelf::Shelf;
+use crate::store::{Put, Store, NEWS_SQL};
+use rusqlite::OptionalExtension;
+use serde_json::{json, Value};
+use std::sync::mpsc::{channel, Sender};
+use std::thread::JoinHandle;
+
+pub(super) const CAN: [&str; 4] = ["settings", "set", "put", "read"];
+
+/// What came out of it: something that went wrong for now, a no, or what the answer says.
+type Answer = anyhow::Result<Result<Value, No>>;
+
+pub(super) struct Beside {
+    jobs: Sender<Value>,
+    works: JoinHandle<()>,
+}
+
+impl Beside {
+    /// `key`: its checksum.
+    pub(super) fn new(key: &str) -> Beside {
+        let (jobs, lines) = channel::<Value>();
+        let (shelf, key) = (Shelf::new(Shelf::path()), key.to_string());
+        let works = std::thread::spawn(move || for line in lines {
+            let said = match as_program(&shelf, &key, |by| does(by, &line)) {
+                Ok(what) => say(&json!({ "n": line["n"], "ok": what })),
+                // The conversation says it, and is over.
+                Err(No("key", _)) => return,
+                Err(why) => says_no(Some(&line["n"]), why),
+            };
+            if said.is_err() {
+                return;
+            }
+        });
+        Beside { jobs, works }
+    }
+
+    pub(super) fn takes(&self, line: Value) {
+        let _ = self.jobs.send(line);
+    }
+
+    /// Nothing more comes. What was asked for already is still done.
+    pub(super) fn ends(self) {
+        drop(self.jobs);
+        let _ = self.works.join();
+    }
+}
+
+/// Whether the key still counts is looked at right before. The shelf isn't held meanwhile:
+/// the window needs it for what the user writes.
+fn as_program(shelf: &Shelf, key: &str, does: impl FnOnce(&str) -> Answer) -> Result<Value, No> {
+    let name = |all: &mut Vec<Program>| all.iter().find(|p| p.key == key && p.may == May::Yes).map(|p| p.name.clone());
+    match shelf.programs(name) {
+        Err(e) => later(&e),
+        Ok(None) => ended(),
+        Ok(Some(name)) => does(&name).unwrap_or_else(|e| later(&e)),
+    }
+}
+
+fn does(by: &str, line: &Value) -> Answer {
+    match line["do"].as_str() {
+        Some("settings") => settings().map(Ok),
+        Some("set") => set(by, line),
+        Some("put") => put(line),
+        _ => read(line),
+    }
+}
+
+fn done() -> Answer {
+    Ok(Ok(json!({})))
+}
+
+fn all(store: &Store) -> anyhow::Result<Reader<'_>> {
+    Ok(Reader { store, owner: Owner::load()?.user_id, blocked: Default::default(), pictures: false })
+}
+
+/// What can be set and how it is: the window's list, without what its buttons need.
+fn settings() -> anyhow::Result<Value> {
+    let store = Store::open_read(&index_path())?;
+    let (list, trouble) = settings::list(&all(&store)?)?;
+    let shown = list.into_iter().map(|mut s| {
+        let locked = What::from_key(s["name"].as_str().unwrap_or_default()).is_ok_and(|what| what.is_locked());
+        let mut one = json!({ "locked": locked });
+        for word in ["name", "part", "title", "about", "network", "on", "protects_you", "waits"] {
+            if !s[word].is_null() {
+                one[word] = s[word].take();
+            }
+        }
+        one
+    });
+    Ok(json!({ "settings": shown.collect::<Vec<_>>(), "trouble": trouble }))
+}
+
+/// Turns one on or off. The window says that this program did.
+fn set(by: &str, line: &Value) -> Answer {
+    let (Some(name), Some(on)) = (line["name"].as_str(), line["on"].as_bool()) else {
+        return Ok(no("bad", "It doesn’t say which setting, or whether on or off."));
+    };
+    let store = changes()?;
+    let Ok(what) = settings::named(name, &all(&store)?) else {
+        // Unless the file that says so can't be read.
+        AgentAccess::load()?;
+        return Ok(no("no_setting", "There is no such setting."));
+    };
+    if on && what.is_locked() {
+        return if what.get(&store)? { done() } else { Ok(no("locked", "What agents may read can only be widened in Corvy’s window.")) };
+    }
+    settings::set(&store, &what, on, By::Program(by))?;
+    done()
+}
+
+/// The index, to change something in it. It has to be there: this makes none.
+fn changes() -> anyhow::Result<Store> {
+    Store::open_read(&index_path())?;
+    Store::open(&index_path())
+}
+
+/// When the message `event` came in this chat.
+fn came(store: &Store, chat: &str, event: Option<&str>) -> anyhow::Result<Result<Option<i64>, No>> {
+    let is_chat = format!("SELECT EXISTS (SELECT 1 FROM rooms r WHERE r.room_id = ?1 AND {A_CHAT_SQL})");
+    if !store.db.query_row(&is_chat, [chat], |r| r.get(0))? {
+        return Ok(no("no_chat", "There is no such chat."));
+    }
+    let Some(event) = event else { return Ok(Ok(None)) };
+    let ts = store.db.query_row("SELECT ts FROM events WHERE event_id = ?1 AND room_id = ?2", [event, chat], |r| r.get(0)).optional()?;
+    Ok(if ts.is_some() { Ok(ts) } else { no("no_message", super::NO_MESSAGE) })
+}
+
+/// Pins, mutes, settles or snoozes a chat, or takes that back.
+fn put(line: &Value) -> Answer {
+    let how = match (line["how"].as_str(), line["until"].as_i64()) {
+        (Some("settle"), _) => Put::Settle,
+        (Some("snooze"), Some(until)) => Put::Snooze { until },
+        (Some("front"), _) => Put::Front,
+        (Some("mute"), _) => Put::Mute,
+        (Some("unmute"), _) => Put::Unmute,
+        (Some("pin"), _) => Put::Pin,
+        (Some("unpin"), _) => Put::Unpin,
+        _ => return Ok(no("bad", "It doesn’t say what to do with the chat, or until when.")),
+    };
+    let Some(chat) = line["chat_id"].as_str() else { return Ok(no("bad", "It doesn’t say which chat.")) };
+    let store = changes()?;
+    match came(&store, chat, line["event_id"].as_str())? {
+        Err(why) => Ok(Err(why)),
+        Ok(seen) => {
+            store.put_seen(&[chat.into()], how, seen, now())?;
+            done()
+        }
+    }
+}
+
+/// The user has read this chat up to there. The server then counts nothing in it as
+/// unread, also what has come since. So it is only told about the newest.
+fn read(line: &Value) -> Answer {
+    let (Some(chat), Some(event)) = (line["chat_id"].as_str(), line["event_id"].as_str()) else {
+        return Ok(no("bad", "It doesn’t say up to which message."));
+    };
+    let (owner, store) = (Owner::load()?, Store::open_read(&index_path())?);
+    let seen = match came(&store, chat, Some(event))? {
+        Err(why) => return Ok(Err(why)),
+        Ok(seen) => seen,
+    };
+    let news = format!("SELECT {NEWS_SQL} FROM rooms r, (SELECT ?3 AS seen) p WHERE r.room_id = ?2");
+    if store.db.query_row(&news, (&owner.user_id, chat, seen), |r| r.get(0))? {
+        return Ok(no("too_late", "Something newer has come in this chat."));
+    }
+    match Client::new(&owner.homeserver, &owner.access_token).mark_read(chat, event) {
+        Ok(_) => done(),
+        Err(e) => Ok(no(if passes(&e) { "later" } else { "other" }, reason(&e))),
+    }
+}

@@ -21,6 +21,9 @@ use std::io::{BufRead, Read, Write};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
+mod beside;
+use beside::Beside;
+
 /// The longest text, in bytes: the server takes messages of 64 KB, and in JSON a text
 /// may get longer.
 const MOST: usize = 30_000;
@@ -200,8 +203,10 @@ pub fn serve() -> anyhow::Result<()> {
         Ok(None) => return Ok(()),
         Err(why) => return Ok(says_no(None, why)?),
     };
-    say(&json!({ "hello": 1, "as": name, "agent": false, "can": CAN, "most": { "text": MOST } }))?;
-    Ok(Talk { shelf, key, told: BTreeMap::new(), held: BTreeMap::new() }.goes_on(&events)?)
+    let can: Vec<&str> = CAN.into_iter().chain(beside::CAN).collect();
+    say(&json!({ "hello": 1, "as": name, "agent": false, "can": can, "most": { "text": MOST } }))?;
+    let beside = Beside::new(&key);
+    Ok(Talk { shelf, key, beside, told: BTreeMap::new(), held: BTreeMap::new() }.goes_on(&events)?)
 }
 
 fn reads(tell: &Sender<Event>) {
@@ -292,6 +297,7 @@ struct Talk {
     shelf: Shelf,
     /// Its checksum.
     key: String,
+    beside: Beside,
     /// The newest state of each that was said here.
     told: BTreeMap<String, i64>,
     /// By chat, in their order: these couldn't be written down. Nothing overtakes them.
@@ -315,13 +321,20 @@ impl Talk {
             let line = match events.recv() {
                 Ok(Event::Line(line)) => line,
                 Ok(Event::Changed) => continue,
-                Ok(Event::Over) | Err(_) => return Ok(()),
+                Ok(Event::Over) | Err(_) => {
+                    self.beside.ends();
+                    return Ok(());
+                }
             };
             let Some(line) = line else {
                 says_no(None, No("bad", "This line can’t be read.".into()))?;
                 continue;
             };
             let Some(n) = line.get("n") else { continue };
+            if line["do"].as_str().is_some_and(|what| beside::CAN.contains(&what)) {
+                self.beside.takes(line);
+                continue;
+            }
             match self.does(&line) {
                 Ok(Done::Is(id, heard)) => {
                     self.told.insert(id.clone(), heard.v);

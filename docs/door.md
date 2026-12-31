@@ -28,7 +28,7 @@ or `no`. What happens later comes by itself, as `is` without `n`.
 
 ```
 → {"hello":1,"key":"…"}
-← {"hello":1,"as":"Name","agent":false,"can":["send","react","again","take_back","seen","revoke"],"most":{"text":30000}}
+← {"hello":1,"as":"Name","agent":false,"can":["send","react","again","take_back","seen","revoke","settings","set","put","read"],"most":{"text":30000}}
 
 → {"n":1,"do":"send","id":"…","chat_id":"!…","text":"…","at":1798700000000,"reply_to":"$…"}
 → {"n":2,"do":"react","id":"…","chat_id":"!…","event_id":"$…","emoji":"👍","on":true}
@@ -36,12 +36,17 @@ or `no`. What happens later comes by itself, as `is` without `n`.
 → {"n":4,"do":"take_back","id":"…"}
 → {"n":5,"do":"seen","of":{"<id>":3}}
 → {"n":6,"do":"revoke"}
+→ {"n":7,"do":"settings"}
+→ {"n":8,"do":"set","name":"maps","on":false}
+→ {"n":9,"do":"put","chat_id":"!…","how":"settle","event_id":"$…"}
+→ {"n":10,"do":"read","chat_id":"!…","event_id":"$…"}
 
 ← {"n":1,"is":{"id":"…","v":1,"state":"waits"}}
 ←       {"is":{"id":"…","v":2,"state":"waits","code":"away","why":"Corvy’s server isn’t running right now."}}
 ←       {"is":{"id":"…","v":3,"state":"sent","event_id":"$…"}}
 ←       {"is":{"id":"…","v":4,"state":"failed","code":"refused","why":"…","event_id":"$…","again":false}}
 ← {"n":5,"ok":{}}
+← {"n":7,"ok":{"settings":[…],"trouble":[]}}
 ← {"n":1,"no":"no_chat","why":"There is no such chat."}
 ```
 
@@ -96,6 +101,53 @@ or `no`. What happens later comes by itself, as `is` without `n`.
   has it, and it would go on standing there as if it had been sent. `gone` comes once that is
   done, or written down so that it is done as soon as the server is there.
 
+**The last four are done beside the rest**: they need the index or the server, which may take
+a while, and nothing that is sent waits for that. So their answers can come later than those to
+what was asked after them. Among each other they keep their order. What was asked for before
+the caller goes is still done.
+
+## Where a chat stands, and what was read
+
+`put` does with a chat what the user does in the list. `how` is one of these:
+
+| `how` | |
+|---|---|
+| `pin`, `unpin` | On top of the list, or not any more. |
+| `mute`, `unmute` | New messages come, but the chat stays out of the way. |
+| `settle` | Done for now. The next message from someone else brings it back. |
+| `snooze` | Away until `until`, in milliseconds, or until the next message. |
+| `front` | Back among the active ones. |
+
+- **`event_id`** is the newest message the caller showed. If something newer has come from
+  someone else by the time the door has it, the chat comes back at once and doesn't disappear
+  with a message the user never saw. Without it, all that is here counts as seen.
+- `read` says that the user has read up to this message. **The other side can see that**, so it is
+  only for what was on the user's screen. The server then counts everything in the chat as read,
+  also what came later. So if something newer from someone else is here, the answer is
+  `no: too_late`: show that first, and say `read` with it.
+- `later` to `read`: the server isn't there. The same again, or none if the user has read more
+  by then.
+
+## Settings
+
+`settings` says everything that can be set in Corvy, in the order of the window:
+
+```
+{"name":"maps","on":true,"part":"Chats","title":"Show places on a map","about":"…","protects_you":true,"locked":false}
+{"name":"agents.signal","on":true,"part":"Accounts","title":"Agents may read Signal","about":"…","network":"signal","protects_you":true,"locked":true}
+```
+
+- **`locked: true`**: only Corvy's window turns it on. Off goes here, too. That is what agents
+  may read or write: through the door it gets less, never more, with a key either.
+- **`protects_you: true`**: off protects the user. If a program turns it on, the window says so
+  until the user has answered.
+- **`waits`**, if it is there: why something that is on doesn't happen right now, in whole
+  sentences.
+- **`trouble`**: why some are missing, a sentence for each file that can't be read.
+- `set` to what it is already changes nothing and is `ok`. What it changes counts at once, also
+  in an open window. There it says "Changed by “Name”", with *Undo*.
+- Nothing is said by itself when a setting changes: ask when they are shown.
+
 ## No
 
 Nothing was taken over. The same line again gets the same answer, except after `later`
@@ -112,8 +164,9 @@ and while the user hasn't decided about the key. A `no` to `hello` ends the door
 | `no_chat`, `no_message` | It isn't there, or this caller may not see it. |
 | `not_here` | This chat takes no messages, no reactions or not this one, or agents may not write in it. |
 | `too_long` | |
-| `too_late` | *Again* or *take back* for something that is on its way or done. |
+| `too_late` | *Again* or *take back* for something that is on its way or done; `read` for a message that isn't the newest any more. |
 | `locked` | This can only be changed in Corvy's window. |
+| `no_setting` | There is none of this name. |
 | `unknown`, `bad` | No such `do`; a line that can't be read. |
 | `other` | |
 
@@ -189,18 +242,9 @@ doesn't look at the calling program's signature instead, and what a lock would n
 They come later and are only laid out here, so that nothing above has to change.
 
 ```
-→ {"n":7,"do":"settings"}                          ← {"n":7,"ok":{"settings":[…],"trouble":[…]}}
-→ {"n":8,"do":"set","name":"maps","on":false}      ← {"n":8,"ok":{}}
-→ {"n":9,"do":"put","chat_id":"!…","to":"muted"}   pinned, active, snoozed (with "until"), settled
-→ {"n":10,"do":"read","chat_id":"!…","event_id":"$…"}
 → {"n":11,"do":"get","event_id":"$…","size":"small","into":"/folder/of/the/caller"}
                                                    ← {"n":11,"ok":{"path":"…","mime":"…","bytes":1234}}
 → {"n":12,"do":"file","id":"…","chat_id":"!…","path":"…","text":"…","voice":false}   ← is, as for send
 ```
 
-- `settings` is the list the window gets (`settings.rs`), with `locked: true` where the
-  door can't loosen. What agents may read or write can be seen through the door and made
-  narrower, never wider, with a key either.
-- What was changed through the door is noted like a command's change: the window says so,
-  with *Undo*.
-- `read` only for what was on the caller's screen: the other side sees it.
+- What `get` hands out is what a stranger sent: a file to show, never to run.

@@ -141,7 +141,7 @@ export async function programsAsk({ page, check, out, calls }) {
   await page.keyboard.press('Meta+,');
   await row('k1').waitFor();
   const words = async () => (await others.innerText()).replace(/\s+/g, ' ');
-  check(/Watch Wants to write in your name\. It asked at .+ Allow Don’t allow Phone May write in your name, in all your chats\. You allowed it at .+ Stop Tablet May not write in your name\. You said no at .+ Allow What they sent .+ Show Only you can change this/.test(await words()), 'there each program says what it may, and since when');
+  check(/Watch Wants to write in your name\. It asked at .+ Allow Don’t allow Phone May write in your name, in all your chats, and change settings\. You allowed it at .+ Stop Tablet May not write in your name\. You said no at .+ Allow What they sent .+ Show Only you can change this/.test(await words()), 'there each program says what it may, and since when');
   await page.screenshot({ path: join(out, '4-programs.png') });
   await button('Allow', row('k4')).click();
   check((await button('Stop Tablet', row('k4')).count()) === 1 && (await until(() => it.list[2].may === 'yes')), 'after a no you can still say yes');

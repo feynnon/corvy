@@ -46,9 +46,9 @@ const settingsPage = (() => {
   } }, el('i'));
 
   // `sign`: before the words. `controls`: { key, make }, at the right. `on`: a
-  // switch there, null for none. `changed`: when a command did it, `note`: the
-  // app's word for that change, which goes back with the answer.
-  function row(id, { sign, title, tag, about, bad, more, controls, on = null, off, changed, note }) {
+  // switch there, null for none. `changed`: when a command did it, or the program
+  // `by`; `note`: the app's word for that change, which goes back with the answer.
+  function row(id, { sign, title, tag, about, bad, more, controls, on = null, off, changed, by, note }) {
     let r = now.rows.get(id);
     if (!r) {
       const [head, text, extra, right] = [el('div', { class: 'title' }), el('p'), el('div', { class: 'extra' }), el('div', { class: 'controls' })];
@@ -63,7 +63,7 @@ const settingsPage = (() => {
     fill(r.extra, [more || '', wrong, note].join('|'), () => [
       more && el('p', { text: more }),
       wrong && el('p', { class: 'bad', role: 'alert', text: wrong }),
-      changed && el('div', { class: 'changed' }, el('span', { text: `Changed ${dayAndTime(changed)} on the command line` }), link('Undo', () => answer(id, note, true))),
+      changed && el('div', { class: 'changed' }, el('span', { text: `Changed ${dayAndTime(changed)} ${by ? `by “${by}”` : 'on the command line'}` }), link('Undo', () => answer(id, note, true))),
     ]);
     fill(r.right, `${controls ? controls.key : ''}|${on !== null}`, () => [controls && controls.make(), on !== null && toggle(title, id)]);
     const s = r.right.querySelector('.switch');
@@ -79,7 +79,7 @@ const settingsPage = (() => {
     // here, it only says so: the last section has the button, once for all.
     const helps = !s.protects_you && s.on && s.helps, without = helps === 'get-sokki';
     return row(s.name, {
-      title: s.title, tag: s.protects_you ? 'Leaves this Mac' : without && 'With Sokki', changed: s.changed, note: s.note,
+      title: s.title, tag: s.protects_you ? 'Leaves this Mac' : without && 'With Sokki', changed: s.changed, by: s.by, note: s.note,
       about: s.waits && !s.protects_you && !without ? s.waits : s.about,
       more: s.protects_you && s.waits,
       controls: helps && !without && { key: helps, make: () => showSokki('Open Sokki', false) },
@@ -125,7 +125,7 @@ const settingsPage = (() => {
         : a.login_ended ? 'Logged out. New messages don’t arrive.' : 'Not connected';
       const out = a?.connected === false;
       return row(`agents.${n}`, {
-        sign: logo(n, true), title: netName(n), about, bad: out && a.login_ended && !now.connecting.has(n), changed: s?.changed, note: s?.note,
+        sign: logo(n, true), title: netName(n), about, bad: out && a.login_ended && !now.connecting.has(n), changed: s?.changed, by: s?.by, note: s?.note,
         controls: out && { key: 'connect ' + now.connecting.has(n), make: () => button('Connect', () => logIn(n), { 'aria-label': `Connect ${netName(n)}`, disabled: now.connecting.has(n) }) },
         on: s ? s.on : null,
       });
@@ -270,7 +270,7 @@ const settingsPage = (() => {
 
   const mark = () => $('settings').setAttribute('aria-current', String(now.open));
 
-  // --- what a command let others see, or deleted ----------------------------------------
+  // --- what a command or another program let others see, or deleted ----------------------------------------
 
   async function answer(key, note, undo) {
     try { await invoke('answer_change', { key, note, undo }); } catch (e) { notice(String(e), true); }
@@ -281,9 +281,9 @@ const settingsPage = (() => {
 
   // Below the list until the user has answered, also after a restart.
   function drawNotices(all) {
-    const by = 'on the command line, by an agent or by you.';
+    const by = (n) => (n.by ? `by “${n.by}”.` : 'on the command line, by an agent or by you.');
     fill($('told'), JSON.stringify(all), () => all.map((n) => el('div', { class: 'told' }, el('b', { text: n.title }),
-      el('span', { text: [n.means, n.until ? `From ${clock(n.at)} to ${clock(n.until)}. Changed ${by}` : `Changed ${dayAndTime(n.at)} ${by}`].filter(Boolean).join(' ') }),
+      el('span', { text: [n.means, n.until ? `From ${clock(n.at)} to ${clock(n.until)}. Changed ${by(n)}` : `Changed ${dayAndTime(n.at)} ${by(n)}`].filter(Boolean).join(' ') }),
       el('div', {}, ...(n.until ? [button('OK', () => answer(n.key, n.note, false))] : [button('Undo', () => answer(n.key, n.note, true)), button(n.key.startsWith('space:') ? 'OK' : 'Keep it', () => answer(n.key, n.note, false))])))));
   }
   const clock = (iso) => (new Date(iso).toDateString() === new Date().toDateString() ? '' : dated(new Date(iso), { day: 'numeric', month: 'long' }) + ', ') + dated(new Date(iso), CLOCK);

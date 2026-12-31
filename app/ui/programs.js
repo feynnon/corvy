@@ -86,7 +86,7 @@ const programs = (() => {
     if (!p) return $('asks').replaceChildren();
     const does = (text, yes) => el('button', { type: 'button', class: 'btn', onclick: (e) => { looksWhere(); if (meant(e, 'card')) decide(p, yes); } }, text);
     $('asks').replaceChildren(el('div', { class: 'told' }, el('b', { text: `“${p.name}” wants to write in your name` }),
-      el('span', { text: 'It can then send in all your chats without asking you each time. Allow it only if you are setting it up right now.' + (p.instead ? ` The “${p.name}” that may write until now stops then.` : '') }),
+      el('span', { text: 'It can then send in all your chats without asking you each time, mark them as read and change settings. Allow it only if you are setting it up right now.' + (p.instead ? ` The “${p.name}” that may write until now stops then.` : '') }),
       el('div', {}, does('Allow', true), does('Don’t allow', false))));
     moved.card = performance.now();
     place = placeOf($('asks').firstChild);
@@ -97,7 +97,7 @@ const programs = (() => {
 
   const ABOUT = {
     asks: (p) => `Wants to write in your name. It asked ${dayAndTime(p.at)}.`,
-    yes: (p) => `May write in your name, in all your chats. You allowed it ${dayAndTime(p.at)}.`,
+    yes: (p) => `May write in your name, in all your chats, and change settings. You allowed it ${dayAndTime(p.at)}.`,
     no: (p) => `May not write in your name. You said no ${dayAndTime(p.at)}.`,
     ended: (p) => `Stopped ${dayAndTime(p.at)}. What still waited stays in its chat, for you to send or delete. To write again it has to ask anew.`,
   };
