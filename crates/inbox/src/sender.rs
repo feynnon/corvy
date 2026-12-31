@@ -75,6 +75,7 @@ pub fn window(outbox: &Arc<Outbox>, folder: &Path) {
     // what became of its files.
     let mine = || lock(&locks.window, For::One, false).ok().flatten();
     let open = outbox.shelf.alone(mine).unwrap_or_else(|_| mine());
+    outbox.says_if_another_hangs();
     let outbox = outbox.clone();
     spawn(move || {
         let both = || -> anyhow::Result<_> {

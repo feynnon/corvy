@@ -370,6 +370,10 @@ it in: that one could take it back meanwhile. What became of a file only the win
   only the window can make it. Opened within ten minutes, also after an update, it goes by
   itself. What was written after it in that chat waits behind it, and goes once those ten
   minutes are over.
+- **If whoever sends hangs**, a window that opens waits for it, and after a minute says why
+  nothing goes (`says_if_another_hangs`). It never sends beside the other one: the order would
+  be gone, and maybe twice the same.
+
 `inbox index` also knows what has arrived: if an answer got lost and the same message
 comes in with its number, "This may not have been sent" goes away by itself (`finds`),
 also in a chat you don't open. The window learns it from `outbox.sqlite`.

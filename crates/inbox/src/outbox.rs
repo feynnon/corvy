@@ -546,6 +546,23 @@ impl Outbox {
         }
     }
 
+    /// Whoever sends until a window does lets go once the answer to what is out is there. If
+    /// it hangs, the user hears why nothing goes. In every_order.rs nobody does.
+    pub fn says_if_another_hangs(self: &Arc<Self>) {
+        #[cfg(test)]
+        if crate::turns::shelf::is_there() {
+            return;
+        }
+        let (me, start, long) = (self.clone(), Moment::now(), self.pace.patience);
+        let waits = move |o: &Out| o.failed.is_none() && !o.waits && o.since.is_none_or(|since| since.elapsed() >= long);
+        std::thread::spawn(move || while !me.sends.load(Ordering::Relaxed) {
+            if start.elapsed() >= long && me.lock().values().flat_map(|c| &c.outs).any(waits) {
+                return me.way.tell(&json!({ "trouble": "What you sent still waits: another part of Corvy is sending and doesn’t answer. It goes as soon as that one is done. If this lasts, restart your Mac." }));
+            }
+            std::thread::sleep(long / 20);
+        });
+    }
+
     /// Another program may have changed what is written down. If it says no, something couldn't be read or
     /// written, and it should look again soon.
     pub fn look(self: &Arc<Self>) -> bool {
@@ -1276,6 +1293,35 @@ mod tests {
         // The window hears what the server calls it.
         let told = c.server.told.lock().unwrap().last().unwrap().clone();
         assert_eq!((&told["out"][0]["id"], &told["out"][0]["event_id"]), (&json!("1"), &json!("$1")));
+    }
+
+    /// Another program sends, and hangs: the user hears why nothing goes, once.
+    #[test]
+    fn if_whoever_sends_hangs_it_says_so() {
+        let mut c = Corvy::new();
+        let told = |c: &Corvy| c.server.told.lock().unwrap().iter().filter(|t| t["trouble"].as_str().is_some_and(|t| t.starts_with("What you sent still waits"))).count();
+        c.restart(Duration::ZERO); // nobody sends yet
+        c.patience(Duration::from_millis(200));
+        c.outbox.says_if_another_hangs();
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(told(&c), 0, "nothing waits");
+        c.post("1", "Hi");
+        assert_eq!(told(&c), 0, "not at once");
+        until("it is said", || told(&c) == 1);
+        c.outbox.begins();
+        all_done(&c);
+        assert_eq!((c.server.got(), told(&c)), (vec!["Hi".to_string()], 1));
+        // This one sends at once.
+        c.restart(Duration::ZERO);
+        c.patience(Duration::from_millis(50));
+        c.server.hangs.lock().map(|hangs| {
+            c.outbox.says_if_another_hangs();
+            c.outbox.begins();
+            c.post("2", "Ho");
+            std::thread::sleep(Duration::from_millis(200));
+            drop(hangs);
+        }).unwrap();
+        assert_eq!(told(&c), 0);
     }
 
     #[test]
