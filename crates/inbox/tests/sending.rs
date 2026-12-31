@@ -9,7 +9,7 @@ mod corvy;
 use corvy::{until, Program, Server, ADA};
 use inbox::config::Owner;
 use inbox::matrix::{text_message, Client};
-use inbox::outbox::{Code, Field, File, Out, Outbox, Packed, Way, PACE};
+use inbox::outbox::{Code, Field, File, Out, Outbox, Pace, Packed, Way, PACE};
 use inbox::sender;
 use inbox::shelf::{Known, Shelf};
 use serde_json::{json, Value};
@@ -24,6 +24,8 @@ struct Corvy {
     all: corvy::Corvy,
     /// What other programs hand over with. It never sends.
     door: Arc<Outbox>,
+    /// What the window told the user about things that aren't right.
+    told: Arc<Mutex<Vec<String>>>,
 }
 
 impl std::ops::Deref for Corvy {
@@ -40,17 +42,22 @@ impl Corvy {
 
     fn with(all: corvy::Corvy) -> Corvy {
         let door = Outbox::open(Shelf::new(all.folder().join("outbox.sqlite")), Box::new(Window::new(all.folder())), PACE);
-        Corvy { all, door }
+        Corvy { all, door, told: Default::default() }
     }
 
     /// `a_window` below, in a program of its own.
     fn window(&self) -> Program {
+        self.window_with(PACE.patience)
+    }
+
+    fn window_with(&self, patience: Duration) -> Program {
         let mut program = self.within(Command::new(std::env::current_exe().unwrap()));
-        program.args(["a_window", "--exact", "--ignored", "--nocapture"]).stdin(Stdio::piped()).stdout(Stdio::piped());
+        program.args(["a_window", "--exact", "--ignored", "--nocapture"]).env("PATIENCE", patience.as_millis().to_string()).stdin(Stdio::piped()).stdout(Stdio::piped());
         let mut program = program.spawn().unwrap();
         let mut says = BufReader::new(program.stdout.take().unwrap()).lines();
         assert!(says.any(|line| line.unwrap().contains("it is open")));
-        std::thread::spawn(move || says.count()); // or it can't say anything at some point
+        let told = self.told.clone();
+        std::thread::spawn(move || says.map_while(Result::ok).filter(|line| line.starts_with("trouble: ")).for_each(|line| told.lock().unwrap().push(line)));
         Program(program)
     }
 
@@ -101,7 +108,11 @@ impl Way for Window {
     }
     fn done(&self, _: &str, _: bool) {}
     fn note(&self, _: &str, _: bool) {}
-    fn tell(&self, _: &Value) {}
+    fn tell(&self, said: &Value) {
+        if !said["trouble"].is_null() {
+            println!("\ntrouble: {}", said["trouble"]);
+        }
+    }
 }
 
 /// No test: the program that `Corvy::window` starts. Each line it reads is a number to
@@ -113,7 +124,8 @@ fn a_window() {
     assert!(folder.starts_with(std::env::temp_dir()), "never where somebody's messages are");
     let way = Window::new(&folder);
     let files = way.files.clone();
-    let outbox = Outbox::open(Shelf::new(folder.join("outbox.sqlite")), Box::new(way), PACE);
+    let patience = Duration::from_millis(std::env::var("PATIENCE").unwrap().parse().unwrap());
+    let outbox = Outbox::open(Shelf::new(folder.join("outbox.sqlite")), Box::new(way), Pace { patience, ..PACE });
     sender::window(&outbox, &folder);
     println!("\nit is open");
     for number in std::io::stdin().lines() {
@@ -212,6 +224,26 @@ fn a_recording_waits_for_the_next_window() {
     until("the one after it goes", || corvy.went("4"));
     let left = left();
     assert_eq!(left.iter().map(|o| (o.id.as_str(), o.failed.as_deref(), o.code, o.lost)).collect::<Vec<_>>(), [("3", Some("Corvy was closed before it went out."), Some(Code::Late), false)]);
+}
+
+/// What is wrong with the others the window says, however it comes to know of it.
+#[test]
+fn the_window_says_that_another_one_hangs_or_found_something_broken() {
+    let corvy = Corvy::new();
+    let told = |what: &str| corvy.told.lock().unwrap().iter().any(|said| said.contains(what));
+    let sends = std::fs::File::create(corvy.folder().join("sending.lock")).unwrap();
+    sends.lock().unwrap();
+    let mut window = corvy.window_with(Duration::from_millis(500));
+    presses(&mut window, "1");
+    until("it says why nothing goes", || told("What you sent still waits"));
+    assert!(corvy.server.got().is_empty() && !told("true"));
+    drop(sends);
+    until("it goes on by itself", || corvy.went("1"));
+    // Somebody found the file broken, and the next one has taken its place.
+    std::fs::File::create(corvy.folder().join("outbox-2.sqlite")).unwrap();
+    corvy.shelf.change(ADA, &[], |lies| lies.outs.push(out("2"))).unwrap();
+    until("it hears of it", || told("true"));
+    until("and sends what lies in the new one", || corvy.went("2"));
 }
 
 /// The answer got lost, and Corvy gave up: it stands there as not sent, but it was.
