@@ -11,7 +11,7 @@ test of its own. Seven turned up in the orders or in what they need to know; thr
 in the first repairs, one of them in the window, where these tests don't look; the last (11) came from longer runs with
 other numbers. The merge gate now goes through 105,000 orders of 25 small plans (78,000 different states) and 1,500 long
 ones at random, in 8 to 10 seconds beside the other tests. Of 27 mistakes built in on purpose it finds 25; the last two
-change nothing that matters. These numbers are from when one program sent; [now two can](#two-programs-that-send).
+change nothing that matters. These numbers are from when one program sent; [now two can](#two-programs-that-send), and [others hand in](#the-door).
 
 ## What must hold
 
@@ -119,6 +119,44 @@ RUNS=20000 PLANS="service hi voice too song yo close close dies trouble trouble 
 
 The locks of macOS, a real file and real programs that are killed are in `crates/inbox/tests/sending.rs`, once with a
 made-up server and once with Tuwunel.
+
+## The door
+
+Then other programs of the user could hand in messages ([the door](../door.md)). In a plan with `service` the third
+program is now such a door: it has a key, and hears what became of each message by its number and `v`. New words: `thumb`
+(a reaction), `ends` (the key ends) and `login` (Corvy is set up anew, so the server takes a number for a new one). What
+must hold as well:
+
+12. What a program has handed in and got an answer for is never lost, also if every program is killed in that moment.
+13. Without a valid key nothing changes. Once it has ended, nothing of that program goes out that wasn't out already.
+14. What a program hears is neither better nor worse than it is: "sent" only if the server has it, and "not sent" of one
+    that may be there only with "it may have arrived".
+15. The door never sends, changes or takes back what the user wrote, or another program.
+16. After a new login nothing that may have arrived goes by itself.
+17. What may be tried again can be, what stands there can be taken back. Only what is out in this moment can't.
+
+What turned up in the code, before it was in use:
+
+- Between "it is written down that this goes out" and sending it, the program that sends could stop to write down
+  something of another chat. In that gap somebody took the message back by what was written, and it went. Now nothing comes
+  between the two; what is behind in other chats is written down before or after.
+- That repair left a chat unsaved for good if the message then didn't go. It catches up in that case, too.
+- A message another program had tried again was only seen by the sender that was pausing if nothing else changed in the
+  same step. Else the user waited for the whole pause. What others did now counts as if the user had done it here.
+- *Try again* through the door also sent what the user had written in that chat and Corvy had given up. Whether that
+  still goes only the user can say, so a program now tries again only its own.
+- Two programs that make `outbox.sqlite` in the same moment: SQLite says "busy" to one of them without waiting. It
+  waits now.
+
+The check now goes through 236,000 states in 383,000 runs, in a minute. Ten long plans held at random, 20,000 times each,
+among them:
+
+```sh
+RUNS=20000 PLANS="service hi too thumb yo close dies ends full shut trouble trouble undo retry doubt again again, service thumb hi login login too yo again again undo retry crash patience, service hi too thumb yo sleep trouble retry undo again full crash patience" cargo test -p inbox looks_around -- --nocapture
+```
+
+The lines themselves, the question, a door that is killed, a full disk and a refusal that comes minutes later are in
+`crates/inbox/tests/door.rs`, with the real programs and a made-up server.
 
 ## Does it find mistakes?
 
