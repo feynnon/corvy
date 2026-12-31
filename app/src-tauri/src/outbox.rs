@@ -534,6 +534,9 @@ impl Outbox {
             }
         }
         self.change(chat, false, |c| {
+            if away && c.hopes(&self.pace) {
+                return; // another ↩ came in this very moment
+            }
             c.tries = 0;
             for o in c.outs.iter_mut().filter(|o| o.failed.is_none() && ((o.id == out.id && o.since == out.since) || (away && !o.waits))) {
                 (o.failed, o.away) = (Some(reason(e)), away);

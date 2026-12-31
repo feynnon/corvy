@@ -1399,3 +1399,26 @@ fn looks_around() {
         None => holds_in_every_order(&plans),
     }
 }
+
+// --- what was found ---------------------------------------------------------------------
+
+/// An order that broke it once. If the code has changed and it can't go exactly that
+/// way any more, all orders of its plan stand in for it.
+fn stays_right(asked: &str, steps: &[Step]) {
+    let plan = plan(asked);
+    match follow(&plan, steps) {
+        Err(broken) => broke(asked, &plan, broken),
+        Ok(taken) if taken.starts_with(steps) => {}
+        Ok(_) => holds_in_every_order(&[asked]),
+    }
+}
+
+const ADA: Who = To("ada");
+
+/// It was given up together with the one before, and had never been tried.
+#[test]
+fn what_is_pressed_as_corvy_gives_up_gets_its_own_try() {
+    stays_right("hi ho trouble patience", &[
+        Press, Goes(Window, Well), Goes(ADA, Well), Goes(ADA, Well), Goes(ADA, Well), Goes(ADA, Silent), Patience, Goes(ADA, Well), Press, Goes(ADA, Well),
+    ]);
+}
