@@ -191,7 +191,7 @@ fn a_program_asks_once_and_the_yes_is_for_its_key() {
     assert_eq!(another(json!({ "hello": 1, "ask": "Watch", "key": OTHER })), "asked", "one question at a time");
     decides(&corvy, KEY, true);
     let hello = door.hears();
-    assert_eq!(hello, json!({ "hello": 1, "as": "Phone", "agent": false, "can": ["send", "react", "file", "again", "take_back", "seen", "revoke", "settings", "set", "put", "read", "get"], "most": { "text": 30000 } }));
+    assert_eq!(hello, json!({ "hello": 1, "as": "Phone", "agent": false, "can": ["send", "react", "file", "again", "take_back", "seen", "revoke", "settings", "set", "put", "read", "get", "accounts"], "most": { "text": 30000 } }));
     // From then on without asking, and asking does no harm.
     Door::with(&corvy, KEY);
     let mut door = Door::of(&corvy);
@@ -606,6 +606,36 @@ fn a_network_without_login_says_so() {
     door.until(&number("1"), "sent");
     door.until(&number("2"), "sent");
     assert_eq!(corvy.server.seen().events.len(), 3);
+}
+
+#[test]
+fn a_program_hears_which_accounts_are_connected_and_waits_for_no_bridge() {
+    let (corvy, mut door) = with_phone();
+    assert_eq!(door.asks(json!({ "do": "accounts" })), json!({ "ok": { "accounts": [] } }), "none is installed");
+    for network in ["whatsapp", "signal"] {
+        std::fs::write(corvy.folder().join(format!("org.local-inbox-none.mautrix-{network}.plist")), "").unwrap();
+    }
+    // Signal has never been connected. WhatsApp's bridge is the second after the server.
+    let bridge = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    std::fs::write(corvy.folder().join("port"), (bridge.local_addr().unwrap().port() - 2).to_string()).unwrap();
+    std::fs::write(corvy.folder().join("provisioning-whatsapp"), "made-up").unwrap();
+    let hangs = bridge.try_clone().unwrap();
+    let (n, m) = (71, 72);
+    door.says(json!({ "n": n, "do": "accounts" }));
+    door.says(json!({ "n": m, "do": "settings" }));
+    let first = door.hears();
+    assert!(first["n"] == m && first["ok"]["settings"].is_array(), "a bridge that hangs holds up nothing else: {first}");
+    drop(hangs.accept().unwrap());
+    let states = |heard: &Value| heard["ok"]["accounts"].as_array().unwrap().iter().map(|a| format!("{} {}", a["network"].as_str().unwrap(), a["state"].as_str().unwrap())).collect::<Vec<_>>();
+    let silent = door.hears();
+    assert_eq!((&silent["n"], states(&silent)), (&n.into(), vec!["signal none".to_string(), "whatsapp silent".into()]));
+    corvy.server.listens(bridge);
+    for (login, state) in [("CONNECTED", "connected"), ("BAD_CREDENTIALS", "logged_out")] {
+        corvy.server.seen().login = Some(login);
+        let heard = door.asks(json!({ "do": "accounts" }));
+        assert_eq!(states(&heard), ["signal none".to_string(), format!("whatsapp {state}")]);
+        assert!(!heard.to_string().contains("+00 made up"), "whose it is, nobody hears: {heard}");
+    }
 }
 
 #[test]

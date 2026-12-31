@@ -159,7 +159,7 @@ impl Server {
             }
             _ if asked.contains("/sync?") => ("200 OK", self.has_new(&asked)),
             _ if asked.contains("/whoami") => match self.seen().login {
-                Some(state) => ("200 OK", json!({ "logins": [{ "state": { "state_event": state } }] })),
+                Some(state) => ("200 OK", json!({ "logins": [{ "name": "+00 made up", "state": { "state_event": state } }] })),
                 None => ("503 Service Unavailable", json!({})),
             },
             _ => ("200 OK", json!({})),

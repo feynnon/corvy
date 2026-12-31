@@ -388,7 +388,7 @@ the same number for good, the same order.
   step with its messages: what isn't out in that moment goes nowhere by itself. The window
   hears of a question through the file, like of a message, and is the only one that answers:
   there is no command for it, on the command line either.
-- **What doesn't lie on the shelf** (settings, where a chat stands, what was read) is done in a
+- **What doesn't lie on the shelf** (settings, where a chat stands, what was read, accounts) is done in a
   thread of its own, `door/beside.rs`: a busy index or a server that is slow holds up nothing the
   user writes. `read` is only passed on for the newest message, because Tuwunel sets the count of
   unread ones to 0 whichever message it is told about (`read_markers.rs` in its source).

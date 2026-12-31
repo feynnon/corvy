@@ -28,7 +28,7 @@ or `no`. What happens later comes by itself, as `is` without `n`.
 
 ```
 → {"hello":1,"key":"…"}
-← {"hello":1,"as":"Name","agent":false,"can":["send","react","file","again","take_back","seen","revoke","settings","set","put","read","get"],"most":{"text":30000}}
+← {"hello":1,"as":"Name","agent":false,"can":["send","react","file","again","take_back","seen","revoke","settings","set","put","read","get","accounts"],"most":{"text":30000}}
 
 → {"n":1,"do":"send","id":"…","chat_id":"!…","text":"…","at":1798700000000,"reply_to":"$…"}
 → {"n":2,"do":"react","id":"…","chat_id":"!…","event_id":"$…","emoji":"👍","on":true}
@@ -42,6 +42,7 @@ or `no`. What happens later comes by itself, as `is` without `n`.
 → {"n":10,"do":"read","chat_id":"!…","event_id":"$…"}
 → {"n":11,"do":"get","event_id":"$…","longest":1600,"into":"/a/folder/of/the/caller"}
 → {"n":12,"do":"file","id":"…","chat_id":"!…","path":"/a/file/of/the/caller.jpg","text":"…","reply_to":"$…","voice":false}
+→ {"n":13,"do":"accounts"}
 
 ← {"n":1,"is":{"id":"…","v":1,"state":"waits"}}
 ←       {"is":{"id":"…","v":2,"state":"waits","code":"away","why":"Corvy’s server isn’t running right now."}}
@@ -51,6 +52,7 @@ or `no`. What happens later comes by itself, as `is` without `n`.
 ← {"n":7,"ok":{"settings":[…],"trouble":[]}}
 ← {"n":11,"ok":{"path":"…","mime":"image/jpeg","bytes":123456}}
 ← {"n":12,"is":{"id":"…","v":1,"state":"waits"}}
+← {"n":13,"ok":{"accounts":[{"network":"signal","state":"connected"}]}}
 ← {"n":1,"no":"no_chat","why":"There is no such chat."}
 ```
 
@@ -105,10 +107,11 @@ or `no`. What happens later comes by itself, as `is` without `n`.
   has it, and it would go on standing there as if it had been sent. `gone` comes once that is
   done, or written down so that it is done as soon as the server is there.
 
-**`settings`, `set`, `put`, `read` and `get` are done beside the rest**: they need the index or the
-server, which may take a while, and nothing that is sent waits for that. So their answers can come
-later than those to what was asked after them. Among each other they keep their order. What was
-asked for before the caller goes is still done.
+**`settings`, `set`, `put`, `read`, `get` and `accounts` are done beside the rest**: they need the
+index, the server or a bridge, which may take a while, and nothing that is sent waits for that. So
+their answers can come later than those to what was asked after them. Among each other they keep
+their order, only `accounts` waits by itself. What was asked for before the caller goes is still
+done.
 
 ## Files
 
@@ -181,6 +184,18 @@ read. The door gives it a name; the same again gives the same path.
 - `set` to what it is already changes nothing and is `ok`. What it changes counts at once, also
   in an open window. There it says "Changed by “Name”", with *Undo*.
 - Nothing is said by itself when a setting changes: ask when they are shown.
+
+## Accounts
+
+`accounts` says for each network whether new messages come. It says nothing about whose
+account it is. A bridge that doesn't answer is waited for up to 8 seconds.
+
+| `state` | |
+|---|---|
+| `connected` | |
+| `logged_out` | It was, and the network has ended that. No new messages come until the user connects it again, in Corvy's window. |
+| `none` | No account of this network is connected. |
+| `silent` | Its bridge doesn't answer. It may be starting: ask again later. |
 
 ## No
 

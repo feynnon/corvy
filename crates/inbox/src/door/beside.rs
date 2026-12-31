@@ -1,8 +1,8 @@
 //! What another program can do at the door besides sending: change the settings, put a
-//! chat somewhere else in the list, say what was read, fetch a picture or a file. None of
-//! that lies on the shelf. It needs the index or the server, and they may take their time:
-//! so it is done beside the conversation, one after the other, and what the user writes
-//! meanwhile waits for none of it.
+//! chat somewhere else in the list, say what was read, fetch a picture or a file, ask which
+//! accounts are connected. None of that lies on the shelf. It needs the index, the server or
+//! a bridge, and they may take their time: so it is done beside the conversation, one after
+//! the other, and what the user writes meanwhile waits for none of it.
 
 use super::{ended, later, no, say, says_no, No, NO_MESSAGE};
 use crate::config::{index_path, AgentAccess, Owner};
@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Sender};
 use std::thread::JoinHandle;
 
-pub(super) const CAN: [&str; 5] = ["settings", "set", "put", "read", "get"];
+pub(super) const CAN: [&str; 6] = ["settings", "set", "put", "read", "get", "accounts"];
 
 /// What came out of it: something that went wrong for now, a no, or what the answer says.
 type Answer = anyhow::Result<Result<Value, No>>;
@@ -37,16 +37,21 @@ impl Beside {
     pub(super) fn new(key: &str) -> Beside {
         let (jobs, lines) = channel::<Value>();
         let (shelf, key) = (Shelf::new(Shelf::path()), key.to_string());
-        let works = std::thread::spawn(move || for line in lines {
-            let said = match as_program(&shelf, &key, |by| does(by, &line)) {
-                Ok(what) => say(&json!({ "n": line["n"], "ok": what })),
+        let works = std::thread::spawn(move || {
+            let answers = |line: &Value| match as_program(&shelf, &key, |by| does(by, line)) {
+                Ok(what) => say(&json!({ "n": line["n"], "ok": what })).is_ok(),
                 // The conversation says it, and is over.
-                Err(No("key", _)) => return,
-                Err(why) => says_no(Some(&line["n"]), why),
+                Err(No("key", _)) => false,
+                Err(why) => says_no(Some(&line["n"]), why).is_ok(),
             };
-            if said.is_err() {
-                return;
-            }
+            std::thread::scope(|all| for line in lines {
+                if line["do"] == "accounts" {
+                    // A bridge that hangs is waited for alone.
+                    all.spawn(move || answers(&line));
+                } else if !answers(&line) {
+                    return;
+                }
+            });
         });
         Beside { jobs, works }
     }
@@ -79,7 +84,8 @@ fn does(by: &str, line: &Value) -> Answer {
         Some("set") => set(by, line),
         Some("put") => put(line),
         Some("read") => read(line),
-        _ => get(line),
+        Some("get") => get(line),
+        _ => accounts().map(Ok),
     }
 }
 
@@ -106,6 +112,21 @@ fn settings() -> anyhow::Result<Value> {
         one
     });
     Ok(json!({ "settings": shown.collect::<Vec<_>>(), "trouble": trouble }))
+}
+
+/// Whether new messages come, for each network. Whose account it is stays here.
+fn accounts() -> anyhow::Result<Value> {
+    let all = crate::accounts(&Owner::load()?);
+    let list = all.as_object().into_iter().flatten().map(|(network, a)| {
+        let state = match a["connected"].as_bool() {
+            Some(true) => "connected",
+            Some(false) if a["login_ended"] == true => "logged_out",
+            Some(false) => "none",
+            None => "silent",
+        };
+        json!({ "network": network, "state": state })
+    });
+    Ok(json!({ "accounts": list.collect::<Vec<_>>() }))
 }
 
 /// Turns one on or off. The window says that this program did.
