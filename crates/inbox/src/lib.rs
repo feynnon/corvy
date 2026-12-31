@@ -40,6 +40,8 @@ pub mod sync;
 pub mod terminal;
 pub mod video;
 pub mod voice;
+/// Built on kqueue, and only the window needs it.
+#[cfg(target_os = "macos")]
 pub mod watch;
 
 use serde_json::{json, Value};
