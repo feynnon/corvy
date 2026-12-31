@@ -58,6 +58,7 @@ export function posting(cmd, args, sent) {
       const it = outsOf(chat).find((o) => o.id === args.id);
       if (!it || it.event_id) throw 'It has been sent already.';
       server.taken.push(args.id);
+      server.takenText = args.text;
       if (server.full) server.page.evaluate(() => window.__heard.outbox({ payload: { back: true, trouble: 'Corvy can’t write down that you took this back.' } }));
       // A recording has one number for good, and may go again.
       if (it?.file?.id === args.id && server.known.delete(args.id)) sent.splice(sent.findLastIndex((s) => s.id === args.id), 1);
@@ -185,6 +186,8 @@ export async function sending({ page, check, out, sent, chats, open }) {
   await page.getByRole('menuitem', { name: 'Don’t send' }).click();
   check(await comes(async () => (await page.locator('#notice').innerText()).startsWith('Back in the field. It may have been sent all the same.')) && (await page.inputValue('#reply')) === 'See you at 7', 'what comes back into the field says so too, if it may have arrived');
   await page.locator('#notice .act').click();
+  // Rust looks whether that is still all of it: the words may be parted from their file.
+  check(server.takenText === 'See you at 7', 'Rust hears which words you saw when you took it back');
   // The disk is full: it may go at the next start, and that is what you read then.
   await press('See you at 8');
   await comes(() => outsOf(LEA).some((o) => o.text === 'See you at 8'));

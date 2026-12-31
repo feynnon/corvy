@@ -842,7 +842,7 @@ impl<'a> Run<'a> {
         let (outbox, everyone) = (self.outbox().unwrap(), self.everyone.clone());
         self.waits_to_take_back = true;
         self.sets_out(Window, move || {
-            let said = outbox.take_back(chat, id);
+            let said = outbox.take_back(chat, id, seen["text"].as_str().unwrap_or_default());
             let street = &mut *everyone.street();
             for thing in street.those(&mine).filter(|t| t.stands == Stands::Leaves) {
                 thing.stands = if said.is_ok() { Stands::Back } else { Stands::Handed };
@@ -1414,6 +1414,13 @@ fn stays_right(asked: &str, steps: &[Step]) {
 }
 
 const ADA: Who = To("ada");
+
+/// Taken back in the very moment in which its words are parted from it: they went all
+/// the same, and once more with the next ↩.
+#[test]
+fn words_parted_from_their_file_are_taken_back_with_it() {
+    stays_right("song back", &[Press, Goes(Window, Well), TakeBack("1-0"), Goes(ADA, Well), Goes(ADA, Well), Goes(Window, Well), Goes(Window, Well)]);
+}
 
 /// It was given up together with the one before, and had never been tried.
 #[test]

@@ -354,22 +354,31 @@ impl Outbox {
 
     /// The user doesn't want it any more. One that is out can't be taken back, nor
     /// one that has gone while they still saw it waiting.
-    /// Says whether an earlier try may have arrived all the same.
-    pub fn take_back(self: &Arc<Self>, chat: &str, id: &str) -> Result<bool, String> {
-        let gone = self.change(chat, false, |c| {
+    /// Says whether an earlier try may have arrived all the same. `words`: those the
+    /// user saw with it. If they were parted from their file in this very moment
+    /// (`apart`), they are meant too, and it is taken back as a whole or not at all.
+    pub fn take_back(self: &Arc<Self>, chat: &str, id: &str, words: &str) -> Result<bool, String> {
+        let (gone, unsure) = self.change(chat, false, |c| {
+            let on_its_way = Err("It is on its way already.".to_string());
             if c.goes.as_deref() == Some(id) {
-                return Err("It is on its way already.".to_string());
+                return on_its_way;
             }
-            let place = c.place(id).ok_or("It has been sent already.")?;
+            let mut place = c.place(id).ok_or("It has been sent already.")?;
+            let mut unsure = c.outs[place].unsure;
+            if !words.is_empty() && c.outs[place].text.is_empty() {
+                let text = text_of(id);
+                let Some(before) = c.place(&text).filter(|_| c.goes.as_ref() != Some(&text)) else { return on_its_way };
+                unsure |= c.outs.remove(before).unsure;
+                place = c.place(id).expect("it stood behind its words");
+            }
             c.stirred += 1;
             let gone = c.outs.remove(place);
             // Its number is that of its file (voice.rs), which can be sent again.
             if gone.recording().is_some() {
                 c.known.retain(|known| known != id);
             }
-            Ok(gone)
+            Ok((gone, unsure))
         })?;
-        let unsure = gone.unsure;
         if let Some(file) = gone.file {
             self.way.done(&file.id, false);
         }
@@ -508,7 +517,7 @@ impl Outbox {
             let Some(place) = c.place(id) else { return };
             let file = &mut c.outs[place];
             let text = Out {
-                id: format!("{id}-text"),
+                id: text_of(id),
                 text: std::mem::take(&mut file.text),
                 reply_to: file.reply_to.take(),
                 at: file.at,
@@ -550,6 +559,11 @@ impl Outbox {
             }
         });
     }
+}
+
+/// The number of the words that go before their file.
+fn text_of(id: &str) -> String {
+    format!("{id}-text")
 }
 
 /// The first that can go. One that waits for its files holds up those after it.
@@ -681,8 +695,8 @@ pub fn again(chat_id: String, id: String) -> Res {
 }
 
 #[tauri::command(async)]
-pub fn take_back(chat_id: String, id: String) -> Res {
-    Ok(json!({ "unsure": outbox_or()?.take_back(&chat_id, &id)? }))
+pub fn take_back(chat_id: String, id: String, text: String) -> Res {
+    Ok(json!({ "unsure": outbox_or()?.take_back(&chat_id, &id, text.trim())? }))
 }
 
 /// Everything that isn't sent yet, when the window starts: also when only the
@@ -915,8 +929,8 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(1));
         until("it is asked", || c.server.asked.load(Ordering::Relaxed) == 1);
         // It is out, so it can't be taken back. The one after it can.
-        assert_eq!(c.outbox.take_back(CHAT, "1").unwrap_err(), "It is on its way already.");
-        assert!(!c.outbox.take_back(CHAT, "2").unwrap(), "it never went out");
+        assert_eq!(c.outbox.take_back(CHAT, "1", "").unwrap_err(), "It is on its way already.");
+        assert!(!c.outbox.take_back(CHAT, "2", "").unwrap(), "it never went out");
         assert!(c.stand().is_empty(), "nothing is said to have failed");
         drop(hangs);
         all_done(&c);
@@ -965,7 +979,7 @@ mod tests {
         c.post("4", "4");
         all_done(&c);
         assert_eq!((c.server.got(), c.stand().len()), (vec!["4".to_string()], 3));
-        c.outbox.take_back(CHAT, "2").unwrap();
+        c.outbox.take_back(CHAT, "2", "").unwrap();
         c.outbox.again(CHAT, "3");
         all_done(&c);
         assert_eq!(c.server.got(), ["4", "1", "3"]);
@@ -979,7 +993,7 @@ mod tests {
         c.server.moods(&[Refuses]);
         c.outbox.post(CHAT, vec![recording("v1")], None);
         all_done(&c);
-        c.outbox.take_back(CHAT, "v1").unwrap();
+        c.outbox.take_back(CHAT, "v1", "").unwrap();
         for _ in 0..2 {
             c.outbox.post(CHAT, vec![recording("v1")], None);
             all_done(&c);
@@ -1001,7 +1015,7 @@ mod tests {
             let ready = c.server.packs.lock().unwrap();
             c.outbox.post(CHAT, vec![first(recording("v1"))], None);
             until("it is being made ready", || c.server.packing.load(Ordering::Relaxed));
-            c.outbox.take_back(CHAT, "v1").unwrap();
+            c.outbox.take_back(CHAT, "v1", "").unwrap();
             c.outbox.post(CHAT, vec![recording("v1")], None);
             drop(ready);
             all_done(&c);
@@ -1026,7 +1040,7 @@ mod tests {
         all_done(&c);
         assert_eq!(c.server.got(), [" [b.jpg]", "Four", "One"]);
         assert_eq!(c.stand().len(), 1);
-        c.outbox.take_back(CHAT, "2").unwrap();
+        c.outbox.take_back(CHAT, "2", "").unwrap();
         assert_eq!(*c.server.done.lock().unwrap(), [("f-3".to_string(), true), ("f-2".into(), false)], "their copies aren't needed any more");
     }
 
@@ -1067,7 +1081,7 @@ mod tests {
             c.server.moods(&[mood]);
             c.post("1", "See you at 7");
             until("the first try is over", || c.outbox.lock()[CHAT].tries == 1);
-            assert_eq!(c.outbox.take_back(CHAT, "1").unwrap(), unsure);
+            assert_eq!(c.outbox.take_back(CHAT, "1", "").unwrap(), unsure);
             all_done(&c);
             assert_eq!(c.server.got().len(), usize::from(mood == Silent), "it isn't tried again");
             assert!(c.stand().is_empty() && c.written().is_empty());
@@ -1142,7 +1156,7 @@ mod tests {
         let c = Corvy::new();
         c.post("1", "One");
         all_done(&c);
-        assert_eq!(c.outbox.take_back(CHAT, "1").unwrap_err(), "It has been sent already.");
+        assert_eq!(c.outbox.take_back(CHAT, "1", "").unwrap_err(), "It has been sent already.");
     }
 
     /// Corvy ended while the message was out. The server got it, or it didn't.
@@ -1237,7 +1251,7 @@ mod tests {
         // Taken back meanwhile, they aren't wanted any more, and hold up nobody.
         c.outbox.post(CHAT, vec![Out { waits: true, ..out("3", "Three") }], None);
         c.post("4", "Four");
-        c.outbox.take_back(CHAT, "3").unwrap();
+        c.outbox.take_back(CHAT, "3", "").unwrap();
         c.outbox.post(CHAT, vec![file("3-0", "c.jpg", "picture", "Three")], Some("3"));
         all_done(&c);
         assert_eq!(c.server.got().last().unwrap(), "Four");
@@ -1262,11 +1276,11 @@ mod tests {
         // What went or was deleted meanwhile is gone with the next that can be.
         c.outbox.post("!ben:x", vec![Out { waits: true, ..out("3", "Three") }], None);
         may(0o500);
-        c.outbox.take_back("!ben:x", "3").unwrap();
+        c.outbox.take_back("!ben:x", "3", "").unwrap();
         assert_eq!(warned(), 1, "there is nothing to lose");
         c.outbox.post("!cleo:x", vec![Out { waits: true, ..out("5", "Five") }], None);
         assert_eq!(warned(), 2, "it had worked meanwhile");
-        c.outbox.take_back("!cleo:x", "5").unwrap();
+        c.outbox.take_back("!cleo:x", "5", "").unwrap();
         may(0o700);
         assert_eq!(c.written().len(), 1);
         c.outbox.post("!ben:x", vec![Out { waits: true, ..out("4", "Four") }], None);

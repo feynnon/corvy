@@ -197,7 +197,7 @@ async function takeBack(chat, all, keep) {
   if (!outs.length) return;
   if (keep) outs.reverse();
   for (const o of outs) o.leaves = true;
-  const known = (o) => o.posted || !o.failed, ask = (o) => inTurn('take_back', { chatId: chat, id: o.id });
+  const known = (o) => o.posted || !o.failed, ask = (o) => inTurn('take_back', { chatId: chat, id: o.id, text: o.text || '' });
   // An earlier try may have arrived, though the answer didn't: only Rust knows that.
   let maybe = outs.some((o) => o.unsure);
   const heardSo = mayStillGo; // then that is what has to be read, and not this
