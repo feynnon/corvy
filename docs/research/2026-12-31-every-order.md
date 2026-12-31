@@ -158,6 +158,30 @@ RUNS=20000 PLANS="service hi too thumb yo close dies ends full shut trouble trou
 The lines themselves, the question, a door that is killed, a full disk and a refusal that comes minutes later are in
 `crates/inbox/tests/door.rs`, with the real programs and a made-up server.
 
+## What a second look found
+
+On the evening of 2026-12-31 another agent went over all of it, with real files, programs that were killed and the window,
+before anything was in use. Some of what it found no order of steps could have shown, as this check took it for right or
+doesn't have it:
+
+- **A broken file.** Several programs that noticed it at the same time put it aside one after the other, and with it the new
+  one that took its place. With 4 programs in 250 runs a message that was said to be written down was gone in 14, and a good
+  file put aside in 37. Since then nothing is renamed ([how](../architecture.md)): none in 250. If the program that
+  always runs had found it first, the window never said so.
+- **A voice message that wasn't ready** was given up as soon as the window closed, also for an update of a few seconds. This
+  check had an exception for just that. It is gone: whatever is given up in its first ten minutes counts as a mistake.
+- **Taking back what a network had refused** happens at once in the window, and the server hears it later. If it said
+  "too many requests" then, it was never asked again.
+- **A time that can't be**, in one message through the door, kept the window from drawing that chat and from sending there.
+- **Clicks.** The question of another program moved under the second click of a double one, and buttons in the settings
+  under the first. What was moved a moment ago can't be clicked now.
+- **If the program that sends hangs**, the window waited and said nothing.
+
+Each has a test that failed before.
+
+Left for later: if a program hangs in the middle of a step, it holds the whole file, and each request waits for it, a window
+that opens about 20 seconds. Nothing is lost by it.
+
 ## Does it find mistakes?
 
 Built in one at a time, tests run, taken out again:

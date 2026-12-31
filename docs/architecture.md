@@ -227,8 +227,8 @@ sent them and when (`app/ui/album.js`, [research](research/2026-12-29-albums.md)
 that it gets the time to the millisecond, and of a deleted picture that it was one.
 
 A reaction is an `m.reaction` event, and taking it back is a redaction of it
-(`react.rs`). Only the app can do either: a reaction is a message in your name, so
-there is no MCP tool and no command for it. Which ones a chat takes is said by its
+(`react.rs`). A reaction is a message in your name, so there is no MCP tool and no command
+for either: only the app can do that, and a program that you have let in ([the door](door.md)). Which ones a chat takes is said by its
 bridge in the room's state (`com.beeper.room_features`) and kept in
 `rooms.reactions_each`, how many one person can give (0 none, 99 no limit), and
 `rooms.reactions_only`, the list if there is one. Without that state there is no
