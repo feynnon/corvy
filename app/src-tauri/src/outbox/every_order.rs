@@ -181,6 +181,8 @@ struct Thing {
     maybe: bool,
     /// What went anew from the field answers something, unlike before.
     answers: bool,
+    /// `Run::slept`, when it was written.
+    slept: Duration,
 }
 
 #[derive(Clone, Hash)]
@@ -362,11 +364,11 @@ struct Run<'a> {
     seen: BTreeMap<Who, u64>,
     /// What each sender took last.
     mine: BTreeMap<Who, Out>,
-    /// `stirred`, when it began to wait.
+    /// `did`, when it began to wait.
     waits: BTreeMap<Who, u32>,
     /// What just met nobody, and has to wait a moment.
     met_nobody: BTreeMap<Who, String>,
-    /// What is on the disk, as far as the plan has one that gets full.
+    /// What is on the disk, as far as the plan has trouble with it.
     written: Vec<u8>,
     /// The line in outbox.rs from which a sender begins anew.
     next: u32,
@@ -375,17 +377,24 @@ struct Run<'a> {
     others: usize,
     typed: bool,
     /// Those that wait for files.
-    places: BTreeMap<&'static str, Written>,
+    places: BTreeMap<&'static str, (Written, i64)>,
     /// What the window called last, if that was `post`.
     last: Option<(&'static str, Vec<Out>, Option<&'static str>)>,
     count: usize,
     full: bool,
+    /// How long the Mac slept or Corvy was closed, all in all.
+    slept: Duration,
+    /// How often the user did something in a chat.
+    did: BTreeMap<&'static str, u32>,
     /// The user has pressed it, and has seen what they saw then.
     waits_to_take_back: bool,
     /// `standing`, when it could last be seen.
     stood: BTreeMap<&'static str, bool>,
     steps: Vec<Step>,
 }
+
+/// The messages of a chat, and which ↩ or Try again put each of them there.
+type Waiting = Vec<(String, Option<Instant>)>;
 
 impl<'a> Run<'a> {
     fn new(plan: &'a Plan) -> Run<'a> {
@@ -410,6 +419,8 @@ impl<'a> Run<'a> {
             last: None,
             count: 0,
             full: false,
+            slept: Duration::ZERO,
+            did: Default::default(),
             waits_to_take_back: false,
             stood: Default::default(),
             steps: vec![],
@@ -464,7 +475,13 @@ impl<'a> Run<'a> {
         let n = self.who[&who];
         let (from, many) = (self.world.at(n), self.world.many());
         let before = if matches!(who, To(_)) { None } else { self.look(|chats| self.mark_of(chats)) };
+        let stood = matches!(who, Window | Other).then(|| self.waiting()).flatten();
         self.world.step(n, go);
+        if let (Some(stood), Some(stands)) = (stood, self.waiting()) {
+            for chat in stands.iter().filter(|(chat, outs)| stood.get(*chat) != Some(outs)).map(|(chat, _)| chat) {
+                *self.did.entry(name(chat)).or_default() += 1;
+            }
+        }
         if let To(chat) = who {
             // Once a sender has begun anew, it knows only the message it took, and how
             // its steps went since.
@@ -507,20 +524,27 @@ impl<'a> Run<'a> {
         }
     }
 
+    fn did(&self, chat: &str) -> u32 {
+        self.did.get(chat).copied().unwrap_or_default()
+    }
+
+    fn waiting(&self) -> Option<BTreeMap<String, Waiting>> {
+        self.look(|chats| chats.iter().map(|(chat, c)| (chat.clone(), c.outs.iter().map(|o| (o.id.clone(), o.since)).collect())).collect())
+    }
+
     /// Who meets nobody waits a moment, as long as there is hope, and goes on at once
     /// when the user does something.
     fn pauses(&mut self, who: Who, chat: &str, from: &At, go: Go) {
         let how = if let Go::On(how) = go { HOWS[how] } else { Well };
         let wrong = match (from, self.world.at(self.who[&who])) {
             (At::Waits { .. }, At::Waits { .. }) => {
-                let stirred = self.look(|chats| chats[chat].stirred);
-                (stirred != self.waits.get(&who).copied()).then_some("goes on waiting, although the user did something")
+                (Some(self.did(chat)) != self.waits.get(&who).copied()).then_some("goes on waiting, although the user did something")
             }
             (_, At::Waits { .. }) => {
                 self.met_nobody.remove(&who);
                 let new = |o: &Out| o.failed.is_none() && o.since.is_some_and(|s| s.elapsed() < PACE.patience);
-                let (stirred, hope) = self.look(|chats| (chats[chat].stirred, chats[chat].outs.iter().any(new))).unwrap();
-                self.waits.insert(who, stirred);
+                let hope = self.look(|chats| chats[chat].outs.iter().any(new)).unwrap();
+                self.waits.insert(who, self.did(chat));
                 (!hope).then_some("doesn't give up, although it has been long enough")
             }
             (At::Does(what), _) if matches!(how, Gone | Deaf | Silent) => {
@@ -532,6 +556,14 @@ impl<'a> Run<'a> {
         };
         if let Some(why) = wrong {
             self.everyone.wrong(format!("who sends in {chat} {why}"));
+        }
+        // It goes out in this moment. By now the user may have said it elsewhere.
+        if let (At::Lock { .. }, At::Does(what)) = (from, self.world.at(self.who[&who])) && let Some(id) = what.strip_prefix("sends ") {
+            let mine = self.look(|chats| chats[chat].outs.iter().find(|o| o.id == id).map(|o| names(&json!(o)))).flatten().unwrap_or_default();
+            let late = self.everyone.street().those(&mine).any(|t| self.slept - t.slept >= PACE.young);
+            if late {
+                self.everyone.wrong(format!("{id} goes by itself, long after ↩"));
+            }
         }
     }
 
@@ -691,7 +723,7 @@ impl<'a> Run<'a> {
                 let everyone = self.everyone.clone();
                 self.sets_out(Window, move || {
                     drafts::keep_draft(chat.into(), words.into(), None).unwrap();
-                    everyone.street().things.insert(words, Thing { chat, by: Window, place: 0, stands: Stands::Typed, maybe: false, answers: false });
+                    everyone.street().things.insert(words, Thing { chat, by: Window, place: 0, stands: Stands::Typed, maybe: false, answers: false, slept: Duration::ZERO });
                 });
             }
             Press => {
@@ -699,7 +731,7 @@ impl<'a> Run<'a> {
                 (self.pressed, self.typed) = (self.pressed + 1, false);
                 let id = self.number();
                 if later {
-                    self.places.insert(id, self.plan.written[self.pressed - 1]);
+                    self.places.insert(id, (self.plan.written[self.pressed - 1], self.world.wall()));
                     self.writes(Window, chat, &[words]);
                     let place = Out { id: id.into(), at: self.world.wall(), text: words.into(), waits: true, ..Default::default() };
                     self.posts(chat, vec![place], None);
@@ -718,12 +750,13 @@ impl<'a> Run<'a> {
                 self.calls_post(Other, chat, parts, None);
             }
             Come(id) => {
-                let Written { chat, words, files, .. } = self.places.remove(id).unwrap();
-                let parts = self.parts(id, words, files);
-                // They come in the place of the one that waited.
-                let place = self.everyone.street().things[words].place;
+                let (Written { chat, words, files, .. }, at) = self.places.remove(id).unwrap();
+                let mut parts = self.parts(id, words, files);
+                parts.iter_mut().for_each(|p| p.at = at);
+                // They come in the place of the one that waited, and are as old.
+                let (place, slept) = { let one = &self.everyone.street().things[words]; (one.place, one.slept) };
                 self.writes(Window, chat, files);
-                self.everyone.street().those(files).for_each(|t| t.place = place);
+                self.everyone.street().those(files).for_each(|t| (t.place, t.slept) = (place, slept));
                 self.posts(chat, parts, Some(id));
             }
             Twice => {
@@ -771,6 +804,7 @@ impl<'a> Run<'a> {
             }
             Sleep => {
                 self.may.sleep -= 1;
+                self.slept += Duration::from_secs(660);
                 self.world.passes(Duration::from_secs(660), true);
             }
             Full | NotFull => {
@@ -814,7 +848,7 @@ impl<'a> Run<'a> {
         for name in names.iter().filter(|n| !n.is_empty()) {
             let place = things.values().map(|t| t.place + 1).max().unwrap_or(1);
             let maybe = things.get(name).is_some_and(|t| t.maybe);
-            things.insert(name, Thing { chat, by, place, stands: Stands::Pressed, maybe, answers: false });
+            things.insert(name, Thing { chat, by, place, stands: Stands::Pressed, maybe, answers: false, slept: self.slept });
         }
     }
 
@@ -880,7 +914,9 @@ impl<'a> Run<'a> {
         (self.who, self.seen, self.mine, self.works, self.places) = Default::default();
         (self.waits, self.met_nobody) = Default::default();
         (self.last, self.typed) = (None, false);
+        self.waits_to_take_back = false;
         if later {
+            self.slept += Duration::from_secs(660);
             self.world.passes(Duration::from_secs(660), true);
         }
         {
@@ -897,14 +933,19 @@ impl<'a> Run<'a> {
     /// was written next still stands in the field.
     fn what_is_left(&self) -> bool {
         let next = self.plan.written.get(self.pressed).map_or("", |w| w.words);
-        let left: BTreeSet<&str> = drafts::queued(&drafts::path()).unwrap().iter().flat_map(|(_, outs)| outs).flat_map(|o| names(&json!(o))).collect();
+        let left: Vec<&str> = drafts::queued(&drafts::path()).unwrap().iter().flat_map(|(_, outs)| outs).flat_map(|o| names(&json!(o))).collect();
         let field: Vec<(String, String)> = drafts::drafts().unwrap().as_object().unwrap().iter().map(|(chat, d)| (chat.clone(), d["text"].as_str().unwrap().into())).collect();
         let street = &mut *self.everyone.street();
         street.excused |= street.warned[0];
         let warned = std::mem::take(&mut street.warned);
         let got: BTreeSet<&str> = street.got.iter().flat_map(|(.., names)| names).map(String::as_str).collect();
+        let after = street.things.values().map(|t| t.place + 1).max().unwrap_or(1);
         for (name, thing) in &mut street.things {
             thing.maybe |= warned[0];
+            // It stands where it stood when that could last be written down.
+            if let Some(i) = left.iter().position(|n| n == name).filter(|_| warned[0]) {
+                thing.place = after + i;
+            }
             let (sent, typed) = (left.contains(name) || got.contains(*name), field.iter().any(|(_, text)| text == name));
             let was_typed = self.plan.typed && self.plan.written.iter().any(|w| w.words == *name);
             if was_typed && matches!(thing.stands, Stands::Typed | Stands::Pressed) && sent == typed {
@@ -955,7 +996,8 @@ impl<'a> Run<'a> {
         again.sort_by_key(|n| things.get(n).map(|t| t.place));
         for n in again {
             let last = things.values().map(|t| t.place + 1).max().unwrap_or(0);
-            things.get_mut(n).unwrap().place = last;
+            let thing = things.get_mut(n).unwrap();
+            (thing.place, thing.slept) = (last, self.slept);
         }
     }
 
@@ -1103,7 +1145,7 @@ impl<'a> Run<'a> {
     /// Two runs with the same mark can go on in the same ways. Of time only that
     /// counts which the code asks for.
     fn mark(&self) -> u64 {
-        let stirred = |who: &Who| if let To(chat) = who { self.look(|chats| chats.get(*chat).map(|c| c.stirred)).flatten() == self.waits.get(who).copied() } else { false };
+        let stirred = |who: &Who| matches!(who, To(chat) if self.waits.get(who).is_some_and(|did| *did != self.did(chat)));
         let who: Vec<_> = self.who.iter().map(|(who, n)| (who, label(&self.world.at(*n)), self.seen[who], stirred(who))).collect();
         let mine: Vec<_> = self.mine.iter().map(|(who, mine)| {
             let To(chat) = who else { unreachable!() };
@@ -1116,7 +1158,7 @@ impl<'a> Run<'a> {
         let street = self.everyone.street();
         let got: BTreeSet<_> = street.got.iter().map(|(_, id, names)| (id, names)).collect();
         let window: Vec<_> = street.window.iter().map(|(chat, (_, outs))| (chat, outs.iter().map(mark_of_shown).collect::<Vec<_>>())).collect();
-        let mut things: Vec<_> = street.things.iter().map(|(n, t)| (t.place, *n, t.stands, t.maybe, t.answers)).collect();
+        let mut things: Vec<_> = street.things.iter().map(|(n, t)| (t.place, *n, t.stands, t.maybe, (t.answers, self.slept - t.slept >= PACE.young))).collect();
         things.sort_by_key(|(place, ..)| *place);
         let things: Vec<_> = things.into_iter().map(|(_, n, stands, maybe, answers)| (n, stands, maybe, answers)).collect();
         let last = self.last.as_ref().filter(|_| self.may.twice > 0).map(|(_, parts, instead)| (parts.iter().map(|p| p.id.clone()).collect::<Vec<_>>(), instead));
@@ -1133,7 +1175,7 @@ impl<'a> Run<'a> {
         let street = self.everyone.street();
         let got: BTreeSet<_> = street.got.iter().map(|(_, id, names)| (id, names)).collect();
         let recordings: Vec<_> = street.files.values().filter(|f| f.name.starts_with(VOICE)).map(|f| (f.name, f.maybe, f.went)).collect();
-        let mut things: Vec<_> = street.things.iter().map(|(n, t)| (t.place, *n, t.stands, t.maybe, t.answers)).collect();
+        let mut things: Vec<_> = street.things.iter().map(|(n, t)| (t.place, *n, t.stands, t.maybe, (t.answers, self.slept - t.slept >= PACE.young))).collect();
         things.sort_by_key(|(place, ..)| *place);
         let things: Vec<_> = things.into_iter().map(|(_, n, stands, maybe, answers)| (n, stands, maybe, answers)).collect();
         mark((disk, got, recordings, things, street.warned, street.excused, self.may, self.pressed, self.others, self.full))
@@ -1322,6 +1364,7 @@ fn shortest(plan: &Plan, broken: Broken) -> Broken {
 fn broke(what: &str, plan: &Plan, broken: Broken) -> ! {
     let (steps, why) = shortest(plan, broken);
     let mut run = Run::new(plan);
+    run.may.again = u8::MAX; // `check_the_end` tries again as often as it takes
     let story: String = steps.iter().map(|step| { run.does(*step); format!("  {step:?}: {}\n", run.stands()) }).collect();
     panic!("{what}: {why}\n{story}{steps:?}")
 }
@@ -1399,8 +1442,8 @@ fn holds_in_every_order(plans: &[&str]) {
 
 // --- what is gone through at each check ------------------------------------------------
 
-const ONE: [&str; 12] = [
-    "hi trouble crash", "hi full crash", "hi trouble sleep again", "hi quit trouble", "hi fine full crash", "typed hi back anew crash",
+const ONE: [&str; 13] = [
+    "hi trouble crash", "hi full crash", "hi trouble sleep again", "picture sleep crash", "hi quit trouble", "hi fine full crash", "typed hi back anew crash",
     "song trouble back", "song crash back", "picture crash again back", "voice crash again", "voice trouble back anew", "broken hi again back",
 ];
 const SEVERAL: [&str; 10] = [
@@ -1412,7 +1455,7 @@ const MIXED: [&str; 6] = [
     "hi picture song voice yo later ho trouble trouble trouble trouble trouble crash crash back back back anew anew again again again patience sleep twice",
     "hi voice ho broken song trouble trouble trouble back back anew anew again again patience crash",
     "typed hi ho hey yo trouble trouble trouble crash crash back back anew anew again again",
-    "hi voice song later full full crash back back anew trouble trouble again",
+    "hi voice song later full full crash back back anew trouble trouble again sleep",
     "hi song voice ho fine crash back trouble trouble again full",
     "hi too later also voice trouble trouble trouble back anew again crash patience",
 ];
@@ -1449,13 +1492,13 @@ fn looks_around() {
 // --- what was found ---------------------------------------------------------------------
 
 /// An order that broke it once. If the code has changed and it can't go exactly that
-/// way any more, all orders of its plan stand in for it.
+/// way any more, all orders of its plan stand in for it, or the first of them.
 fn stays_right(asked: &str, steps: &[Step]) {
     let plan = plan(asked);
     match follow(&plan, steps) {
         Err(broken) => broke(asked, &plan, broken),
         Ok(taken) if taken.starts_with(steps) => {}
-        Ok(_) => holds_in_every_order(&[asked]),
+        Ok(_) => if let Err(broken) = all_orders(&plan, 30_000) { broke(asked, &plan, broken) },
     }
 }
 
