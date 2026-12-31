@@ -280,7 +280,8 @@ goes on into another chat: the window says which message (`pass_on`), Rust looks
 whether it can go and what the chat takes (`passing.rs`) and gets the file from the server
 on this Mac. A picture, a video and a voice message get a name that says only what they are,
 since their own can say when they were sent and on which network. From there on it is a file
-like any other. What others sent is only opened in a sandbox, a voice message too
+like any other. A program that you have let in can pass one on the same way
+([the door](door.md)). What others sent is only opened in a sandbox, a voice message too
 (`corvy sound-plain`), and so are the programs of macOS that do it: `avconvert` and `afinfo`
 have no network, no clipboard and no settings of other programs, and read, of what is the
 user's, this one file (`files::confined`); `qlmanage` has a sandbox of its own. `make_ready` copies the file into a

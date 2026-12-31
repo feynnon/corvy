@@ -42,7 +42,8 @@ or `no`. What happens later comes by itself, as `is` without `n`.
 → {"n":10,"do":"read","chat_id":"!…","event_id":"$…"}
 → {"n":11,"do":"get","event_id":"$…","longest":1600,"into":"/a/folder/of/the/caller"}
 → {"n":12,"do":"file","id":"…","chat_id":"!…","path":"/a/file/of/the/caller.jpg","text":"…","reply_to":"$…","voice":false}
-→ {"n":13,"do":"accounts"}
+→ {"n":13,"do":"file","id":"…","chat_id":"!…","of":"$…","text":"…","reply_to":"$…"}      the file of a message goes on into this chat
+→ {"n":14,"do":"accounts"}
 
 ← {"n":1,"is":{"id":"…","v":1,"state":"waits"}}
 ←       {"is":{"id":"…","v":2,"state":"waits","code":"away","why":"Corvy’s server isn’t running right now."}}
@@ -52,7 +53,7 @@ or `no`. What happens later comes by itself, as `is` without `n`.
 ← {"n":7,"ok":{"settings":[…],"trouble":[]}}
 ← {"n":11,"ok":{"path":"…","mime":"image/jpeg","bytes":123456}}
 ← {"n":12,"is":{"id":"…","v":1,"state":"waits"}}
-← {"n":13,"ok":{"accounts":[{"network":"signal","state":"connected"}]}}
+← {"n":14,"ok":{"accounts":[{"network":"signal","state":"connected"}]}}
 ← {"n":1,"no":"no_chat","why":"There is no such chat."}
 ```
 
@@ -132,6 +133,24 @@ in the format the network takes as one.
 - `no: not_here`: this chat doesn't take it, `why` says what is in the way. `no: no_file`: there is no
   file at that place, or it can't be read.
 - `no: later`: Corvy's server isn't there. As with a text, what is written after it stands behind it.
+
+**`of`** instead of `path` passes on what a message has: a picture, a video, a voice message or a
+file, from any chat into any other. The caller needn't have it. There is either a `path` or an
+`of`, else it is `bad`.
+
+- It goes as when the window passes it on: made ready like any other, and it says nothing about who
+  sent it or in which chat. Pictures and videos lose their name, files keep it. A voice message goes as
+  one, or as a sound where the chat takes none, so `voice` says nothing here.
+- **Only the file goes on.** What was written with it goes if the caller puts it into `text`. A
+  message that is only words goes with `send`.
+- `no: not_here`: it can't go, and `why` says so: it was meant to be seen once, this chat takes nothing
+  like it or nothing that large, or it isn't on this Mac (then it is only in the network's own app, and
+  doesn't come by itself). `no: no_message`: it isn't there any more, or the caller may not see it.
+  `no: no_file`: there is no file in it.
+- As with `path` the answer comes once the server has the new file, and what is handed in for that chat
+  meanwhile waits behind it. `later`: the server isn't there, or doesn't have the file yet.
+- **The same again** is right also when the message has gone meanwhile. What counts is which message it is of.
+- An album is one `file` for each of its pictures.
 
 **`get`** fetches what a message has and puts it into a folder of the caller, only for the user to
 read. The door gives it a name; the same again gives the same path.

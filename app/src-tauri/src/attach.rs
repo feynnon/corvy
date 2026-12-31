@@ -21,7 +21,6 @@ use inbox::files::{self, Preparing, Ready, Taken};
 use inbox::matrix::{passes, Client};
 use inbox::passing::{self, Passing};
 use inbox::store::Store;
-use inbox::voice::Way;
 
 /// So many in one chat at once, as WhatsApp does it.
 const MOST: usize = 30;
@@ -357,10 +356,7 @@ fn make(app: &tauri::AppHandle, id: &str) {
         let program = std::env::current_exe()?;
         if let Some(passed) = &passed {
             write_down(from, &fetched_soon(passed, stop)?)?;
-            let way = if passed.voice { Way::of(&store, chat)? } else { None };
-            // As one that was recorded here. If that can't be, because it is too long
-            // for this chat or damaged, or none is taken here, the file goes as it is.
-            if let Some(ready) = way.and_then(|way| way.pass_on(&program, from, folder, passed.seconds).ok()) {
+            if let Some(ready) = passed.spoken(&store, chat, &program, from, folder)? {
                 return Ok(ready);
             }
         }

@@ -964,6 +964,78 @@ fn what_cant_go_as_a_file_says_why() {
     assert_eq!(waiting(&corvy, ADA).len(), 2);
 }
 
+/// The caller names a message: its file never leaves the Mac for that.
+#[test]
+fn the_file_of_a_message_goes_on_into_another_chat() {
+    let (corvy, mut door) = with_phone();
+    let samples: Vec<f32> = (0..inbox::sound::RATE * 2).map(|i| (i as f32 / 20.0).sin() / 2.0).collect();
+    let has = |event: &str, kind: &str, name: &str, mime: &str, more: Value| {
+        let mut content = json!({ "msgtype": kind, "body": name, "url": format!("mxc://x/{}", &event[1..]), "info": { "mimetype": mime } });
+        content.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        (ADA.to_string(), json!({ "type": "m.room.message", "event_id": event, "sender": "@ada:x", "origin_server_ts": now(), "content": content }))
+    };
+    {
+        let mut seen = corvy.server.seen();
+        seen.files = vec![("x/photo".into(), include_bytes!("../../../app/src-tauri/icons/128x128.png").to_vec()), ("x/plan".into(), b"%PDF-1.7 made up".to_vec()), ("x/said".into(), inbox::sound::wav(&samples))];
+        seen.events.extend([
+            has("$photo", "m.image", "IMG-20261230-WA0007.png", "image/png", json!({})), has("$plan", "m.file", "A plan.pdf", "application/pdf", json!({})),
+            has("$said", "m.audio", "said.wav", "audio/wav", json!({ "org.matrix.msc3245.voice": {}, "info": { "mimetype": "audio/wav", "duration": 2000 } })),
+            has("$once", "m.image", "x.png", "image/png", json!({ "com.beeper.view_limited": { "type": "count", "count": 1 } })),
+            has("$large", "m.file", "x.zip", "application/zip", json!({ "info": { "mimetype": "application/zip", "size": 9_000_000_000_u64 } })),
+            has("$song", "m.audio", "x.mp3", "audio/mpeg", json!({ "info": { "mimetype": "audio/mpeg", "size": 9_000_000_000_u64 } })),
+            has("$lost", "m.image", "x.png", "image/png", json!({})), has("$never", "m.image", "x.png", "image/png", json!({ "url": null })),
+            has("$deleted", "m.file", "x.pdf", "application/pdf", json!({})),
+            (ADA.into(), json!({ "type": "m.room.redaction", "event_id": "$gone", "sender": "@ada:x", "origin_server_ts": now(), "redacts": "$deleted", "content": { "redacts": "$deleted" } })),
+        ]);
+    }
+    assert!(corvy.program("index").arg("--once").status().unwrap().success());
+    let on = |n: &str, chat: &str, message: &str, text: &str| json!({ "do": "file", "id": number(n), "chat_id": chat, "of": message, "text": text });
+    let path = |mut line: Value| { line["path"] = "/a/b".into(); line };
+    for (line, why) in [
+        (path(on("9", BEN, "$plan", "")), "bad"), (on("9", BEN, HELLO, ""), "no_file"), (on("9", BEN, "$none", ""), "no_message"), (on("9", BEN, "$deleted", ""), "no_message"),
+        (on("9", "!none:x", "$plan", ""), "no_chat"), (on("9", BEN, "$once", ""), "not_here"), (on("9", BEN, "$large", ""), "not_here"), (on("9", BEN, "$song", ""), "not_here"),
+        (on("9", BEN, "$lost", ""), "not_here"), (on("9", BEN, "$never", ""), "not_here"), (on("9", BEN, "$plan", "No words go with it here"), "apart"),
+    ] {
+        assert_eq!(door.no(line.clone()), why, "{line}");
+    }
+    let why = |door: &mut Door, message: &str| door.asks(on("9", BEN, message, ""))["why"].as_str().unwrap().to_string();
+    assert_eq!(why(&mut door, "$once"), "That was meant to be seen once, so it can’t be forwarded.");
+    assert_eq!(why(&mut door, "$large"), "This chat takes up to 209 MB.");
+    assert!(waiting(&corvy, BEN).is_empty());
+
+    // Each is made ready as the window does it, and says nothing about where it was.
+    for (n, message, name, looks) in [("1", "$photo", "Picture.", "picture"), ("2", "$plan", "A plan.pdf", "file"), ("3", "$said", "Voice message.", "voice")] {
+        assert_eq!(door.is(on(n, BEN, message, ""))["state"], "waits");
+        let lie = waiting(&corvy, BEN).pop().unwrap();
+        let file = lie.file.unwrap();
+        assert!(file.name.starts_with(name) && file.looks == looks, "{} {}", file.name, file.looks);
+        let content = lie.content.unwrap();
+        let seen = corvy.server.seen();
+        let (at, bytes) = seen.files.last().unwrap();
+        assert_eq!((&content["url"], *bytes == b"%PDF-1.7 made up"), (&format!("mxc://{at}").into(), message == "$plan"));
+        assert!(!content.to_string().contains("WA0007") && !content.to_string().contains(message), "{content}");
+    }
+    // Its number is known: also if the message has gone meanwhile.
+    let files = corvy.server.seen().files.len();
+    corvy.server.seen().events.push((ADA.into(), json!({ "type": "m.room.redaction", "event_id": "$gone2", "sender": "@ada:x", "origin_server_ts": now(), "redacts": "$plan", "content": { "redacts": "$plan" } })));
+    assert!(corvy.program("index").arg("--once").status().unwrap().success());
+    assert_eq!(door.is(on("2", BEN, "$plan", ""))["state"], "waits");
+    assert_eq!((door.no(on("2", BEN, "$photo", "")), door.no(on("2", ADA, "$plan", ""))), ("taken".into(), "taken".into()));
+    assert_eq!(corvy.server.seen().files.len(), files);
+
+    // The server is away: it holds its place, as a file of the caller's own does.
+    let there = std::fs::read(corvy.folder().join("owner.json")).unwrap();
+    let nobody = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    std::fs::write(corvy.folder().join("owner.json"), json!({ "homeserver": format!("http://{nobody}"), "user_id": "@owner:x", "access_token": "made-up" }).to_string()).unwrap();
+    assert_eq!((door.no(on("4", BEN, "$photo", "")), door.no(text("5", BEN))), ("later".into(), "later".into()));
+    std::fs::write(corvy.folder().join("owner.json"), there).unwrap();
+    assert_eq!(door.is(on("4", BEN, "$photo", ""))["state"], "waits");
+    assert_eq!(door.is(text("5", BEN))["state"], "waits");
+    let _service = corvy.service();
+    door.until(&number("5"), "sent");
+    until("all are there", || corvy.server.seen().events.iter().filter(|(chat, event)| chat == BEN && event["sender"] == "@owner:x").count() == 5);
+}
+
 #[test]
 fn a_file_for_a_server_that_isnt_there_holds_its_place() {
     let nobody = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();

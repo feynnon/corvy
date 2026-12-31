@@ -10,8 +10,9 @@ use anyhow::{bail, Result};
 use rusqlite::OptionalExtension;
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::path::Path;
 
-use crate::files::Taken;
+use crate::files::{Ready, Taken};
 use crate::kinds;
 use crate::store::Store;
 use crate::voice;
@@ -65,9 +66,17 @@ impl Passing {
 
     /// Why this chat doesn't take it, in a few words, as far as one can say so
     /// before it is made ready.
-    fn refused(&self, taken: &Taken, server: u64) -> Option<String> {
+    pub fn refused(&self, taken: &Taken, server: u64) -> Option<String> {
         let speaks = self.voice && taken.voice(&voice::FORMATS).is_some_and(|(_, _, longest)| longest.is_none_or(|most| self.seconds < most));
         if speaks { None } else { taken.refuses(&self.mime, self.size, server) }
+    }
+
+    /// If someone speaks in it: as one that was recorded here. If that can't be, because it
+    /// is too long for this chat or damaged, or none is taken there, the file goes as it is.
+    /// `from`: where it lies.
+    pub fn spoken(&self, store: &Store, chat: &str, program: &Path, from: &Path, folder: &Path) -> Result<Option<Ready>> {
+        let way = if self.voice { voice::Way::of(store, chat)? } else { None };
+        Ok(way.and_then(|way| way.pass_on(program, from, folder, self.seconds).ok()))
     }
 }
 

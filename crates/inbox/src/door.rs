@@ -247,7 +247,7 @@ fn agent(events: &Receiver<Event>) -> std::io::Result<()> {
         match line.as_ref().map(|line| (line.get("n"), line["do"].as_str())) {
             None => says_no(None, No("bad", "This line can’t be read.".into()))?,
             Some((None, _)) => {}
-            Some((n, Some("send" | "react"))) => says_no(n, No("not_here", "Agents may not write in this chat.".into()))?,
+            Some((n, Some("send" | "react" | "file"))) => says_no(n, No("not_here", "Agents may not write in this chat.".into()))?,
             Some((n, _)) => says_no(n, No("unknown", "This Corvy can’t do that for agents.".into()))?,
         }
     }
@@ -465,8 +465,8 @@ impl Talk {
                     return no("bad", "There is no text in it.");
                 }
                 out.sum = checksum(&json!(["send", chat, text, line["reply_to"].as_str()]).to_string());
-            } else if !word("path").is_some_and(|path| path.starts_with('/')) {
-                return no("bad", "It doesn’t say where the file is.");
+            } else if word("path").is_some() == word("of").is_some() || word("path").is_some_and(|path| !path.starts_with('/')) {
+                return no("bad", "It says either where the file is, or which message has it.");
             }
             (out.text, out.reply_to) = (text.trim().into(), word("reply_to"));
         }
