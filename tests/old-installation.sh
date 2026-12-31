@@ -40,7 +40,7 @@ clean_up() {
 }
 trap clean_up EXIT
 ok() { echo "ok   $1"; }
-fail() { echo "FAIL $1" >&2; echo "  services: $(services)" >&2; tail -n 5 "$logs"/*.out.log >&2 || true; exit 1; }
+fail() { echo "FAIL $1" >&2; echo "  services: $(services)" >&2; tail -n 5 "$logs"/*.out.log "$top/app.log" >&2 || true; exit 1; }
 is() { if [[ "$2" == "$3" ]]; then ok "$1"; else fail "$1: want '$2', got '$3'"; fi; }
 within() {  # SECONDS WHAT COMMAND…
   local end=$((SECONDS + $1)) what="$2"; shift 2
@@ -77,7 +77,7 @@ open_app() {  # SECONDS: opens it that long, and notes what the window shows
   local e=() v
   for v in "${moved[@]}"; do e+=(--env "$v"); done
   rm -f "$top/window.json"
-  open -n -g -W "${e[@]}" --env "LOCAL_INBOX_WINDOW_AT=$WINDOW_AT" --env "LOCAL_INBOX_SELFTEST=$top/window.json" --env "LOCAL_INBOX_SELFTEST_FOR=$1" "$mine"
+  open -n -g -W --stderr "$top/app.log" "${e[@]}" --env "LOCAL_INBOX_WINDOW_AT=$WINDOW_AT" --env "LOCAL_INBOX_SELFTEST=$top/window.json" --env "LOCAL_INBOX_SELFTEST_FOR=$1" "$mine"
 }
 said() { jq -r '.page.update // "(no word)"' "$top/window.json" 2>/dev/null || echo "(it wrote nothing down)"; }
 as_before() {  # WHAT
