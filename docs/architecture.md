@@ -107,8 +107,8 @@ Corvy.app/Contents
     opens, so nothing overwrites it and the window names it. The one from before the app
     stays. Of what a copy replaces, the last stays in `before-app/replaced` for the same
     14 days; if the power goes between the two steps, it comes back first.
-  - A server gets two minutes for its first answer, and ten if it runs without ending: a
-    new version may write a large store anew.
+  - A server gets two minutes for its first answer, and ten if it doesn't end again
+    and again: a new version may write a large store anew. Ending once says nothing.
   - If an old program doesn't run any more, perhaps because it doesn't open the newer
     data, it is the app after all, for all of them (`only_on`). One that is broken there
     waits for a new version, and the window says which; the others run. Not if it is the
