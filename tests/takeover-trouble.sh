@@ -9,7 +9,7 @@
 #   WINDOW_AT=X,Y tests/takeover-trouble.sh Corvy.app [NAME…]
 #
 # NAME: only these of the cases below; each starts with a fresh copy of the old
-# installation. KEEP_GOING=1 goes through all, whatever fails. Takes three hours.
+# installation. KEEP_GOING=1 goes through all, whatever fails. Takes three and a half hours.
 set -euo pipefail
 source "$(dirname "$0")/old-installation.sh"
 shift
@@ -85,8 +85,8 @@ server_that_reads_it() {
 # As after a restart of the Mac, whatever the cut has left.
 server_starts() { launchctl bootstrap "gui/$uid" "$agents/$labels.tuwunel.plist" 2>/dev/null || true; }
 runs_from() { grep -q "<string>$2" "$agents/$labels.$1.plist"; }  # SERVICE FOLDER
-moves_to() {  # SERVICE FOLDER: waits for the moment when it does
-  local end=$((SECONDS + 200))
+moves_to() {  # SERVICE FOLDER [SECONDS]: waits for the moment when it does
+  local end=$((SECONDS + ${3:-200}))
   until runs_from "$1" "$2"; do (( SECONDS < end )) || fail "$1 never moved"; sleep 0.05; done
 }
 cut_off_when() {  # SERVICE: setup, until it has moved
@@ -376,7 +376,8 @@ old_server_ran_on() {
 # launchd file back.
 server_came_late() {
   local setup
-  newer_server "trap 'sleep 5; exit' TERM; until [ -e '$home/go' ]; do sleep 1; done"
+  newer_server "trap 'sleep 5; exit' TERM; end=\$((\$(date +%s) + 20))
+until [ -e '$home/go' ]; do [ \$(date +%s) -lt \$end ] || exit 1; sleep 1; done"
   env "${moved[@]}" "$programs/inbox" setup 2>/dev/null & setup=$!
   moves_to tuwunel "$mine/"
   within 200 "it goes back" grep -q going_back "$kept/stage.json"
@@ -422,6 +423,75 @@ END
   still_the_last
 }
 
+# An update has a server that changes the data and never answers. The power goes while
+# the app waits for it, and once more on the way back. Then the copy from right before
+# the update is the only place with a message that a server opens. Nobody knows whether
+# it lacks another one, so it isn't used; but it stays, and somebody can.
+only_copy_stays() {
+  local setup
+  cut_off_when tuwunel; server_starts
+  one_more
+  server_that_fails; touch "$programs/inbox"
+  env "${moved[@]}" "$programs/inbox" setup 2>/dev/null & setup=$!
+  within 60 "the new server has changed its data" grep -q changed "$current"
+  cut_off "$programs/inbox setup"; wait $setup || true
+  server_starts
+  env "${moved[@]}" "$programs/inbox" setup 2>/dev/null & setup=$!
+  moves_to tuwunel "$data/bin/"
+  cut_off "$programs/inbox setup"; wait $setup || true
+  refused "A copy of everything from before is in $kept/data. A later one of your chats is in $kept/again" inbox setup
+  stays "all are there"
+  launchctl bootout "gui/$uid/$labels.tuwunel"; sleep 3
+  mv "$data/tuwunel/db" "$home/"; cp -Rcp "$kept/again/tuwunel/db" "$data/tuwunel/"
+  server_starts
+  within 60 "the old server runs with it" matrix GET account/whoami
+  still_the_last
+  open_app 60
+  as_before "the next start goes back"
+  is "… and the copy goes" "" "$(ls "$kept" | grep again)"
+  nothing_lost
+}
+
+# The way back from a server that never answers. The old one doesn't run either, but
+# comes up for a moment while the networks move, and a message comes. A copy would be
+# without it.
+server_in_between() {
+  local setup
+  instead_of mautrix-slack "$now" <<END
+"$programs/real-mautrix-slack" "\$@" &
+trap 'sleep 15; kill \$!; wait; exit' TERM
+wait
+END
+  cut_off_when index; server_starts
+  mv "$data/bin/tuwunel" "$data/bin/tuwunel-real"
+  cat > "$top/program" <<END
+#!/bin/sh
+[ "\$1" != --version ] || exec "$data/bin/tuwunel-real" "\$@"
+[ ! -e "$home/over" ] || exit 1
+i=0; until grep -q "<string>$data/bin/" "$agents/$labels.mautrix-whatsapp.plist"; do
+  i=\$((i + 1)); [ \$i -lt 45 ] || exit 1; sleep 0.2
+done
+"$data/bin/tuwunel-real" "\$@" &
+until [ -e "$home/over" ]; do sleep 0.2; done
+kill \$!; wait; exit 1
+END
+  chmod +x "$top/program"; mv "$top/program" "$data/bin/tuwunel"
+  instead_of tuwunel 99.1 <<<'exit 1'; touch "$programs/inbox"
+  env "${moved[@]}" "$programs/inbox" setup 2>"$top/said" & setup=$!
+  moves_to mautrix-whatsapp "$data/bin/" 500
+  until matrix GET account/whoami >/dev/null 2>&1; do runs_from mautrix-slack "$mine/" || fail "it came too late"; sleep 0.1; done
+  say "Bees 2" >/dev/null
+  runs_from mautrix-slack "$mine/" || fail "the message came too late"
+  touch "$home/over"
+  ! wait $setup || fail "it should have failed"
+  grep -q "nor put it back: the store for your chats" "$top/said" || fail "it says: $(cat "$top/said")"
+  mv "$data/bin/tuwunel-real" "$data/bin/tuwunel"
+  open_app 60
+  as_before "with a server that runs it is all as before"
+  nothing_lost
+  still_the_last
+}
+
 # The new server never answers, and the old Slack doesn't run any more. But the old
 # server does. Nothing may take it away: not somebody who wants to go back, and not
 # the next version, whose server doesn't run either.
@@ -454,7 +524,8 @@ old_server_is_better() {
   still_the_last
 }
 
-# The new server works, and only it opens its data from then on. Slack doesn't run.
+# The new server works, and only it opens its data from then on. Slack doesn't run. In
+# the next version it does, but the server is busy with its data for a while at first.
 server_that_answered() {
   local setup
   newer_server; instead_of mautrix-slack "$now" <<<'sleep 40; exit 1'
@@ -466,8 +537,12 @@ server_that_answered() {
   all_from_the_app
   nothing_lost
   still_the_last
-  repaired mautrix-slack
-  put_right "a new version puts it right"
+  repaired mautrix-slack; repaired tuwunel
+  newer_server "[ -e '$home/until' ] || echo \$((\$(date +%s) + 150)) > '$home/until'
+while [ \$(date +%s) -lt \$(cat '$home/until') ]; do sleep 1; done"
+  touch "$programs/inbox"
+  put_right "a new version puts it right, and gets the time that takes" 330
+  still_the_last
 }
 
 # The way there is cut off, and the app is updated before it goes on: to one that
@@ -755,7 +830,7 @@ login_lost() {
 cases=("$@")
 (( $# )) || cases=(not_opened port_taken killed_once another_copy quit_before_the_check slow_before dead_before no_room no_room_any_more
   power_cut power_cut_on_the_way_back migrated_and_failed server_migrated_and_failed server_nobody_watched server_that_answered
-  old_server_ran_on server_came_late server_answered_once old_server_is_better
+  old_server_ran_on server_came_late server_answered_once old_server_is_better only_copy_stays server_in_between
   migrated_and_undone newer_than_the_app updated_meanwhile newer_server_meanwhile cut_off_from_the_data copy_that_stays no_way_back
   only_slow one_stays quit_in_between updated_to_a_broken_one removed_meanwhile deleted_while_it_waits without_programs login_lost)
 bad=()

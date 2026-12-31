@@ -209,9 +209,14 @@ fn copy() -> PathBuf {
 }
 
 /// A second copy of the server's data, from right before another server than the
-/// one from before the app came to it. It goes when that one answers.
+/// one from before the app came to it. It goes when a server answers. Until then it
+/// may be the only one with the newest messages that any server opens.
 fn copy_again() -> PathBuf {
     kept().join("again")
+}
+
+fn is_copied_again() -> bool {
+    copy_again().join("tuwunel").exists()
 }
 
 /// The copy of the server's data that this run has made, as long as no server has
@@ -264,6 +269,11 @@ pub(super) fn keep_copy(service: &str) -> Result<()> {
 fn copy_data(service: &str, copy: &Path) -> Result<()> {
     if service == SERVER {
         no_way_back();
+        if copy == copy_again() && is_copied_again() {
+            // Left there by a run that was cut off. Since then that server has had the
+            // data, and nobody knows what it did to it.
+            return Ok(());
+        }
     }
     // The window may be open and write to the index as well.
     let index = config::index_path();
@@ -355,6 +365,8 @@ fn use_copy(copy: &Path) -> Result<()> {
         }
     } else if this_time.exists() {
         delete(&last_time.into_iter().map(|(_, dir)| dir).collect::<Vec<_>>());
+        // Only if nothing is in it any more.
+        let _ = fs::remove_dir(copy);
     }
     went
 }
@@ -382,7 +394,9 @@ pub fn copy_from_before() -> Option<(PathBuf, i64)> {
 
 /// It holds chats, so it doesn't stay for good.
 pub(super) fn clear_old_copy() {
-    let old = || Record::load().is_some_and(|r| (r.only_on || matches!(r.stage, Stage::Moved | Stage::Back)) && is_past(r.at, COPY_KEPT));
+    // Not as long as the server doesn't run: perhaps no other data can be opened.
+    let runs = |r: &Record| r.only_on && r.answered || matches!(r.stage, Stage::Moved | Stage::Back);
+    let old = || Record::load().is_some_and(|r| runs(&r) && is_past(r.at, COPY_KEPT));
     if !old() || !copy().exists() && !replaced().exists() {
         return;
     }
@@ -445,7 +459,7 @@ pub(crate) fn free_space(dir: &Path) -> Option<u64> {
 }
 
 /// The process that launchd has for a service.
-fn process(service: &str) -> Option<String> {
+pub(super) fn process(service: &str) -> Option<String> {
     let said = launchctl(&["print", &address(service).ok()?]).ok()?;
     String::from_utf8_lossy(&said.stdout).lines().find_map(|l| l.trim().strip_prefix("pid = ").map(str::to_string))
 }
@@ -507,12 +521,6 @@ pub(super) fn not_steady(services: &[String], patience: Duration) -> Vec<String>
 
 pub(super) const PATIENCE: Duration = Duration::from_secs(60);
 
-/// Whether the server ends again and again, as one does that can't open its data.
-fn server_keeps_ending() -> bool {
-    let first = process(SERVER);
-    wait(12, server_answers).is_err() && loaded(SERVER).unwrap_or(false) && (first.is_none() || process(SERVER) != first)
-}
-
 // --- there -------------------------------------------------------------------
 
 /// Moves the services to this app, or goes on with it, with setup.lock held.
@@ -530,8 +538,9 @@ pub(super) fn take_over(start: &[&str], say: &dyn Fn(Step)) -> Result<()> {
     };
     let Err(why) = fits.and_then(|()| go_on(&mut record, &start, say)) else { return Ok(()) };
     let silent = why.is::<NoAnswer>();
-    // An app whose server has run before is still the better one.
-    if record.only_on && (record.answered || !silent) {
+    // An app whose server has run before is still the better one, and so is one whose
+    // server is only slow.
+    if record.only_on && (record.answered || !keeps_ending(&why)) {
         return Err(waits_for_a_new_version(&why));
     }
     eprintln!("taking over failed, putting everything back: {why:#}");
@@ -565,6 +574,9 @@ fn meet_this_app(record: &mut Record) -> Result<()> {
         // Its data has changed since the copy. If this one can't go on with it, one
         // from right now is the way back; until it answers, so it is asked before
         // anything can start it once more.
+        if server_answers() {
+            delete(&[copy_again()]);
+        }
         swap(s, &text, || copy_data(s, &copy_again()))?;
         wait_for_server()?;
         delete(&[copy_again()]);
@@ -699,10 +711,14 @@ fn waits_for_a_new_version(why: &anyhow::Error) -> anyhow::Error {
 }
 
 fn where_the_copy_is() -> String {
-    if !copy().exists() {
-        return String::new();
+    let mut there = String::new();
+    if copy().exists() {
+        there += &format!(". A copy of everything from before is in {}", copy().display());
     }
-    format!(". A copy of everything from before is in {}", copy().display())
+    if is_copied_again() {
+        there += &format!(". A later one of your chats is in {}", copy_again().display());
+    }
+    there
 }
 
 // --- and back ----------------------------------------------------------------
@@ -744,7 +760,7 @@ fn go_back(mut record: Record, silent: bool) -> Result<Now> {
     // Also those that weren't there before the app, and have just been stopped.
     let went = put_data_back().and_then(|()| go_on(&mut record, &used_bridges(), &|_| {}));
     if let Err(e) = &went
-        && e.is::<NoAnswer>()
+        && (keeps_ending(e) || runs && e.is::<NoAnswer>())
     {
         eprintln!("nor does the app's server run, back again: {e:#}");
         (record.asked, record.only_on, record.answered) = (asked, false, false);
@@ -768,17 +784,6 @@ fn back(record: &Record) -> (Vec<String>, Vec<anyhow::Error>) {
     // Once more, right before it stops: see WAY_BACK.
     server_answers();
     let mut trouble = put_back(false);
-    if let Some(copy) = way_back()
-        && trouble.iter().any(|e| e.is::<NoAnswer>())
-        && server_keeps_ending()
-    {
-        eprintln!("the server doesn't open its data any more; it gets the copy");
-        no_way_back();
-        let used = fs::read_to_string(kept_plist(SERVER)).map_err(Into::into).and_then(|text| swap(SERVER, &text, || use_copy(&copy)));
-        if let Err(e) = used.and_then(|()| wait_for_server()) {
-            eprintln!("{e:#}");
-        }
-    }
     let mut late = not_steady(&old, PATIENCE);
     if !late.is_empty() || !trouble.is_empty() {
         // Again for all: one may only have been slow to stop or to start.
@@ -788,7 +793,9 @@ fn back(record: &Record) -> (Vec<String>, Vec<anyhow::Error>) {
     if !late.is_empty() {
         trouble.insert(0, anyhow!(did_not_start(&late)));
     }
-    delete(&[copy_again()]);
+    if !late.iter().any(|s| s == SERVER) {
+        delete(&[copy_again()]);
+    }
     (late, trouble)
 }
 
@@ -812,10 +819,27 @@ fn put_back(again: bool) -> Vec<anyhow::Error> {
         let waits = s == SERVER && (!again || matches!(started, Ok(true)));
         must(started.map(drop));
         if waits {
-            must(wait_for_server());
+            // Before anything else moves, and nobody asks the server meanwhile.
+            must(wait_for_server().or_else(try_the_copy));
         }
     }
     trouble
+}
+
+/// The old server doesn't run with what the app's has left. It gets the copy, if
+/// nothing can have come since.
+fn try_the_copy(why: anyhow::Error) -> Result<()> {
+    let Some(copy) = way_back().filter(|_| keeps_ending(&why) && loaded(SERVER).unwrap_or(false)) else { return Err(why) };
+    eprintln!("the server doesn't open its data any more; it gets the copy");
+    no_way_back();
+    swap(SERVER, &fs::read_to_string(kept_plist(SERVER))?, || use_copy(&copy))?;
+    wait_for_server()
+}
+
+/// Whether it is a server that ends again and again, as one does that can't open
+/// its data. One that runs and doesn't answer may only be slow.
+fn keeps_ending(why: &anyhow::Error) -> bool {
+    why.downcast_ref::<NoAnswer>().is_some_and(|n| !n.lives)
 }
 
 /// Unless somebody has changed it since.
