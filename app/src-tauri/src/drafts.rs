@@ -14,8 +14,19 @@ use std::io::{ErrorKind, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
+
+#[cfg(not(test))]
+use std::sync::{Mutex, MutexGuard};
+#[cfg(not(test))]
+mod disk {
+    pub use super::whole;
+    pub use std::fs::{copy, exists, read, remove_file, rename};
+}
+// The same, but outbox/every_order.rs can say who goes next, and end Corvy
+// in the middle of it.
+#[cfg(test)]
+use crate::turns::{disk, Mutex, MutexGuard};
 
 #[derive(Default, Serialize, Deserialize)]
 struct Draft {
@@ -41,12 +52,15 @@ pub fn path() -> PathBuf {
 #[cfg(test)]
 pub fn path() -> PathBuf {
     thread_local!(static FOLDER: tempfile::TempDir = tempfile::tempdir().unwrap());
-    FOLDER.with(|folder| folder.path().join("drafts.json"))
+    crate::turns::folder().unwrap_or_else(|| FOLDER.with(|folder| folder.path().into())).join("drafts.json")
 }
 
 fn my_turn() -> MutexGuard<'static, ()> {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-    ONE_AT_A_TIME.lock().unwrap_or_else(|broken| broken.into_inner())
+    let one = &ONE_AT_A_TIME;
+    #[cfg(test)]
+    let one = crate::turns::own(one);
+    one.lock().unwrap_or_else(|broken| broken.into_inner())
 }
 
 /// Files that were put aside, until the window has said so.
@@ -65,13 +79,13 @@ fn unseen() -> MutexGuard<'static, BTreeMap<PathBuf, Option<BTreeSet<String>>>> 
 /// an error, never a reason to begin anew: the next write would take all of it
 /// along. What is broken for good, all of it or a part, is put aside as it was.
 fn read(at: &Path) -> std::io::Result<Drafts> {
-    let mut bytes = std::fs::read(at);
+    let mut bytes = disk::read(at);
     for _ in 0..3 {
         if bytes.as_ref().is_ok() || bytes.as_ref().is_err_and(|e| e.kind() == ErrorKind::NotFound) {
             break;
         }
         std::thread::sleep(Duration::from_millis(20));
-        bytes = std::fs::read(at);
+        bytes = disk::read(at);
     }
     let bytes = match bytes {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Drafts::new()),
@@ -92,12 +106,12 @@ fn read(at: &Path) -> std::io::Result<Drafts> {
     }
     if broken {
         let name = |n: usize| at.with_file_name(if n == 1 { "drafts-broken.json".into() } else { format!("drafts-broken-{n}.json") });
-        let aside = (1..).map(name).find(|to| !to.exists()).expect("there is always a next number");
+        let aside = (1..).map(name).find(|to| !there(to)).expect("there is always a next number");
         // First what is good in it, whole and on the disk: if that can't be, all
         // stays as it is.
         let new = written(at, &good)?;
-        std::fs::copy(at, &aside)?;
-        std::fs::rename(new, at)?;
+        disk::copy(at, &aside)?;
+        disk::rename(new, at)?;
         ASIDE.lock().unwrap_or_else(|broken| broken.into_inner()).push(aside);
     }
     Ok(good)
@@ -113,18 +127,26 @@ fn trouble(at: &Path) -> Option<String> {
 
 /// The old file stays until the new one is whole.
 fn write(at: &Path, all: &Drafts) -> std::io::Result<()> {
-    std::fs::rename(written(at, all)?, at)
+    disk::rename(written(at, all)?, at)
+}
+
+fn there(at: &Path) -> bool {
+    disk::exists(at).unwrap_or(false)
 }
 
 /// The new file, beside the old one. One that Corvy didn't get to finish holds
 /// what was written too, so it goes with the next.
 fn written(at: &Path, all: &Drafts) -> std::io::Result<PathBuf> {
     let new = at.with_extension("json.tmp");
-    let _ = std::fs::remove_file(&new);
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?;
-    file.write_all(&serde_json::to_vec(all)?)?;
-    before_its_name(&file)?;
+    let _ = disk::remove_file(&new);
+    disk::whole(&new, &serde_json::to_vec(all)?)?;
     Ok(new)
+}
+
+pub fn whole(new: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(new)?;
+    file.write_all(bytes)?;
+    before_its_name(&file)
 }
 
 /// What is in it is on the disk before the name it gets next, also if the power
@@ -147,7 +169,7 @@ fn change(at: &Path, chat: &str, how: impl FnOnce(&mut Draft, bool)) -> std::io:
     how(&mut draft, known);
     if !draft.text.is_empty() || !draft.out.is_empty() {
         all.insert(chat.into(), draft);
-    } else if !at.exists() {
+    } else if !there(at) {
         return Ok(());
     }
     write(at, &all)

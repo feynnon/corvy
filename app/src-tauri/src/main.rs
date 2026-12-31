@@ -30,6 +30,8 @@ mod attach;
 mod drafts;
 mod outbox;
 mod recorder;
+#[cfg(test)]
+mod turns;
 mod voice;
 
 // Commands are `async` so they run off the main thread: a slow bridge or a

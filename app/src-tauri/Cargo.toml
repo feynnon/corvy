@@ -37,3 +37,5 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 
 [dev-dependencies]
 tempfile = "3"
+# Threads that take turns as a test wants it (src/turns.rs).
+corosensei = "0.3"

@@ -24,11 +24,17 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 use tauri::Emitter;
 
 use crate::{attach, drafts, voice, Res};
+
+#[cfg(not(test))]
+use std::{sync::{Condvar, Mutex, MutexGuard}, thread::{sleep, spawn}, time::Instant};
+// The same, but every_order.rs can say who goes next.
+#[cfg(test)]
+use crate::turns::{sleep, spawn, Condvar, Instant, Mutex, MutexGuard};
 
 /// One message on its way: a text, or a file with or without one.
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -78,6 +84,11 @@ pub struct Out {
 }
 
 impl Out {
+    /// A recording has one number for good, and its message has the same (voice.rs).
+    fn recording(&self) -> Option<&str> {
+        self.file.as_ref().map(|f| f.id.as_str()).filter(|id| *id == self.id)
+    }
+
     /// For how long of the time since ↩ the Mac slept, or Corvy didn't run.
     fn missed(&self) -> Duration {
         let ago = Duration::from_millis((now() - self.at).max(0) as u64);
@@ -214,9 +225,12 @@ impl Chat {
     }
 }
 
+#[cfg(not(test))]
 fn now() -> i64 {
     jiff::Timestamp::now().as_millisecond()
 }
+#[cfg(test)]
+use crate::turns::wall as now;
 
 pub struct Outbox {
     at: PathBuf,
@@ -249,6 +263,7 @@ impl Outbox {
         chats.iter().for_each(|chat| self.go(chat));
     }
 
+    #[cfg_attr(test, track_caller)]
     fn lock(&self) -> MutexGuard<'_, BTreeMap<String, Chat>> {
         self.chats.lock().unwrap_or_else(|broken| broken.into_inner())
     }
@@ -342,7 +357,7 @@ impl Outbox {
             c.stirred += 1;
             let gone = c.outs.remove(place);
             // Its number is that of its file (voice.rs), which can be sent again.
-            if gone.file.as_ref().is_some_and(|f| f.id == id) {
+            if gone.recording().is_some() {
                 c.known.retain(|known| known != id);
             }
             Ok(gone)
@@ -399,7 +414,7 @@ impl Outbox {
         let start = Instant::now();
         let busy = || self.lock().values().any(|c| c.works && c.tries == 0);
         while busy() && start.elapsed() < patience {
-            std::thread::sleep(Duration::from_millis(10));
+            sleep(Duration::from_millis(10));
         }
     }
 
@@ -415,7 +430,7 @@ impl Outbox {
             c.works = true;
         }
         let (me, chat) = (self.clone(), chat.to_string());
-        std::thread::spawn(move || {
+        spawn(move || {
             let work = || while let Some(out) = me.next(&chat) { me.one(&chat, out) };
             if catch_unwind(AssertUnwindSafe(work)).is_err() {
                 me.change(&chat, false, |c| {
@@ -679,9 +694,13 @@ pub fn outbox() -> Res {
 }
 
 #[cfg(test)]
+mod every_order;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use inbox::matrix::{Away, NoAnswer, Refused};
+    use std::sync::Mutex;
 
     /// What the server does with the next message.
     #[derive(Clone, Copy, PartialEq)]
