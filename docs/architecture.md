@@ -98,20 +98,23 @@ Corvy.app/Contents
     a bridge which ended after a second was never connected. The server's data gets it if
     no server has answered a single time since the copy was made, neither the app's nor
     the old one, and the old one ends again and again: then nothing can have come since.
-    Only the run that made the copy can know that, and it doesn't write it down. After a
-    cut the copy stays where it is, and a server that doesn't open its data stands still
-    and the window says so: better than messages that are gone. If the app is another one
-    by then, its server gets a copy of its own right before it touches the data
-    (`before-app/again`), which goes as soon as that server answers or everything is back;
-    the one from before the app stays. Of what a copy replaces, the last stays in
-    `before-app/replaced` for the same 14 days; if the power goes between the two steps, it
-    comes back first.
+    Only the run that made the copy can know that, it doesn't write it down, and it
+    decides before the networks move. After a cut the copy stays where it is, and a server
+    that doesn't open its data stands still and the window says so: better than messages
+    that are gone. If the app is another one by then, its server gets a copy of its own
+    right before it touches the data (`before-app/again`), which goes as soon as a server
+    answers. Until then it may be the only place with the last messages that a server
+    opens, so nothing overwrites it and the window names it. The one from before the app
+    stays. Of what a copy replaces, the last stays in `before-app/replaced` for the same
+    14 days; if the power goes between the two steps, it comes back first.
+  - A server gets two minutes for its first answer, and ten if it runs without ending: a
+    new version may write a large store anew.
   - If an old program doesn't run any more, perhaps because it doesn't open the newer
     data, it is the app after all, for all of them (`only_on`). One that is broken there
     waits for a new version, and the window says which; the others run. Not if it is the
-    app's server that doesn't run: then what is there goes on with the old programs, and
-    the next start tries the rest again. Another version of the app tries it with its own
-    server then, and goes back again if that doesn't answer either.
+    app's server that ends again and again: then what is there goes on with the old
+    programs, and the next start tries the rest again. Another version of the app tries it
+    with its own server then, and goes back again if that doesn't answer either.
   - `inbox setup --undo` goes back later, for good. The copy isn't used for that, it
     would lose what came since: if an old program doesn't open the data any more,
     everything goes forward to the app in the same way.

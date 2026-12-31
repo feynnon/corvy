@@ -709,7 +709,10 @@ fn server_answers() -> bool {
 
 /// The server hasn't answered, not even once in all that time.
 #[derive(Debug)]
-struct NoAnswer;
+struct NoAnswer {
+    /// It runs, and hasn't ended for a while.
+    lives: bool,
+}
 
 impl std::fmt::Display for NoAnswer {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -718,8 +721,24 @@ impl std::fmt::Display for NoAnswer {
 }
 
 fn wait_for_server() -> Result<()> {
-    // macOS checks a new program of this size before it runs the first time.
-    wait(120, server_answers).context(NoAnswer)
+    let start = Instant::now();
+    let mut seen = (None, start);
+    while !server_answers() {
+        let process = takeover::process(SERVER);
+        if seen.0 != process {
+            seen = (process, Instant::now());
+        }
+        let lives = seen.0.is_some() && seen.1.elapsed() > Duration::from_secs(60);
+        // macOS checks a new program of this size before it runs the first time. And
+        // one that doesn't end may have much to do: a new version may write all of a
+        // large store anew.
+        let patience = if lives { 600 } else { 120 };
+        if start.elapsed() > Duration::from_secs(patience) {
+            return Err(anyhow!("no answer after {patience} seconds").context(NoAnswer { lives }));
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    Ok(())
 }
 
 fn wait(seconds: u64, done: impl Fn() -> bool) -> Result<()> {
