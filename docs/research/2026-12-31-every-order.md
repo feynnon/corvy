@@ -78,7 +78,7 @@ Built in one at a time, tests run, taken out again:
 | sends first and writes it down after that | yes | 7 |
 | doesn't write down that it is out | yes | 6 |
 | taking back doesn't look at `unsure` | yes | 9 |
-| taking back doesn't look whether it is out | yes | 13 |
+| taking back doesn't look whether it is out | yes ¹ | 13 |
 | a sender doesn't look whether it is still wanted | yes | 8 |
 | goes by the number, not by which ↩ it was | yes ¹ | 9 |
 | Try again leaves it at its old place | yes | 13 |
