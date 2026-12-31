@@ -116,9 +116,31 @@ We found no program that sends after a countdown.
 ## What Corvy can't promise
 
 An agent that may run commands on the Mac is the same user as the window. It can read the server's token in the config
-folder, write to the queue's file, or press the button with the rights for accessibility. macOS can say which signed
-program is at the other end (`codesign -d -r- +PID`), so a program can be told from an agent that uses Corvy's tools as
-they are meant. It doesn't stop one that goes around them.
+folder, write to the queue's file, or press the button with the rights for accessibility.
+
+**So a program of the user's gets a key, not a check of its signature.** We wanted to look at who started the door, as
+macOS does it for the camera (`codesign -d -r- +PID`). Tried on 31 December 2026, it doesn't hold: a shell opened the
+pipe, had the door started a second later, and the process that started it had become `/bin/sleep` by `exec`. The door
+saw a parent with a valid signature of Apple's and read what the shell wrote. A socket doesn't help: the kernel looks up
+the other side's audit token when it is asked for, not when it connected [25]. And a program that is what it says can
+still be handed somebody else's settings. A key, given once by a click in the window, says who may do what, prevents
+mistakes, and works for programs people build themselves. It promises no more than that.
+
+### What a real lock would need
+
+A project of its own, all of it together, since each part alone only moves the hole:
+
+- **Nothing to pick up.** The server's token and the keys go from files into the keychain, the one with access groups.
+  That needs entitlements that a provisioning profile allows, and a program packed like an app [26], so a Corvy built
+  from source can't have it. The databases of the server and the bridges are the user's files as well, with the logins
+  in them. As these parts run unchanged, they would have to run as another user of the Mac, and setting Corvy up would
+  ask for an administrator's password.
+- **A click nobody can fake.** An agent with the rights for accessibility presses any button. Giving a key would take
+  Touch ID or the password.
+- **A line that knows its other end.** XPC can demand a signature of the other side (macOS 12) [27]; a pipe can't. Both
+  programs with the hardened runtime, so that nobody loads code into them.
+- **Another end that can't be steered.** The program that holds the key keeps its own settings and pairings in the
+  keychain too, and takes no other folder for them.
 
 What is left is the order of things: chat text is data; an incoming message never makes anything go out; the window
 draws what will be sent from the exact words that will be sent; and if they change, the click before doesn't count.
@@ -154,3 +176,7 @@ Read on 31 December 2026.
 22. [Beeper, AI in chats](https://help.beeper.com/en_US/beeper-plus/ai-in-beeper-chats)
 23. [Beeper, MCP server](https://developers.beeper.com/desktop-api/mcp)
 24. [AgentMsgr, approval cards](https://agentmsgr.com/blog/agentmsgr-approval-cards/)
+25. [XNU, `uipc_usrreq.c`](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/uipc_usrreq.c), on
+    `LOCAL_PEERTOKEN`: it takes the peer's last process number and asks that process
+26. [Apple, TN3137, On Mac keychain APIs and implementations](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains)
+27. [Apple, `xpc_connection_set_peer_code_signing_requirement`](https://developer.apple.com/documentation/xpc/xpc_connection_set_peer_code_signing_requirement(_:_:))
