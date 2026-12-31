@@ -137,6 +137,10 @@ pub trait Way: Send + Sync {
     fn still(&self, chat: &str, file: &str, message: &str) -> bool;
     /// This file has gone, or was taken back.
     fn done(&self, file: &str, went: bool);
+    /// Writes down beside a recording that its message may have gone, though it was
+    /// taken back. It comes before the queue forgets the message: a recording outlasts
+    /// Corvy, and would be in the reply field at the next start as if nothing had been.
+    fn note(&self, recording: &str);
     fn tell(&self, what: &Value);
 }
 
@@ -373,9 +377,12 @@ impl Outbox {
             }
             c.stirred += 1;
             let gone = c.outs.remove(place);
-            // Its number is that of its file (voice.rs), which can be sent again.
-            if gone.recording().is_some() {
+            // It can be sent again, as the same message.
+            if let Some(recording) = gone.recording() {
                 c.known.retain(|known| known != id);
+                if unsure {
+                    self.way.note(recording);
+                }
             }
             Ok((gone, unsure))
         })?;
@@ -635,6 +642,10 @@ impl Way for ToServer {
         if went { attach::remove(file, RECENT) } else { attach::give_back(file) }
     }
 
+    fn note(&self, recording: &str) {
+        voice::note(recording);
+    }
+
     fn tell(&self, what: &Value) {
         let _ = self.0.emit("outbox", what);
     }
@@ -679,9 +690,10 @@ pub fn post(chat_id: String, parts: Vec<Out>, instead: Option<String>) -> Res {
     let parts = parts.into_iter().filter(whole).map(|p| {
         // A file goes only to the chat it was put into, and once.
         let failed = p.file.as_ref().and_then(|f| attach::claim(&chat_id, &f.id, &p.id).err());
+        let unsure = failed.is_none() && p.recording().is_some_and(voice::may_have_gone);
         let text = p.text.trim().to_string();
         // Only what the window can know.
-        Out { id: p.id, at: p.at, text, reply_to: p.reply_to, file: p.file, waits: p.waits, lost: failed.is_some(), failed, ..Default::default() }
+        Out { id: p.id, at: p.at, text, reply_to: p.reply_to, file: p.file, waits: p.waits, lost: failed.is_some(), failed, unsure, ..Default::default() }
     });
     outbox.post(&chat_id, parts.collect(), instead.as_deref());
     Ok(outbox.of(&chat_id))
@@ -800,6 +812,8 @@ mod tests {
         fn done(&self, file: &str, went: bool) {
             self.done.lock().unwrap().push((file.into(), went));
         }
+
+        fn note(&self, _: &str) {}
 
         fn tell(&self, what: &Value) {
             self.told.lock().unwrap().push(what.clone());

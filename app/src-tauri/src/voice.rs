@@ -44,6 +44,9 @@ struct About {
     /// It is dictated: only its words are wanted.
     #[serde(default)]
     to_text: bool,
+    /// It was sent, nobody knows whether it arrived, and it was taken back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    maybe: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -71,7 +74,7 @@ fn all() -> PathBuf {
 impl Recording {
     fn begin(chat_id: &str, to_text: bool) -> Result<Recording> {
         let id = format!("v{:x}", jiff::Timestamp::now().as_microsecond());
-        let recording = Recording { id, about: About { chat_id: chat_id.into(), seconds: None, to_text } };
+        let recording = Recording { id, about: About { chat_id: chat_id.into(), seconds: None, to_text, maybe: false } };
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(recording.folder())?;
         recording.save()?;
         Ok(recording)
@@ -175,6 +178,20 @@ pub fn waits(folder: &Path) -> bool {
 pub fn done(folder: &Path) {
     let over = folder.join(OVER);
     let _ = std::fs::rename(folder.join(ABOUT), &over).or_else(|_| std::fs::File::create_new(over).map(drop));
+}
+
+/// Its message may have gone, and was taken back: then the next one with this
+/// recording may be the second try, also after a restart.
+pub fn note(id: &str) {
+    let _turn = my_turn();
+    let noted = Recording::load(id.into()).and_then(|mut one| { one.about.maybe = true; one.save() });
+    if let Err(e) = noted {
+        eprintln!("what became of a recording can't be written down: {e:#}");
+    }
+}
+
+pub fn may_have_gone(id: &str) -> bool {
+    Recording::load(id.into()).is_ok_and(|one| one.about.maybe)
 }
 
 /// Its sound goes first: if Corvy ends in the middle, the rest is nothing.
@@ -488,6 +505,19 @@ mod tests {
         for r in [full, away] {
             attach::detach(r.id);
         }
+    }
+
+    /// Corvy may end before the queue can say it a second time.
+    #[test]
+    fn what_became_of_its_message_is_known_after_a_restart() {
+        let taken_back = record(2.0);
+        restore();
+        assert!(!may_have_gone(&taken_back.id));
+        note(&taken_back.id);
+        restore();
+        assert!(may_have_gone(&taken_back.id));
+        assert_eq!(recordings()[0].about.seconds, Some(2.0), "and the rest of what is known about it stays");
+        attach::detach(taken_back.id);
     }
 
     /// What says which chat it was for is empty, cut off or gone.

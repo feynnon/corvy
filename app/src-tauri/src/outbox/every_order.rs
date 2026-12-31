@@ -188,6 +188,8 @@ struct Copied {
     name: &'static str,
     /// The message it goes with.
     with: Option<String>,
+    /// What stands beside a recording (`note`).
+    maybe: bool,
 }
 
 #[derive(Default)]
@@ -319,6 +321,13 @@ impl Way for Everyone {
             Some(file) if file.name.starts_with(VOICE) && !went => file.with = None,
             _ => { files.remove(file); }
         }
+    }
+
+    fn note(&self, recording: &str) {
+        if let Some(file) = self.street().files.get_mut(recording) {
+            file.maybe = true;
+        }
+        turns::stop(format!("has noted {recording}"));
     }
 
     fn tell(&self, what: &Value) {
@@ -787,7 +796,7 @@ impl<'a> Run<'a> {
             street.numbers += 1;
             // A recording has one number for good, and its message has the same.
             let number = if voice { file.to_string() } else { format!("f{}", street.numbers) };
-            street.files.entry(number.clone()).or_insert(Copied { name: file, with: None });
+            street.files.entry(number.clone()).or_insert(Copied { name: file, with: None, maybe: false });
             let id = if voice { number.clone() } else { format!("{id}-{i}") };
             let file = File { id: number, name: file.to_string(), looks: if voice { "voice" } else { "file" }.into(), ..Default::default() };
             parts.push(Out { id, at, text: if i == 0 && !voice { words.into() } else { String::new() }, file: Some(file), ..Default::default() });
@@ -820,7 +829,8 @@ impl<'a> Run<'a> {
             let mine: Vec<&'static str> = parts.iter().flat_map(|p| names(&json!(p))).collect();
             let claimed = parts.into_iter().map(|p| {
                 let failed = p.file.as_ref().and_then(|f| everyone.claim(&f.id, &p.id).err());
-                Out { lost: failed.is_some(), failed, ..p }
+                let unsure = p.recording().is_some_and(|id| everyone.street().files.get(id).is_some_and(|f| f.maybe));
+                Out { lost: failed.is_some(), failed, unsure, ..p }
             });
             outbox.post(chat, claimed.collect(), instead);
             everyone.street().those(&mine).filter(|t| t.stands == Stands::Pressed).for_each(|t| t.stands = Stands::Handed);
@@ -1121,7 +1131,7 @@ impl<'a> Run<'a> {
         let disk = [self.world.file(&path), self.world.file(&path.with_extension("json.tmp"))].map(|bytes| self.mark_of_file(&bytes));
         let street = self.everyone.street();
         let got: BTreeSet<_> = street.got.iter().map(|(_, id, names)| (id, names)).collect();
-        let recordings: Vec<_> = street.files.values().filter(|f| f.name.starts_with(VOICE)).map(|f| f.name).collect();
+        let recordings: Vec<_> = street.files.values().filter(|f| f.name.starts_with(VOICE)).map(|f| (f.name, f.maybe)).collect();
         let mut things: Vec<_> = street.things.iter().map(|(n, t)| (t.place, *n, t.stands, t.maybe, t.answers)).collect();
         things.sort_by_key(|(place, ..)| *place);
         let things: Vec<_> = things.into_iter().map(|(_, n, stands, maybe, answers)| (n, stands, maybe, answers)).collect();
@@ -1420,6 +1430,15 @@ const ADA: Who = To("ada");
 #[test]
 fn words_parted_from_their_file_are_taken_back_with_it() {
     stays_right("song back", &[Press, Goes(Window, Well), TakeBack("1-0"), Goes(ADA, Well), Goes(ADA, Well), Goes(Window, Well), Goes(Window, Well)]);
+}
+
+/// It said "Not sent", and the server had it from the first time.
+#[test]
+fn a_recording_taken_back_without_an_answer_stays_unsure_when_it_goes_again() {
+    stays_right("voice trouble trouble back anew", &[
+        Press, Goes(Window, Well), Goes(ADA, Well), Goes(ADA, Well), Goes(ADA, Well), Goes(ADA, Silent), Goes(ADA, Well), TimeUp(ADA), TakeBack("voice1"),
+        Goes(Window, Well), Goes(Window, Well), Goes(Window, Well), Anew, Goes(ADA, Well), Goes(ADA, Well), Goes(ADA, Refuses), Goes(ADA, Well), Goes(ADA, Well),
+    ]);
 }
 
 /// It was given up together with the one before, and had never been tried.
