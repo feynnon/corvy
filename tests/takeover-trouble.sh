@@ -757,15 +757,24 @@ deleted_while_it_waits() {
   python3 -c 'import fcntl, sys, time; f = open(sys.argv[1], "a"); fcntl.flock(f, fcntl.LOCK_SH); time.sleep(90)' "$data/login.lock" & login=$!
   sleep 1
   open_app 45 & opened=$!
+  within 60 "the app is open" pgrep -f "$mine/Contents/MacOS/"
   sleep 10
   is "it waits" 7 "$(from "$data/bin/")"
-  until inbox uninstall --services 2>/dev/null; do sleep 0.3; done
-  # As --everything does, with nobody else at it, but not into the Trash of whoever runs this.
+  # As --everything does, all of it with nobody else at it, but not into the Trash of
+  # whoever runs this. `uninstall --services` before that would leave a gap: an app that
+  # opens in it sets everything up again, as it should.
   mkdir "$home/trash"
-  python3 - "$home/trash" "$data" "$secrets" "$logs" <<'EOF'
-import fcntl, os, sys
-trash, *folders = sys.argv[1:]
+  python3 - "$home/trash" "$agents" "$data" "$secrets" "$logs" <<'EOF'
+import fcntl, glob, os, subprocess, sys, time
+trash, agents, *folders = sys.argv[1:]
+def launchctl(what, plist):
+    service = "gui/%d/%s" % (os.getuid(), os.path.basename(plist)[:-len(".plist")])
+    return subprocess.run(["launchctl", what, service], capture_output=True).returncode
 lock = open(folders[0] + "/setup.lock", "a"); fcntl.flock(lock, fcntl.LOCK_EX)
+plists = glob.glob(agents + "/*.plist")
+for plist in plists: os.remove(plist); launchctl("bootout", plist)
+for plist in plists:
+    while launchctl("print", plist) == 0: time.sleep(0.2)
 for folder in folders: os.rename(folder, trash + "/" + folder.split("/")[-2])
 EOF
   wait $opened; kill $login
