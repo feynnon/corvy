@@ -96,8 +96,8 @@ impl Way for Window {
         let owner: Owner = serde_json::from_str(&std::fs::read_to_string(self.folder.join("owner.json"))?)?;
         Client::new(&owner.homeserver, &owner.access_token).send_message(chat, content, &out.id)
     }
-    fn still(&self, _: &str, _: &str, message: &str) -> bool {
-        self.files.lock().unwrap().iter().any(|of| of == message)
+    fn still(&self, _: &str, file: &str, message: &str) -> bool {
+        file == message || self.files.lock().unwrap().iter().any(|of| of == message)
     }
     fn done(&self, _: &str, _: bool) {}
     fn note(&self, _: &str, _: bool) {}
@@ -183,6 +183,35 @@ fn a_window_takes_over_once_the_answer_is_there_and_gives_back_when_it_is_killed
     let seen = corvy.server.seen();
     assert_eq!(seen.got().into_iter().skip(4).map(|(number, _, window)| (number, window)).collect::<Vec<_>>(), [("file5", true), ("6", false), ("7", false)]);
     assert_eq!((seen.asked.len(), seen.most), (8, 1), "each once, but for the one it was killed with, and never two at the same time");
+}
+
+/// Only the window can make a recording ready. If it was closed before that, or updated, the
+/// recording goes by itself once it is open again, and what came after it, after it.
+#[test]
+fn a_recording_waits_for_the_next_window() {
+    let corvy = Corvy::new();
+    let recording = |number: &str, ago: i64| {
+        let one = out(number);
+        Out { at: one.at - ago, file: Some(File { id: number.into(), name: "Voice".into(), looks: "voice".into(), ..Default::default() }), ..one }
+    };
+    let lies = |outs: Vec<Out>| corvy.shelf.change(ADA, &[], |lies| lies.outs.extend(outs)).unwrap();
+    let left = || corvy.shelf.all().unwrap().into_iter().flat_map(|(_, lies)| lies.outs).collect::<Vec<_>>();
+    lies(vec![recording("1", 60_000)]);
+    let _service = corvy.service();
+    corvy.hands_over("2");
+    corvy.server.seen().events.push((corvy::BEN.into(), json!({}))); // so that the index hears something
+    std::thread::sleep(Duration::from_secs(6)); // it sends by then
+    assert_eq!(left().iter().map(|o| (o.id.as_str(), o.failed.clone())).collect::<Vec<_>>(), [("1", None), ("2", None)]);
+    let window = corvy.window();
+    until("both go, in their order", || corvy.went("1") && corvy.went("2"));
+    assert_eq!(corvy.server.got(), ["Hi 1", "Hi 2"]);
+    // After ten minutes it doesn't go by itself any more, and nothing waits for it.
+    drop(window);
+    lies(vec![recording("3", 588_000)]);
+    corvy.hands_over("4");
+    until("the one after it goes", || corvy.went("4"));
+    let left = left();
+    assert_eq!(left.iter().map(|o| (o.id.as_str(), o.failed.as_deref(), o.code, o.lost)).collect::<Vec<_>>(), [("3", Some("Corvy was closed before it went out."), Some(Code::Late), false)]);
 }
 
 /// The answer got lost, and Corvy gave up: it stands there as not sent, but it was.

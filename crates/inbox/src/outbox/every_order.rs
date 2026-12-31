@@ -1558,11 +1558,9 @@ impl<'a> Run<'a> {
             return;
         }
         let too_soon = |o: &&Out| o.failed.is_some() && matches!(o.code, Some(Code::Away | Code::Late)) && o.missed() < PACE.young && o.since.is_some_and(|s| s.elapsed() < PACE.patience);
-        // Only the window can make a recording ready.
-        let left = |o: &&Out| o.failed.as_deref().is_some_and(|why| why.starts_with("Corvy was closed"));
         let found = self.waits_now().and_then(|outs| self.world.within(|| {
             let new = |o: &&Out| names(&json!(o)).iter().any(|n| before.get(n) == Some(&false));
-            outs.iter().map(|(_, o)| o).filter(too_soon).filter(|o| !left(o)).find(new).map(|o| o.id.clone())
+            outs.iter().map(|(_, o)| o).filter(too_soon).find(new).map(|o| o.id.clone())
         }));
         if let Some(id) = found {
             self.everyone.wrong(format!("{id} is given up, and was never tried for long"));
@@ -1636,7 +1634,10 @@ impl<'a> Run<'a> {
             // What waits for its files holds up those behind it.
             let mut firsts = BTreeMap::new();
             self.waits_now().unwrap().into_iter().filter(|(_, o)| o.failed.is_none()).for_each(|(chat, o)| { firsts.entry(chat).or_insert(o); });
-            if let Some(o) = firsts.values().find(|o| !o.waits) {
+            // Only the window can make a recording ready: until one opens it may wait, while
+            // it is still new.
+            let left = |o: &Out| self.closed() && o.content.is_none() && self.world.within(|| o.missed()) < PACE.young && o.file.as_ref().is_some_and(|f| f.name.starts_with(VOICE));
+            if let Some(o) = firsts.values().find(|o| !o.waits && !left(o)) {
                 self.everyone.wrong(format!("{} waits for ever{}", o.id, if sends { "" } else { ", as nobody sends" }));
             }
         }

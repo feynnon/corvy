@@ -366,6 +366,10 @@ Only the window can say something that isn't written down. So the other program 
 nothing it can't write down first, and neither does the window if another program handed
 it in: that one could take it back meanwhile. What became of a file only the window says.
 
+- **A voice message that wasn't ready yet** when the window closed waits for the next one, as
+  only the window can make it. Opened within ten minutes, also after an update, it goes by
+  itself. What was written after it in that chat waits behind it, and goes once those ten
+  minutes are over.
 `inbox index` also knows what has arrived: if an answer got lost and the same message
 comes in with its number, "This may not have been sent" goes away by itself (`finds`),
 also in a chat you don't open. The window learns it from `outbox.sqlite`.

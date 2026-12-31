@@ -1018,6 +1018,15 @@ fn after_a_restart(mut o: Out, pace: &Pace, chat: &str, way: &dyn Way) -> (Out, 
     if not_yet && o.content.is_none() {
         return (o, false);
     }
+    // Only the window can make a recording ready: it goes as soon as one opens, if that is
+    // soon enough. Until then it is looked at again and again.
+    let not_here = !not_yet && o.failed.is_none() && !o.waits && o.content.is_none() && !way.can(&o) && o.file.as_ref().is_some_and(|file| way.still(chat, &file.id, &o.id));
+    if not_here {
+        (o.goes, o.here) = (false, None);
+        if o.missed() < pace.young {
+            return (o, false);
+        }
+    }
     (o.goes, o.since, o.here) = (false, Some(Moment::now()), Some(Moment::now()));
     if not_yet {
         return (o, true);
@@ -1035,7 +1044,7 @@ fn after_a_restart(mut o: Out, pace: &Pace, chat: &str, way: &dyn Way) -> (Out, 
         (o.failed, o.code, o.waits) = (gone, Some(Code::Other), false);
         (o.lost, o.cut) = (o.text.is_empty(), !o.text.is_empty());
         o.file.take_if(|_| o.cut);
-    } else if o.failed.is_none() && (o.missed() >= pace.young || (o.content.is_none() && !way.can(&o))) {
+    } else if o.failed.is_none() && (not_here || o.missed() >= pace.young) {
         o.too_late("Corvy was closed");
     }
     (o, true)
