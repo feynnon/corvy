@@ -9,8 +9,16 @@ the same queue as what is written in the window: one number per message, nothing
 nothing lost, one after the other in each chat. The window shows it at once, and what
 stands half-written in its field stays there.
 
-If the door ends (an update, a crash), start it again, say hello, and hand in once more
-whatever you don't know to be sent. The same number again changes nothing.
+If the door ends (an update, a crash), start it again, say hello, and hand in once more,
+in the order they were written, all that got no answer. The same number again changes
+nothing. **What got no answer is uncertain, never "not sent"**, however the door ended:
+whoever gives it a new number may send it twice.
+
+**Not there, or too old?** A door always says a line on stdout first. If none comes, look
+at how it ended. A Corvy that has no door yet exits with 1, and what it says on stderr
+begins with `inbox: unknown command "door"`: it needs an update. Anything else, such as
+no program at that place, isn't there right now: during an update it is gone for a
+moment. Try again, with pauses.
 
 ## Lines
 
@@ -53,7 +61,7 @@ or `no`. What happens later comes by itself, as `is` without `n`.
 
 | `state` | |
 |---|---|
-| `asks` | It lies in the chat and waits for the user. Only for agents. |
+| `asks` | It lies in the chat and waits for the user: it is from an agent, or from a program whose key has ended. |
 | `waits` | It is on the disk and goes by itself. With `code: away`, the server or the network isn't there right now. |
 | `sent` | The server has it. That isn't the last word: the network can still refuse it. |
 | `failed` | It stands there until somebody decides. |
@@ -83,15 +91,17 @@ or `no`. What happens later comes by itself, as `is` without `n`.
 
 ## No
 
-Nothing was taken over, and the same line again gets the same answer, except after
-`later`.
+Nothing was taken over. The same line again gets the same answer, except after `later`
+and while the user hasn't decided about the key. A `no` to `hello` ends the door.
 
 | `no` | |
 |---|---|
-| `key` | This key isn't valid, or not any more. The door ends. |
-| `denied`, `nobody`, `asked` | To a request for a key: the user said no, or nothing for ten minutes, or another program's question is still open. The door ends. |
-| `later` | The door can't write anything down right now: disk full, another version of Corvy starting. Same number again, later. |
-| `taken` | This number is another message already: other chat, text or answer. |
+| `key` | This key isn't valid, or not any more. It comes without `n`, as the answer to `hello` or in the middle of a conversation, and the door ends. |
+| `denied` | The user said no to this program. |
+| `asked` | The user hasn't answered yet: this program's question, or another one's, is still open. |
+| `nobody` | The user said nothing for ten minutes. That isn't a no: the question stays open. |
+| `later` | The door can't write anything down right now: disk full, another version of Corvy starting. The same again, later. |
+| `taken` | This number is another message already: other chat, text or answer, or from another program. |
 | `no_chat`, `no_message` | It isn't there, or this caller may not see it. |
 | `not_here` | This chat takes no messages, no reactions or not this one, or agents may not write in it. |
 | `too_long` | |
@@ -99,6 +109,13 @@ Nothing was taken over, and the same line again gets the same answer, except aft
 | `locked` | This can only be changed in Corvy's window. |
 | `unknown`, `bad` | No such `do`; a line that can't be read. |
 | `other` | |
+
+- **Only `no: key` says something about the key.** After `later`, `other`, `bad` or
+  `unknown` it is as good as before. `later` to `revoke`: it hasn't ended yet, try again.
+- **After `later` the order holds.** Until that number is there, every new number in the
+  same chat gets `later` too, also if it could be written down by then. Taking it back
+  ends that (`no_message`: it was never here). The door knows this for one conversation;
+  in the next one the order in which things are handed in counts.
 
 ## Who is at the door
 
@@ -109,23 +126,38 @@ Nothing was taken over, and the same line again gets the same answer, except aft
 - **With a wrong or ended key: nobody** (`no: key`). It doesn't become an agent, or the
   user's own messages would go under other rules without a word.
 
-A program asks for its key once, on the same line:
+A program makes its key itself: 32 random bytes, as 64 hexadecimal digits. It keeps them
+in a file of its own (0600) and then asks once, on the same line, whether they are good:
 
 ```
-→ {"hello":1,"ask":"Name"}
-← {"ask":"waits"}                                   the window shows the question
-← {"hello":1,"key":"…","as":"Name","agent":false,…}  or  {"no":"denied","why":"…"}
+→ {"hello":1,"ask":"Name","key":"…"}
+← {"ask":"waits","in":"window"}                   the window shows the question; or "settings"
+← {"hello":1,"as":"Name","agent":false,…}         or {"no":"denied","why":"…"}
+→ {"hello":1,"key":"…"}                           from then on
 ```
 
-- Only a click in the window gives a key, and it is said this one time. The program
-  keeps it in a file of its own (0600). Corvy keeps only its checksum; no command shows
-  it, and it is never in an argument, an environment variable or a log.
-- One question at a time, and the same one isn't asked twice: after a no, the next
-  request under that name stands only in the settings, where the user can still say yes.
-- Each program has a key of its own. The list of what others have sent says which one
-  it was. A new yes for the same name ends the old key and goes on with its messages.
-- It ends in the window or with `revoke`, at once: open doors close, and what still
-  waits from it goes nowhere until the user decides in the window.
+- **The yes is for exactly this key**, and only a click in the window gives it. If the
+  program ends before it hears the answer, or the yes comes days later, the next `hello`
+  finds it. Until then that `hello` gets `asked`, or `denied` after a no, and not `key`:
+  the program keeps its key, as the user can still say yes in the settings.
+- Corvy keeps only a checksum, and never says a key. It is never in an argument, an
+  environment variable or a log. One that isn't 64 hexadecimal digits is `bad`; whether
+  it is random, the door can't see.
+- **The name** has 1 to 40 characters in one line, and upper and lower case are the same.
+  There is one question at a time in the window, and one for each name. If another key
+  asks under a name that may write already, the question says that it takes its place:
+  after a yes the old key has ended, and to the door the two are the same program.
+- **After a no** every `ask` under that name gets `denied` at once, and nobody is asked.
+- **After `nobody`** the question stands in the settings. The next `ask` may bring it to
+  the window again, by itself at most once a day; else `in` says `settings`, so that the
+  program can say where to click.
+- It ends in the window or with `revoke`, at once: open doors close. An ended key stays
+  ended: asking with it is `no: key`, and a program doesn't ask anew by itself then.
+- **What still waits when a key ends** goes nowhere: a message becomes `asks`, a reaction
+  is `gone`. A new yes under the same name shows the new key what became of the earlier
+  messages, and lets it take them back. It doesn't send them, and neither does `again`
+  (`locked`): they may be from a phone that was lost. Only the user can, in the window.
+- The list of what others have sent says which program it was.
 
 **What this doesn't stop.** An agent with a shell is the same user to macOS. It can read
 the key where the other program keeps it, the server's token in `~/.config`, or write
