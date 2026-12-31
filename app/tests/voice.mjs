@@ -340,7 +340,8 @@ export async function recording({ page, check, out, sent, open }) {
   await press();
   await listens();
   await tell({ id: last(), ended: true, why: 'silent' });
-  check(await until(async () => (await wrong()) === 'The microphone gave no sound. Choose another one in System Settings under Sound, then try again.') && !(await page.locator('#files > *').count()), 'if the microphone never gave anything it says so, and nothing waits');
+  // It says so at once; the card goes when Corvy has said that nothing is in it.
+  check(await until(async () => (await wrong()) === 'The microphone gave no sound. Choose another one in System Settings under Sound, then try again.') && (await there('#files > *', 0)), 'if the microphone never gave anything it says so, and nothing waits');
   mic.short = false;
   // So early that the window doesn't know its number yet.
   [asks, answered] = waits();

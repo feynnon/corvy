@@ -373,6 +373,8 @@ export async function locations({ page, check, out, chats, slowly, switchMaps, o
   await switchMaps(false);
   await page.evaluate(() => refreshStatus());
   await page.waitForFunction(() => !document.querySelector('.map'));
+  // What was asked for before that may still be on its way.
+  for (let i = 0; i < 20 && !(await resting()); i++);
   const asked = it.squares.length + it.asked.length;
   await settled();
   check(!(await atlas.isVisible()) && (await card('$mia').locator('button.thing').count()) === 1 && it.squares.length + it.asked.length === asked, 'turned off, all maps are gone and nobody is asked');
