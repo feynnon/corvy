@@ -109,7 +109,7 @@ pub fn start(source: Source, id: &str, file: &Path, longest: u32, wanted: impl F
 /// While you speak you touch nothing. The screen would go dark, be locked, and end the
 /// recording. After this long it may: one that was forgotten doesn't keep it open.
 const AWAKE_FOR: Duration = Duration::from_secs(600);
-const AWAKE: &str = "Corvy is recording a voice message";
+const AWAKE: &str = "Corvy is recording what you say";
 
 pub const NOT_WANTED: &str = "The window was closed, so nothing was recorded.";
 
