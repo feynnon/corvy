@@ -180,12 +180,22 @@ pub fn done(folder: &Path) {
     let _ = std::fs::rename(folder.join(ABOUT), &over).or_else(|_| std::fs::File::create_new(over).map(drop));
 }
 
+/// Those whose message may have gone. On a full disk that can't be written down, and
+/// is known only as long as Corvy runs. Nor can the queue be written then: after a
+/// restart it is still in there, as one that may have gone.
+static MAYBE: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+fn maybe() -> MutexGuard<'static, BTreeSet<String>> {
+    MAYBE.lock().unwrap_or_else(|broken| broken.into_inner())
+}
+
 /// Its message has gone, or it may have and was taken back: then the next one with
 /// this recording may be the second try, also after a restart.
 pub fn note(id: &str, went: bool) {
     if went {
         return done(&all().join(id));
     }
+    maybe().insert(id.into());
     let _turn = my_turn();
     let noted = Recording::load(id.into()).and_then(|mut one| { one.about.maybe = true; one.save() });
     if let Err(e) = noted {
@@ -194,7 +204,7 @@ pub fn note(id: &str, went: bool) {
 }
 
 pub fn may_have_gone(id: &str) -> bool {
-    Recording::load(id.into()).is_ok_and(|one| one.about.maybe)
+    maybe().contains(id) || Recording::load(id.into()).is_ok_and(|one| one.about.maybe)
 }
 
 /// Its sound goes first: if Corvy ends in the middle, the rest is nothing.
@@ -518,11 +528,18 @@ mod tests {
         assert!(!may_have_gone(&taken_back.id));
         note(&taken_back.id, false);
         note(&sent.id, true);
+        maybe().remove(&taken_back.id); // Corvy ended, and began anew
         restore();
         assert_eq!(recordings().iter().map(|r| &r.id).collect::<Vec<_>>(), [&taken_back.id], "what was sent doesn't come back");
         assert!(may_have_gone(&taken_back.id));
         assert_eq!(recordings()[0].about.seconds, Some(2.0), "and the rest of what is known about it stays");
-        for r in [taken_back, sent] {
+        // It can't be written down beside this one, but Corvy still knows it.
+        let full = record(2.0);
+        may(full.folder(), 0o500);
+        note(&full.id, false);
+        may(full.folder(), 0o700);
+        assert!(may_have_gone(&full.id) && !Recording::load(full.id.clone()).unwrap().about.maybe);
+        for r in [taken_back, sent, full] {
             attach::detach(r.id);
         }
     }

@@ -208,6 +208,9 @@ struct Street {
     numbers: usize,
     /// chat → what the window heard last, and the number of that.
     window: BTreeMap<String, (u64, Vec<Value>)>,
+    full: bool,
+    /// Recordings that may have gone, as long as Corvy runs (voice.rs).
+    maybe: BTreeSet<String>,
     /// That what is sent can't be written down, or that it is taken back.
     warned: [bool; 2],
     /// Corvy ended although it had warned: what it says then may be old.
@@ -331,8 +334,14 @@ impl Way for Everyone {
     }
 
     fn note(&self, recording: &str, went: bool) {
-        if let Some(file) = self.street().files.get_mut(recording) {
-            if went { file.went = true } else { file.maybe = true }
+        {
+            let street = &mut *self.street();
+            if !went {
+                street.maybe.insert(recording.into());
+            }
+            if let Some(file) = street.files.get_mut(recording).filter(|_| !street.full) {
+                if went { file.went = true } else { file.maybe = true }
+            }
         }
         turns::stop(format!("has noted {recording}"));
     }
@@ -822,6 +831,7 @@ impl<'a> Run<'a> {
                 self.full = step == Full;
                 self.may.full -= u8::from(self.full);
                 self.world.full(self.full);
+                self.everyone.street().full = self.full;
             }
             Shut | Open => {
                 self.shut = step == Shut;
@@ -880,7 +890,7 @@ impl<'a> Run<'a> {
             let mine: Vec<&'static str> = parts.iter().flat_map(|p| names(&json!(p))).collect();
             let claimed = parts.into_iter().map(|p| {
                 let failed = p.file.as_ref().and_then(|f| everyone.claim(&f.id, &p.id).err());
-                let unsure = p.recording().is_some_and(|id| everyone.street().files.get(id).is_some_and(|f| f.maybe));
+                let unsure = p.recording().is_some_and(|id| { let street = everyone.street(); street.maybe.contains(id) || street.files.get(id).is_some_and(|f| f.maybe) });
                 Out { lost: failed.is_some(), failed, unsure, ..p }
             });
             outbox.post(chat, claimed.collect(), instead);
@@ -939,7 +949,7 @@ impl<'a> Run<'a> {
         {
             // Copies of files are gone with it. A recording waits until it was sent.
             let mut street = self.everyone.street();
-            (street.window, street.field, street.numbers) = Default::default();
+            (street.window, street.field, street.numbers, street.maybe) = Default::default();
             street.files.retain(|_, file| { file.with = None; file.name.starts_with(VOICE) && !file.went });
         }
         self.typed = self.world.within(|| self.what_is_left());
@@ -1184,7 +1194,7 @@ impl<'a> Run<'a> {
         let last = self.last.as_ref().filter(|_| self.may.twice > 0).map(|(_, parts, instead)| (parts.iter().map(|p| p.id.clone()).collect::<Vec<_>>(), instead));
         mark((
             (who, mine, chats, disk),
-            (got, window, things, &street.field, &street.files, street.warned, street.excused),
+            (got, window, things, &street.field, &street.files, &street.maybe, street.warned, street.excused),
             (self.may, self.pressed, self.others, self.typed, self.places.keys().collect::<Vec<_>>(), last, self.full, self.shut),
         ))
     }
@@ -1565,6 +1575,15 @@ fn it_says_so_if_it_can_not_write_down_that_something_is_taken_back() {
 #[test]
 fn it_says_so_too_if_it_can_not_look_what_is_written_down() {
     stays_right("hi shut back", &[Press, Goes(Window, Well), TakeBack("1-0"), Shut, Goes(Window, Well), Goes(Window, Well)]);
+}
+
+/// On a full disk nothing can be noted beside a recording either.
+#[test]
+fn a_recording_stays_unsure_even_if_that_can_not_be_written_down() {
+    stays_right("voice trouble trouble back anew full", &[
+        Press, Goes(Window, Well), Goes(ADA, Well), Goes(ADA, Well), Goes(ADA, Well), Goes(ADA, Silent), Goes(ADA, Well), TimeUp(ADA), TakeBack("voice1"), Full,
+        Goes(Window, Well), Goes(Window, Well), Goes(Window, Well), Anew, Goes(ADA, Well), Goes(ADA, Well), Goes(ADA, Refuses), Goes(ADA, Well), Goes(ADA, Well),
+    ]);
 }
 
 /// A mistake with another one said "Not sent" of it, and then its files came and it went.
