@@ -4,12 +4,13 @@ Date: 2026-12-31. Task: the queue for what you send (`outbox.rs`, `drafts.rs`) p
 goes twice. Its tests go through the orders somebody thought of. Go through all of them for a few messages, over the code
 itself and not a model of it, and repair what turns up.
 
-**Result:** in no order was a message lost, and after a crash, a restart or a lost answer none went out under a second number.
-Seven mistakes were found where two things meet in the same moment. Mostly Corvy then said something wrong about a message
-("Not sent", "back in the field"), and whoever believes that sends it again. All are repaired, each with its shortest order
-as a test. The merge gate now goes through 73,000 orders of 22 small plans (59,000 different states) and 1,500 long ones at
-random, in 7 to 9 seconds beside the other tests. Of 24 mistakes built in on purpose it finds 23; the last one changes
-nothing that can be seen.
+**Result:** in no order did the queue lose a message, and after a crash, a restart or a lost answer none went out under a
+second number. Ten mistakes were found where two things meet in the same moment. Mostly Corvy then said something wrong
+about a message ("Not sent", "back in the field"), and whoever believes that sends it again. All are repaired, each with a
+test of its own. Seven turned up in the orders or in what they need to know; three (8 to 10) a second pair of eyes found
+in the first repairs, one of them in the window, where these tests don't look. The merge gate now goes through 85,000
+orders of 24 small plans (67,000 different states) and 1,500 long ones at random, in 7 to 10 seconds beside the other
+tests. Of 27 mistakes built in on purpose it finds 25; the last two change nothing that matters.
 
 ## What must hold
 
@@ -25,7 +26,9 @@ Checked after every single step:
 5. When all trouble is over, nothing waits for ever, nobody goes round in circles, and the window shows what is in the queue
    and in the index.
 6. "Not sent" is true, and what is called that doesn't go by itself.
-7. While nobody answers, it is tried for a minute with pauses, then given up; whatever the user does ends a pause.
+7. While nobody answers, it is tried for a minute with pauses, then given up. If the user writes, tries again or takes back
+   something in that chat, a pause ends at once.
+8. What the Mac slept through, or Corvy was closed for, doesn't go by itself any more: ten minutes, all in all.
 
 ## How
 
@@ -36,7 +39,8 @@ Checked after every single step:
 - `outbox/every_order.rs` has the steps: a thread goes on to its next lock; the server takes a message, says no, breaks off
   before or after it has taken it, or isn't there; making a file ready fails; ↩, also a second time by mistake; files come
   after ↩; taking back, sending that anew, Try again; the index is read; a minute without an answer; the Mac sleeps; the
-  disk is full, and isn't any more; Corvy quits; Corvy crashes and starts at once or much later.
+  disk is full, and isn't any more; the file can't be read, and can again; Corvy quits; Corvy crashes and starts at once or
+  much later.
 - A plan like `hi ho trouble back` says what is written and what may happen how often. Then every order is gone through, each
   from the beginning. A state that was there before isn't followed again. Where all are too many, they are drawn at random
   from fixed numbers, so that each run is the same.
@@ -64,9 +68,12 @@ and needs nothing of the app besides `drafts.rs`. A second one who hands over me
 | 5 | The disk was full while something was taken back: it stayed written down, would have gone at the next start, and nobody said so | 6 |
 | 6 | Corvy made a mistake with one message while another still waited for its files: "Not sent" of that one too, and then its files came and it went | 7 |
 | 7 | Try again could overtake a ↩ that was pressed before it. This was in the window, and was found by asking what the steps there may be | – |
+| 8 | The window looked at the words only after it had asked for them back. If they were parted from their file meanwhile (1), they were gone, or with several files went all the same | – |
+| 9 | The file couldn't be read while something was taken back: it may still be in there, and nobody said so (5 only thought of a full disk) | 6 |
+| 10 | The same as 2 with a full disk: that the recording may have gone couldn't be written down, and was forgotten | 19 |
 
-2 and 3 are only about recordings that are sent as voice messages, which is off at first. Sent again they would have had the
-same number, so the server would have taken them once.
+8 was found by reading, and has its tests in `outbox.mjs`. 2, 3 and 10 are only about recordings that are sent as voice
+messages, which is off at first. Sent again they would have had the same number, so the server would have taken them once.
 
 ## Does it find mistakes?
 
@@ -88,10 +95,13 @@ Built in one at a time, tests run, taken out again:
 | taking back doesn't start those behind it | yes | 6 |
 | a sender ends without saying so | yes | 7 |
 | the user doesn't end a pause | yes ¹ | 12 |
+| taking back doesn't end a pause | yes ¹ | 12 |
 | nobody asks how long the Mac slept | yes | 14 |
+| the Mac sleeps while a file is made ready, and it goes all the same | yes ¹ | 5 |
+| nobody asks how long Corvy was closed | no ³ | – |
 | the index takes what is out just now | no ² | – |
 | files that a restart took are left out silently | yes | 2 |
-| what couldn't be written before is forgotten | yes, at random ¹ | 24 |
+| what couldn't be written before is forgotten | yes, at random ¹ | 15 |
 | the draft stays beside what was sent | yes | 4 |
 | writes into the file itself, not beside it | yes | – |
 | a lost answer counts as a no | yes | 8 |
@@ -101,8 +111,9 @@ Built in one at a time, tests run, taken out again:
 
 ¹ Not at first. The tests looked at too little, and look at that too now.
 ² That line of the code only saves work: without it the message is taken off the queue a moment earlier, and all is well.
+³ The next line that asks, before it goes, catches it: it isn't sent, only the reason says that the Mac slept.
 
-Each of the seven repairs was taken out again as well: its own test fails.
+Each of the ten repairs was taken out again as well: its own test fails.
 
 ## What it doesn't see
 
@@ -112,8 +123,9 @@ Each of the seven repairs was taken out again as well: its own test fails.
   ([instant send](2026-12-30-instant-send.md)). What the bridges and the networks make of a message comes after that.
 - **The Mac's sleep.** It is two clocks, one that stands still and one that goes on. What macOS does to a connection or a
   thread meanwhile isn't there.
-- **The window.** Its commands come one after the other, as `outbox.js` hands them over; what it draws is for `ui-smoke.mjs`.
-  Making files ready (`attach.rs`) and recordings (`voice.rs`) are made up.
+- **The window.** Its commands come one after the other, as `outbox.js` hands them over; what it does between a question and
+  the answer (8) and what it draws is for `ui-smoke.mjs`. Making files ready (`attach.rs`) and recordings (`voice.rs`) are
+  made up.
 - **Between two locks** a thread goes on in one piece. That is right as long as threads share something only under a lock;
   the one flag without a lock (`warned`) is only used within one.
 - More messages than the plans have: one or two in every order, up to seven at random.
