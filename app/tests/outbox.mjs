@@ -319,6 +319,14 @@ export async function sending({ page, check, out, sent, chats, open }) {
   check(await comes(async () => (await page.locator('#notice').innerText()).startsWith(server.lost)) && await comes(() => keptIn(LEA) === 'Half a thought'), 'what another program finds broken the window says, and writes down again what stands in the field');
   server.lost = null;
   await page.locator('#notice .act').click();
+  // Whatever time another program gives a message, it is drawn, and what you send goes.
+  await page.evaluate(() => going.clear());
+  server.outs.set(LEA, [-9223372036854775808, 1e300, null, 'soon'].map((at, i) => ({ id: `odd${i}`, at, text: `Odd ${i}`, reply_to: null, failed: null, unsure: false, event_id: null })));
+  await tell(LEA);
+  const odd = await last(4);
+  const posted = server.posts.length;
+  await press('After the odd ones');
+  check(odd === 'Odd 0|Odd 1|Odd 2|Odd 3' && await comes(async () => (await last()) === 'After the odd ones') && await comes(() => server.posts.length === posted + 1) && (await page.inputValue('#reply')) === '' && (await top()).includes('After the odd ones'), 'a message with a time that can’t be stops nothing ' + odd);
   await page.fill('#reply', '');
   await comes(() => !keptIn(LEA));
   await forget(page);

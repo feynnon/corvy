@@ -72,6 +72,14 @@ pub fn hands_in(shelf: &Shelf, key: &str, chat: &str, out: Out) -> Result<Heard,
     }
 }
 
+/// When it was written, as the program says. What can't be is now.
+fn written(at: Option<i64>) -> i64 {
+    /// 2020, in milliseconds. Whoever says it in seconds means something before that.
+    const FIRST: i64 = 1_577_836_800_000;
+    let now = now();
+    at.filter(|at| (FIRST..now).contains(at)).unwrap_or(now)
+}
+
 /// Changes one that this program has handed in.
 fn changes(shelf: &Shelf, key: &str, id: &str, how: impl FnOnce(&mut Lies) -> Result<(), No>) -> Result<Heard, No> {
     let chat = match shelf.heard(id) {
@@ -366,7 +374,7 @@ impl Talk {
         let good = |id: &String| (16..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b));
         let Some(id) = word("id").filter(good) else { return no("bad", "This is no number: 16 to 64 letters, digits, - or _.") };
         let Some(chat) = word("chat_id") else { return no("bad", "It doesn’t say for which chat.") };
-        let mut out = Out { id: id.clone(), at: line["at"].as_i64().unwrap_or(i64::MAX).min(now()), ..Default::default() };
+        let mut out = Out { id: id.clone(), at: written(line["at"].as_i64()), ..Default::default() };
         let what = if reacts {
             let (Some(to), Some(emoji), Some(on)) = (word("event_id"), word("emoji"), line["on"].as_bool()) else {
                 return no("bad", "It doesn’t say which emoji for which message.");

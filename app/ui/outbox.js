@@ -192,7 +192,7 @@ function heard(now) {
     // A text that couldn't go along with its file took the quote with it.
     const its = mine.id ? mine : before.find((b) => `${b.id}-text` === o.id);
     const to = reply_to ? its?.to || answers || state.messages?.find((m) => m.id === reply_to) || { id: reply_to } : null;
-    return Object.assign(mine, o, { to, posted: true, file: mine.file || (file && { ...file, ready: !!file.type }),
+    return Object.assign(mine, o, { at: canBe(o.at) ? o.at : (mine.at ?? Date.now()), to, posted: true, file: mine.file || (file && { ...file, ready: !!file.type }),
       went: o.event_id ? mine.went || Date.now() : null, toldSo: !!o.failed && !!mine.toldSo });
   });
   const has = new Set(outs.map((o) => o.id)), newly = outs.filter((o) => !before.includes(o) && onItsWay(o));
@@ -202,6 +202,8 @@ function heard(now) {
   if (failed) failedIn(chat, failed);
   if (asSeen(chat) !== was) redrawSent(chat);
 }
+// A time that is none can't be drawn, and then nothing of the chat would be.
+const canBe = (at) => Number.isFinite(new Date(at ?? NaN).getTime());
 // Most of what Rust says changes nothing of what you see.
 const asSeen = (chat) => seenIn(chat).map((o) => JSON.stringify(asMessage(o))).join();
 

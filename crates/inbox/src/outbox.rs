@@ -153,7 +153,7 @@ impl Out {
 
     /// For how long of the time since ↩ the Mac slept, or Corvy didn't run.
     fn missed(&self) -> Duration {
-        let ago = Duration::from_millis((now() - self.came.unwrap_or(self.at)).max(0) as u64);
+        let ago = Duration::from_millis(now().saturating_sub(self.came.unwrap_or(self.at)).max(0) as u64);
         ago.saturating_sub(self.here.map_or(Duration::ZERO, |here| here.elapsed()))
     }
 

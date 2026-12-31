@@ -201,7 +201,7 @@ function firstName(name) {
 }
 
 function when(iso) {
-  if (!iso) return '';
+  if (!iso || !canBe(iso)) return '';
   const d = new Date(iso), now = new Date();
   if (d.toDateString() === now.toDateString()) return dated(d, CLOCK);
   if (now - d < 6 * 864e5) return dated(d, { weekday: 'short' });

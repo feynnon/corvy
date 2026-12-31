@@ -385,6 +385,24 @@ fn what_cant_be_taken_over_says_why() {
     assert_eq!(waiting(&corvy, ADA).len(), 1);
 }
 
+/// Whatever a program says about the time: the window has to draw it.
+#[test]
+fn a_time_that_cant_be_is_now() {
+    let (corvy, mut door) = with_phone();
+    let before = now();
+    for (n, at) in [json!(i64::MIN), json!(-1), json!(0), json!(before / 1000), json!(i64::MAX), json!(before + 3_600_000), json!("yesterday"), json!(1.5)].into_iter().enumerate() {
+        let mut line = text(&format!("{n}"), ADA);
+        line["at"] = at;
+        door.is(line);
+    }
+    let mut line = text("earlier", ADA);
+    line["at"] = (before - 60_000).into();
+    door.is(line);
+    let mut ats: Vec<i64> = waiting(&corvy, ADA).iter().map(|o| o.at).collect();
+    assert_eq!(ats.pop(), Some(before - 60_000));
+    assert!(ats.len() == 8 && ats.iter().all(|at| (before..=now()).contains(at)), "{ats:?}");
+}
+
 #[test]
 fn a_reaction_comes_and_goes() {
     let (corvy, mut door) = with_phone();

@@ -49,7 +49,8 @@ or `no`. What happens later comes by itself, as `is` without `n`.
   bits. It is the message's number for good, on the server and as `events.txn` in the
   index. A reaction has one too, and so has taking it back (`on: false`).
 - **`at`**: when the user pressed send, in milliseconds. For display only. Whether a
-  message has become too old is counted from the moment the door has it.
+  message has become too old is counted from the moment the door has it. A time that can't
+  be, in the future or before 2020, counts as now.
 - **`most.text`**: the longest text in bytes of UTF-8. That fits through the
   server; a network may take less, then it is `refused`. Read it, don't build it in.
 - **Unknown fields** and unknown lines without `n` are skipped by both sides. An
