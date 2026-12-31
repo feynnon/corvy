@@ -563,7 +563,11 @@ impl<'a> Run<'a> {
                 (!hope).then_some("doesn't give up, although it has been long enough")
             }
             (At::Does(what), _) if matches!(how, Gone | Deaf | Silent) => {
-                self.met_nobody.insert(who, what.split(' ').next_back().unwrap_or_default().into());
+                // If it was taken back meanwhile and sent anew, the new ↩ gets its try at once.
+                let mine = &self.mine[&who];
+                if self.look(|chats| chats[chat].outs.iter().any(|o| o.id == mine.id && o.since == mine.since)) != Some(false) {
+                    self.met_nobody.insert(who, what.split(' ').next_back().unwrap_or_default().into());
+                }
                 None
             }
             (_, At::Does(what)) => self.met_nobody.remove(&who).filter(|id| what.split(' ').next_back() == Some(id)).map(|_| "tries again without a pause"),
