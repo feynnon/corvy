@@ -71,6 +71,21 @@ What a message carries beside its text stays on the user's own server. The bridg
 from the fields they know (`from-matrix.go`), so an own field like `org.corvy.by` isn't passed on. It is still there
 when the index is made anew. Read in the source; to be tried with "Note to Self".
 
+## Taken by the server isn't delivered
+
+A message counts as sent once the user's own server has it. The network can still refuse it, some moments later. Then
+the bridge writes a notice into the chat, "⚠️ Your message was not bridged", or "may not have been", with the reason, as
+an answer to that message (`ToNoticeEvent` in mautrix-go), and the window shows it. An agent has to hear of it, too:
+what it asks about later can turn from sent into refused.
+
+The bridge for WhatsApp has words of its own for four codes (`pkg/connector/errors.go`): 403, no permission; 463, no new
+contacts for now; 421 and 479, rejected. All others become "WhatsApp returned an error".
+
+One case is new: a **restricted chat**, "which WhatsApp only shows on your phone" (12). What comes in there reaches the
+bridge as a notice without words, and the index knows it (`bridged.rs`). What WhatsApp answers when something is sent
+there isn't in the source of the bridge, and we didn't try it. If it is an error, whichever, it ends in the notice
+above; if WhatsApp says nothing, nobody here would know.
+
 ## What Corvy can't promise
 
 An agent that may run commands on the Mac is the same user as the window. It can read the server's token in the config
@@ -98,3 +113,5 @@ Read on 31 December 2026.
 9. [Baileys, issue 2707](https://github.com/WhiskeySockets/Baileys/issues/2707)
 10. [whatsapp-mcp, pull request 22](https://github.com/charlesbaynham/whatsapp-mcp/pull/22): one account
 11. RocksDB, `include/rocksdb/advanced_options.h`, on `ttl`: "FIFO: Files with all keys older than TTL will be deleted"
+12. The notice in the bridge for WhatsApp, `pkg/connector/events.go`: "This message is in a restricted chat, which
+    WhatsApp only shows on your phone." It points to [WhatsApp's help](https://faq.whatsapp.com/715385484388016)
