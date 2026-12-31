@@ -5,8 +5,9 @@ import { join } from 'node:path';
 // `mood` is what becomes of what is sent: 'takes', 'away' (nobody is there),
 // 'refuses', or 'silent' (nothing is heard of it). `outs`: what waits, by chat;
 // `there`: what the index has by now; `posts`: each ↩, as it came; `asked`: these and
-// what else is asked of it; `full`: nothing can be written down.
-export const server = { mood: 'takes', reason: null, n: 0, outs: new Map(), there: new Map(), posts: [], taken: [], asked: [], known: new Set(), full: false };
+// what else is asked of it; `full`: nothing can be written down; `parting`: the words
+// of this one are parted from their file before the next answer.
+export const server = { mood: 'takes', reason: null, n: 0, outs: new Map(), there: new Map(), posts: [], taken: [], asked: [], known: new Set(), full: false, parting: null };
 const outsOf = (chat) => server.outs.get(chat) || [];
 const said = (chat) => ({ chat_id: chat, n: ++server.n, out: outsOf(chat).map(({ packed, ...o }) => o) });
 
@@ -56,6 +57,12 @@ export function posting(cmd, args, sent) {
     }
     case 'again': outsOf(chat).filter((o) => o.id === args.id || o.failed).forEach((o) => { o.failed = null; go(chat, o); }); return said(chat);
     case 'take_back': {
+      if (server.parting) {
+        const outs = outsOf(chat), i = outs.findIndex((o) => o.id === server.parting), file = outs[i];
+        server.outs.set(chat, [...outs.slice(0, i), { ...file, id: file.id + '-text', file: null }, { ...file, text: '', reply_to: null }, ...outs.slice(i + 1)]);
+        server.parting = null;
+        return tell(chat).then(() => posting(cmd, args, sent));
+      }
       const it = outsOf(chat).find((o) => o.id === args.id);
       if (!it || it.event_id) throw 'It has been sent already.';
       server.taken.push(args.id);
@@ -63,7 +70,7 @@ export function posting(cmd, args, sent) {
       if (server.full) server.page.evaluate(() => window.__heard.outbox({ payload: { back: true, trouble: 'Corvy can’t write down that you took this back.' } }));
       // A recording has one number for good, and may go again.
       if (it?.file?.id === args.id && server.known.delete(args.id)) sent.splice(sent.findLastIndex((s) => s.id === args.id), 1);
-      server.outs.set(chat, outsOf(chat).filter((o) => o !== it));
+      server.outs.set(chat, outsOf(chat).filter((o) => o !== it && !(args.text && !it.text && o.id === it.id + '-text')));
       return { unsure: !!(it.unsure || it.tried) };
     }
     case 'drafts_trouble': return server.lost || null;
@@ -218,6 +225,27 @@ export async function sending({ page, check, out, sent, chats, open }) {
   server.full = false;
   await page.locator('#notice .act').click();
   await page.fill('#reply', '');
+  // The words of a song go before it. They are parted from it while you take it back,
+  // and the window hears that first: they come back all the same, with what they answer.
+  server.asked = [];
+  const quote = await page.evaluate(() => state.messages.find((m) => m.from !== 'me' && m.text).id);
+  const songs = (...all) => { server.outs.set(LEA, all.map((o, i) => ({ at: Date.now() + i, text: '', reply_to: null, failed: null, unsure: false, lost: false, event_id: null, ...o, file: { id: 's' + i, name: `Song ${i}.mp3`, size: 1e6, looks: 'file' } }))); return tell(LEA); };
+  const inField = () => page.evaluate(() => [document.getElementById('reply').value, !!document.querySelector('#quoted .quote'), going.size, lastSent.get('!lea:x')?.text || ''].join());
+  await songs({ id: 'song', text: 'Listen to this', reply_to: quote });
+  server.parting = 'song';
+  await page.locator('#msgs .msg').last().click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Don’t send' }).click();
+  await comes(() => server.asked.length === 1 && !outsOf(LEA).length);
+  check(await comes(async () => (await inField()) === 'Listen to this,true,0,') && !outsOf(LEA).length, 'words that are parted from their file while you take it back are in the field, with what they answer ' + (await inField()));
+  await page.evaluate(() => { quoted.delete('!lea:x'); drawQuoted(); });
+  await page.fill('#reply', '');
+  // Several files: the last one is asked for first, and meanwhile it happens to the first.
+  await songs({ id: 'one', text: 'Both of them' }, { id: 'two' });
+  server.parting = 'one';
+  await page.evaluate(() => takeBack('!lea:x', [...going.get('!lea:x')], true));
+  check((await inField()) === 'Both of them,false,0,' && !outsOf(LEA).length, 'so are those of the first of several files, and nothing of them goes ' + (await inField()) + outsOf(LEA).map((o) => o.text));
+  await page.fill('#reply', '');
+  await forget(page);
   // It goes while the menu is still open.
   await press('Just gone');
   await comes(() => outsOf(LEA).some((o) => o.text === 'Just gone'));

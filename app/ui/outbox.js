@@ -197,7 +197,10 @@ async function takeBack(chat, all, keep) {
   if (!outs.length) return;
   if (keep) outs.reverse();
   for (const o of outs) o.leaves = true;
-  const known = (o) => o.posted || !o.failed, ask = (o) => inTurn('take_back', { chatId: chat, id: o.id, text: o.text || '' });
+  // As you see it now. While Rust is asked it may part the words from their file, and
+  // then they are no longer in `o` (`heard`).
+  const seen = new Map(outs.map((o) => [o, { text: o.text || '', to: o.to }]));
+  const known = (o) => o.posted || !o.failed, ask = (o) => inTurn('take_back', { chatId: chat, id: o.id, text: seen.get(o).text });
   // An earlier try may have arrived, though the answer didn't: only Rust knows that.
   let maybe = outs.some((o) => o.unsure);
   const heardSo = mayStillGo; // then that is what has to be read, and not this
@@ -209,12 +212,13 @@ async function takeBack(chat, all, keep) {
       try { it = await ask(o); } catch (e) { o.leaves = false; notice(String(e), true); continue; } // it is out already
       maybe ||= !!it?.unsure;
     } else if (known(o)) ask(o).then((it) => { if (it?.unsure && !maybe) say(); }, () => {});
-    setGoing(chat, goingIn(chat).filter((x) => x.id !== o.id));
+    const { text, to } = seen.get(o);
+    setGoing(chat, goingIn(chat).filter((x) => x.id !== o.id && !(text && x.id === `${o.id}-text`)));
     if (!keep && isRecording(o.file) && !o.lost) throwAway(chat, o.file);
     if (!keep) continue;
     const now = drafts.get(chat) || '', cards = (isRecording(o.file) ? [o.file] : o.cards || []).filter((f) => !f.broken);
-    if (o.text) drafts.set(chat, now.trim() ? `${o.text}\n${now}` : o.text);
-    if (o.to && !quoted.has(chat)) quoted.set(chat, o.to);
+    if (text) drafts.set(chat, now.trim() ? `${text}\n${now}` : text);
+    if (to && !quoted.has(chat)) quoted.set(chat, to);
     if (cards.length) attached.set(chat, [...cards, ...cardsOf(chat)]);
     drawStarted(chat);
   }
