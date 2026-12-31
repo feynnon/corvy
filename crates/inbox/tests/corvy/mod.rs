@@ -33,6 +33,8 @@ pub struct Seen {
     hangs: bool,
     /// It takes no message, for this reason.
     pub refuses: Option<&'static str>,
+    /// It has no time right now, and says so.
+    pub busy: bool,
     /// What a bridge says about its login. None: it isn't there.
     pub login: Option<&'static str>,
 }
@@ -147,6 +149,9 @@ impl Server {
     fn takes(&self, by: &str, chat: &str, kind: &str, number: &str, content: Value) -> (&'static str, Value) {
         let mut seen = self.seen();
         seen.asked.push(number.into());
+        if seen.busy {
+            return ("429 Too Many Requests", json!({ "errcode": "M_LIMIT_EXCEEDED", "error": "too many" }));
+        }
         if let Some(why) = seen.refuses {
             return ("403 Forbidden", json!({ "errcode": "M_FORBIDDEN", "error": why }));
         }

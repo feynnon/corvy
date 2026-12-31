@@ -8,7 +8,7 @@
 //! and what becomes of it. So it may end at any time.
 
 use crate::config::{index_path, Owner};
-use crate::matrix::{reason, Away, Client, NoAnswer};
+use crate::matrix::{passes, reason, Client};
 use crate::moment::Moment;
 use crate::outbox::{gone, now, tries_again, Out, Reacts};
 use crate::programs::{asks, checksum, ends, is_name, who, Asked, May};
@@ -496,7 +496,8 @@ fn clears_now(shelf: &Shelf) -> anyhow::Result<()> {
         let owner = Owner::load()?;
         let done = Client::new(&owner.homeserver, &owner.access_token).redact(&chat, &event, &format!("{id}-back"));
         match done {
-            Err(e) if e.is::<Away>() || e.is::<NoAnswer>() => return Err(e),
+            // It may work in a moment, and until then it isn't forgotten.
+            Err(e) if passes(&e) => return Err(e),
             Err(e) => eprintln!("the server doesn't take back what was refused: {e:#}"),
             Ok(_) => {}
         }

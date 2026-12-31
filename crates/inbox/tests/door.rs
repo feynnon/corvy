@@ -581,7 +581,13 @@ fn what_the_network_refuses_after_all_is_heard_and_leaves_the_chat() {
     // The server has it, so taking it back takes it out of the chat.
     let left = |n: &str| corvy.server.seen().events.iter().filter(|(chat, event)| chat == ADA && event["redacts"] == called(n)).count();
     assert_eq!(left("1"), 0);
+    // The server has no time at first.
+    corvy.server.seen().busy = true;
     assert_eq!(door.is(of("take_back", "1"))["state"], "gone");
+    let back = format!("{}-back", number("1"));
+    until("it is asked", || corvy.server.seen().asked.contains(&back));
+    assert_eq!(left("1"), 0);
+    corvy.server.seen().busy = false;
     until("it leaves the chat", || left("1") == 1);
     assert_eq!(door.is(of("take_back", "2")), json!({ "id": number("2"), "v": 4, "state": "gone", "unsure": true }));
     until("it leaves the chat", || left("2") == 1);
