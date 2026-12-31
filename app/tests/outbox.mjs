@@ -1,13 +1,15 @@
 // What you send, part of ui-smoke.mjs: a stand-in for outbox.rs, and what the
 // window does with a message until it is there. All made up.
 import { join } from 'node:path';
+import { keptIn } from './drafts.mjs';
 
 // `mood` is what becomes of what is sent: 'takes', 'away' (nobody is there),
 // 'refuses', or 'silent' (nothing is heard of it). `outs`: what waits, by chat;
 // `there`: what the index has by now; `posts`: each ↩, as it came; `asked`: these and
 // what else is asked of it; `full`: nothing can be written down; `parting`: the words
-// of this one are parted from their file before the next answer.
-export const server = { mood: 'takes', reason: null, n: 0, outs: new Map(), there: new Map(), posts: [], taken: [], asked: [], known: new Set(), full: false, parting: null };
+// of this one are parted from their file before the next answer; `keeps`: why nothing can
+// be taken back.
+export const server = { mood: 'takes', reason: null, n: 0, outs: new Map(), there: new Map(), posts: [], taken: [], asked: [], known: new Set(), full: false, parting: null, keeps: null };
 const outsOf = (chat) => server.outs.get(chat) || [];
 const said = (chat) => ({ chat_id: chat, n: ++server.n, out: outsOf(chat).map(({ packed, ...o }) => o) });
 
@@ -69,6 +71,7 @@ export function posting(cmd, args, sent) {
         return part(chat, parting).then(() => posting(cmd, args, sent));
       }
       const it = outsOf(chat).find((o) => o.id === args.id);
+      if (server.keeps) throw server.keeps;
       if (!it || it.event_id) throw 'It has been sent already.';
       server.taken.push(args.id);
       server.takenText = args.text;
@@ -283,8 +286,35 @@ export async function sending({ page, check, out, sent, chats, open }) {
   check(await comes(async () => (await top()).includes('Not sent: From another chat')), 'after a restart the list still says it');
   await open('Lea');
   check((await last()) === 'From another chat' && (await below()).startsWith('Not sent. Signal is logged out.'), 'and so does the chat');
-  await page.locator('.unsent').getByText('Delete').click();
-  await comes(() => !outsOf(LEA).length);
+  // It can't be deleted: it goes in the same frame, and then it stands there again, in its place.
+  await tell(LEA);
+  server.outs.set(LEA, [...outsOf(LEA), { ...outsOf(LEA)[0], id: 'second', at: Date.now(), text: 'And another', reply_to: null }]);
+  await tell(LEA);
+  server.keeps = 'Corvy can’t write anything down right now. Try again in a moment.';
+  const gone = await page.evaluate(async () => { const el = [...document.querySelectorAll('.unsent button')].find((b) => b.textContent === 'Delete'); el.click(); return [...document.querySelectorAll('#msgs .msg')].at(-1).textContent.includes('And another') && !document.getElementById('msgs').textContent.includes('From another chat'); });
+  check(gone && await comes(async () => (await page.locator('#notice').innerText()).startsWith(server.keeps)) && await comes(async () => (await last(2)) === 'From another chat|And another') && (await below()).startsWith('Not sent. Signal is logged out.'), 'what can’t be deleted says why, and stands there again in its place ' + (await last(2)));
+  server.keeps = null;
+  await page.locator('#notice .act').click();
+  // Meanwhile it was sent all the same, and the index is past it.
+  await page.evaluate(() => { window.was = going.get('!lea:x')[1]; });
+  server.outs.set(LEA, outsOf(LEA).slice(0, 1));
+  await page.locator('.unsent').last().getByText('Delete').click();
+  check(await comes(async () => (await page.locator('#notice').innerText()).startsWith('It has been sent already.')) && await comes(async () => (await last()) === 'From another chat') && (await page.evaluate(() => going.get('!lea:x').length)) === 1, 'and if it is long gone, it doesn’t come back');
+  await page.locator('#notice .act').click();
+  // From a program that may not write in your name any more: it waits for you.
+  await tell(LEA, { asks: true, failed: '“Phone” may not write in your name any more.' });
+  check((await below()) === 'Not sent. “Phone” may not write in your name any more. Send Delete', 'what a program without a key has left there only you can send ' + (await below()));
+  await page.fill('#reply', 'Half a thought');
+  await comes(() => keptIn(LEA) === 'Half a thought');
+  await page.locator('.unsent').getByText('Send', { exact: true }).click();
+  check(await comes(() => server.asked.at(-1) === 'again') && !(await below()) && keptIn(LEA) === 'Half a thought', 'and what stands in the field stays');
+  // Corvy never got this one: trying it again leaves the field alone, too.
+  await page.evaluate(() => { const o = { id: 'never', at: Date.now(), text: 'Never got there', to: null, failed: 'No.' }; setGoing('!lea:x', [o]); redrawSent('!lea:x'); });
+  await page.locator('.unsent').getByText('Try again').click();
+  check(await comes(() => server.posts.at(-1).parts[0].id === 'never') && server.posts.at(-1).stays && keptIn(LEA) === 'Half a thought', 'nor does what is tried again take the draft with it');
+  await page.fill('#reply', '');
+  await comes(() => !keptIn(LEA));
+  await forget(page);
 
   // After a restart the files are gone. What is left says so, and what it would send.
   const closed = { posted: true, failed: 'Corvy was closed before its files were here.', unsure: false, event_id: null };

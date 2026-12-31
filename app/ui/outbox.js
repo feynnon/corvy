@@ -17,7 +17,8 @@
 //   became    the messages that took its place when the files were there
 //   event_id  the server has it, since `went`
 //   failed    why it wasn't sent; unsure: it may have been; lost: there is nothing to try
-//             again; cut: its files are gone, only the words could go
+//             again; cut: its files are gone, only the words could go; asks: it is from a
+//             program that may not write in your name any more, so only you can send it
 const going = new Map();
 const lastHeard = new Map(); // chat → the number of the last thing Rust said about it
 const lastSent = new Map(); // chat → what you sent last, for the list, until the index has it
@@ -102,7 +103,7 @@ function sendPast(chats, text, soon, unsay) {
   if (chats.includes(here())) drawAtEnd();
   drawList();
   for (const { chat, press, cards, place, outs, shown } of all) {
-    handPast(chat, outs);
+    hand(chat, outs, null, true);
     lookAgain(chat, shown);
     if (cards.length) passOn(chat, cards).then((files) => {
       // Without what was taken back meanwhile.
@@ -124,12 +125,6 @@ function sendPast(chats, text, soon, unsay) {
     });
   }
 }
-// To Rust a message that is posted is what stood in the field. What still does is
-// written down again right after it.
-function handPast(chat, outs) {
-  hand(chat, outs);
-  if (drafts.get(chat) || quoted.has(chat)) writeDraft(chat).catch(() => keep(chat));
-}
 
 // The files that were still coming are here, or they never will be: then
 // everything is in the field again, and you decide anew.
@@ -150,7 +145,7 @@ function fill(chat, place, outs) {
   arrived.add(place.id);
   setGoing(chat, goingIn(chat).flatMap((o) => (o === place ? outs : [o])));
   if ([place, ...(place.shown || [])].includes(lastSent.get(chat))) lastSent.set(chat, outs.at(-1));
-  if (place.failed) handPast(chat, outs); else hand(chat, outs, place.id); // Rust has none if it failed
+  hand(chat, outs, place.failed ? null : place.id, true); // Rust has none if it failed
   lookAgain(chat, outs);
   redrawSent(chat);
 }
@@ -174,9 +169,11 @@ let lastOne = Promise.resolve();
 const inTurn = (cmd, args) => (lastOne = lastOne.catch(() => {}).then(() => invoke(cmd, args)));
 
 const plainFile = ({ id, name, size, looks, picture, type, w, h, duration, words }) => ({ id, name, size, looks, picture, type, w, h, duration, words });
-function hand(chat, outs, instead = null) {
+// `stays`: it isn't what stood in the field, so that is still there. Else it is empty from
+// now on, in the same step (shelf.rs).
+function hand(chat, outs, instead = null, stays = false) {
   const parts = outs.map((o) => ({ id: o.id, at: o.at, text: o.text, reply_to: o.to?.id ?? null, file: o.file ? plainFile(o.file) : null, waits: !!o.waits }));
-  inTurn('post', { chatId: chat, parts, instead }).then(heard, (e) => {
+  inTurn('post', { chatId: chat, parts, instead, stays }).then(heard, (e) => {
     for (const o of outs) o.failed = sentence(String(e));
     failedIn(chat, outs[0]);
     redrawSent(chat);
@@ -252,11 +249,11 @@ async function startOutbox(kept) {
 // --- trying again, and not at all ----------------------------------------------------------
 
 async function tryAgain(chat, outs) {
-  for (const o of outs) Object.assign(o, { failed: null, toldSo: false, cut: false, since: performance.now() });
+  for (const o of outs) Object.assign(o, { failed: null, toldSo: false, cut: false, asks: false, since: performance.now() });
   redrawSent(chat);
   lookAgain(chat, outs);
   const known = outs.filter((o) => o.posted), rest = outs.filter((o) => !o.posted);
-  if (rest.length) hand(chat, rest);
+  if (rest.length) hand(chat, rest, null, true);
   for (const o of known) await inTurn('again', { chatId: chat, id: o.id }).then(heard, (e) => notice(String(e), true));
 }
 
@@ -298,14 +295,14 @@ async function takeBack(chat, all, keep) {
       let it;
       try { it = await ask(o); } catch (e) { o.leaves = false; notice(String(e), true); continue; } // it is out already
       maybe ||= !!it?.unsure;
-    } else if (known(o)) ask(o).then((it) => { if (it?.unsure && !maybe) say(); }, () => {});
+    } else if (known(o)) ask(o).then((it) => { if (it?.unsure && !maybe) say(); if (isRecording(o.file) && !o.lost) throwAway(chat, o.file); }, (e) => comesBack(chat, o, e));
     const { text, to } = seen.get(o);
     setGoing(chat, goingIn(chat).filter((x) => x.id !== o.id && !(text && x.id === `${o.id}-text`)));
     if (o.place) { // the others there still wait for theirs
       o.place.shown = o.place.shown.filter((x) => x !== o);
       if (!o.place.shown.length) giveUp(chat, o.place);
     }
-    if (!keep && isRecording(o.file) && !o.lost) throwAway(chat, o.file);
+    if (!keep && !known(o) && isRecording(o.file) && !o.lost) throwAway(chat, o.file);
     if (!keep) continue;
     const now = drafts.get(chat) || '', cards = (isRecording(o.file) ? [o.file] : o.cards || []).filter((f) => !f.broken);
     if (text) drafts.set(chat, now.trim() ? `${text}\n${now}` : text);
@@ -317,6 +314,19 @@ async function takeBack(chat, all, keep) {
   redrawSent(chat);
   if (maybe) say();
   if (here() === chat) $('reply').focus({ preventScroll: true });
+}
+
+// It couldn't be deleted: it is out already, or nothing can be written down. It stands there
+// again, as Rust has it, and if that is over, not any more.
+async function comesBack(chat, o, why) {
+  notice(String(why), true);
+  o.leaves = false;
+  if (!arrived.has(o.id) && !goingIn(chat).includes(o)) setGoing(chat, [...goingIn(chat), o]);
+  const all = await invoke('outbox').catch(() => []);
+  if (all?.some((one) => one.chat_id === chat)) all.forEach(heard);
+  else setGoing(chat, goingIn(chat).filter((x) => x !== o));
+  lastIs(chat);
+  redrawSent(chat);
 }
 
 // --- in the chat ------------------------------------------------------------------------------
@@ -337,14 +347,14 @@ function redrawSent(chat) {
 
 // As the index will have it, so it is drawn by the same hands (app.js, album.js).
 const onlyFiles = (o) => !o.text && !o.file; // that aren't here yet, or no longer
-const anew = (o) => (o.cut ? 'Send only the words' : 'Try again');
+const anew = (o) => (o.cut ? 'Send only the words' : o.asks ? 'Send' : 'Try again');
 const KIND = { picture: 'image', video: 'video', sound: 'audio', voice: 'audio' };
 const GUESS = { picture: 'image/jpeg', video: 'video/mp4' }; // until it is ready
 function asMessage(o) {
   const f = o.file, m = { id: 'out-' + o.id, from: 'me', at: new Date(o.at).toISOString(), ts: o.at, text: o.text || '' };
   if (o.to) m.reply_to = { id: o.to.id, from: o.to.from, text: inShort(o.to), ...(o.to.kind ? { kind: o.to.kind } : {}) };
   if (f) Object.assign(m, { kind: KIND[f.looks] || 'file', attachment: { name: f.name, size: f.size, type: f.id ? f.type || GUESS[f.looks] : '', w: f.w, h: f.h, duration: f.duration, voice: f.looks === 'voice' } });
-  m.stands = [o.failed || '', !!o.unsure, !!o.lost, !!o.cut, !!o.waits, !!f?.ready, isSlow(o), prepares(o), o.cards?.length || 0];
+  m.stands = [o.failed || '', !!o.unsure, !!o.lost, !!o.cut, !!o.asks, !!o.waits, !!f?.ready, isSlow(o), prepares(o), o.cards?.length || 0];
   Object.defineProperty(m, 'out', { value: o }); // not part of what is compared
   return m;
 }

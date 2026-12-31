@@ -105,10 +105,11 @@ fn outbox_or() -> Result<&'static Arc<Outbox>, String> {
     OUTBOX.get().ok_or_else(|| "Corvy is still starting.".into())
 }
 
-/// Takes over what was in the reply field, as the messages it becomes. Answers
+/// Takes over what was in the reply field, as the messages it becomes. `stays`: it comes
+/// from elsewhere, or was written before what stands in the field by now. Answers
 /// at once: what happens to them then comes as the event `outbox`.
 #[tauri::command(async)]
-pub fn post(chat_id: String, parts: Vec<Out>, instead: Option<String>) -> Res {
+pub fn post(chat_id: String, parts: Vec<Out>, instead: Option<String>, stays: bool) -> Res {
     if tested() {
         return Ok(Value::Null);
     }
@@ -122,9 +123,7 @@ pub fn post(chat_id: String, parts: Vec<Out>, instead: Option<String>) -> Res {
         // Only what the window can know.
         Out { id: p.id, at: p.at, text, reply_to: p.reply_to, file: p.file, waits: p.waits, lost: failed.is_some(), failed, unsure, ..Default::default() }
     });
-    // What takes the place of files that were still coming was written before what
-    // stands in the field by now.
-    let field = if instead.is_none() { Field::Emptied } else { Field::Stays };
+    let field = if stays { Field::Stays } else { Field::Emptied };
     outbox.post(&chat_id, parts.collect(), instead.as_deref(), field);
     Ok(outbox.of(&chat_id))
 }

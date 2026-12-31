@@ -9,7 +9,7 @@ const file = { kept: {}, writes: 0, slow: 0, full: false };
 /** What is written down for this chat. */
 export const keptIn = (chat) => file.kept[chat]?.text;
 export function drafting(cmd, args) {
-  if (cmd === 'post' && !args.instead) delete file.kept[args.chatId]; // the same step in the app
+  if (cmd === 'post' && !args.stays) delete file.kept[args.chatId]; // the same step in the app
   if (cmd === 'keep_draft') {
     file.writes++;
     if (file.full) return Promise.reject(new Error('No space left on device'));

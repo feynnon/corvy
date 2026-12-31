@@ -448,7 +448,7 @@ impl Chat {
             .filter(|o| o.reacts.is_none())
             .map(|o| {
                 json!({ "id": o.id, "at": o.at, "text": o.text, "reply_to": o.reply_to, "file": o.file, "waits": o.waits,
-                    "failed": o.failed, "unsure": o.failed.is_some() && o.unsure, "lost": o.lost, "cut": o.cut, "event_id": o.event.as_ref().map(|(id, _)| id) })
+                    "failed": o.failed, "unsure": o.failed.is_some() && o.unsure, "lost": o.lost, "cut": o.cut, "asks": o.asks, "event_id": o.event.as_ref().map(|(id, _)| id) })
             })
             .collect()
     }
