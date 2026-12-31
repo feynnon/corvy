@@ -152,10 +152,13 @@ in a file of its own (0600) and then asks once, on the same line, whether they a
   environment variable or a log. One that isn't 64 hexadecimal digits is `bad`; whether
   it is random, the door can't see.
 - **The name** has 1 to 40 characters in one line, and upper and lower case are the same.
-  There is one question at a time in the window, and one for each name: it is about the key
-  that asked last. If another key
-  asks under a name that may write already, the question says that it takes its place:
-  after a yes the old key has ended, and to the door the two are the same program.
+  There has to be a letter or a digit in it, nothing that can't be seen, no double quotes, no
+  more than two accents on a letter, and `Corvy` alone it can't be. Else it is `bad`.
+- **One question** stands in the window at a time, and there is one for each name: it is about
+  the key that asked last. If another key asks under a name that may write already, the
+  question says that it takes its place: after a yes the old key has ended, and to the door the
+  two are the same program. Of more than 20 that only asked the oldest is forgotten, and can
+  ask again.
 - **After a no** every `ask` under that name gets `denied` at once, and nobody is asked.
 - **After `nobody`** the question stands in the settings. The next `ask` may bring it to
   the window again, by itself at most once a day; else `in` says `settings`, so that the

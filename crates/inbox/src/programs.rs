@@ -36,6 +36,8 @@ pub enum May {
 
 /// For so long the window asks. Then the question stands in the settings.
 pub const ASKS: Duration = Duration::from_secs(600);
+/// So many questions are open at most.
+const MOST: usize = 20;
 /// And then a program can bring it to the window again after this.
 const AGAIN: Duration = Duration::from_secs(24 * 3600);
 
@@ -71,11 +73,26 @@ pub fn checksum(of: &str) -> String {
     Sha256::digest(of).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// A name stands in a question in the window: one line, and nothing in it that can't be
-/// seen or turns the letters around.
+/// A name stands in a question in the window: one line, something to read in it, and
+/// nothing that can't be seen, turns the letters around, is written over others or ends
+/// the quotes it stands in. Nor may a program say that it is Corvy. Letters that only
+/// look like others it may have: this is no lock (docs/door.md).
 pub fn is_name(name: &str) -> bool {
-    let hidden = |c: char| c.is_control() || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}');
-    (1..=40).contains(&name.chars().count()) && name.trim() == name && !name.chars().any(hidden)
+    let hidden = |c: char| c.is_control() || matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}'
+        | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{fe00}'..='\u{fe0e}' | '\u{feff}' | '\u{ffa0}'
+        | '\u{fff0}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}');
+    let over = |c: &char| matches!(c, '\u{300}'..='\u{36f}' | '\u{483}'..='\u{489}' | '\u{1ab0}'..='\u{1aff}' | '\u{1dc0}'..='\u{1dff}' | '\u{20d0}'..='\u{20ff}' | '\u{fe20}'..='\u{fe2f}');
+    // It makes a sign an emoji, and after a letter nobody sees it.
+    let unseen = |two: &[char]| two[0].is_alphanumeric() && two[1] == '\u{fe0f}';
+    let letters: Vec<char> = name.chars().collect();
+    (1..=40).contains(&letters.len())
+        && name.trim() == name
+        && letters.iter().any(|c| c.is_alphanumeric())
+        && !letters.iter().copied().any(hidden)
+        && !letters.iter().any(|c| "“”„\"".contains(*c))
+        && !letters.windows(2).any(unseen)
+        && !letters.windows(3).any(|three| three.iter().all(over))
+        && who(name) != "corvy"
 }
 
 /// What a program asks for under this name, with this key.
@@ -90,6 +107,12 @@ pub fn asks(all: &mut Vec<Program>, key: &str, name: &str, now: i64) -> Asked {
     let name = known.map_or(name.to_string(), |(_, name)| name);
     let open = |p: &Program| who(&p.name) == who(&name) && matches!(p.may, May::Asks | May::No);
     let place = all.iter().position(open).unwrap_or_else(|| {
+        // The user can't go through any number of them. Who asked first and isn't in the
+        // window now makes room, and can ask again.
+        while all.iter().filter(|p| p.may == May::Asks).count() >= MOST {
+            let Some(old) = all.iter().position(|p| p.may == May::Asks && p.until(now).is_none()) else { break };
+            all.remove(old);
+        }
         all.push(Program { key: key.into(), name: name.clone(), may: May::Asks, asked: 0, at: now });
         all.len() - 1
     });
@@ -227,10 +250,10 @@ mod tests {
 
     #[test]
     fn a_name_can_be_read_as_it_is() {
-        for good in ["A", "Ada’s phone", "Handy 📱", &"x".repeat(40)] {
+        for good in ["A", "Ada’s phone", "Handy 📱", "Phone ❤\u{fe0f}", "Ngo\u{302}\u{301}", "الهاتف", "โทรศัพท์มือถือ", "Corvy on the phone", &"x".repeat(40)] {
             assert!(is_name(good), "{good:?}");
         }
-        for bad in ["", " ", " A", "A ", "A\nB", "A\u{202e}B", "A\u{200b}", &"x".repeat(41)] {
+        for bad in ["", " ", " A", "A ", "A\nB", "A\u{202e}B", "A\u{200b}", "\u{3164}", "A\u{3164}", "\u{2800}", "…", "A\u{300}\u{301}\u{302}", "Phone\u{34f}", "Phone\u{fe0f}", "Phone” may write. “X", "Corvy", "CORVY", &"x".repeat(41)] {
             assert!(!is_name(bad), "{bad:?}");
         }
     }
@@ -247,6 +270,18 @@ mod tests {
         assert_eq!(asks(all, "a", "Phone", later), Asked::Settings);
         assert_eq!(asks(all, "b", "Watch", later), Asked::Window(later + 600_000));
         assert_eq!(asks(all, "a", "Phone", now + 24 * HOUR), Asked::Window(now + 24 * HOUR + 600_000));
+    }
+
+    #[test]
+    fn who_only_asks_makes_room() {
+        let (all, now) = (&mut vec![], HOUR);
+        asks(all, "yes", "Phone", now);
+        decides(all, "yes", true, now);
+        for n in 0..100 {
+            asks(all, &format!("{n}"), &format!("Program {n}"), now + n);
+        }
+        let keys: Vec<&str> = all.iter().map(|p| p.key.as_str()).collect();
+        assert_eq!((keys.len(), &keys[..3], keys[20]), (21, &["yes", "0", "81"][..], "99"), "the one in the window stays");
     }
 
     #[test]

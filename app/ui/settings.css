@@ -73,6 +73,7 @@
 :is(#told, #asks) { max-height: 45vh; overflow-y: auto; }
 .told { display: grid; gap: 2px; padding: 12px; border: 1px solid var(--accent); border-radius: var(--r-float); background: var(--bg); font-size: var(--size-small); text-wrap: pretty; }
 .told + .told { margin-top: 8px; }
+.told { overflow-wrap: anywhere; }
 .told b { font-weight: 600; }
 .told > span { color: var(--soft); }
 .told div { display: flex; gap: 4px; margin-top: 6px; }
