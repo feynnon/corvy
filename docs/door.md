@@ -6,7 +6,8 @@ the description, and `crates/inbox/tests/door.rs` checks its lines.*
 A program of the same user starts `inbox door` and talks to it in lines of JSON over
 stdin and stdout. It gets no port, no login and no token. What it hands in goes into
 the same queue as what is written in the window: one number per message, nothing twice,
-nothing lost, one after the other in each chat. The window shows it at once.
+nothing lost, one after the other in each chat. The window shows it at once, and what
+stands half-written in its field stays there.
 
 If the door ends (an update, a crash), start it again, say hello, and hand in once more
 whatever you don't know to be sent. The same number again changes nothing.
