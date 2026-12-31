@@ -190,6 +190,7 @@ struct Copied {
     with: Option<String>,
     /// What stands beside a recording (`note`).
     maybe: bool,
+    went: bool,
 }
 
 #[derive(Default)]
@@ -323,9 +324,9 @@ impl Way for Everyone {
         }
     }
 
-    fn note(&self, recording: &str) {
+    fn note(&self, recording: &str, went: bool) {
         if let Some(file) = self.street().files.get_mut(recording) {
-            file.maybe = true;
+            if went { file.went = true } else { file.maybe = true }
         }
         turns::stop(format!("has noted {recording}"));
     }
@@ -796,7 +797,7 @@ impl<'a> Run<'a> {
             street.numbers += 1;
             // A recording has one number for good, and its message has the same.
             let number = if voice { file.to_string() } else { format!("f{}", street.numbers) };
-            street.files.entry(number.clone()).or_insert(Copied { name: file, with: None, maybe: false });
+            street.files.entry(number.clone()).or_insert(Copied { name: file, with: None, maybe: false, went: false });
             let id = if voice { number.clone() } else { format!("{id}-{i}") };
             let file = File { id: number, name: file.to_string(), looks: if voice { "voice" } else { "file" }.into(), ..Default::default() };
             parts.push(Out { id, at, text: if i == 0 && !voice { words.into() } else { String::new() }, file: Some(file), ..Default::default() });
@@ -886,7 +887,7 @@ impl<'a> Run<'a> {
             // Copies of files are gone with it. A recording waits until it was sent.
             let mut street = self.everyone.street();
             (street.window, street.field, street.numbers) = Default::default();
-            street.files.retain(|_, file| { file.with = None; file.name.starts_with(VOICE) });
+            street.files.retain(|_, file| { file.with = None; file.name.starts_with(VOICE) && !file.went });
         }
         self.typed = self.world.within(|| self.what_is_left());
         self.start();
@@ -1131,7 +1132,7 @@ impl<'a> Run<'a> {
         let disk = [self.world.file(&path), self.world.file(&path.with_extension("json.tmp"))].map(|bytes| self.mark_of_file(&bytes));
         let street = self.everyone.street();
         let got: BTreeSet<_> = street.got.iter().map(|(_, id, names)| (id, names)).collect();
-        let recordings: Vec<_> = street.files.values().filter(|f| f.name.starts_with(VOICE)).map(|f| (f.name, f.maybe)).collect();
+        let recordings: Vec<_> = street.files.values().filter(|f| f.name.starts_with(VOICE)).map(|f| (f.name, f.maybe, f.went)).collect();
         let mut things: Vec<_> = street.things.iter().map(|(n, t)| (t.place, *n, t.stands, t.maybe, t.answers)).collect();
         things.sort_by_key(|(place, ..)| *place);
         let things: Vec<_> = things.into_iter().map(|(_, n, stands, maybe, answers)| (n, stands, maybe, answers)).collect();
@@ -1439,6 +1440,12 @@ fn a_recording_taken_back_without_an_answer_stays_unsure_when_it_goes_again() {
         Press, Goes(Window, Well), Goes(ADA, Well), Goes(ADA, Well), Goes(ADA, Well), Goes(ADA, Silent), Goes(ADA, Well), TimeUp(ADA), TakeBack("voice1"),
         Goes(Window, Well), Goes(Window, Well), Goes(Window, Well), Anew, Goes(ADA, Well), Goes(ADA, Well), Goes(ADA, Refuses), Goes(ADA, Well), Goes(ADA, Well),
     ]);
+}
+
+/// It lay in the field again as if it had never gone.
+#[test]
+fn a_recording_that_was_sent_is_let_go_even_if_corvy_ends_in_that_moment() {
+    stays_right("voice crash", &[Press, Goes(Window, Well), Goes(ADA, Well), Goes(ADA, Well), Goes(ADA, Well), Goes(ADA, Well), Crash]);
 }
 
 /// It was given up together with the one before, and had never been tried.

@@ -180,9 +180,12 @@ pub fn done(folder: &Path) {
     let _ = std::fs::rename(folder.join(ABOUT), &over).or_else(|_| std::fs::File::create_new(over).map(drop));
 }
 
-/// Its message may have gone, and was taken back: then the next one with this
-/// recording may be the second try, also after a restart.
-pub fn note(id: &str) {
+/// Its message has gone, or it may have and was taken back: then the next one with
+/// this recording may be the second try, also after a restart.
+pub fn note(id: &str, went: bool) {
+    if went {
+        return done(&all().join(id));
+    }
     let _turn = my_turn();
     let noted = Recording::load(id.into()).and_then(|mut one| { one.about.maybe = true; one.save() });
     if let Err(e) = noted {
@@ -510,14 +513,18 @@ mod tests {
     /// Corvy may end before the queue can say it a second time.
     #[test]
     fn what_became_of_its_message_is_known_after_a_restart() {
-        let taken_back = record(2.0);
+        let (taken_back, sent) = (record(2.0), record(2.0));
         restore();
         assert!(!may_have_gone(&taken_back.id));
-        note(&taken_back.id);
+        note(&taken_back.id, false);
+        note(&sent.id, true);
         restore();
+        assert_eq!(recordings().iter().map(|r| &r.id).collect::<Vec<_>>(), [&taken_back.id], "what was sent doesn't come back");
         assert!(may_have_gone(&taken_back.id));
         assert_eq!(recordings()[0].about.seconds, Some(2.0), "and the rest of what is known about it stays");
-        attach::detach(taken_back.id);
+        for r in [taken_back, sent] {
+            attach::detach(r.id);
+        }
     }
 
     /// What says which chat it was for is empty, cut off or gone.

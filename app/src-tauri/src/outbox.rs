@@ -137,10 +137,10 @@ pub trait Way: Send + Sync {
     fn still(&self, chat: &str, file: &str, message: &str) -> bool;
     /// This file has gone, or was taken back.
     fn done(&self, file: &str, went: bool);
-    /// Writes down beside a recording that its message may have gone, though it was
-    /// taken back. It comes before the queue forgets the message: a recording outlasts
-    /// Corvy, and would be in the reply field at the next start as if nothing had been.
-    fn note(&self, recording: &str);
+    /// Writes down beside a recording that its message has gone, or that it may have.
+    /// It comes before the queue forgets the message: a recording outlasts Corvy, and
+    /// would be in the reply field at the next start as if it had never been sent.
+    fn note(&self, recording: &str, went: bool);
     fn tell(&self, what: &Value);
 }
 
@@ -381,7 +381,7 @@ impl Outbox {
             if let Some(recording) = gone.recording() {
                 c.known.retain(|known| known != id);
                 if unsure {
-                    self.way.note(recording);
+                    self.way.note(recording, false);
                 }
             }
             Ok((gone, unsure))
@@ -415,7 +415,9 @@ impl Outbox {
         let went = self.change(chat, false, |c| {
             c.goes.take_if(|goes| goes == id);
             c.tries = 0;
-            c.went(id, event)
+            let went = c.went(id, event);
+            went.iter().filter_map(Out::recording).for_each(|recording| self.way.note(recording, true));
+            went
         });
         if let Some(file) = went.and_then(|o| o.file) {
             self.way.done(&file.id, true);
@@ -642,8 +644,8 @@ impl Way for ToServer {
         if went { attach::remove(file, RECENT) } else { attach::give_back(file) }
     }
 
-    fn note(&self, recording: &str) {
-        voice::note(recording);
+    fn note(&self, recording: &str, went: bool) {
+        voice::note(recording, went);
     }
 
     fn tell(&self, what: &Value) {
@@ -813,7 +815,7 @@ mod tests {
             self.done.lock().unwrap().push((file.into(), went));
         }
 
-        fn note(&self, _: &str) {}
+        fn note(&self, _: &str, _: bool) {}
 
         fn tell(&self, what: &Value) {
             self.told.lock().unwrap().push(what.clone());
