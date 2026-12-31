@@ -39,6 +39,8 @@ pub struct Seen {
     pub login: Option<&'static str>,
     /// Chats that were read, and up to which message.
     pub read: Vec<(String, String)>,
+    /// What lies there, by its address without `mxc://`.
+    pub files: Vec<(String, Vec<u8>)>,
 }
 
 impl Seen {
@@ -133,9 +135,24 @@ impl Server {
         let content = || serde_json::from_slice::<Value>(&body).unwrap_or_default();
         let parts: Vec<String> = asked.split('/').map(|part| part.replace("%21", "!").replace("%3A", ":").replace("%24", "$")).collect();
         let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+        if let Some((_, file)) = asked.split_once("/media/download/") {
+            let file = self.seen().files.iter().find(|(at, _)| at == file).map(|(_, bytes)| bytes.clone());
+            let (status, bytes) = file.map_or(("404 Not Found", vec![]), |bytes| ("200 OK", bytes));
+            let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len()).and_then(|()| stream.write_all(&bytes));
+            return;
+        }
         let (status, answer) = match parts.as_slice() {
             [.., "rooms", chat, "send", kind, number] => self.takes(&by, chat, kind, number, content()),
             [.., "rooms", chat, "redact", event, number] => self.takes(&by, chat, "m.room.redaction", number, json!({ "redacts": event })),
+            [.., "media", "v3", "upload"] => {
+                let mut seen = self.seen();
+                if seen.hangs {
+                    seen = self.seen.1.wait_while(seen, |seen| seen.hangs).unwrap();
+                }
+                let at = format!("x/up{}", seen.files.len());
+                seen.files.push((at.clone(), body.clone()));
+                ("200 OK", json!({ "content_uri": format!("mxc://{at}") }))
+            }
             [.., "rooms", chat, "read_markers"] => {
                 self.seen().read.push((chat.to_string(), content()["m.read"].as_str().unwrap().into()));
                 ("200 OK", json!({}))
@@ -181,7 +198,11 @@ impl Server {
             if since.is_none() {
                 chats[chat]["state"] = json!({ "events": [
                     { "type": "m.bridge", "state_key": "x", "content": { "protocol": { "id": bridge }, "bridgebot": BOT } },
-                    { "type": "com.beeper.room_features", "state_key": "", "content": { "reaction": if each > 0 { 2 } else { 0 }, "reaction_count": each } },
+                    { "type": "com.beeper.room_features", "state_key": "", "content": { "reaction": if each > 0 { 2 } else { 0 }, "reaction_count": each, "file": {
+                        "m.image": { "mime_types": { "image/jpeg": 2, "image/png": 2 }, "caption": 2 },
+                        "m.file": { "mime_types": { "*/*": 2 }, "caption": if each > 0 { 2 } else { -1 } },
+                        "org.matrix.msc3245.voice": { "mime_types": { "audio/aac": 2 } },
+                    } } },
                 ] });
             }
         }

@@ -232,7 +232,8 @@ impl Reader<'_> {
         if let Some((emoji, to, on)) = reaction {
             (line["emoji"], line["on"], line["text"], line["message_id"]) = (json!(emoji), json!(on), json!(self.line(&to)?), json!(to));
         } else if let Some(out) = &one.out {
-            (line["text"], line["message_id"]) = (json!(preview(&out.text, 160)), json!(event));
+            let name = out.file.as_ref().map_or("", |file| &file.name);
+            (line["text"], line["message_id"]) = (json!(preview(if out.text.is_empty() { name } else { &out.text }, 160)), json!(event));
         } else if let Some(event) = event
             && let Some(text) = self.line(event)?
         {

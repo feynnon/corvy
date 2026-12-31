@@ -44,7 +44,7 @@ const pressNumber = (at) => `${at}-${Math.random().toString(36).slice(2, 10)}`;
 
 // A recording has one number for good (voice.js): whatever happens on the way, it is
 // the same message. And there is no other copy: taken back, it is in the field again.
-const isRecording = (f) => f?.looks === 'voice';
+const isRecording = (f) => f?.looks === 'voice' && !!f.id; // of your own: one from another program has no copy here
 
 // Everything you see happens in here, without waiting for anything.
 function sendNow(chat, typed) {

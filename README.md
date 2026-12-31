@@ -399,8 +399,8 @@ you ask for it. If a command deletes one, the window says so below the list, wit
 
 **Other programs** on this Mac can send messages through Corvy if you allow it, for example
 one that you built for your phone. It asks once, below the list. In the settings you see
-what each one sent, and one click stops it. It can also put chats away, mark them as read and
-change settings. The window says which program changed one, with **Undo**. What your agents
+what each one sent, and one click stops it. It can also show pictures and files, put chats
+away, mark them as read and change settings. The window says which program changed one, with **Undo**. What your agents
 may read, it can only narrow. You can allow a program only in the window: no command does it,
 but a shell is no lock here either ([why, and how to build such a program](docs/door.md)).
 

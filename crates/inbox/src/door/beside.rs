@@ -1,23 +1,28 @@
 //! What another program can do at the door besides sending: change the settings, put a
-//! chat somewhere else in the list, say what was read. None of that lies on the shelf. It
-//! needs the index or the server, and they may take their time: so it is done beside the
-//! conversation, one after the other, and what the user writes meanwhile waits for none of it.
+//! chat somewhere else in the list, say what was read, fetch a picture or a file. None of
+//! that lies on the shelf. It needs the index or the server, and they may take their time:
+//! so it is done beside the conversation, one after the other, and what the user writes
+//! meanwhile waits for none of it.
 
-use super::{ended, later, no, say, says_no, No};
+use super::{ended, later, no, say, says_no, No, NO_MESSAGE};
 use crate::config::{index_path, AgentAccess, Owner};
-use crate::matrix::{passes, reason, Client};
+use crate::matrix::{passes, reason, refusal, Client};
 use crate::outbox::now;
-use crate::programs::{May, Program};
+use crate::picture::made_ready;
+use crate::programs::{checksum, May, Program};
 use crate::query::{Reader, A_CHAT_SQL};
 use crate::settings::{self, By, What};
 use crate::shelf::Shelf;
 use crate::store::{Put, Store, NEWS_SQL};
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Sender};
 use std::thread::JoinHandle;
 
-pub(super) const CAN: [&str; 4] = ["settings", "set", "put", "read"];
+pub(super) const CAN: [&str; 5] = ["settings", "set", "put", "read", "get"];
 
 /// What came out of it: something that went wrong for now, a no, or what the answer says.
 type Answer = anyhow::Result<Result<Value, No>>;
@@ -73,7 +78,8 @@ fn does(by: &str, line: &Value) -> Answer {
         Some("settings") => settings().map(Ok),
         Some("set") => set(by, line),
         Some("put") => put(line),
-        _ => read(line),
+        Some("read") => read(line),
+        _ => get(line),
     }
 }
 
@@ -134,7 +140,7 @@ fn came(store: &Store, chat: &str, event: Option<&str>) -> anyhow::Result<Result
     }
     let Some(event) = event else { return Ok(Ok(None)) };
     let ts = store.db.query_row("SELECT ts FROM events WHERE event_id = ?1 AND room_id = ?2", [event, chat], |r| r.get(0)).optional()?;
-    Ok(if ts.is_some() { Ok(ts) } else { no("no_message", super::NO_MESSAGE) })
+    Ok(if ts.is_some() { Ok(ts) } else { no("no_message", NO_MESSAGE) })
 }
 
 /// Pins, mutes, settles or snoozes a chat, or takes that back.
@@ -179,4 +185,71 @@ fn read(line: &Value) -> Answer {
         Ok(_) => done(),
         Err(e) => Ok(no(if passes(&e) { "later" } else { "other" }, reason(&e))),
     }
+}
+
+/// Puts the file of a message into the caller's folder: as it was sent, or a picture of it
+/// no side of which is longer than `longest`. That one is drawn anew where nothing can
+/// happen (picture.rs), and is always a JPEG or a PNG.
+fn get(line: &Value) -> Answer {
+    let (Some(event), Some(into)) = (line["event_id"].as_str(), line["into"].as_str().map(Path::new)) else {
+        return Ok(no("bad", "It doesn’t say which file, or where to."));
+    };
+    let longest = match line.get("longest").filter(|longest| !longest.is_null()).map(|longest| longest.as_u64()) {
+        None => None,
+        Some(Some(longest @ 1..=LONGEST)) => Some(longest as u32),
+        Some(_) => return Ok(no("bad", "A picture can’t be made that large.")),
+    };
+    if !into.is_absolute() || !into.is_dir() {
+        return Ok(no("bad", "There is no such folder."));
+    }
+    let (owner, store) = (Owner::load()?, Store::open_read(&index_path())?);
+    let about = "SELECT media_url, coalesce(mimetype, 'application/octet-stream'), kind FROM events e JOIN rooms r USING (room_id)
+        WHERE event_id = ?1 AND redacted = 0 AND ";
+    let has = store.db.query_row(&format!("{about}{A_CHAT_SQL}"), [event], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)));
+    let Some((url, mime, kind)) = has.optional()? else { return Ok(no("no_message", NO_MESSAGE)) };
+    let Some(url) = url else { return Ok(no("no_file", "There is no file in this message.")) };
+    let whole = || Client::new(&owner.homeserver, &owner.access_token).download(&url);
+    let found = match (longest, kind.as_str()) {
+        (None, _) => whole().map(|bytes| (bytes, mime)),
+        (Some(longest), "image" | "sticker") => whole().and_then(|bytes| {
+            made_ready(&std::env::current_exe()?, &bytes, true, longest).map(|made| (made.bytes, made.about.mime)).map_err(|e| e.context(NoPicture))
+        }),
+        (Some(_), "video") => store.still(event)?.map(|still| (still, "image/jpeg".to_string())).ok_or_else(|| NoPicture.into()),
+        _ => Err(NoPicture.into()),
+    };
+    let (bytes, mime) = match found {
+        Ok(found) => found,
+        Err(e) if e.is::<NoPicture>() => return Ok(no("no_file", "There is no picture of this.")),
+        Err(e) if refusal(&e).is_some() => return Ok(no("no_file", reason(&e))),
+        Err(e) => return Err(e),
+    };
+    let name = checksum(&json!([event, longest]).to_string());
+    let path = writes(into, &name[..32], &bytes)?;
+    Ok(Ok(json!({ "path": path, "mime": mime, "bytes": bytes.len() })))
+}
+
+/// As large as WhatsApp sends one in its best quality.
+const LONGEST: u64 = 4096;
+
+#[derive(Debug)]
+struct NoPicture;
+
+impl std::fmt::Display for NoPicture {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "there is no picture of this")
+    }
+}
+
+impl std::error::Error for NoPicture {}
+
+/// All of it or nothing, only for the user to read. The name says nothing about the
+/// message, and nothing from a stranger is in it.
+fn writes(into: &Path, name: &str, bytes: &[u8]) -> anyhow::Result<PathBuf> {
+    let (path, part) = (into.join(name), into.join(format!(".{name}.{}", std::process::id())));
+    let done = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&part).and_then(|mut file| file.write_all(bytes)).and_then(|()| std::fs::rename(&part, &path));
+    if let Err(e) = done {
+        let _ = std::fs::remove_file(&part);
+        return Err(e.into());
+    }
+    Ok(path)
 }

@@ -748,7 +748,7 @@ if (!REAL) {
   await sharing({ page, check, out, sent, answers: slowly, family: CHATS[1], open });
   await things({ page, check, out, sent, answers: slowly, family: CHATS[1], open });
   await written({ page, check, out, answers: slowly, family: CHATS[1], open, find: (hits) => { found = hits; } });
-  await sending({ page, check, out, sent, chats: CHATS, open });
+  await sending({ page, check, out, sent, chats: CHATS, open, calls });
   await forwarding({ page, check, out, sent, answers: slowly, chats: CHATS, open });
 
   mapsAreOn(() => isOn('maps'));

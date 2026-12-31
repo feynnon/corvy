@@ -191,7 +191,7 @@ fn a_program_asks_once_and_the_yes_is_for_its_key() {
     assert_eq!(another(json!({ "hello": 1, "ask": "Watch", "key": OTHER })), "asked", "one question at a time");
     decides(&corvy, KEY, true);
     let hello = door.hears();
-    assert_eq!(hello, json!({ "hello": 1, "as": "Phone", "agent": false, "can": ["send", "react", "again", "take_back", "seen", "revoke", "settings", "set", "put", "read"], "most": { "text": 30000 } }));
+    assert_eq!(hello, json!({ "hello": 1, "as": "Phone", "agent": false, "can": ["send", "react", "file", "again", "take_back", "seen", "revoke", "settings", "set", "put", "read", "get"], "most": { "text": 30000 } }));
     // From then on without asking, and asking does no harm.
     Door::with(&corvy, KEY);
     let mut door = Door::of(&corvy);
@@ -793,4 +793,160 @@ fn without_the_server_nothing_is_read_and_it_says_later() {
     let owner = json!({ "homeserver": format!("http://{nobody}"), "user_id": "@owner:x", "access_token": "made-up" });
     std::fs::write(corvy.folder().join("owner.json"), owner.to_string()).unwrap();
     assert_eq!(door.no(json!({ "do": "read", "chat_id": ADA, "event_id": HELLO })), "later");
+}
+
+#[test]
+fn pictures_and_files_are_handed_out_into_a_folder_of_the_program() {
+    let (corvy, mut door) = with_phone();
+    let png = include_bytes!("../../../app/src-tauri/icons/128x128.png");
+    let sent = |event: &str, kind: &str, mime: &str, file: Option<&str>| (ADA.to_string(), json!({ "type": "m.room.message", "event_id": event, "sender": "@ada:x",
+        "origin_server_ts": now(), "content": { "msgtype": kind, "body": "../../a name.png", "url": file.map(|file| format!("mxc://x/{file}")), "info": { "mimetype": mime } } }));
+    {
+        let mut seen = corvy.server.seen();
+        seen.files = vec![("x/picture".into(), png.to_vec()), ("x/paper".into(), b"%PDF-1.7 made up".to_vec()), ("x/broken".into(), b"not a picture".to_vec())];
+        seen.events.extend([sent("$picture", "m.image", "image/png", Some("picture")), sent("$paper", "m.file", "application/pdf", Some("paper")),
+            sent("$broken", "m.image", "image/png", Some("broken")), sent("$gone", "m.image", "image/png", Some("gone"))]);
+    }
+    assert!(corvy.program("index").arg("--once").status().unwrap().success());
+    let folder = tempfile::tempdir().unwrap();
+    let get = |event: &str, longest: Value| json!({ "do": "get", "event_id": event, "longest": longest, "into": folder.path() });
+    let took = |heard: &Value| std::fs::read(heard["ok"]["path"].as_str().unwrap_or_else(|| panic!("{heard}"))).unwrap();
+
+    let whole = door.asks(get("$picture", Value::Null));
+    assert_eq!((&whole["ok"]["mime"], &whole["ok"]["bytes"]), (&"image/png".into(), &png.len().into()));
+    assert_eq!(took(&whole), png);
+    let small = door.asks(get("$picture", 32.into()));
+    let bytes = took(&small);
+    assert_eq!(&bytes[1..4], b"PNG", "it has see-through parts");
+    assert_eq!(u32::from_be_bytes(bytes[16..20].try_into().unwrap()), 32, "its width");
+    assert_ne!(small["ok"]["path"], whole["ok"]["path"]);
+    assert_eq!(door.asks(get("$picture", 32.into())), small, "the same again");
+    assert_eq!(took(&door.asks(get("$paper", Value::Null))), b"%PDF-1.7 made up");
+
+    // What is in the folder is all there and only for the user, and no stranger named it.
+    let all: Vec<_> = std::fs::read_dir(folder.path()).unwrap().flatten().collect();
+    assert_eq!(all.len(), 3);
+    for file in all {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(file.file_name().to_str().unwrap().bytes().all(|b| b.is_ascii_hexdigit()));
+    }
+    for (line, why) in [
+        (get("$paper", 32.into()), "no_file"), (get("$broken", 32.into()), "no_file"), (get("$gone", Value::Null), "no_file"), (get(HELLO, Value::Null), "no_file"),
+        (get("$none", Value::Null), "no_message"), (get("$picture", 0.into()), "bad"), (get("$picture", 5000.into()), "bad"), (get("$picture", "big".into()), "bad"),
+        (json!({ "do": "get", "event_id": "$picture" }), "bad"), (json!({ "do": "get", "event_id": "$picture", "into": "here" }), "bad"),
+        (json!({ "do": "get", "event_id": "$picture", "into": "/there/is/none" }), "bad"),
+    ] {
+        assert_eq!(door.no(line.clone()), why, "{line}");
+    }
+}
+
+fn file(n: &str, chat: &str, path: &std::path::Path, text: &str) -> Value {
+    json!({ "do": "file", "id": number(n), "chat_id": chat, "path": path, "text": text })
+}
+
+#[test]
+fn a_file_goes_in_its_turn_and_isnt_needed_any_more_then() {
+    let (corvy, mut door) = with_phone();
+    let folder = tempfile::tempdir().unwrap();
+    let (paper, photo) = (folder.path().join("A plan.pdf"), folder.path().join("photo.png"));
+    std::fs::write(&paper, b"%PDF-1.7 made up").unwrap();
+    std::fs::write(&photo, include_bytes!("../../../app/src-tauri/icons/128x128.png")).unwrap();
+
+    // What comes for the same chat waits behind it, and nothing else does.
+    corvy.server.hangs(true);
+    door.says(with_n(file("1", ADA, &paper, "The plan"), 11));
+    door.says(with_n(text("2", ADA), 12));
+    door.says(with_n(text("3", ADA), 13));
+    door.says(with_n(of("take_back", "3"), 14));
+    door.says(with_n(text("4", BEN), 15));
+    assert_eq!(door.hears()["n"], 15, "another chat");
+    corvy.server.hangs(false);
+    let states: Vec<_> = (0..4).map(|_| door.hears()).map(|heard| (heard["n"].as_u64().unwrap(), heard["is"]["state"].as_str().unwrap().to_string())).collect();
+    let waits = |n: u64| (n, "waits".to_string());
+    assert_eq!(states, [waits(11), waits(12), waits(13), (14, "gone".into())]);
+    let lie = waiting(&corvy, ADA);
+    assert_eq!(lie.iter().map(|out| out.id.clone()).collect::<Vec<_>>(), [number("1"), number("2")]);
+    let shown = lie[0].file.as_ref().unwrap();
+    assert_eq!((shown.id.as_str(), shown.name.as_str(), shown.looks.as_str(), &shown.about["type"]), ("", "A plan.pdf", "file", &"application/pdf".into()));
+
+    // The program can delete its file now, and the same again changes nothing.
+    assert_eq!(door.is(file("1", ADA, &paper, "The plan"))["state"], "waits");
+    assert_eq!(door.no(file("1", ADA, &paper, "Another plan")), "taken");
+    std::fs::remove_file(&paper).unwrap();
+    assert_eq!(door.is(file("1", ADA, &paper, "The plan"))["state"], "waits");
+    assert_eq!(door.no(file("5", ADA, &paper, "")), "no_file");
+    let before = corvy.server.seen().files.len();
+
+    let _service = corvy.service();
+    door.until(&number("2"), "sent");
+    until("both are there", || corvy.server.got().len() >= 2);
+    let sent: Vec<Value> = corvy.server.seen().events.iter().filter(|(chat, event)| chat == ADA && event["sender"] == "@owner:x").map(|(_, event)| event["content"].clone()).collect();
+    assert_eq!((&sent[0]["msgtype"], &sent[0]["body"], &sent[0]["filename"]), (&"m.file".into(), &"The plan".into(), &"A plan.pdf".into()));
+    assert_eq!(sent[1]["body"], "Hi 2");
+    assert_eq!(corvy.server.seen().files.len(), before, "and it isn't given to the server twice");
+
+    // A photo is drawn anew, like one from the window: it says nothing about where it was taken.
+    assert_eq!(door.is(file("6", ADA, &photo, ""))["id"], number("6"));
+    door.until(&number("6"), "sent");
+    let seen = corvy.server.seen();
+    let (at, bytes) = seen.files.last().unwrap();
+    let content = &seen.events.iter().rfind(|(chat, _)| chat == ADA).unwrap().1["content"];
+    assert_eq!((&content["msgtype"], &content["url"], &content["info"]["w"]), (&"m.image".into(), &format!("mxc://{at}").into(), &128.into()));
+    assert_ne!(*bytes, std::fs::read(&photo).unwrap());
+    drop(seen);
+    assert!(!std::env::temp_dir().join("corvy-files").join(door.program.0.id().to_string()).exists(), "nothing of it stays");
+}
+
+fn with_n(mut line: Value, n: u64) -> Value {
+    line["n"] = n.into();
+    line
+}
+
+#[test]
+fn what_cant_go_as_a_file_says_why() {
+    let (corvy, mut door) = with_phone();
+    let folder = tempfile::tempdir().unwrap();
+    let paper = folder.path().join("plan.pdf");
+    std::fs::write(&paper, b"%PDF-1.7 made up").unwrap();
+    let voice = |n: &str, chat: &str, path: &std::path::Path, text: &str| { let mut line = file(n, chat, path, text); line["voice"] = true.into(); line };
+    let sound = folder.path().join("sound.wav");
+    let samples: Vec<f32> = (0..inbox::sound::RATE * 2).map(|i| (i as f32 / 20.0).sin() / 2.0).collect();
+    std::fs::write(&sound, inbox::sound::wav(&samples)).unwrap();
+    for (line, why) in [
+        (file("1", ADA, std::path::Path::new("plan.pdf"), ""), "bad"), (json!({ "do": "file", "id": number("1"), "chat_id": ADA }), "bad"),
+        (file("1", "!none:x", &paper, ""), "no_chat"), (file("1", ADA, folder.path(), ""), "no_file"),
+        (file("1", ADA, &paper, &"x".repeat(30_001)), "too_long"), (file("1", BEN, &paper, "No words go with it here"), "apart"),
+        (voice("1", ADA, &paper, ""), "not_here"), (voice("1", ADA, &sound, "Nor with this"), "apart"),
+    ] {
+        assert_eq!(door.no(line.clone()), why, "{line}");
+    }
+    assert!(waiting(&corvy, ADA).is_empty() && corvy.server.seen().files.is_empty());
+    // Nothing of that holds up what comes next.
+    assert_eq!(door.is(voice("1", ADA, &sound, ""))["state"], "waits");
+    let said = &waiting(&corvy, ADA)[0];
+    assert_eq!((said.file.as_ref().unwrap().looks.as_str(), &said.content.as_ref().unwrap()["info"]["mimetype"]), ("voice", &"audio/aac".into()));
+    // What it asked for is still done if the caller goes.
+    door.says(with_n(file("2", ADA, &paper, ""), 60));
+    drop(door.program.0.stdin.take());
+    assert_eq!(door.hears()["n"], 60);
+    door.is_over();
+    assert_eq!(waiting(&corvy, ADA).len(), 2);
+}
+
+#[test]
+fn a_file_for_a_server_that_isnt_there_holds_its_place() {
+    let nobody = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let (corvy, mut door) = with_phone();
+    let there = std::fs::read(corvy.folder().join("owner.json")).unwrap();
+    let owner = json!({ "homeserver": format!("http://{nobody}"), "user_id": "@owner:x", "access_token": "made-up" });
+    std::fs::write(corvy.folder().join("owner.json"), owner.to_string()).unwrap();
+    let paper = corvy.folder().join("plan.pdf");
+    std::fs::write(&paper, b"%PDF-1.7 made up").unwrap();
+    assert_eq!(door.no(file("1", ADA, &paper, "")), "later");
+    assert_eq!(door.no(text("2", ADA)), "later", "it was written after the file");
+    std::fs::write(corvy.folder().join("owner.json"), there).unwrap();
+    assert_eq!(door.is(file("1", ADA, &paper, ""))["state"], "waits");
+    assert_eq!(door.is(text("2", ADA))["state"], "waits");
+    assert_eq!(waiting(&corvy, ADA).len(), 2);
 }

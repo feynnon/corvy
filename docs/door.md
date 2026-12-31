@@ -1,7 +1,7 @@
 # The door: how other programs on this Mac send
 
 *Built on 2026-12-31 (`crates/inbox/src/door.rs`). `crates/inbox/tests/door.rs` checks these
-lines with the real programs. What isn't there yet stands [at the end](#next-in-the-same-form).*
+lines with the real programs.*
 
 A program of the same user starts `inbox door` and talks to it in lines of JSON over
 stdin and stdout. It gets no port, no login and no token. What it hands in goes into
@@ -28,7 +28,7 @@ or `no`. What happens later comes by itself, as `is` without `n`.
 
 ```
 → {"hello":1,"key":"…"}
-← {"hello":1,"as":"Name","agent":false,"can":["send","react","again","take_back","seen","revoke","settings","set","put","read"],"most":{"text":30000}}
+← {"hello":1,"as":"Name","agent":false,"can":["send","react","file","again","take_back","seen","revoke","settings","set","put","read","get"],"most":{"text":30000}}
 
 → {"n":1,"do":"send","id":"…","chat_id":"!…","text":"…","at":1798700000000,"reply_to":"$…"}
 → {"n":2,"do":"react","id":"…","chat_id":"!…","event_id":"$…","emoji":"👍","on":true}
@@ -40,6 +40,8 @@ or `no`. What happens later comes by itself, as `is` without `n`.
 → {"n":8,"do":"set","name":"maps","on":false}
 → {"n":9,"do":"put","chat_id":"!…","how":"settle","event_id":"$…"}
 → {"n":10,"do":"read","chat_id":"!…","event_id":"$…"}
+→ {"n":11,"do":"get","event_id":"$…","longest":1600,"into":"/a/folder/of/the/caller"}
+→ {"n":12,"do":"file","id":"…","chat_id":"!…","path":"/a/file/of/the/caller.jpg","text":"…","reply_to":"$…","voice":false}
 
 ← {"n":1,"is":{"id":"…","v":1,"state":"waits"}}
 ←       {"is":{"id":"…","v":2,"state":"waits","code":"away","why":"Corvy’s server isn’t running right now."}}
@@ -47,6 +49,8 @@ or `no`. What happens later comes by itself, as `is` without `n`.
 ←       {"is":{"id":"…","v":4,"state":"failed","code":"refused","why":"…","event_id":"$…","again":false}}
 ← {"n":5,"ok":{}}
 ← {"n":7,"ok":{"settings":[…],"trouble":[]}}
+← {"n":11,"ok":{"path":"…","mime":"image/jpeg","bytes":123456}}
+← {"n":12,"is":{"id":"…","v":1,"state":"waits"}}
 ← {"n":1,"no":"no_chat","why":"There is no such chat."}
 ```
 
@@ -101,10 +105,40 @@ or `no`. What happens later comes by itself, as `is` without `n`.
   has it, and it would go on standing there as if it had been sent. `gone` comes once that is
   done, or written down so that it is done as soon as the server is there.
 
-**The last four are done beside the rest**: they need the index or the server, which may take
-a while, and nothing that is sent waits for that. So their answers can come later than those to
-what was asked after them. Among each other they keep their order. What was asked for before
-the caller goes is still done.
+**`settings`, `set`, `put`, `read` and `get` are done beside the rest**: they need the index or the
+server, which may take a while, and nothing that is sent waits for that. So their answers can come
+later than those to what was asked after them. Among each other they keep their order. What was
+asked for before the caller goes is still done.
+
+## Files
+
+**`file`** sends one, with a text or without. Corvy makes it ready as if it had been dropped into
+the window: a photo is drawn anew, so it doesn't say where it was taken, and a video is made
+smaller if the chat needs that. **`voice: true`** makes a voice message of any sound macOS can read,
+in the format the network takes as one.
+
+- `path` is absolute. The name of the file there is the one it is sent with.
+- **The answer comes once Corvy's server has the file**: for a long video that may take minutes.
+  From then on the caller's file isn't needed any more, and the message is like any other. What
+  is handed in for the same chat meanwhile waits behind it, and so do `again` and `take_back` for
+  one of those. Other chats don't.
+- **The same again** after an answer that never came is right here, too. What is in the file counts, and its name,
+  not where it lies. Of one that has a number already the file may be gone.
+- `no: apart`: this network takes no words with such a file, or not so many. Send them before it,
+  as a message of their own. A voice message never has any.
+- `no: not_here`: this chat doesn't take it, `why` says what is in the way. `no: no_file`: there is no
+  file at that place, or it can't be read.
+- `no: later`: Corvy's server isn't there. As with a text, what is written after it stands behind it.
+
+**`get`** fetches what a message has and puts it into a folder of the caller, only for the user to
+read. The door gives it a name; the same again gives the same path.
+
+- **`longest`**, 1 to 4096: a picture of it no side of which has more pixels, as JPEG or PNG. Of a
+  video it is its first picture, if Corvy has it. A picture is drawn anew for that in a process
+  that can reach nothing, so this one is safe to show. Without `longest` it is the file **as a
+  stranger sent it**: something to show or to keep, never to run.
+- `mime` is what the message says of its file, except with `longest`.
+- `no: no_file`: there is none, or no picture of it, or it isn't on this Mac.
 
 ## Where a chat stands, and what was read
 
@@ -167,6 +201,8 @@ and while the user hasn't decided about the key. A `no` to `hello` ends the door
 | `too_late` | *Again* or *take back* for something that is on its way or done; `read` for a message that isn't the newest any more. |
 | `locked` | This can only be changed in Corvy's window. |
 | `no_setting` | There is none of this name. |
+| `no_file` | There is no file in that message, or at that place. |
+| `apart` | This text can't go along with this file. |
 | `unknown`, `bad` | No such `do`; a line that can't be read. |
 | `other` | |
 
@@ -236,15 +272,3 @@ into the queue. The key separates who may do what and prevents mistakes; it is n
 So the window says "may write in your name", not "only this program can". Why Corvy
 doesn't look at the calling program's signature instead, and what a lock would need:
 [research](research/2026-12-31-agents-write.md).
-
-## Next, in the same form
-
-They come later and are only laid out here, so that nothing above has to change.
-
-```
-→ {"n":11,"do":"get","event_id":"$…","size":"small","into":"/folder/of/the/caller"}
-                                                   ← {"n":11,"ok":{"path":"…","mime":"…","bytes":1234}}
-→ {"n":12,"do":"file","id":"…","chat_id":"!…","path":"…","text":"…","voice":false}   ← is, as for send
-```
-
-- What `get` hands out is what a stranger sent: a file to show, never to run.

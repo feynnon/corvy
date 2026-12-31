@@ -392,6 +392,10 @@ the same number for good, the same order.
   thread of its own, `door/beside.rs`: a busy index or a server that is slow holds up nothing the
   user writes. `read` is only passed on for the newest message, because Tuwunel sets the count of
   unread ones to 0 whichever message it is told about (`read_markers.rs` in its source).
+- **A file is made ready at the door** (`door/files.rs`), by the same hands as one from the window,
+  and given to Corvy's server before the message lies on the shelf. So whoever sends needs no
+  file for it, and it survives every end: of the window, of the door, and of the program that
+  handed it in. Only what comes for the same chat waits meanwhile.
 - **The door remembers nothing.** Each request is one step with `outbox.sqlite`, which checks
   the key, the number and what becomes of it. It may end at any time, like whoever started it.
 - **What a program hears of a message** lies beside it as well and has a number that goes up

@@ -101,7 +101,7 @@ export async function forget(page) {
 // The messages the index gives for a chat, with what was sent there.
 export const withPosted = (chat, messages) => [...messages, ...(server.there.get(chat) || [])];
 
-export async function sending({ page, check, out, sent, chats, open }) {
+export async function sending({ page, check, out, sent, chats, open, calls }) {
   const LEA = '!lea:x', lea = chats.find((c) => c.chat_id === LEA);
   const shot = (name) => page.screenshot({ path: join(out, name) });
   const comes = async (is) => { for (let i = 0; i < 300 && !(await is()); i++) await page.waitForTimeout(10); return !!(await is()); };
@@ -316,6 +316,20 @@ export async function sending({ page, check, out, sent, chats, open }) {
   await page.evaluate(() => { const o = { id: 'never', at: Date.now(), text: 'Never got there', to: null, failed: 'No.' }; setGoing('!lea:x', [o]); redrawSent('!lea:x'); });
   await page.locator('.unsent').getByText('Try again').click();
   check(await comes(() => server.posts.at(-1).parts[0].id === 'never') && server.posts.at(-1).stays && keptIn(LEA) === 'Half a thought', 'nor does what is tried again take the draft with it');
+  // Files that another program handed in are with Corvy's server already, and there is no copy
+  // here: they show what they are, as soon as they are heard of.
+  const handed = (id, looks, name, type) => ({ id, at: Date.now(), text: '', reply_to: null, by: 'Phone', failed: null, unsure: false, event_id: null, file: { id: '', name, size: 4000, looks, type, duration: looks === 'voice' ? 7000 : null } });
+  const thrown = calls.filter((c) => c === 'discard').length;
+  await page.evaluate(() => going.clear());
+  server.outs.set(LEA, [handed('photo', 'picture', 'lake.jpg', 'image/jpeg'), handed('voice', 'voice', 'Voice message.ogg', 'audio/ogg')]);
+  await tell(LEA);
+  const drawn = () => page.evaluate(() => [...document.querySelectorAll('#msgs .msg')].slice(-2).map((m) => m.textContent).join('|'));
+  check(/lake\.jpg.*\|.*Voice/.test(await drawn()) && !(await below()), 'a file from another program shows its name until it has gone, and nothing is being prepared ' + (await drawn()));
+  await tell(LEA, { failed: 'WhatsApp is logged out. Connect it again first.' });
+  await page.locator('.unsent').last().getByText('Delete').click();
+  check(await comes(() => server.taken.at(-1) === 'voice') && calls.filter((c) => c === 'discard').length === thrown && keptIn(LEA) === 'Half a thought', 'and to delete one throws none of your own recordings away');
+  await page.evaluate(() => going.clear());
+  server.outs.delete(LEA);
   // The program that always runs has found that what was written down is broken.
   server.lost = 'Corvy couldn’t read all of what you had written and not sent.';
   breaks();
