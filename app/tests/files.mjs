@@ -7,12 +7,16 @@ import { server, tell as tellSent } from './outbox.mjs';
 // wanted. A file waits to be ready for as long as `hold` has its name.
 const desk = { next: [], errors: [], asked: [], hold: new Map(), broken: {}, here: new Map(), last: 0 };
 const LONGEST = 1000; // so many letters go along with a file here
-const TYPES = { picture: 'image/jpeg', video: 'video/mp4', file: 'application/pdf', voice: 'audio/wav' };
+const TYPES = { picture: 'image/jpeg', video: 'video/mp4', file: 'application/pdf', voice: 'audio/wav', sound: 'audio/aac' };
 // A recording is a file from its first moment (voice.mjs), whole once `ready` is there.
 export const recordingWaits = (id, ready) => desk.here.set(id, { id, name: 'Voice message', looks: 'voice', size: 40_000, ready });
+// The files of messages that are passed on: message → name, size, how it looks once it
+// is ready. `no`: why one can't go; `refuses`: chat → why it doesn't take it; `slow`: a
+// promise to wait for first.
+export const passes = { files: new Map(), no: null, refuses: {}, slow: null };
 export const askedFor = (cmd) => desk.asked.filter((a) => a.cmd === cmd);
 export function attaching(cmd, args) {
-  if (!['attach', 'make_ready', 'detach', 'forget_drop'].includes(cmd)) return undefined;
+  if (!['attach', 'make_ready', 'detach', 'forget_drop', 'pass_on', 'refusals', 'copy_picture'].includes(cmd)) return undefined;
   desk.asked.push({ cmd, ...args });
   switch (cmd) {
     case 'attach': return (async () => {
@@ -23,6 +27,16 @@ export function attaching(cmd, args) {
       for (const f of files) desk.here.set(f.id, { ...f, chat: args.chatId, ready: desk.hold.get(f.name)?.wait });
       return { files: files.map(({ now, ...f }) => f), errors };
     })();
+    case 'pass_on': return (async () => {
+      await passes.slow;
+      if (passes.no) return { files: [], errors: [passes.no] };
+      return { errors: [], files: args.messageIds.map((of) => {
+        const [name, size, looks] = passes.files.get(of), id = `f${++desk.last}`;
+        desk.here.set(id, { id, of, name, size, looks, chat: args.chatId, ready: desk.hold.get(name)?.wait });
+        return { id, of, name, size, looks: looks === 'sound' ? 'file' : looks, words: LONGEST };
+      }) };
+    })();
+    case 'refusals': return passes.refuses;
     case 'make_ready': return (async () => {
       const f = desk.here.get(args.id);
       await f.ready;
@@ -34,10 +48,10 @@ export function attaching(cmd, args) {
   }
 }
 const flat = (f) => ['picture', 'video'].includes(f.looks);
-const about = (f) => ({ id: f.id, name: f.now || f.name, size: f.size, looks: f.looks, picture: flat(f), type: TYPES[f.looks], words: f.looks === 'voice' ? 0 : LONGEST, ...(!flat(f) ? {} : { w: 1200, h: 900 }), ...(f.looks === 'video' ? { duration: 83_000 } : {}) });
+const about = (f) => ({ id: f.id, name: f.now || f.name, size: f.size, looks: f.looks, picture: flat(f), type: TYPES[f.looks], words: ['voice', 'sound'].includes(f.looks) ? 0 : LONGEST, ...(!flat(f) ? {} : { w: 1200, h: 900 }), ...(f.looks === 'video' ? { duration: 83_000 } : {}) });
 // A message waits for its file, as in Rust.
 server.pack = async ({ id }) => { const f = desk.here.get(id); await f?.ready; if (desk.broken[f?.name]) throw desk.broken[f.name]; return about(f); };
-const hold = (name) => { let let_go; const wait = new Promise((r) => { let_go = r; }); desk.hold.set(name, { wait }); return () => { desk.hold.delete(name); let_go(); }; };
+export const hold = (name) => { let let_go; const wait = new Promise((r) => { let_go = r; }); desk.hold.set(name, { wait }); return () => { desk.hold.delete(name); let_go(); }; };
 
 // Made-up pictures for the tiles: hills under a sky, by day or in the evening.
 const SKIES = [['#8fc3ea', '#f3e3c3', '#5d8a5a', '#3f6d4b'], ['#5b4a8a', '#f2a65e', '#40435f', '#2a2c44'], ['#cfe6ef', '#ffffff', '#7da0a8', '#4c737e']];

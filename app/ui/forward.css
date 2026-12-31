@@ -1,0 +1,43 @@
+/* Passing something on (forward.js): what it is, a search, the chats. The shape is
+   T3 Code's command palette (MIT); the rows are those of the list, in one line. */
+.forward { width: min(480px, 100vw - 32px); max-width: none; height: min(560px, 100vh - 96px); max-height: none; margin: max(48px, 14vh) auto auto; padding: 0; border: 1px solid var(--float-line); border-radius: var(--r-float); background: var(--float); color: var(--text); box-shadow: var(--shadow); overflow: hidden; }
+.forward[open] { display: flex; flex-direction: column; }
+.forward::backdrop { background: rgb(0 0 0 / .3); }
+.forward .what { display: flex; align-items: center; gap: 12px; padding: 12px 12px 8px; user-select: none; }
+/* Up to three of them, like a hand of cards. */
+.forward .some { display: flex; flex-shrink: 0; }
+.forward .some > span { position: relative; display: grid; place-items: center; width: 44px; height: 44px; border-radius: var(--r); background: var(--chip); color: var(--soft); box-shadow: 0 0 0 2px var(--float); overflow: hidden; }
+.forward .some > span + span { margin-left: -28px; }
+.forward .some :is(img, canvas) { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.forward .about { min-width: 0; }
+.forward .about > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.forward .name { font-weight: 500; }
+.forward .how { color: var(--muted); font-size: var(--size-small); }
+.forward label { display: flex; align-items: center; gap: 6px; height: 24px; color: var(--soft); font-size: var(--size-small); }
+.forward label span { overflow: hidden; text-overflow: ellipsis; }
+.forward label:hover { color: var(--text); }
+.forward label input { flex-shrink: 0; margin: 0; }
+.forward .search { flex: none; margin: 0 12px 8px; }
+.forward [role=listbox] { flex: 1; min-height: 0; padding: 0 8px 8px; overflow: hidden auto; }
+.forward .goal { --ground: var(--float); position: relative; display: flex; align-items: center; border-radius: var(--r); background: var(--ground); }
+.forward .goal.on { --ground: var(--hover); }
+.forward .goal:has(> button:not([aria-disabled]):active) { --ground: var(--active); }
+.forward .goal .main { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; height: 44px; padding: 0 44px 0 8px; border-radius: var(--r); }
+.forward .goal .avatar { width: 32px; height: 32px; }
+.forward .goal .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.forward .goal .main > .how { flex-shrink: 0; }
+.forward .goal .main:not([aria-disabled]):hover > .how { color: var(--text); }
+.forward .goal .main[aria-disabled] .name { color: var(--muted); }
+/* The tick is there for the chat ↩ takes, and for all once there is one. */
+.forward .goal .tick { all: unset; position: absolute; right: 6px; display: grid; place-items: center; width: 32px; height: 32px; border-radius: var(--r); opacity: 0; }
+.forward :is(.goal.on, .several .goal) .tick { opacity: 1; }
+.forward .tick .kind { box-sizing: border-box; width: 20px; height: 20px; padding: 3px; border: 1.5px solid var(--edge); border-radius: 50%; stroke-width: 2; stroke: transparent; }
+.forward .goal.on .tick .kind { border-color: var(--soft); } /* --edge is too faint on its ground */
+.forward .goal .tick:hover .kind { border-color: var(--accent); stroke: var(--accent); }
+.forward .goal .tick[aria-checked="true"] .kind { border-color: var(--me); background: var(--me); stroke: var(--me-text); }
+.forward [role=listbox] .empty { padding: 32px 0; }
+.forward .foot { display: flex; align-items: center; gap: 16px; min-height: 44px; padding: 8px 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: var(--size-small); user-select: none; }
+.forward .does { display: flex; align-items: center; gap: 6px; }
+.forward .names { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The chat in the list a picture is dragged onto. */
+.row.onto { --ground: var(--active); box-shadow: inset 0 0 0 2px var(--accent); }

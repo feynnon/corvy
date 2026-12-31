@@ -50,9 +50,10 @@ function whatIsAbsent(all) {
     const name = m.kind === 'other' ? passedOn(m.text)[1].split('\n')[0] : m.missing.name || KINDS[m.kind] || 'Message';
     return s ? `${name}, ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : name;
   }
-  return Object.keys(MANY).map((k) => [all.filter((x) => x.kind === k).length, k])
-    .filter(([n]) => n).map(([n, k]) => (n === 1 ? `1 ${KINDS[k].toLowerCase()}` : `${n} ${MANY[k]}`)).join(', ');
+  return counted(all);
 }
+const counted = (all) => Object.keys(MANY).map((k) => [all.filter((x) => x.kind === k).length, k])
+  .filter(([n]) => n).map(([n, k]) => (n === 1 ? `1 ${KINDS[k].toLowerCase()}` : `${n} ${MANY[k]}`)).join(', ');
 
 function whyAbsent(all) {
   const app = state.info?.network ? `in ${netName(state.info.network)} on your phone` : 'on your phone';
@@ -101,8 +102,12 @@ function fileRow(m) {
   return m.out ? el('div', { class: 'thing file' }, what) : saveButton(m, 'thing file', what);
 }
 // What you sent before all its files were here (outbox.js).
-const filesComing = ({ cards = [] }) => el('div', { class: 'thing' }, drawing('attach'),
-  el('span', {}, cards.map((f) => el('span', { class: 'name', text: f.name })), el('span', { class: cards.length ? 'how' : 'name', text: cards.length ? 'and more to come' : 'Files' })));
+// Those of messages have their names already, the others only once they are here.
+function filesComing({ cards = [], late = [] }) {
+  const named = [...cards, ...late.flatMap((one) => one.soon || [])], more = !late.length || late.some((one) => !one.soon);
+  return el('div', { class: 'thing' }, drawing('attach'),
+    el('span', {}, named.map((f) => el('span', { class: 'name', text: f.name })), more && el('span', { class: named.length ? 'how' : 'name', text: named.length ? 'and more to come' : 'Files' })));
+}
 
 // Someone's voice; a song or a recording from elsewhere has its name above it.
 const isVoice = (m) => m.attachment.voice || !m.attachment.name || /^voice message/i.test(m.attachment.name);

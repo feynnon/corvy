@@ -1,7 +1,8 @@
 // Files for a message: dragged into the window, pasted with ⌘V, or picked with
-// ⌘O. They wait as cards above the words, belong to their chat like the words do,
-// and go with them (outbox.js). The window never sees the files themselves: Rust
-// keeps them (attach.rs) and gives each a number, a name and a small picture.
+// ⌘O, or passed on from a message (forward.js). They wait as cards above the words,
+// belong to their chat like the words do, and go with them (outbox.js). The window
+// never sees the files themselves: Rust keeps them (attach.rs) and gives each a
+// number, a name and a small picture.
 // Loaded after reply.js, before app.js.
 'use strict';
 
@@ -26,12 +27,13 @@ function trouble(chat, ...what) {
   drawTrouble();
 }
 
-// `from`: 'drop', 'paste' or 'pick'. Rust knows which files that means. While
+// `from`: 'drop', 'paste' or 'pick'. Rust knows which files that means. Or 'message':
+// then `soon` has a card for each, which stands there until Rust's own does. While
 // they come, `cards` is the promise of them: null if something went wrong, or if
 // you called it off. `taken`: you pressed ↩ meanwhile, so they aren't for the
 // field any more.
-function attach(chat, from) {
-  const one = {};
+function attach(chat, from, soon) {
+  const one = { soon };
   const off = new Promise((done) => { one.callOff = () => { one.off = true; done(null); }; });
   one.cards = Promise.race([bring(chat, from, one), off]).finally(() => {
     const left = (coming.get(chat) || []).filter((x) => x !== one);
@@ -40,6 +42,7 @@ function attach(chat, from) {
   });
   if (from === 'pick') return;
   coming.set(chat, [...(coming.get(chat) || []), one]);
+  if (soon) { drawFiles(); return; }
   // Photos may have to fetch one from iCloud first.
   setTimeout(() => { if (coming.has(chat)) drawFiles(); }, 300);
 }
@@ -47,7 +50,7 @@ function attach(chat, from) {
 async function bring(chat, from, one) {
   trouble(chat);
   let came;
-  try { came = await invoke('attach', { chatId: chat, from }); } catch (e) {
+  try { came = await (one.soon ? ofMessages(chat, one.soon) : invoke('attach', { chatId: chat, from })); } catch (e) {
     if (from === 'drop') forgetDrop();
     if (!one.off) trouble(chat, String(e));
     return null;
@@ -59,6 +62,24 @@ async function bring(chat, from, one) {
   drawFiles();
   if (here() === chat && !one.taken) $('reply').focus({ preventScroll: true });
   return came.errors.length ? null : came.files;
+}
+
+// The files of messages. They look as they do in the chat they come from, from the
+// first moment on.
+async function ofMessages(chat, soon) {
+  const came = await invoke('pass_on', { chatId: chat, messageIds: soon.map((f) => f.of) });
+  for (const f of came.files) {
+    const { shows, w, h, duration } = soon.find((x) => x.of === f.of) || {};
+    Object.assign(f, { shows, img: shows, w, h, duration });
+  }
+  return came;
+}
+// Past the field, for a message that goes by itself: all of them, or an error that says why not.
+async function passOn(chat, soon) {
+  const came = await ofMessages(chat, soon);
+  if (came.errors.length) { came.files.forEach(detach); throw came.errors.join(' '); }
+  for (const f of came.files) makeReady(chat, f);
+  return inOrder(came.files);
 }
 
 const detach = (f) => { invoke('detach', { id: f.id }).catch(() => {}); };
@@ -89,6 +110,8 @@ function drop(chat, ids) {
 
 function takeAway(chat, f) {
   if (f.looks === 'voice') { throwAway(chat, f); return; }
+  const whole = coming.get(chat)?.find((one) => one.soon?.includes(f));
+  if (whole) { whole.callOff(); return; }
   drop(chat, [f.id]);
   trouble(chat);
   detach(f);
@@ -106,26 +129,27 @@ function drawFiles() {
   const chat = here(), box = $('files');
   if (!box) return;
   // What stays as it is isn't drawn again: a click may be on its way to it.
-  const all = inOrder(cardsOf(chat)), listens = live?.chat === chat && [live.press, !!live.asks];
-  const sign = JSON.stringify([chat, all.map((f) => (isRecording(f) ? f.id : f)), coming.has(chat), listens, dictatedSign(chat)]);
+  const late = coming.get(chat) || [], waits = late.some((one) => !one.soon);
+  const all = inOrder([...cardsOf(chat), ...late.flatMap((one) => one.soon || [])]), listens = live?.chat === chat && [live.press, !!live.asks];
+  const sign = JSON.stringify([chat, all.map((f) => (isRecording(f) ? f.id : f)), waits, listens, dictatedSign(chat)]);
   if (box.sign === sign) return;
   box.sign = sign;
   const away = (f) => el('button', { type: 'button', class: 'away', 'aria-label': `Remove ${f.name}`, title: 'Remove', onclick: () => takeAway(chat, f) }, drawing('close'));
   const how = (f) => (f.ready ? '' : f.percent > 0 ? `${f.percent} %` : 'Preparing…');
   const tile = (f) => {
     const src = 'media://localhost/' + encodeURIComponent('attached/' + f.id);
-    const img = f.picture ? el('img', { alt: '', draggable: 'false', src }) : drawing(f.looks === 'video' ? 'video' : 'image');
+    const img = f.shows && !(f.picture && f.shows.naturalWidth === 0) ? f.shows : f.picture ? el('img', { alt: '', draggable: 'false', src }) : drawing(f.looks === 'video' ? 'video' : 'image');
     const open = f.picture && f.looks === 'picture' && (() => viewer.waiting(`attached/${f.id}/large`, f.name));
     return el('div', { class: 'tile ' + f.looks, role: 'listitem', 'data-id': f.id, title: `${f.name}\n${size(f.size)}` },
       open ? el('button', { type: 'button', class: 'look', 'aria-label': `Show ${f.name} large`, onclick: open }, img) : el('div', { class: 'look', role: 'img', 'aria-label': f.name }, img),
-      f.picture && f.looks === 'video' && el('span', { class: 'plays' }, drawing('play')),
+      (f.picture || f.shows) && f.looks === 'video' && el('span', { class: 'plays' }, drawing('play')),
       how(f) && el('span', { class: 'how', text: how(f) }), away(f));
   };
   const line = (f) => el('div', { class: 'line', role: 'listitem', 'data-id': f.id, title: f.name },
-    drawing('file'), el('span', { class: 'name', text: f.name }), el('span', { class: 'how', text: how(f) || size(f.size) }), away(f));
+    drawing(f.looks === 'sound' ? 'audio' : 'file'), el('span', { class: 'name', text: f.name }), el('span', { class: 'how', text: how(f) || size(f.size) }), away(f));
   const tiles = all.filter(flat), lines = all.filter((f) => !flat(f));
   box.replaceChildren(...[tiles.length && el('div', { class: 'tiles' }, tiles.map(tile)), ...lines.map((f) => (f.looks === 'voice' ? recordingCard(f, away(f)) : line(f))), ...dictatedLines(chat), recordingLine(chat),
-    coming.has(chat) && el('div', { class: 'line', role: 'listitem' }, el('span', { class: 'how', role: 'status', text: 'Getting the files…' }),
+    waits && el('div', { class: 'line', role: 'listitem' }, el('span', { class: 'how', role: 'status', text: 'Getting the files…' }),
       el('button', { type: 'button', class: 'away', 'aria-label': 'Stop getting the files', title: 'Stop', onclick: () => callOff(chat) }, drawing('close')))].filter(Boolean));
   fit();
 }
@@ -152,9 +176,11 @@ function attachButton(c) {
 // --- dragging and pasting -------------------------------------------------------
 
 // The whole chat is where they land; over the list nothing happens, because a
-// file must not go to a chat you don't see.
+// file must not go to a chat you don't see. A picture out of a chat can go there:
+// it opens the chat (forward.js).
 function dragged({ over, dropped, x, y }) {
   $('drop')?.remove();
+  if (forward.dragged({ over, dropped, x, y })) { if (dropped) forgetDrop(); return; }
   const area = $('chat').getBoundingClientRect();
   const inside = x >= area.left && x < area.right && y >= area.top && y < area.bottom;
   const chat = here(), lands = inside && !document.querySelector('dialog[open]');

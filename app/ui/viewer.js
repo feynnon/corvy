@@ -153,6 +153,7 @@ const viewer = (() => {
       m.picture_text && el('button', { type: 'button', class: 'act', 'data-key': '⌘T', 'aria-keyshortcuts': spoken('⌘T'), 'aria-label': textIn(m), title: textIn(m), 'aria-expanded': String(reads), onclick: () => { read(!reads); head(); } }, drawing('text'), kbd('⌘T')),
       m.picture_text && copyButton(m.picture_text, '⌘C'),
       isSent(m) && quotable(m) && $('reply') && el('button', { type: 'button', class: 'btn', 'data-key': COMMANDS.reply.key, 'aria-keyshortcuts': spoken(COMMANDS.reply.key), onclick: () => answerTo(m) }, 'Reply', kbd(COMMANDS.reply.key)),
+      isSent(m) && quotable(m) && el('button', { type: 'button', class: 'btn', 'data-key': COMMANDS.forward.key, 'aria-keyshortcuts': spoken(COMMANDS.forward.key), onclick: () => forward.open([m]) }, 'Forward', kbd(COMMANDS.forward.key)),
       isSent(m) && saveButton(m, 'btn', 'Save', '⌘S'),
       el('button', { class: 'act', type: 'button', 'aria-label': 'Close', 'aria-keyshortcuts': 'Escape', onclick: () => box.close() }, drawing('close'), kbd('esc')),
     ].filter(Boolean));

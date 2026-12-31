@@ -31,6 +31,7 @@ input, textarea, .notice, .error { user-select: text; }
 /* --- parts used everywhere ------------------------------------------------- */
 .btn { display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; height: 28px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--r); background: var(--bg); color: var(--text); font: 500 var(--size-small)/1 var(--font); white-space: nowrap; }
 .btn:hover { background: var(--hover); }
+:is(.btn.fill, .menu form .btn) { border-color: transparent; background: var(--me); color: var(--me-text); }
 :is(.btn.fill, .menu form .btn, .compose [type="submit"]) { --ring: var(--me-text); --ring-at: -4px; }
 :is(.btn.fill, .menu form .btn, .compose [type="submit"]):hover:not(:disabled) { background: var(--me-over); }
 .btn:has(kbd) { padding-right: 5px; }
@@ -192,7 +193,6 @@ kbd.hold { display: none; }
 .logos .network { width: 18px; height: 18px; }
 .menu form { display: flex; gap: 8px; padding: 4px; }
 .menu input:not([type=checkbox]) { height: 28px; padding: 0 8px; border: 1px solid var(--edge); border-radius: var(--r); font: inherit; background: var(--bg); color: var(--text); }
-.menu form .btn { border-color: transparent; background: var(--me); color: var(--me-text); }
 
 /* Reacting: six emojis and a plus, each with its key below it, also on top of a
    message's menu. Then all of them (react.js). */

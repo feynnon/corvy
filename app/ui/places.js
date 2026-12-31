@@ -64,23 +64,26 @@ async function leave(ids) {
   await new Promise((done) => setTimeout(done, duration));
 }
 
-// Five seconds to take it back, with the button or ⌘Z. `back` does that. They stand
-// still while the pointer is on it: who is on the way to the button has it.
+// Five seconds to take it back, with the button or ⌘Z. `back` does that; without it the
+// line only says something. They stand still while the pointer is on it: who is on the
+// way to the button has it.
 const TO_UNDO = 5000;
 let undo = null;
 function toast(text, back) {
   clearTimeout(undo?.timer);
-  const box = el('div', { class: 'toast', role: 'status', onpointerenter: () => clearTimeout(undo?.timer), onpointerleave: () => undo?.wait() }, el('span', { text }), el('button', { type: 'button', 'aria-keyshortcuts': 'Meta+Z', onclick: () => undo?.run() }, el('span', { text: 'Undo' }), kbd('⌘Z')));
-  const gone = () => { $('toast').replaceChildren(); undo = null; };
+  const box = el('div', { class: 'toast', role: 'status', onpointerenter: () => clearTimeout(undo?.timer), onpointerleave: () => undo?.wait() }, el('span', { text }), back && el('button', { type: 'button', 'aria-keyshortcuts': 'Meta+Z', onclick: () => undo?.run() }, el('span', { text: 'Undo' }), kbd('⌘Z')));
+  const gone = () => { if (!box.isConnected) return; $('toast').replaceChildren(); undo = null; };
   undo = { wait() { clearTimeout(this.timer); this.timer = setTimeout(gone, TO_UNDO); }, run: async () => {
     clearTimeout(undo.timer);
     gone();
+    if (!back) return;
     try { await back(); } catch (e) { notice(String(e), true); }
     await refresh();
     refreshHead();
   } };
   undo.wait();
   $('toast').replaceChildren(box);
+  return gone;
 }
 
 function act(what, c, at) {

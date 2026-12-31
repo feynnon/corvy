@@ -75,7 +75,8 @@ CREATE TABLE IF NOT EXISTS events (
   -- message, which it then replaces. NULL: all of it is here.
   missing TEXT,
   -- About a file (JSON): size in bytes, duration in ms, w and h; gif: a video
-  -- that plays like one, voice: someone speaking. As the message says it.
+  -- that plays like one, voice: someone speaking, once: to be looked at only
+  -- once. As the message says it.
   info TEXT,
   -- Of a location: "latitude,longitude" (place.rs).
   geo TEXT,

@@ -7,12 +7,20 @@ pub mod cli;
 pub mod config;
 pub mod contacts;
 pub mod files;
+/// Reads any sound from memory. It is the code of `corvy-speech`, which has to do
+/// without files for the same reason.
+#[path = "../../speech/src"]
+mod heard {
+    pub mod ogg;
+    pub mod sound;
+}
 pub mod kinds;
 pub mod login;
 pub mod map;
 pub mod matrix;
 mod moving;
 mod network;
+pub mod passing;
 pub mod mcp;
 pub mod note;
 pub mod ocr;

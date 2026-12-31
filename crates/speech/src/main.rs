@@ -18,7 +18,10 @@ use std::io::Read;
 use std::path::Path;
 
 /// Samples a second, as the model wants them.
-pub const RATE: usize = 16_000;
+const RATE: usize = 16_000;
+
+/// Two hours, for which 460 MB are needed. What comes after them isn't written down.
+const LONGEST: usize = 2 * 3600;
 
 /// More than any network lets through.
 const LARGEST: u64 = 512 << 20;
@@ -38,7 +41,7 @@ fn run(args: &[String]) -> Result<()> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args[..] {
         ["transcribe", file, "--model", model] => {
-            let samples = sound::samples(&bytes(file)?)?;
+            let samples = sound::samples(&bytes(file)?, RATE, LONGEST)?;
             println!("{}", written(Path::new(model), &samples)?);
             Ok(())
         }

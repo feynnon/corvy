@@ -24,6 +24,7 @@ import { dictating } from './dictate.mjs';
 import { things } from './things.mjs';
 import { drafting, reloading, restarting } from './drafts.mjs';
 import { forget, handedOver, posting, sending, server as outbox, withPosted } from './outbox.mjs';
+import { forwarding } from './forward.mjs';
 import { hearing, reading, tallOne, written } from './written.mjs';
 import { filtering, letThrough, sorted, space, spacesOf } from './spaces.mjs';
 
@@ -746,6 +747,7 @@ if (!REAL) {
   await things({ page, check, out, sent, answers: slowly, family: CHATS[1], open });
   await written({ page, check, out, answers: slowly, family: CHATS[1], open, find: (hits) => { found = hits; } });
   await sending({ page, check, out, sent, chats: CHATS, open });
+  await forwarding({ page, check, out, sent, answers: slowly, chats: CHATS, open });
 
   mapsAreOn(() => isOn('maps'));
   await locations({ page, check, out, chats: CHATS, slowly, switchMaps: (on) => switchTo('maps', on), open: async (name) => { await page.locator('#chats .row', { hasText: name }).locator('.main').click(); await title(name); } });

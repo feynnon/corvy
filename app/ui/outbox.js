@@ -35,6 +35,8 @@ function inParts(press, at, text, cards, to) {
   return parts.map((p, i) => ({ id: `${press}-${i + 1}`, at: at + i, to: i ? null : to, ...p }));
 }
 
+const pressNumber = (at) => `${at}-${Math.random().toString(36).slice(2, 10)}`;
+
 // A recording has one number for good (voice.js): whatever happens on the way, it is
 // the same message. And there is no other copy: taken back, it is in the field again.
 const isRecording = (f) => f?.looks === 'voice';
@@ -43,7 +45,7 @@ const isRecording = (f) => f?.looks === 'voice';
 function sendNow(chat, typed) {
   const text = typed.trim(), cards = inOrder(cardsOf(chat)), late = coming.get(chat) || [], to = quoted.get(chat) || null;
   if (!text && !cards.length && !late.length) return;
-  const at = Date.now(), press = `${at}-${Math.random().toString(36).slice(2, 10)}`;
+  const at = Date.now(), press = pressNumber(at);
   // The place for files that aren't here yet: Photos may fetch one first.
   const outs = late.length ? [{ id: press, at, text, to, cards, late, waits: true }] : inParts(press, at, text, cards, to);
   for (const f of cards) f.img = document.querySelector(`#files [data-id="${f.id}"] img`);
@@ -61,17 +63,64 @@ function sendNow(chat, typed) {
     if ($('quoted').firstChild) drawQuoted();
     if ($('files').firstChild) drawFiles();
     if (troubles.has(chat)) trouble(chat);
-    drawSent();
-    fit();
-    state.fresh = false;
-    state.stick = true;
-    $('msgs').scrollTop = $('msgs').scrollHeight;
+    drawAtEnd();
   }
   drawList();
 
   hand(chat, outs);
   lookAgain(chat, outs);
   if (late.length) withThem(chat, outs[0], () => inParts(press, at, text, inOrder(outs[0].cards), to));
+}
+
+function drawAtEnd() {
+  drawSent();
+  fit();
+  state.fresh = false;
+  state.stick = true;
+  $('msgs').scrollTop = $('msgs').scrollHeight;
+}
+
+// Into several chats at once, past their fields (forward.js): what is written or waits
+// there stays. `soon`: makes the cards of the files that go; Rust gets those after this.
+// `unsay`: takes back that it is on its way, if it isn't.
+function sendPast(chats, text, soon, unsay) {
+  const at = Date.now(), failed = new Map(); // chat → why
+  const all = chats.map((chat) => {
+    const press = pressNumber(at), cards = inOrder(soon());
+    for (const f of cards) f.img = f.shows;
+    const outs = inParts(cards.length ? `soon-${press}` : press, at, text, cards, null);
+    setGoing(chat, [...goingIn(chat), ...outs]);
+    lastSent.set(chat, outs.at(-1));
+    return { chat, press, cards, outs };
+  });
+  if (chats.includes(here())) drawAtEnd();
+  drawList();
+  for (const { chat, press, cards, outs } of all) {
+    lookAgain(chat, outs);
+    if (!cards.length) { handPast(chat, outs); continue; }
+    passOn(chat, cards).then((files) => {
+      const now = inParts(press, at, text, files, null);
+      setGoing(chat, goingIn(chat).flatMap((o) => (o === outs[0] ? now : outs.includes(o) ? [] : [o])));
+      if (outs.includes(lastSent.get(chat))) lastSent.set(chat, now.at(-1));
+      handPast(chat, now);
+      lookAgain(chat, now);
+      redrawSent(chat);
+    }, (e) => {
+      setGoing(chat, goingIn(chat).filter((o) => !outs.includes(o)));
+      if (outs.includes(lastSent.get(chat))) lastSent.delete(chat);
+      redrawSent(chat);
+      failed.set(chat, String(e));
+      unsay();
+      const where = (why) => chats.filter((c) => failed.get(c) === why).map(titleOf).join(', ');
+      notice([...new Set(failed.values())].map((why) => `${where(why)}: Nothing was sent. ${why}`).join(' '), true);
+    });
+  }
+}
+// To Rust a message that is posted is what stood in the field. What still does is
+// written down again right after it.
+function handPast(chat, outs) {
+  hand(chat, outs);
+  if (drafts.get(chat) || quoted.has(chat)) writeDraft(chat).catch(() => keep(chat));
 }
 
 // The files that were still coming are here, or they never will be: then
@@ -140,7 +189,7 @@ function failedIn(chat, o) {
   if (here() === chat) return;
   notice(`${titleOf(chat)}: ${howFailed(o)}`, true);
 }
-const titleOf = (chat) => state.chats?.find((c) => c.chat_id === chat)?.title || 'In another chat';
+const titleOf = (chat) => state.chats?.find((c) => c.chat_id === chat)?.title || forward.name(chat) || 'In another chat';
 const howFailed = (o) => `${o.unsure ? 'This may not have been sent' : 'Not sent'}. ${o.failed}`;
 
 // These messages are in the index. Those that were drawn before make room.

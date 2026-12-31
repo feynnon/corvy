@@ -16,6 +16,9 @@ const LONGEST: u32 = 3590;
 /// Shorter than this, in seconds, is a slip of the finger.
 pub const SHORTEST: f64 = 0.7;
 
+/// What can be made here, the best first.
+pub(crate) const FORMATS: [Format; 3] = [Format::Opus, Format::Aac, Format::M4a];
+
 /// How a chat takes voice messages.
 #[derive(Debug, PartialEq)]
 pub struct Way {
@@ -31,7 +34,7 @@ pub struct Way {
 impl Way {
     /// None if this chat takes none, or nobody has said yet.
     pub fn of(store: &Store, room: &str) -> Result<Option<Way>> {
-        let Some((format, most, longest)) = Taken::of(store, room)?.and_then(|t| t.voice(&[Format::Opus, Format::Aac, Format::M4a])) else {
+        let Some((format, most, longest)) = Taken::of(store, room)?.and_then(|t| t.voice(&FORMATS)) else {
             return Ok(None);
         };
         // A second less than allowed: the end of a recording isn't exact.
@@ -51,6 +54,20 @@ impl Way {
         let ready = Ready::voice(&name, self.format.mime(), path, (seconds * 1000.0).round() as u64, wave);
         ensure!(ready.size <= self.most, "it is too large for this chat");
         Ok(ready)
+    }
+
+    /// The same with a voice message from another chat. That one comes from
+    /// someone else, so it is read where it can do no harm.
+    pub fn pass_on(&self, program: &Path, original: &Path, folder: &Path) -> Result<Ready> {
+        let recording = folder.join("sound.wav");
+        let made = sound::plain(program, &std::fs::read(original)?).and_then(|wav| {
+            // Two bytes a sample.
+            ensure!(wav.len() as u64 / 2 / sound::RATE as u64 <= self.longest as u64, "it is too long for this chat");
+            std::fs::write(&recording, wav)?;
+            self.ready(&recording, folder)
+        });
+        let _ = std::fs::remove_file(&recording);
+        made
     }
 }
 

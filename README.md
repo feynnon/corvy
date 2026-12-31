@@ -31,6 +31,8 @@ Everything else is the same.
   on this Mac.
 - **Send pictures, videos and files:** drag them in, paste them, or pick them. The
   place a photo was taken doesn't go with it.
+- **Forward anything, across networks** (⌘L): a picture from WhatsApp goes to a chat on
+  Signal, and back.
 - **Dictate instead of typing** (⌘D): your words are written down on this Mac, and you
   read them before you send them. Corvy can also record [voice
   messages](#recording-voice-messages), if you turn that on.
@@ -79,6 +81,7 @@ numbers of the first nine chats.
 | Write | ⌘R |
 | Send, new line | ↩, ⇧↩ |
 | Attach files | ⌘O, or ⌘V for what you copied |
+| Forward the message under the pointer | ⌘L |
 | Dictate, and stop; discard it | ⌘D, esc |
 | Record a voice message, if you turned that on, and stop; discard it | ⇧⌘D, esc |
 | Answer an earlier message, a later one, none | ⌘↑, ⌘↓, esc |
@@ -105,6 +108,24 @@ sends them one after the other. If one can't be sent, it stays in the chat and s
 with Try again and Delete. None goes twice, and none is lost if Corvy or the Mac stops in
 between. If nobody could tell whether one arrived, it says so. What couldn't go out for
 ten minutes because the Mac slept or Corvy was closed waits for your Try again.
+
+## Forwarding
+
+Right-click a message and choose Forward, or press ⌘L; the large picture has a button for
+it, too. Pick a chat, on any network: the last ones come first, and typing searches.
+
+- **One chat** (↩) opens with it in the field. You see where it goes, can write something
+  with it, and Send sends it. Or drag a picture onto a chat in the list.
+- **Several chats** (⇧↩, or the circle at the right) get it with one button that says how
+  many they are.
+
+Pictures, albums, videos, files, voice messages, contacts, places and words can go on. A
+sticker arrives as a picture. The other side never learns from Corvy who it is from or
+where it was; what was written with a picture goes only if you tick that. A chat that
+doesn't take it says so before you choose. What isn't on this Mac, what was meant to be
+seen once and a live location stay where they are.
+
+**Copy picture** (⇧⌘C in the same menu) is for other apps.
 
 ## Sending files
 

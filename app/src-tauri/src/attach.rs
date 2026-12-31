@@ -1,9 +1,10 @@
 //! Files on their way into the reply field and out of it (inbox::files does the
-//! rest). They come in by three ways only: dropped onto the window, pasted, or
-//! picked in the panel of macOS. The window can't name a file: it says which way
-//! one came and gets a number for it, with its name, its size and a small
-//! picture. Each belongs to the chat it was put into and goes to no other. With
-//! ↩ it becomes part of a message (outbox.rs), which asks for it here.
+//! rest). They come in by four ways only: dropped onto the window, pasted, picked
+//! in the panel of macOS, or passed on from a message (inbox::passing). The window
+//! can't name a file: it says which way one came, or whose message it is, and gets
+//! a number for it, with its name, its size and a small picture. Each belongs to
+//! the chat it was put into and goes to no other. With ↩ it becomes part of a
+//! message (outbox.rs), which asks for it here.
 
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -17,8 +18,10 @@ use tauri::Emitter;
 use crate::{err, voice, Res};
 use inbox::config::{self, Owner};
 use inbox::files::{self, Preparing, Ready, Taken};
-use inbox::matrix::Client;
+use inbox::matrix::{passes, Client};
+use inbox::passing::{self, Passing};
 use inbox::store::Store;
+use inbox::voice::Way;
 
 /// So many in one chat at once, as WhatsApp does it.
 const MOST: usize = 30;
@@ -38,6 +41,8 @@ struct Item {
     stop: Arc<AtomicBool>,
     /// The user's own words (voice.rs): there is no other copy of them.
     recorded: bool,
+    /// Out of a message: it is fetched from the server when it is made ready.
+    passed: Option<Passing>,
 }
 
 impl Item {
@@ -108,10 +113,12 @@ pub fn leave() {
     let _ = std::fs::remove_dir_all(waiting());
 }
 
-/// Files that came in one of the three ways, and what went wrong with others.
+/// Files that came in one of the four ways, and what went wrong with others.
 #[derive(Default)]
 struct Came {
     files: Vec<PathBuf>,
+    /// Those of messages, each with its message.
+    passed: Vec<(String, Passing)>,
     errors: Vec<String>,
     /// Photos and Mail only promise a file and write it down when it is let go.
     promised: Option<(usize, Receiver<Result<PathBuf, String>>)>,
@@ -161,25 +168,111 @@ pub async fn attach(window: tauri::WebviewWindow, chat_id: String, from: String)
     .map_err(err)?
 }
 
+/// Puts the files of these messages into a chat, like files that were picked. The
+/// window names messages, never files. `of` says whose file each is.
+#[tauri::command(async)]
+pub fn pass_on(chat_id: String, message_ids: Vec<String>) -> Res {
+    let store = Store::open_read(&config::index_path()).map_err(err)?;
+    let Some(taken) = Taken::of(&store, &chat_id).map_err(err)? else { return Err("This chat takes no files.".into()) };
+    put_in(&chat_id, passed(&store, message_ids), |looks| taken.words_with(looks))
+}
+
+fn passed(store: &Store, messages: Vec<String>) -> Came {
+    let mut came = Came::default();
+    for message in messages {
+        match Passing::of(store, &message) {
+            Ok(file) => came.passed.push((message, file)),
+            Err(why) => came.errors.push(why.to_string()),
+        }
+    }
+    came
+}
+
+/// The chats that don't take the files of these messages, and why, before one of
+/// them is chosen.
+#[tauri::command(async)]
+pub fn refusals(message_ids: Vec<String>) -> Res {
+    let store = Store::open_read(&config::index_path()).map_err(err)?;
+    let server = Owner::load().map_or(SERVER, |owner| takes(&owner));
+    Ok(json!(passing::refusals(&store, &message_ids, server).map_err(err)?))
+}
+
+/// The largest file the local server takes.
+fn takes(owner: &Owner) -> u64 {
+    Client::new(&owner.homeserver, &owner.access_token).upload_limit().ok().flatten().unwrap_or(SERVER)
+}
+
+/// Copies the picture of a message, so that it can be pasted anywhere. It is drawn
+/// anew in the sandbox, like one that is sent.
+#[tauri::command]
+pub async fn copy_picture(window: tauri::WebviewWindow, message_id: String) -> Res {
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = Store::open_read(&config::index_path()).map_err(err)?;
+        let file = Passing::of(&store, &message_id).map_err(err)?;
+        let bytes = fetched(&file).map_err(|e| format!("This picture can’t be fetched: {e:#}."))?;
+        let program = std::env::current_exe().map_err(err)?;
+        let made = inbox::picture::made_ready(&program, &bytes, true, u32::MAX).map_err(|_| "This picture can’t be read.".to_string())?;
+        mac::copy(&window, made.about.mime == "image/png", made.bytes)?;
+        Ok(Value::Null)
+    })
+    .await
+    .map_err(err)?
+}
+
+fn write_down(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    file.parent().map_or(Ok(()), std::fs::create_dir_all)?;
+    std::fs::write(file, bytes)
+}
+
+fn fetched(file: &Passing) -> anyhow::Result<Vec<u8>> {
+    let media = crate::Media { url: file.url.clone(), mime: file.mime.clone(), name: file.name.clone() };
+    crate::download(&media)
+}
+
+/// The server may just be starting anew: nothing could go out meanwhile anyway.
+fn fetched_soon(file: &Passing, stop: &AtomicBool) -> anyhow::Result<Vec<u8>> {
+    let start = Instant::now();
+    loop {
+        match fetched(file) {
+            Err(_) if away() && start.elapsed() < Duration::from_secs(60) && !stop.load(Ordering::Relaxed) => std::thread::sleep(Duration::from_millis(500)),
+            got => return got.map_err(|e| anyhow::anyhow!("“{}” can’t be fetched: {e:#}.", file.name)),
+        }
+    }
+}
+
+/// Whether nobody answers.
+fn away() -> bool {
+    Owner::load().is_ok_and(|owner| Client::new(&owner.homeserver, &owner.access_token).upload_limit().is_err_and(|e| passes(&e)))
+}
+
 /// `words`: how many letters can go along with a file that looks like this.
 fn put_in(chat: &str, came: Came, words: impl Fn(&str) -> u64) -> Res {
     let (mut put, mut errors) = (Vec::new(), came.errors);
     let mut left_out = false;
-    for file in came.files {
+    let own = came.files.into_iter().map(|file| (Some(file), None));
+    for (file, passed) in own.chain(came.passed.into_iter().map(|passed| (None, Some(passed)))) {
+        let forget = || file.iter().for_each(|file| tidy(file));
         if items().values().filter(|i| i.chat == chat && i.with.is_none()).count() >= MOST {
             left_out = true;
-            tidy(&file);
+            forget();
             continue;
         }
-        match files::glance(&file) {
+        let about = match &passed {
+            Some((_, passed)) => Ok((passed.name.clone(), passed.size)),
+            None => files::glance(file.as_deref().unwrap_or(Path::new(""))),
+        };
+        match about {
             Err(e) => {
                 errors.push(e.to_string());
-                tidy(&file);
+                forget();
             }
             Ok((name, size)) => {
                 let (id, folder) = new_folder().map_err(err)?;
-                put.push(json!({ "id": id, "name": name, "size": size, "looks": looks(&name), "words": words(looks(&name)) }));
-                let item = Item { chat: chat.into(), folder, from: Some(file), ready: None, with: None, stop: Default::default(), recorded: false };
+                let (of, passed) = passed.unzip();
+                put.push(json!({ "id": id, "of": of, "name": name, "size": size, "looks": looks(&name), "words": words(looks(&name)) }));
+                // It isn't there yet, and will lie where nothing else is written.
+                let from = file.or_else(|| Some(folder.join("passed").join(&name)));
+                let item = Item { chat: chat.into(), folder, from, ready: None, with: None, stop: Default::default(), recorded: false, passed };
                 items().insert(id, item);
             }
         }
@@ -194,7 +287,7 @@ fn put_in(chat: &str, came: Came, words: impl Fn(&str) -> u64) -> Res {
 /// for good: also after a restart the server knows whether it already got it.
 pub fn recorded(id: &str, chat: &str, folder: PathBuf) {
     let from = Some(folder.join("sound.wav"));
-    items().entry(id.into()).or_insert_with(|| Item { chat: chat.into(), folder, from, ready: None, with: None, stop: Default::default(), recorded: true });
+    items().entry(id.into()).or_insert_with(|| Item { chat: chat.into(), folder, from, ready: None, with: None, stop: Default::default(), recorded: true, passed: None });
 }
 
 /// Whether it left the reply field: it belongs to a message now.
@@ -232,7 +325,7 @@ pub async fn make_ready(app: tauri::AppHandle, id: String) -> Res {
         let items = wait_for(&id);
         let Some(item) = items.get(&id) else { return Err(GONE.into()) };
         match &item.ready {
-            Some(Ok(ready)) => Ok(about(&id, ready, Taken::of(&Store::open_read(&config::index_path()).map_err(err)?, &item.chat).map_err(err)?)),
+            Some(Ok(ready)) => Ok(about(&id, ready, item.recorded, Taken::of(&Store::open_read(&config::index_path()).map_err(err)?, &item.chat).map_err(err)?)),
             Some(Err(why)) => Err(why.clone()),
             None => Err(GONE.into()),
         }
@@ -242,9 +335,11 @@ pub async fn make_ready(app: tauri::AppHandle, id: String) -> Res {
 }
 
 /// What the window needs to show it as it will look in the chat.
-fn about(id: &str, ready: &Ready, taken: Option<Taken>) -> Value {
+fn about(id: &str, ready: &Ready, recorded: bool, taken: Option<Taken>) -> Value {
     let words = taken.map(|t| t.words_with(ready.looks()));
-    json!({ "id": id, "name": ready.name, "size": ready.size, "looks": ready.looks(), "picture": ready.small.is_some(), "type": ready.mime,
+    // A voice message of someone else can be taken out of the field like any file.
+    let looks = if ready.looks() == "voice" && !recorded { "sound" } else { ready.looks() };
+    json!({ "id": id, "name": ready.name, "size": ready.size, "looks": looks, "picture": ready.small.is_some(), "type": ready.mime,
         "w": ready.sides.map(|s| s.0), "h": ready.sides.map(|s| s.1), "duration": ready.ms, "words": words })
 }
 
@@ -254,13 +349,22 @@ fn make(app: &tauri::AppHandle, id: &str) {
     if sound(id).is_some() {
         return prepare(id, |chat, _, folder, _| voice::ready(chat, folder));
     }
+    let passed = items().get(id).and_then(|item| item.passed.clone());
     let percent = |n: u8| { let _ = app.emit("getting-ready", json!({ "id": id, "percent": n })); };
     prepare(id, |chat, from, folder, stop| {
         let store = Store::open_read(&config::index_path())?;
         let taken = Taken::of(&store, chat)?.ok_or_else(|| anyhow::anyhow!("This chat takes no files."))?;
-        let owner = Owner::load()?;
-        let server = Client::new(&owner.homeserver, &owner.access_token).upload_limit().ok().flatten().unwrap_or(SERVER);
         let program = std::env::current_exe()?;
+        if let Some(passed) = &passed {
+            write_down(from, &fetched_soon(passed, stop)?)?;
+            let way = if passed.voice { Way::of(&store, chat)? } else { None };
+            // As one that was recorded here. If that can't be, because it is too
+            // long for this chat, or none is taken here, it goes as a sound.
+            if let Some(ready) = way.and_then(|way| way.pass_on(&program, from, folder).ok()) {
+                return Ok(ready);
+            }
+        }
+        let server = takes(&Owner::load()?);
         Preparing { taken: &taken, server, program: &program, folder, percent: &percent, stop }.ready(from)
     });
 }
@@ -296,7 +400,10 @@ fn prepare(id: &str, work: impl FnOnce(&str, &Path, &Path, &AtomicBool) -> anyho
         Some(item) => {
             match &ready {
                 Err(_) if item.recorded => item.from = Some(from), // there is no other copy, so it can be tried again
-                Err(_) => { let _ = std::fs::remove_dir_all(&folder); }
+                Err(_) => {
+                    let _ = std::fs::remove_dir_all(&folder);
+                    item.from = item.passed.is_some().then_some(from); // the server still has it
+                }
                 Ok(_) => {}
             }
             item.ready = Some(ready.map_err(|e| e.to_string()));
@@ -386,8 +493,8 @@ pub fn picture(id: &str) -> Option<(Vec<u8>, &'static str)> {
     let items = items();
     let ready = items.get(id)?.ready.as_ref()?.as_ref().ok()?;
     let shown = |mime: &str, kinds: &[&str]| crate::INLINE.into_iter().find(|t| kinds.iter().any(|k| t.starts_with(k)) && *t == mime);
-    if large && matches!(ready.looks(), "picture" | "sound") {
-        let (path, mime) = (ready.path.clone(), shown(&ready.mime, &["image/", "audio/"])?);
+    if large && matches!(ready.looks(), "picture" | "sound" | "voice") {
+        let (path, mime) = (ready.path.clone(), shown(ready.mime.split(';').next()?, &["image/", "audio/"])?);
         drop(items);
         return Some((std::fs::read(path).ok()?, mime));
     }
@@ -442,7 +549,7 @@ mod mac {
         NSFilePromiseReceiver, NSModalResponseOK, NSOpenPanel, NSPasteboard, NSPasteboardNameDrag, NSPasteboardURLReadingFileURLsOnlyKey,
         NSWindow,
     };
-    use objc2_foundation::{NSArray, NSDictionary, NSError, NSNumber, NSOperationQueue, NSString, NSURL};
+    use objc2_foundation::{NSArray, NSData, NSDictionary, NSError, NSNumber, NSOperationQueue, NSString, NSURL};
     use std::ptr::NonNull;
     use std::sync::mpsc::{channel, Sender};
 
@@ -535,16 +642,29 @@ mod mac {
         rx.recv().map_err(|_| "macOS gave no answer".to_string())
     }
 
-    /// What was copied. Tests don't touch the user's: LOCAL_INBOX_PASTEBOARD
+    /// What was copied, and is. Tests don't touch the user's: LOCAL_INBOX_PASTEBOARD
     /// names another.
+    fn copied() -> Retained<NSPasteboard> {
+        match std::env::var("LOCAL_INBOX_PASTEBOARD") {
+            Ok(name) => NSPasteboard::pasteboardWithName(&NSString::from_str(&name)),
+            Err(_) => NSPasteboard::generalPasteboard(),
+        }
+    }
+
     pub fn pasted(window: &tauri::WebviewWindow) -> Result<Came, String> {
-        on_main(window, |_, tx| {
-            let board = match std::env::var("LOCAL_INBOX_PASTEBOARD") {
-                Ok(name) => NSPasteboard::pasteboardWithName(&NSString::from_str(&name)),
-                Err(_) => NSPasteboard::generalPasteboard(),
-            };
-            let _ = tx.send(on(&board));
-        })
+        on_main(window, |_, tx| { let _ = tx.send(on(&copied())); })
+    }
+
+    /// Puts a picture there: a PNG, else a JPEG.
+    pub fn copy(window: &tauri::WebviewWindow, png: bool, picture: Vec<u8>) -> Result<(), String> {
+        let done = on_main(window, move |_, tx| { let _ = tx.send(put_on(&copied(), png, &picture)); })?;
+        done.then_some(()).ok_or_else(|| "macOS didn’t take the picture.".into())
+    }
+
+    pub fn put_on(board: &NSPasteboard, png: bool, picture: &[u8]) -> bool {
+        let kind = NSString::from_str(if png { "public.png" } else { "public.jpeg" });
+        board.clearContents();
+        board.setData_forType(Some(&NSData::with_bytes(picture)), &kind)
     }
 
     /// Asks which files, in the panel of macOS on the window. None: cancelled.
@@ -591,6 +711,10 @@ mod mac {
     pub fn picked(_: &tauri::WebviewWindow) -> Result<Came, String> {
         Err("Picking files needs macOS.".into())
     }
+
+    pub fn copy(_: &tauri::WebviewWindow, _: bool, _: Vec<u8>) -> Result<(), String> {
+        Err("Copying pictures needs macOS.".into())
+    }
 }
 
 #[cfg(test)]
@@ -620,7 +744,7 @@ mod tests {
         });
         let items = items();
         let Some(Ok(ready)) = &items[id].ready else { panic!("{id} isn't ready") };
-        assert_eq!(about(id, ready, None), json!({ "id": id, "name": "a.txt", "size": 7, "looks": "file", "picture": true,
+        assert_eq!(about(id, ready, false, None), json!({ "id": id, "name": "a.txt", "size": 7, "looks": "file", "picture": true,
             "type": "text/plain", "w": null, "h": null, "duration": null, "words": null }));
     }
 
@@ -739,6 +863,59 @@ mod tests {
         items().retain(|_, i| i.chat != "!p:x");
     }
 
+    /// The window says whose file, and hears nothing of who sent it.
+    #[test]
+    fn what_is_passed_on_is_a_file_like_any_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("i.sqlite")).unwrap();
+        let message = |id: &str, kind: &str, url: Option<&str>, name: &str, mime: &str, info: &str| {
+            let row = (id, kind, url, name, mime, info);
+            store.db.execute("INSERT INTO events (event_id, room_id, sender, ts, kind, body, media_url, file_name, mimetype, info) VALUES (?1, '!family:x', '@mia:x', 1, ?2, 'The boat', ?3, ?4, ?5, ?6)", row).unwrap();
+        };
+        message("$1", "image", Some("mxc://x/1"), "boat.jpg", "image/jpeg", r#"{"size":70}"#);
+        message("$2", "image", None, "", "", "{}");
+        message("$3", "audio", Some("mxc://x/3"), "", "audio/ogg; codecs=opus", r#"{"size":9,"voice":true}"#);
+        let said = put_in("!lea:x", passed(&store, ["$1", "$2", "$3"].map(String::from).to_vec()), |_| 7).unwrap();
+        let id = |n: usize| said["files"][n]["id"].as_str().unwrap().to_string();
+        assert_eq!(said, json!({
+            "files": [
+                { "id": id(0), "of": "$1", "name": "Picture.jpg", "size": 70, "looks": "picture", "words": 7 },
+                { "id": id(1), "of": "$3", "name": "Voice message.ogg", "size": 9, "looks": "file", "words": 7 }],
+            "errors": ["That isn’t on this Mac, so it can’t be forwarded."] }));
+        // If it couldn't be fetched, it can be tried again.
+        let folder = items()[&id(0)].folder.clone();
+        prepare(&id(0), |_, _, _, _| anyhow::bail!("nobody there"));
+        assert_eq!(taken_from("!lea:x", &id(0)).unwrap_err(), "nobody there");
+        // It is fetched when it is made ready, and what was fetched goes again.
+        prepare(&id(0), |chat, from, folder, _| {
+            assert_eq!((chat, from.file_name().unwrap().to_str()), ("!lea:x", Some("Picture.jpg")));
+            write_down(from, b"made up")?;
+            let ready = folder.join("ready");
+            std::fs::copy(from, &ready)?;
+            Ok(Ready::file("boat.jpg", "image/jpeg", ready))
+        });
+        assert!(folder.join("ready").exists() && !folder.join("passed").exists());
+        assert_eq!(taken_from("!house:x", &id(0)).unwrap_err(), ELSEWHERE);
+        // Someone's voice message can be heard, and is no recording of the user.
+        prepare(&id(1), |_, from, folder, _| {
+            write_down(from, b"made up")?;
+            let ready = folder.join("ready");
+            std::fs::copy(from, &ready)?;
+            Ok(Ready::voice("Voice message.ogg", "audio/ogg; codecs=opus", ready, 1000, vec![3]))
+        });
+        {
+            let items = items();
+            let Some(Ok(ready)) = &items[&id(1)].ready else { panic!("not ready") };
+            assert_eq!((about("f", ready, false, None)["looks"].as_str(), about("f", ready, true, None)["looks"].as_str()), (Some("sound"), Some("voice")));
+        }
+        assert_eq!(picture(&format!("{}/large", id(1))), Some((b"made up".to_vec(), "audio/ogg")));
+        assert!(!outlasts(&id(1)) && sound(&id(1)).is_none());
+        for id in [id(0), id(1)] {
+            detach(id);
+        }
+        assert!(!folder.exists());
+    }
+
     #[test]
     fn the_window_gets_pictures_and_nothing_else() {
         let (_d, ids, _) = put("!d:x", &["a.txt"]);
@@ -779,6 +956,11 @@ mod tests {
         board.setData_forType(Some(&NSData::with_bytes(b"a png")), png);
         board.setString_forType(&NSString::from_str("file:///Library/Made%20up.pdf"), url);
         assert_eq!(mac::on(&board).files, [PathBuf::from("/Library/Made up.pdf")]);
+        // A picture that was copied here comes back when it is pasted.
+        assert!(mac::put_on(&board, false, b"a jpeg"));
+        let came = mac::on(&board).files;
+        assert!(came.len() == 1 && came[0].ends_with("Picture.jpg") && std::fs::read(&came[0]).unwrap() == b"a jpeg");
+        came.iter().for_each(|file| tidy(file));
         board.clearContents();
     }
 }

@@ -151,7 +151,7 @@ export async function sharing({ page, check, out, sent, answers, family, open })
   await page.locator('[id="m-$t2"] .quote').click();
   check((await page.locator('.found').count()) === 1 && (await page.locator('.found').getAttribute('id')) === 'm-$s4', 'to one that is behind the last: to the last');
   await tiles.nth(1).click({ button: 'right' });
-  check((await menu()).join() === 'Reply,Save', 'a right click is about the picture below it');
+  check((await menu()).join() === 'Reply,Forward all 6…,Forward this photo…,Copy picture,Save', 'a right click is about the picture below it');
   await page.keyboard.press('Meta+r');
   check((await page.locator('.quoted').getAttribute('id')) === 'm-$s2' && (await page.locator('#quoted').innerText()).includes('Photo'), 'answering one frames that one');
   await page.evaluate(() => drawMessages());
@@ -228,7 +228,7 @@ export async function sharing({ page, check, out, sent, answers, family, open })
   check((await count()) === '5 of 7' && (await shown()) && (await page.locator('.viewer .on img').evaluate((i) => i.offsetHeight <= i.parentElement.clientHeight)), 'another size of the window leaves it where it is');
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.locator('.viewer .on img').click({ button: 'right' });
-  check((await menu()).join() === 'Reply,Save' && (await page.locator('.menu .emojis').isVisible()), 'a right click opens the menu of the message over it');
+  check((await menu()).join() === 'Reply,Forward…,Copy picture,Save' && (await page.locator('.menu .emojis').isVisible()), 'a right click opens the menu of the message over it');
   await page.keyboard.press('ArrowRight');
   check((await count()) === '5 of 7', 'its keys are its own');
   await page.keyboard.press('Escape');

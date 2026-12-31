@@ -53,6 +53,9 @@ pub fn info(content: &Value) -> Option<String> {
     if content["org.matrix.msc3245.voice"].is_object() {
         out.insert("voice".into(), true.into());
     }
+    if content["com.beeper.view_limited"].is_object() {
+        out.insert("once".into(), true.into());
+    }
     (!out.is_empty()).then(|| Value::Object(out).to_string())
 }
 
@@ -747,6 +750,8 @@ mod tests {
         let film = json!({ "info": { "size": 1000, "duration": 2500.0, "w": 720, "h": 1280, "mimetype": "video/mp4", "fi.mau.gif": true, "thumbnail_url": "mxc://x/1" } });
         assert_eq!(said(film), Some(json!({ "size": 1000, "duration": 2500, "w": 720, "h": 1280, "gif": true })));
         assert_eq!(said(json!({ "info": { "size": 9 }, "org.matrix.msc3245.voice": {} })), Some(json!({ "size": 9, "voice": true })));
+        // Signal: to be looked at only once.
+        assert_eq!(said(json!({ "info": { "size": 9 }, "com.beeper.view_limited": { "type": "count", "count": 1 } })), Some(json!({ "size": 9, "once": true })));
         assert_eq!(said(json!({ "info": { "size": -1, "w": 0, "h": "720", "duration": 1e300 } })), None);
         assert_eq!(said(json!({ "body": "Hello" })), None);
     }

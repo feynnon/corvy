@@ -68,6 +68,11 @@ impl Taken {
         Ok(taken.any().then_some(taken))
     }
 
+    /// The same out of what the store has about a chat.
+    pub(crate) fn said(text: &str) -> Option<Taken> {
+        serde_json::from_str(text).ok().map(Taken).filter(Taken::any)
+    }
+
     fn any(&self) -> bool {
         self.0.iter().any(|(name, kind)| name != VOICE && kind["mime_types"].as_object().is_some_and(|m| m.values().any(|l| l.as_i64() > Some(0))))
     }
@@ -78,6 +83,25 @@ impl Taken {
     pub(crate) fn voice(&self, formats: &[Format]) -> Option<(Format, u64, Option<u64>)> {
         let format = *formats.iter().find(|f| self.level(VOICE, f.mime()) > 1)?;
         Some((format, self.most(VOICE, u64::MAX), self.0[VOICE]["max_duration"].as_u64().filter(|s| *s > 0)))
+    }
+
+    /// Why the chat doesn't take a file, in a few words, as far as one can say so
+    /// before it is made ready: pictures and videos are turned into what it takes.
+    pub(crate) fn refuses(&self, mime: &str, size: u64, server: u64) -> Option<String> {
+        let (kind, mime, fitted) = match mime {
+            "image/gif" => (PICTURE, mime, false),
+            "video/mp4" | "video/quicktime" | "video/3gpp" => (VIDEO, "video/mp4", true),
+            _ if mime.starts_with("image/") && mime != "image/svg+xml" => (PICTURE, "image/jpeg", true),
+            _ if mime.starts_with("video/") => (VIDEO, mime, false),
+            _ if mime.starts_with("audio/") => (SOUND, mime, false),
+            _ => (FILE, mime, false),
+        };
+        let most = [kind, FILE].into_iter().filter(|kind| self.level(kind, mime) > 0).map(|kind| self.most(kind, server)).max();
+        match most {
+            None => Some("Takes no files like this".into()),
+            Some(most) if size > most && !fitted => Some(format!("Takes up to {}", megabytes(most))),
+            Some(_) => None,
+        }
     }
 
     /// The bridge looks a format up in the same order.
@@ -251,7 +275,7 @@ impl Preparing<'_> {
     }
 
     fn sound(&self, file: Ready) -> Result<Ready> {
-        let ms = seconds_of(&file.path).map(|s| (s * 1000.0) as u64);
+        let ms = seconds_of(&file.path, self.folder).map(|s| (s * 1000.0) as u64);
         self.as_file(Ready { ms, ..file }, SOUND)
     }
 
@@ -399,6 +423,36 @@ fn megabytes(size: u64) -> String {
     }
 }
 
+/// A program of macOS that opens a film or a sound, which may be a stranger's: of what
+/// belongs to the user it can read only this file, it writes only into this folder, and
+/// it reaches no network and starts nothing. What it needs of macOS differs from Mac to
+/// Mac, so everything else stays open; our own programs get less (ocr.rs).
+pub(crate) fn confined(tool: &str, file: &Path, folder: &Path) -> Result<Command> {
+    const SANDBOX: &str = r#"(version 1)
+(allow default)
+(deny network*)
+(deny appleevent-send)
+(deny lsopen)
+(deny process-exec)
+(allow process-exec (literal (param "TOOL")))
+(deny file-write*)
+(allow file-write* (literal "/dev/null") (subpath (param "FOLDER")))
+(deny file-read-data (subpath "/Users") (subpath "/Volumes") (subpath "/private/var/folders") (subpath "/private/tmp"))
+(allow file-read-data (literal (param "FILE")) (subpath (param "FOLDER")))
+"#;
+    let mut command = Command::new("/usr/bin/sandbox-exec");
+    command.args(["-p", SANDBOX]);
+    let (file, folder) = (file.canonicalize()?, folder.canonicalize()?);
+    for (name, path) in [("TOOL", Path::new(tool)), ("FILE", &*file), ("FOLDER", &*folder)] {
+        let mut value = std::ffi::OsString::from(name);
+        value.push("=");
+        value.push(path);
+        command.arg("-D").arg(value);
+    }
+    command.arg(tool).env_clear().env("TMPDIR", &*folder).current_dir("/");
+    Ok(command)
+}
+
 /// What a program of macOS says, if it is done in time and all went well: a
 /// broken file mustn't stop everything that waits behind it. No more than a few
 /// lines, as nobody reads them before the end.
@@ -423,8 +477,8 @@ pub(crate) fn within(patience: Duration, command: &mut Command) -> Result<Vec<u8
 }
 
 /// "estimated duration: 1.650083 sec"
-fn seconds_of(sound: &Path) -> Option<f64> {
-    let said = within(Duration::from_secs(10), Command::new("/usr/bin/afinfo").arg(sound)).ok()?;
+fn seconds_of(sound: &Path, folder: &Path) -> Option<f64> {
+    let said = within(Duration::from_secs(10), confined("/usr/bin/afinfo", sound, folder).ok()?.arg(sound)).ok()?;
     let said = String::from_utf8_lossy(&said);
     said.split("estimated duration: ").nth(1)?.split(' ').next()?.parse().ok()
 }
@@ -666,6 +720,24 @@ mod tests {
         assert!(why.starts_with("“a.jpg” isn’t on this Mac any more") && !soon, "{why}");
         c.store.set_files_taken("!r:x", None).unwrap();
         assert_eq!(no(c.pack(&file, "", None)), ("This chat takes no files any more.".into(), false));
+    }
+
+    /// It opens what strangers sent.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_program_of_macos_reads_only_this_file_and_writes_only_there() {
+        let (mine, theirs) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let put = |dir: &tempfile::TempDir, name: &str| { let file = dir.path().join(name); std::fs::write(&file, b"made up").unwrap(); file };
+        let (file, beside, there) = (put(&mine, "a"), put(&mine, "b"), theirs.path().to_path_buf());
+        let does = |tool: &str, args: &[&Path]| within(Duration::from_secs(5), confined(tool, &file, &there).unwrap().args(args)).ok();
+        assert_eq!(does("/bin/cat", &[&file]).as_deref(), Some(&b"made up"[..]));
+        assert_eq!(does("/bin/cat", &[&beside]), None);
+        assert!(does("/bin/cp", &[&file, &there.join("a")]).is_some() && there.join("a").exists());
+        assert_eq!(does("/bin/cp", &[&file, &mine.path().join("c")]), None);
+        assert_eq!(does("/usr/bin/env", &[Path::new("/bin/cat"), &file]), None);
+        let listens = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listens.local_addr().unwrap().port().to_string();
+        assert_eq!(does("/usr/bin/nc", &[Path::new("-z"), Path::new("127.0.0.1"), Path::new(&port)]), None);
     }
 
     #[test]

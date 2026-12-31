@@ -273,6 +273,28 @@ const spoken = async () => {
 };
 await measure('a voice message: recording, listening, sending', spoken, { whole: 'seen' });
 
+// A picture goes on into two of the 300 chats: the choice, what a letter finds, the
+// ticks, and then both stand in the list with it, while the index says nothing.
+await start();
+await page.evaluate(() => { Object.assign(world.messages.at(-1), { from: 'Tom Berger', kind: 'image', text: '', attachment: { name: 'boat.jpg', type: 'image/jpeg', size: 240e3, w: 1600, h: 1200 } }); return refreshMessages(); });
+await page.evaluate(() => { world.silent = true; });
+const passedOn = async () => {
+  const all = [], goals = "document.querySelectorAll('.forward[open] .goal').length";
+  for (let i = 0; i < TIMES / 4; i++) {
+    await page.focus('#reply');
+    const [one, two] = [20 + i, 60 + i], row = (n) => `document.querySelector('.row[data-id="!c${n}:x"]')?.textContent.includes('Photo')`;
+    await step(all, 'Meta+l', `${goals} === 40 && document.activeElement.placeholder === 'Forward to…'`);
+    for (const n of [one, two]) {
+      await page.keyboard.type(String(n).slice(0, 1));
+      await step(all, String(n).slice(1), `${goals} && ${goals} < 40 && document.querySelector('.goal.on .name').textContent.endsWith(' ${n}')`);
+      await step(all, 'Shift+Enter', `document.querySelectorAll('.goal.on [aria-checked=true]').length === 1`);
+    }
+    await step(all, 'Meta+Enter', `!document.querySelector('.forward').open && ${row(one)} && ${row(two)}`);
+  }
+  return all;
+};
+await measure('a picture for two other chats: choosing them, sending it', passedOn, { whole: 'seen' });
+
 // It would notice: work that takes three pictures, and one that waits for an answer.
 await start();
 await page.evaluate(() => { const quick = sendNow; sendNow = (...a) => { const t = performance.now(); while (performance.now() - t < 50); quick(...a); }; });

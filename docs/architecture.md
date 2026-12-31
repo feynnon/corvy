@@ -271,7 +271,15 @@ town, so tests ask nobody. **Open in Maps** hands the coordinates to Apple's app
 Files are sent by the app alone as well (`files.rs`; `attach.rs` in the app). The window
 never gets a path or the right to read a file. It says which way one came: `drop`,
 `paste` or `pick`. Rust then takes what macOS says was dropped, copied or picked, and
-gives back a number, a name and a size (`attach`). `make_ready` copies the file into a
+gives back a number, a name and a size (`attach`). The fourth way is a message whose file
+goes on into another chat: the window says which message (`pass_on`), Rust looks up
+whether it can go and what the chat takes (`passing.rs`) and gets the file from the server
+on this Mac. A picture, a video and a voice message get a name that says only what they are,
+since their own can say when they were sent and on which network. From there on it is a file
+like any other. What others sent is only opened in a sandbox, a voice message too
+(`corvy sound-plain`), and so are the programs of macOS that do it: `avconvert` and `afinfo`
+have no network and read, of what is the user's, this one file (`files::confined`);
+`qlmanage` has a sandbox of its own. `make_ready` copies the file into a
 folder only the user can read (`corvy-files` in the temporary folder, emptied when Corvy
 quits or starts) and turns it into something the chat takes, so what doesn't work shows
 before anything is sent. The small pictures come from `media://localhost/attached/<number>`.

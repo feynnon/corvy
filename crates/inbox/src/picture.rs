@@ -45,7 +45,7 @@ pub struct Made {
 /// with white where it is see-through. `program` is this one or `inbox`.
 pub fn made_ready(program: &Path, picture: &[u8], png: bool, longest: u32) -> Result<Made> {
     let kind = if png { "png" } else { "jpeg" };
-    let mut answer = ocr::ask(program, &["picture-ready", kind, &longest.to_string()], picture, MOST_BYTES)?;
+    let mut answer = ocr::ask(ocr::in_sandbox(program)?, &["picture-ready", kind, &longest.to_string()], picture, MOST_BYTES)?;
     let line = answer.iter().position(|b| *b == b'\n').context("no answer about the picture")?;
     let about: About = serde_json::from_slice(&answer[..line])?;
     let mut bytes = answer.split_off(line + 1);
@@ -58,7 +58,7 @@ pub fn made_ready(program: &Path, picture: &[u8], png: bool, longest: u32) -> Re
 /// stdout. The window's own program answers to it too.
 pub fn answer(args: &[String]) -> Result<()> {
     let [kind, longest] = args else { anyhow::bail!("picture-ready png|jpeg LONGEST") };
-    let picture = ocr::picture_in_sandbox()?;
+    let picture = ocr::given_in_sandbox()?;
     let made = draw(&picture, kind == "png", longest.parse()?)?;
     let mut out = std::io::stdout().lock();
     writeln!(out, "{}", serde_json::to_string(&made.about)?)?;

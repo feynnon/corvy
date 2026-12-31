@@ -1,12 +1,15 @@
-//! Any sound macOS can read, as the samples the model wants: one channel,
-//! `RATE` a second. It is read from memory, so that the sandbox needs no files.
+//! Any sound macOS can read, as samples: one channel, `rate` of them a second.
+//! It is read from memory, so that the sandbox needs no files. `inbox` reads the
+//! voice messages that are passed on with the same code (`heard` in its lib.rs).
 
 use anyhow::{ensure, Result};
 
-pub fn samples(file: &[u8]) -> Result<Vec<f32>> {
+/// What comes after `longest` seconds is left out: a small file can say that it
+/// lasts for days.
+pub fn samples(file: &[u8], rate: usize, longest: usize) -> Result<Vec<f32>> {
     ensure!(!file.is_empty(), "an empty file");
-    let caf = crate::ogg::as_caf(file)?;
-    os::read(caf.as_deref().unwrap_or(file))
+    let caf = super::ogg::as_caf(file)?;
+    os::read(caf.as_deref().unwrap_or(file), rate, longest * rate)
 }
 
 #[cfg(target_os = "macos")]
@@ -18,10 +21,6 @@ mod os {
     };
     use std::ffi::c_void;
     use std::ptr::{null_mut, NonNull};
-
-    /// Two hours, for which 460 MB are needed. What comes after them isn't written down:
-    /// a small file can say that it lasts for days.
-    pub(super) const LONGEST: usize = 2 * 3600 * crate::RATE;
 
     /// Samples a second: a telephone has 8000. With fewer, a small file would become a
     /// very large sound.
@@ -68,7 +67,7 @@ mod os {
         }
     }
 
-    pub fn read(file: &[u8]) -> Result<Vec<f32>> {
+    pub fn read(file: &[u8], rate: usize, most: usize) -> Result<Vec<f32>> {
         let mut lent = file;
         let mut raw: at::AudioFileID = null_mut();
         // SAFETY: `lent` outlives `bytes` and `sound`, which are dropped before it.
@@ -90,7 +89,7 @@ mod os {
         ensure!(RATES.contains(&is.mSampleRate), "a sound with {} samples a second", is.mSampleRate);
         let frame = 4 * channels as u32;
         let want = AudioStreamBasicDescription {
-            mSampleRate: crate::RATE as f64,
+            mSampleRate: rate as f64,
             mFormatID: kAudioFormatLinearPCM,
             mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
             mBytesPerPacket: frame,
@@ -103,10 +102,10 @@ mod os {
         // SAFETY: the size is that of `want`, which is only read.
         check(unsafe { at::ExtAudioFileSetProperty(sound.0, at::kExtAudioFileProperty_ClientDataFormat, size_of_val(&want) as u32, NonNull::from(&want).cast()) }, "reading the sound")?;
 
-        let mut some = vec![0f32; crate::RATE * channels];
+        let mut some = vec![0f32; rate * channels];
         let mut all = Vec::new();
-        while all.len() < LONGEST {
-            let mut n = crate::RATE as u32;
+        while all.len() < most {
+            let mut n = rate as u32;
             let mut list = AudioBufferList {
                 mNumberBuffers: 1,
                 mBuffers: [AudioBuffer { mNumberChannels: channels as u32, mDataByteSize: size_of_val(&some[..]) as u32, mData: some.as_mut_ptr().cast() }],
@@ -129,7 +128,7 @@ mod os {
 
 #[cfg(not(target_os = "macos"))]
 mod os {
-    pub fn read(_: &[u8]) -> anyhow::Result<Vec<f32>> {
+    pub fn read(_: &[u8], _: usize, _: usize) -> anyhow::Result<Vec<f32>> {
         anyhow::bail!("reading sounds needs macOS")
     }
 }
@@ -137,13 +136,15 @@ mod os {
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
-    use crate::RATE;
+
+    const RATE: usize = 16_000;
+    const LONGEST: usize = 2 * 3600;
 
     const TONE: &[u8] = include_bytes!("../../inbox/tests/tone.ogg");
 
     #[test]
     fn a_voice_message_becomes_samples() {
-        let all = samples(TONE).unwrap();
+        let all = samples(TONE, RATE, LONGEST).unwrap();
         assert!((RATE..RATE + RATE / 10).contains(&all.len()), "{}", all.len());
         let middle = &all[RATE / 4..RATE / 2];
         let power = (middle.iter().map(|s| s * s).sum::<f32>() / middle.len() as f32).sqrt();
@@ -170,7 +171,7 @@ mod tests {
     #[test]
     fn both_channels_count() {
         let data: Vec<u8> = (0..RATE).flat_map(|i| [0, ((i as f32 * 0.2).sin() * 16000.0) as i16]).flat_map(i16::to_le_bytes).collect();
-        let all = samples(&wav(RATE as u32, 2, 2, &data)).unwrap();
+        let all = samples(&wav(RATE as u32, 2, 2, &data), RATE, LONGEST).unwrap();
         assert_eq!(all.len(), RATE);
         assert!(all.iter().any(|s| s.abs() > 0.2));
     }
@@ -178,20 +179,20 @@ mod tests {
     /// With 8 samples a second, 29 KB would be an hour of sound, and 5 GB on the way there.
     #[test]
     fn a_small_file_cannot_become_a_huge_sound() {
-        let why = samples(&wav(8, 1, 1, &[128; 29_000])).unwrap_err().to_string();
+        let why = samples(&wav(8, 1, 1, &[128; 29_000]), RATE, LONGEST).unwrap_err().to_string();
         assert!(why.contains("8 samples a second"), "{why}");
-        assert_eq!(samples(&wav(8_000, 1, 1, &[128; 8_000])).unwrap().len().div_ceil(RATE), 1, "a telephone has so many");
+        assert_eq!(samples(&wav(8_000, 1, 1, &[128; 8_000]), RATE, LONGEST).unwrap().len().div_ceil(RATE), 1, "a telephone has so many");
         // Three hours: the first two are written down.
-        let long = samples(&wav(4_000, 1, 1, &vec![128; 3 * 3600 * 4_000])).unwrap();
-        assert!((os::LONGEST..=os::LONGEST + RATE).contains(&long.len()), "{}", long.len());
+        let long = samples(&wav(4_000, 1, 1, &vec![128; 3 * 3600 * 4_000]), RATE, LONGEST).unwrap();
+        assert!((LONGEST * RATE..=(LONGEST + 1) * RATE).contains(&long.len()), "{}", long.len());
     }
 
     #[test]
     fn what_is_no_sound_is_an_error() {
         for file in [&b""[..], b"hello", b"OggS and nothing", &[0; 4096]] {
-            assert!(samples(file).is_err());
+            assert!(samples(file, RATE, LONGEST).is_err());
         }
-        let half = samples(&TONE[..TONE.len() / 2]).unwrap();
+        let half = samples(&TONE[..TONE.len() / 2], RATE, LONGEST).unwrap();
         assert!(half.len() < RATE);
     }
 }

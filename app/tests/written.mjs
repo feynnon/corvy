@@ -84,7 +84,7 @@ export async function reading({ page, check, note }) {
   await note.click({ button: 'right', position: { x: 60, y: 60 } });
   const lines = await page.locator('.menu [role=menuitem] > span:not(.hint)').allInnerTexts();
   await page.getByRole('menuitem', { name: 'Copy text in picture' }).click();
-  check(lines.join() === 'Reply,Copy text,Copy text in picture,Save' && (await page.evaluate(() => window.copied.at(-1))).startsWith('Your parcel') && !(await card.count()), 'a right click copies it without showing it, beside what someone wrote ' + lines);
+  check(lines.join() === 'Reply,Forward…,Copy text,Copy text in picture,Copy picture,Save' && (await page.evaluate(() => window.copied.at(-1))).startsWith('Your parcel') && !(await card.count()), 'a right click copies it without showing it, beside what someone wrote ' + lines);
 }
 
 /** The voice message in the chat with Jonas: tidied, one word put right, one that may be wrong. */
@@ -264,7 +264,7 @@ export async function written({ page, check, out, answers, family, open, find })
   check((await size()) === square && (await signs.nth(0).getAttribute('aria-expanded')) === 'false', 'the album stays as it is');
   await page.screenshot({ path: join(out, '13-written-album.png') });
   await tiles.nth(3).click({ button: 'right' });
-  check((await page.locator('.menu [role=menuitem] > span:not(.hint)').allInnerTexts()).join() === 'Reply,Copy text in picture,Save' && (await page.locator('.menu [data-key="⌘C"]').innerText()).includes('Copy text in picture'), 'a right click on one of them copies its text');
+  check((await page.locator('.menu [role=menuitem] > span:not(.hint)').allInnerTexts()).join() === 'Reply,Forward all 4…,Forward this photo…,Copy text in picture,Copy picture,Save' && (await page.locator('.menu [data-key="⌘C"]').innerText()).includes('Copy text in picture'), 'a right click on one of them copies its text');
   await page.keyboard.press('Meta+c');
   check((await page.evaluate(() => window.copied.at(-1))) === ferry, 'with ⌘C, if nobody wrote anything about it');
 

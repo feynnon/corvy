@@ -197,12 +197,15 @@ function asks(b, m) {
   return b;
 }
 
+const copyable = (m) => PICTURES.includes(typeOf(m)) && !m.attachment.once;
 function messageMenu(m, at) {
   menu(at, 'Message', [
     reactable(m) && emojiBar(m, at),
     { text: 'Reply', key: COMMANDS.reply.key, sign: 'reply', run: () => answerTo(m) },
+    ...forward.rows(m),
     wordsIn(m) && { text: 'Copy text', key: '⌘C', sign: 'copy', run: () => navigator.clipboard.writeText(wordsIn(m)).catch((x) => notice(String(x), true)) },
     m.picture_text && { text: 'Copy text in picture', key: wordsIn(m) ? null : '⌘C', sign: 'text', run: () => navigator.clipboard.writeText(m.picture_text).catch((x) => notice(String(x), true)) },
+    copyable(m) && { text: 'Copy picture', key: '⇧⌘C', sign: 'image', run: () => invoke('copy_picture', { messageId: m.id }).catch((x) => notice(String(x), true)) },
     m.attachment && { text: 'Save', key: '⌘S', sign: 'save', run: async () => { try { await invoke('save_attachment', { messageId: m.id }); } catch (x) { notice(String(x), true); } } },
   ].filter(Boolean));
 }

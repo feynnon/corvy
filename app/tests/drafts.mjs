@@ -6,6 +6,8 @@ import { mic } from './voice.mjs';
 // `kept` is the file; `slow` lets the window wait for it; with `full` nothing
 // can be written.
 const file = { kept: {}, writes: 0, slow: 0, full: false };
+/** What is written down for this chat. */
+export const keptIn = (chat) => file.kept[chat]?.text;
 export function drafting(cmd, args) {
   if (cmd === 'post' && !args.instead) delete file.kept[args.chatId]; // the same step in the app
   if (cmd === 'keep_draft') {

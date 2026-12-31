@@ -169,6 +169,7 @@ const DRAWINGS = {
   close: 'M4 4l8 8M12 4l-8 8',
   attach: 'M13.4 7.3l-5.6 5.6a3.4 3.4 0 0 1-4.8-4.8l5.8-5.8a2.3 2.3 0 0 1 3.2 3.2l-5.8 5.8a1.1 1.1 0 0 1-1.6-1.6l5.2-5.2',
   reply: 'M6.6 3.2L2.4 7l4.2 3.8V8.6c3.6 0 5.8 1.1 7 3.8 0-4.4-2.6-7-7-7z',
+  forward: 'M9.4 3.2L13.6 7l-4.2 3.8V8.6c-3.6 0-5.8 1.1-7 3.8 0-4.4 2.6-7 7-7z',
   react: 'M8 1.8a6.2 6.2 0 1 0 0 12.4A6.2 6.2 0 0 0 8 1.8zM5.2 9.3a3.1 3.1 0 0 0 5.6 0M6 6v.7M10 6v.7',
   more: 'M8 3.2v9.6M3.2 8h9.6',
   copy: 'M6 5.6h6.4a1 1 0 0 1 1 1V13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6.6a1 1 0 0 1 1-1zM3.6 10.6H3.4a1 1 0 0 1-1-1V3.2a1 1 0 0 1 1-1h6.4a1 1 0 0 1 1 1v.2',
@@ -462,6 +463,7 @@ async function renderList() {
       const chats = await calmly(() => invoke('list_chats', { view, network, query: null, workspace }));
       if (late()) return;
       state.chats = chats;
+      if (!filters().length) forward.knows(chats);
       drawList();
     }
   } catch (e) {

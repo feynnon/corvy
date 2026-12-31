@@ -7,6 +7,8 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
+use crate::{heard, ocr};
+
 /// Everything is recorded and encoded with one channel at this rate.
 pub const RATE: u32 = 48_000;
 
@@ -92,6 +94,39 @@ pub fn encode(from: &Path, format: Format, to: &Path) -> Result<()> {
         os::write_as(from, format, to)?;
     }
     Ok(std::fs::set_permissions(to, std::fs::Permissions::from_mode(0o600))?)
+}
+
+/// The longest sound that is read whole, in seconds: no network takes a longer voice
+/// message.
+const LONGEST: usize = 3600;
+
+/// Where macOS says what decodes the formats of voice messages. The rest is closed as it
+/// is for the program that writes them down (speech.rs).
+const DECODERS: &str = r#"(allow mach-lookup (global-name "com.apple.audio.AudioComponentRegistrar"))
+(deny sysctl-read (sysctl-name-prefix "kern.proc"))
+(deny process-info*)
+(allow process-info* (target self))
+(deny mach-lookup (global-name "com.apple.trustd") (global-name "com.apple.trustd.agent")
+  (global-name "com.apple.cfprefsd.agent") (global-name "com.apple.cfprefsd.daemon") (local-name "com.apple.cfprefsd.agent"))"#;
+
+/// A sound from someone else, like one that was recorded here. It is read in the
+/// sandbox (ocr.rs), in a process of its own that can reach nothing, and written
+/// anew from its samples: nothing else that is in the file comes along. `program`
+/// is this one or `inbox`.
+pub fn plain(program: &Path, sound: &[u8]) -> Result<Vec<u8>> {
+    // A second more, so that one that is too long can be told from one that fits.
+    let most = 44 + 2 * RATE as u64 * (LONGEST as u64 + 1);
+    let wav = ocr::ask(ocr::in_sandbox_with(program, DECODERS)?, &["sound-plain"], sound, most)?;
+    let says = wav.get(40..44).map(|n| u32::from_le_bytes([n[0], n[1], n[2], n[3]]) as usize);
+    ensure!(says.is_some_and(|n| n > 0 && n + 44 == wav.len()), "the sound is not complete");
+    Ok(wav)
+}
+
+/// `inbox sound-plain`: the sound on stdin as a WAV file on stdout. The window's
+/// own program answers to it too.
+pub fn answer() -> Result<()> {
+    let samples = heard::sound::samples(&ocr::given_in_sandbox()?, RATE as usize, LONGEST)?;
+    Ok(std::io::stdout().lock().write_all(&wav(&samples))?)
 }
 
 /// Puts a recording right that wasn't finished, because the Mac or Corvy went

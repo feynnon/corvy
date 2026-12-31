@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::files::within;
+use crate::files::{confined, within};
 
 /// What an MP4 or a MOV says about itself.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -46,7 +46,7 @@ pub fn made_ready(video: &Path, folder: &Path, most: u64, percent: &dyn Fn(u8), 
         if preset == "PresetPassthrough" && std::fs::metadata(video)?.len() > most.saturating_add(most / 10) {
             continue;
         }
-        convert(video, preset, &out, percent, stop)?;
+        convert(video, preset, folder, &out, percent, stop)?;
         // What comes out is looked at, not believed.
         let film = look(&out)?.filter(|f| f.everywhere && f.width > 0).context("the video can't be converted")?;
         noted = film.more;
@@ -61,8 +61,8 @@ pub fn made_ready(video: &Path, folder: &Path, most: u64, percent: &dyn Fn(u8), 
 /// So long it may get no further, not by a hundredth of a percent.
 const STUCK: Duration = Duration::from_secs(120);
 
-fn convert(video: &Path, preset: &str, out: &Path, percent: &dyn Fn(u8), stop: &AtomicBool) -> Result<()> {
-    let mut child = Command::new("/usr/bin/avconvert")
+fn convert(video: &Path, preset: &str, folder: &Path, out: &Path, percent: &dyn Fn(u8), stop: &AtomicBool) -> Result<()> {
+    let mut child = confined("/usr/bin/avconvert", video, folder)?
         .args(["--preset", preset, "--replace", "--progress", "--source"])
         .arg(video)
         .arg("--output")
@@ -110,7 +110,8 @@ fn convert(video: &Path, preset: &str, out: &Path, percent: &dyn Fn(u8), stop: &
     })
 }
 
-/// One picture of the video, as a PNG no longer than `longest`.
+/// One picture of the video, as a PNG no longer than `longest`. qlmanage goes into a
+/// sandbox by itself, and one within another isn't possible.
 pub fn still(video: &Path, folder: &Path, longest: u32) -> Result<Vec<u8>> {
     let mut command = Command::new("/usr/bin/qlmanage");
     within(Duration::from_secs(20), command.args(["-t", "-s", &longest.to_string(), "-o"]).arg(folder).arg(video))?;

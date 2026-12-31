@@ -128,8 +128,9 @@ fn run() -> Result<()> {
         }
         // Started by `pictures` and `index`, in a sandbox (ocr.rs).
         "picture-text" => inbox::ocr::read_stdin(),
-        // The same for the window, which starts itself (picture.rs).
+        // The same for the window, which starts itself (picture.rs, sound.rs).
         "picture-ready" => inbox::picture::answer(&args[1..]),
+        "sound-plain" => inbox::sound::answer(),
         "sort" => {
             let limit = args.get(1).map(|n| n.parse()).transpose()?.unwrap_or(usize::MAX);
             let (work, private) = inbox::sorter::sort(&Owner::load()?.user_id, limit, |i, n| {

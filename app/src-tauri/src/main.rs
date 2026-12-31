@@ -875,10 +875,15 @@ fn self_check(app: tauri::AppHandle) {
 
 fn main() {
     // The window starts itself again, in a sandbox, to draw a picture that is to
-    // be sent (inbox::picture).
+    // be sent, or to read a voice message that is passed on.
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().is_some_and(|a| a == "picture-ready") {
-        std::process::exit(match inbox::picture::answer(&args[1..]) {
+    let answer = match args.first().map(String::as_str) {
+        Some("picture-ready") => Some(inbox::picture::answer(&args[1..])),
+        Some("sound-plain") => Some(inbox::sound::answer()),
+        _ => None,
+    };
+    if let Some(answer) = answer {
+        std::process::exit(match answer {
             Ok(()) => 0,
             Err(e) => { eprintln!("corvy: {e:#}"); 1 }
         });
@@ -934,6 +939,9 @@ fn main() {
             attach::make_ready,
             attach::detach,
             attach::forget_drop,
+            attach::pass_on,
+            attach::refusals,
+            attach::copy_picture,
             drafts::keep_draft,
             drafts::drafts,
             drafts::drafts_trouble,

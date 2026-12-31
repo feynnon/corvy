@@ -27,6 +27,7 @@ const COMMANDS = {
   sidebar: { key: '⌘B', menu: 'Show or Hide Sidebar', run: () => showSide(document.querySelector('.app').classList.contains('narrow')) },
   reply: { key: '⌘R', menu: 'Reply', can: () => !!$('reply'), run: () => $('reply').focus() },
   react: { key: '⇧⌘E', menu: 'React…', can: () => !!reactTarget(), run: () => reactTo(reactTarget(), null, true) },
+  forward: { key: '⌘L', menu: 'Forward…', can: () => !!$('reply') && !!forward.target(), run: () => forward.open(forward.whole(forward.target())) },
   earlier: { key: '⌘↑', menu: 'Quote Earlier Message', can: () => !!$('reply'), run: () => quoteStep(-1) },
   later: { key: '⌘↓', menu: 'Quote Later Message', can: () => quoted.has(here()), run: () => quoteStep(1) },
   attach: { key: '⌘O', menu: 'Attach Files…', can: () => takesFiles(), run: () => attach(here(), 'pick') },
@@ -172,7 +173,7 @@ async function menuBar() {
     sub('File', 'CloseWindow'),
     sub('Edit', 'Undo', 'Redo', 'Separator', 'Cut', 'Copy', 'Paste', 'SelectAll', 'Separator', 'search'),
     sub('View', 'all', 'toreply', 'unread', 'official', 'filter', 'Separator', 'space-all', ...spaces().slice(0, 8).map((_, i) => `space-${i + 1}`), 'Separator', 'sidebar', 'Fullscreen'),
-    sub('Chat', 'reply', 'react', 'earlier', 'later', 'attach', 'dictate', ...(recordsVoice() ? ['voice'] : []), 'Separator', 'settle', 'snooze', 'mute', 'pin', 'move', 'agents', 'Separator', 'next', 'previous'),
+    sub('Chat', 'reply', 'react', 'forward', 'earlier', 'later', 'attach', 'dictate', ...(recordsVoice() ? ['voice'] : []), 'Separator', 'settle', 'snooze', 'mute', 'pin', 'move', 'agents', 'Separator', 'next', 'previous'),
     windows,
   ]) });
   await bar.setAsAppMenu();
@@ -193,7 +194,7 @@ function menuFor(c) {
   say('move', 'Move to…');
   say('agents', c && kept(c) ? 'Let Agents Read It' : 'Keep from Agents');
   inMenu.agents?.setEnabled(COMMANDS.agents.can());
-  for (const id of ['reply', 'earlier', 'later']) inMenu[id]?.setEnabled(!!c);
+  for (const id of ['reply', 'forward', 'earlier', 'later']) inMenu[id]?.setEnabled(!!c);
   inMenu.dictate?.setEnabled(!!c || !!live);
   inMenu.react?.setEnabled(!!c?.reactions);
   inMenu.attach?.setEnabled(!!c?.files);

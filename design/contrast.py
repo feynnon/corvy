@@ -20,7 +20,7 @@ PAIRS = [  # ink, grounds, needs
     ('new-text', ['new'], 4.5),
     ('new-ink', ['side', 'hover', 'active'], 4.5),
     ('new-line', ['pane'], 3),
-    ('edge', ['bg', 'side', 'pane', 'bubble'], 3),
+    ('edge', ['bg', 'side', 'pane', 'bubble', 'float'], 3),
     ('me', ['pane'], 3),
     ('map-ink', ['map-land', 'map-house', 'map-road', 'map-main', 'map-plaza'], 4.5),  # names have a rim of --map-land
     ('map-ink-green', ['map-land', 'map-green'], 4.5),

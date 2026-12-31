@@ -52,10 +52,15 @@ const MAX_TEXT: u64 = 1 << 20;
 
 /// `program` in the sandbox. It gets no environment either.
 pub fn in_sandbox(program: &Path) -> Result<Command> {
+    in_sandbox_with(program, "")
+}
+
+/// The same, where `also` is allowed.
+pub(crate) fn in_sandbox_with(program: &Path, also: &str) -> Result<Command> {
     let program = program.canonicalize()?;
     let dir = program.parent().context("a program without a folder")?;
     let mut command = Command::new("/usr/bin/sandbox-exec");
-    command.args(["-p", SANDBOX]);
+    command.args(["-p", &format!("{SANDBOX}{also}")]);
     let app = if dir.ends_with("Contents/MacOS") { dir.ancestors().nth(2) } else { None };
     let (app, contents) = app.map_or((dir.into(), dir.into()), |app| (app.to_path_buf(), app.join("Contents")));
     let info = contents.join("Info.plist");
@@ -72,14 +77,14 @@ pub fn in_sandbox(program: &Path) -> Result<Command> {
 /// The text in a picture, empty if there is none. `program` is `inbox`.
 pub fn text_in(program: &Path, picture: &[u8]) -> Result<String> {
     ensure!(kinds::is_picture(picture), "not a JPEG, PNG, GIF, WebP or HEIC");
-    let text = ask(program, &["picture-text"], picture, MAX_TEXT)?;
+    let text = ask(in_sandbox(program)?, &["picture-text"], picture, MAX_TEXT)?;
     Ok(String::from_utf8_lossy(&text).into_owned())
 }
 
-/// Has `program` do something with a picture in the sandbox: the picture goes
+/// Has a program in the sandbox do something with a picture or a sound: that goes
 /// to its stdin, the answer (no more than `most` bytes) comes from its stdout.
-pub(crate) fn ask(program: &Path, args: &[&str], picture: &[u8], most: u64) -> Result<Vec<u8>> {
-    let mut child = in_sandbox(program)?
+pub(crate) fn ask(mut sandbox: Command, args: &[&str], file: &[u8], most: u64) -> Result<Vec<u8>> {
+    let mut child = sandbox
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -87,7 +92,7 @@ pub(crate) fn ask(program: &Path, args: &[&str], picture: &[u8], most: u64) -> R
         .spawn()?;
     let (mut stdin, stdout) = (child.stdin.take().context("no stdin")?, child.stdout.take().context("no stdout")?);
     std::thread::scope(|s| {
-        s.spawn(move || stdin.write_all(picture));
+        s.spawn(move || stdin.write_all(file));
         let answer = s.spawn(move || {
             let mut answer = Vec::new();
             stdout.take(most).read_to_end(&mut answer).map(|_| answer)
@@ -99,12 +104,12 @@ pub(crate) fn ask(program: &Path, args: &[&str], picture: &[u8], most: u64) -> R
                 None if start.elapsed() > TIMEOUT => {
                     child.kill()?;
                     child.wait()?;
-                    bail!("the picture took too long to read");
+                    bail!("it took too long to read");
                 }
                 None => std::thread::sleep(Duration::from_millis(20)),
             }
         };
-        ensure!(ended.success(), "the picture can't be read ({ended})");
+        ensure!(ended.success(), "it can't be read ({ended})");
         Ok(answer.join().map_err(|_| anyhow::anyhow!("reading stopped"))??)
     })
 }
@@ -118,19 +123,19 @@ pub fn check(program: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The picture on stdin, if this is the sandbox.
-pub(crate) fn picture_in_sandbox() -> Result<Vec<u8>> {
+/// The picture or sound on stdin, if this is the sandbox.
+pub(crate) fn given_in_sandbox() -> Result<Vec<u8>> {
     // The sandbox hides that there is a folder with the users in it.
     let hidden = std::fs::metadata("/Users").is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
-    ensure!(hidden, "pictures are only read in the sandbox");
-    let mut picture = Vec::new();
-    std::io::stdin().read_to_end(&mut picture)?;
-    Ok(picture)
+    ensure!(hidden, "what others sent is only read in the sandbox");
+    let mut file = Vec::new();
+    std::io::stdin().read_to_end(&mut file)?;
+    Ok(file)
 }
 
 /// `inbox picture-text`: the text of the picture on stdin, on stdout.
 pub fn read_stdin() -> Result<()> {
-    let picture = picture_in_sandbox()?;
+    let picture = given_in_sandbox()?;
     print!("{}", put_together(&lines(&picture)?));
     Ok(())
 }
