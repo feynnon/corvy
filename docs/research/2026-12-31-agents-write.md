@@ -86,6 +86,33 @@ bridge as a notice without words, and the index knows it (`bridged.rs`). What Wh
 there isn't in the source of the bridge, and we didn't try it. If it is an error, whichever, it ends in the notice
 above; if WhatsApp says nothing, nobody here would know.
 
+## How other programs do it
+
+Read on their public pages, nothing was installed. Whoever writes **as the user** nearly always asks first; an agent
+with a name of its own may often answer directly. Over WhatsApp and Signal Corvy uses the account of the user, so there
+an agent always writes as them.
+
+| How the text gets into the chat | Who does it | |
+|---|---|---|
+| **A draft in the conversation**, seen by its owner alone | Superhuman "Auto Draft", AgentMsgr "Only you see this draft", Copilot in Teams if not everybody may see the answer | (13, 14, 15) |
+| **A card where the agent was asked**, with recipient, text and Send | Gemini for WhatsApp on Android, Leverage | (16, 17) |
+| **One list** of what waits for a person | CircleChat "Needs you", Leverage | (18, 17) |
+| **The agent writes as itself**, with its own name | nmbr, Ando; OpenClaw advises a phone number of its own | (19, 20, 21) |
+| **At once, as the user** | Beeper, for an answer asked for with @ChatGPT | (22) |
+
+Beeper is the closest to Corvy: chats of many networks, and an MCP server with `send_message`. Sending is allowed for a
+whole connection ("Allow sensitive actions"); asking before each message is left to the program the agent runs in (23).
+
+Worth taking over:
+
+- No answer is a no: CircleChat stops after ten minutes, nmbr says the same (18, 19).
+- A draft that the user edits is theirs from then on, and the agent leaves it alone (13).
+- A notification has the button only if the whole request fits into it (24).
+- Three steps for each chat: off, reads, reads and speaks. And a question first, if a text seems to come from another
+  chat (19).
+
+We found no program that sends after a countdown.
+
 ## What Corvy can't promise
 
 An agent that may run commands on the Mac is the same user as the window. It can read the server's token in the config
@@ -115,3 +142,15 @@ Read on 31 December 2026.
 11. RocksDB, `include/rocksdb/advanced_options.h`, on `ttl`: "FIFO: Files with all keys older than TTL will be deleted"
 12. The notice in the bridge for WhatsApp, `pkg/connector/events.go`: "This message is in a restricted chat, which
     WhatsApp only shows on your phone." It points to [WhatsApp's help](https://faq.whatsapp.com/715385484388016)
+13. [Superhuman, Auto Drafts](https://help.superhuman.com/hc/en-us/articles/46005658551053)
+14. [AgentMsgr, sharing an answer](https://agentmsgr.com/teams/guide/share-an-answer/)
+15. [Microsoft, Copilot in Teams group chats](https://support.microsoft.com/en-us/teams/chat-channels/how-to-use-microsoft-365-copilot-in-teams-group-chats)
+16. [iGeeksBlog, a test of Gemini with WhatsApp](https://www.igeeksblog.com/how-i-use-whatsapp-with-gemini-to-send-messages/)
+17. [Leverage](https://leverage.computer/) and its [rules for tools](https://leverage.computer/governance/)
+18. [CircleChat](https://github.com/tashfeenahmed/circlechat)
+19. [nmbr, agents in chats with friends](https://nmbr.ai/blog/add-your-ai-agent-to-chats-with-friends/)
+20. [Ando, how agents work](https://docs.ando.so/docs/how-agents-work)
+21. [OpenClaw, WhatsApp](https://docs.openclaw.ai/channels/whatsapp)
+22. [Beeper, AI in chats](https://help.beeper.com/en_US/beeper-plus/ai-in-beeper-chats)
+23. [Beeper, MCP server](https://developers.beeper.com/desktop-api/mcp)
+24. [AgentMsgr, approval cards](https://agentmsgr.com/blog/agentmsgr-approval-cards/)
