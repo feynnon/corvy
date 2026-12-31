@@ -851,6 +851,14 @@ impl<'a> Reader<'a> {
         Ok(json!({ "reactions": by_message, "failed": failed }))
     }
 
+    /// One line of a message, as the list of chats has it. None if it isn't there, or
+    /// was deleted.
+    pub(crate) fn line(&self, message: &str) -> Result<Option<String>> {
+        let sql = format!("SELECT e.kind, {BODY_SQL}, e.file_name FROM events e WHERE e.event_id = ?1 AND e.redacted = 0");
+        let line = |r: &rusqlite::Row| Ok(one_line(&r.get::<_, String>(0)?, r.get(1)?, r.get(2)?, 160));
+        Ok(self.store.db.query_row(&sql, [message], line).optional()?)
+    }
+
     pub fn search(&self, query: &str, f: &SearchFilter) -> Result<Value> {
         let fts = fts_query(query);
         if fts.is_empty() {
@@ -1103,10 +1111,10 @@ pub fn preview(s: &str, n: usize) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn filled() -> (tempfile::TempDir, Store) {
+    pub(crate) fn filled() -> (tempfile::TempDir, Store) {
         use serde_json::json;
         let dir = tempfile::tempdir().unwrap();
         let st = Store::open(&dir.path().join("i.sqlite")).unwrap();

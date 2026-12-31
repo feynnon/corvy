@@ -397,6 +397,12 @@ An agent is told to rename or delete a space, or to bring back one you deleted, 
 you ask for it. If a command deletes one, the window says so below the list, with
 **Undo**.
 
+**Other programs** on this Mac can send messages through Corvy if you allow it, for example
+one that you built for your phone. It asks once, below the list. In the settings you see
+what each one sent, and one click stops it. You can allow a program only in the window:
+no command does it, but a shell is no lock here either ([why, and how to build such a
+program](docs/door.md)).
+
 If the command `corvy` isn't there, press **Set up** at the top of the settings. That puts a
 link into `~/.local/bin` and needs no password.
 

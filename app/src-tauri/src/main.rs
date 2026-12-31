@@ -29,6 +29,7 @@ use inbox::store::{Before, Label, Put, Store};
 mod attach;
 mod drafts;
 mod outbox;
+mod programs;
 mod recorder;
 mod voice;
 
@@ -947,6 +948,10 @@ fn main() {
             outbox::again,
             outbox::take_back,
             outbox::outbox,
+            programs::programs,
+            programs::decide,
+            programs::stop_program,
+            programs::sent_by_others,
             voice::record,
             voice::never_mind,
             voice::recorded,
@@ -968,6 +973,7 @@ fn main() {
             }
             attach::sweep();
             outbox::start(app.handle());
+            programs::watch(app.handle());
             // After Corvy was moved, or deleted and installed again, its services
             // have to be started from where it is now.
             // The services built from source move to the app the same way.

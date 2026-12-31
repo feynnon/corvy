@@ -67,6 +67,24 @@ pub struct Heard {
     pub leaves: Option<String>,
 }
 
+/// One of those that other programs have handed in, for the user's list of them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HandedIn {
+    pub id: String,
+    pub chat: String,
+    /// The program (`who`).
+    pub by: String,
+    pub over: bool,
+    /// Since when it is over, or when it was written, if it isn't yet.
+    pub at: i64,
+    /// What its program hears of it.
+    pub is: Value,
+    /// What the server calls it.
+    pub event: Option<String>,
+    /// All of it, until a moment after it is over.
+    pub out: Option<Out>,
+}
+
 impl Heard {
     /// What was sent once doesn't become so again: the network may have refused it since.
     pub(crate) fn is_new(&self, is: &Value) -> bool {
@@ -326,6 +344,35 @@ impl Shelf {
                 chats.iter().try_for_each(|chat| changes(db, chat, &[], |lies| lies.ends(&by)))?;
             }
             Ok(done)
+        })
+    }
+
+    /// Who may write in the user's name, asked to, or did once. The oldest first.
+    pub fn who_writes(&self) -> anyhow::Result<Vec<Program>> {
+        self.in_one_step(TransactionBehavior::Deferred, programs)
+    }
+
+    /// What other programs have handed in, the newest first: what isn't over yet, then up
+    /// to `most` of what is. With `before`, when one of these was over and its number, only
+    /// those that were over before it.
+    pub fn handed_in(&self, before: Option<(i64, &str)>, most: usize) -> anyhow::Result<Vec<HandedIn>> {
+        self.in_one_step(TransactionBehavior::Deferred, |db| {
+            let several = |rest: &str, with: &[&dyn rusqlite::ToSql]| -> anyhow::Result<Vec<HandedIn>> {
+                let mut all = db.prepare_cached(&format!("SELECT id, chat, by, over, said, event, one FROM outs WHERE by IS NOT NULL AND {rest}"))?;
+                let one = |r: &rusqlite::Row| {
+                    let out: Option<Out> = r.get::<_, Option<String>>(6)?.and_then(|one| serde_json::from_str(&one).ok());
+                    let over: Option<i64> = r.get(3)?;
+                    let at = over.or(out.as_ref().map(|o| o.at)).unwrap_or_default();
+                    let is = serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default();
+                    Ok(HandedIn { id: r.get(0)?, chat: r.get(1)?, by: r.get(2)?, over: over.is_some(), at, is, event: r.get(5)?, out })
+                };
+                Ok(all.query_map(with, one)?.collect::<Result<_, _>>()?)
+            };
+            let mut all = if before.is_some() { vec![] } else { several("place IS NOT NULL", &[])? };
+            all.sort_by_key(|one| std::cmp::Reverse(one.at));
+            let (at, id) = before.unwrap_or((i64::MAX, ""));
+            all.extend(several("(over, id) < (?1, ?2) ORDER BY over DESC, id DESC LIMIT ?3", params![at, id, most as i64])?);
+            Ok(all)
         })
     }
 

@@ -17,12 +17,13 @@ const settingsPage = (() => {
   function fill(box, key, make) {
     if (box.dataset.key === key) return;
     box.dataset.key = key;
-    box.replaceChildren(...[make()].flat().filter(Boolean));
+    box.replaceChildren(...[make()].flat(2).filter(Boolean));
   }
 
   // Moving an element would take the keyboard from it, so only when it must be.
   function arrange(box, kids) {
-    if (kids.length !== box.children.length || kids.some((k, i) => box.children[i] !== k)) box.replaceChildren(...kids);
+    for (const gone of [...box.children].filter((k) => !kids.includes(k))) gone.remove();
+    kids.forEach((k, i) => { if (box.children[i] !== k) box.insertBefore(k, box.children[i] || null); });
   }
 
   // --- a row ----------------------------------------------------------------
@@ -177,7 +178,8 @@ const settingsPage = (() => {
   function draw() {
     commandLine();
     if (!now.open || !now.loaded) return;
-    const parts = new Map([['Accounts', accountRows()]]);
+    const others = programs.rows(row, button);
+    const parts = new Map([['Accounts', accountRows()], ...(others.length ? [['Other programs', others]] : [])]);
     for (const s of now.list) if (!s.network) parts.set(s.part, [...(parts.get(s.part) || []), settingRow(s)]);
     const accounts = parts.get('Accounts');
     if (accounts.length) {
@@ -213,6 +215,7 @@ const settingsPage = (() => {
     now.list = got.list;
     now.offer = got.offer;
     now.loaded = true;
+    programs.refresh();
     now.trouble.replaceChildren(...got.trouble.map((text) => el('p', { text })));
     draw();
     // What it waits for may be on its way (the speech model): the page counts along.
@@ -242,6 +245,7 @@ const settingsPage = (() => {
     mark();
     menuFor(null);
     page.focus({ preventScroll: true });
+    programs.opened();
     commandLine();
     load();
     refreshAccounts().then(draw);

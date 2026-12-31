@@ -12,6 +12,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateSync, crc32 } from 'node:zlib';
 import { webkit } from 'playwright-core';
+import { programming, programsAsk } from './programs.mjs';
 import { reactor, reacting } from './react.mjs';
 import { agentAccess, isOn, notices, setting, settingUp, switchTo } from './settings.mjs';
 import { locating, locations, mapsAreOn, mapSquare } from './location.mjs';
@@ -130,7 +131,7 @@ function made(cmd, args) {
     case 'newest_version': return { version: first.newest, this: '0.1.0' };
     case 'connect': return first.connect(args.bridge);
     case 'react': case 'reactions': return reactor(cmd, args, GROUP);
-    default: return drafting(cmd, args) ?? posting(cmd, args, sent) ?? setting(cmd, args) ?? locating(cmd, args) ?? attaching(cmd, args) ?? recorder(cmd, args) ?? keeping(cmd, args) ?? space(cmd, args, CHATS) ?? {};
+    default: return drafting(cmd, args) ?? posting(cmd, args, sent) ?? programming(cmd, args) ?? setting(cmd, args) ?? locating(cmd, args) ?? attaching(cmd, args) ?? recorder(cmd, args) ?? keeping(cmd, args) ?? space(cmd, args, CHATS) ?? {};
   }
 }
 const REAL = process.env.REAL === '1';
@@ -171,7 +172,7 @@ SOUND.writeUInt16LE(1, 32); SOUND.writeUInt16LE(8, 34); SOUND.write('data', 36);
 // Each call has to fit its command in the app: the name, no argument it doesn't
 // know, none missing. Tauri says so only when the button is pressed.
 const src = join(ui, '..', 'src-tauri', 'src');
-const rust = (await Promise.all(['main.rs', 'settings.rs', 'attach.rs', 'drafts.rs', 'outbox.rs', 'voice.rs', 'updates.rs'].map((f) => readFile(join(src, f), 'utf8')))).join('\n');
+const rust = (await Promise.all(['main.rs', 'settings.rs', 'attach.rs', 'drafts.rs', 'outbox.rs', 'programs.rs', 'voice.rs', 'updates.rs'].map((f) => readFile(join(src, f), 'utf8')))).join('\n');
 const listed = rust.slice(rust.indexOf('generate_handler!['), rust.indexOf('])', rust.indexOf('generate_handler![')));
 const COMMANDS = Object.fromEntries([...rust.matchAll(/#\[tauri::command[^\]]*\]\s*(?:pub )?(?:async )?fn (\w+)\(([^)]*)\)/g)]
   .filter(([, name]) => new RegExp(`\\b${name}\\b`).test(listed))
@@ -480,6 +481,7 @@ if (!REAL) {
 }
 
 if (!REAL) await settingUp({ page, check, out, calls, latest, accounts, kept });
+if (!REAL) await programsAsk({ page, check, out, calls });
 
 if (!REAL) {
   const names = () => page.locator('.row .name').allInnerTexts();

@@ -2,9 +2,13 @@
 //! that it made itself. Corvy keeps a checksum of it beside what is written (shelf.rs),
 //! so that a key ends in one step with what still waits. Only the window says yes.
 
-use crate::shelf::Shelf;
+use crate::query::{preview, Reader};
+use crate::shelf::{HandedIn, Shelf};
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::time::Duration;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -137,12 +141,81 @@ pub(crate) fn ended(before: &[Program], now: &[Program]) -> Vec<String> {
 
 /// For the window, which is the only one to call these.
 impl Shelf {
+    pub fn programs_shown(&self) -> anyhow::Result<Value> {
+        Ok(shown(&self.who_writes()?, crate::outbox::now()))
+    }
+
     pub fn decides(&self, key: &str, yes: bool) -> anyhow::Result<bool> {
         self.programs(|all| decides(all, key, yes, crate::outbox::now()))
     }
 
     pub fn ends(&self, key: &str) -> anyhow::Result<bool> {
         self.programs(|all| ends(all, key, crate::outbox::now()))
+    }
+}
+
+/// Those that stopped longer ago than this the window doesn't show any more.
+const PAST: i64 = 7 * 86_400_000;
+
+/// As the window shows them, those first that ask. `until`: so long the question stands
+/// below its list. `instead`: a yes ends the one that may write by now under this name.
+fn shown(all: &[Program], now: i64) -> Value {
+    let may = |name: &str| all.iter().any(|p| p.may == May::Yes && who(&p.name) == who(name));
+    let mut shown: Vec<&Program> = all.iter().filter(|p| p.may != May::Ended || now - p.at < PAST && !may(&p.name)).collect();
+    shown.sort_by_key(|p| (p.may != May::Asks, p.may == May::Ended, std::cmp::Reverse(p.at)));
+    let one = |p: &&Program| json!({ "key": p.key, "name": p.name, "may": p.may, "at": p.asked.max(p.at), "until": p.until(now), "instead": p.may != May::Yes && may(&p.name) });
+    shown.iter().map(one).collect()
+}
+
+/// So many of what others have sent come at once.
+const PAGE: usize = 50;
+
+impl Reader<'_> {
+    /// What other programs have sent in the user's name, the newest first, and what
+    /// became of it. `before`: the last one that was there already. For the window.
+    pub fn sent_by_others(&self, shelf: &Shelf, before: Option<(i64, &str)>) -> anyhow::Result<Value> {
+        let named = shelf.who_writes()?.into_iter().map(|p| (who(&p.name), p.name)).collect::<HashMap<_, _>>();
+        let found = shelf.handed_in(before, PAGE)?;
+        let more = found.iter().filter(|one| one.over).count() == PAGE;
+        let mut chats: HashMap<String, Value> = HashMap::new();
+        let mut list = vec![];
+        for one in &found {
+            if !chats.contains_key(&one.chat) {
+                chats.insert(one.chat.clone(), self.chat_info(&one.chat).unwrap_or_default());
+            }
+            let chat = &chats[&one.chat];
+            let mut line = json!({
+                "id": one.id, "at": one.at, "is": one.is, "by": named.get(&one.by).unwrap_or(&one.by),
+                "chat_id": one.chat, "chat": chat["title"], "network": chat["network"], "picture": chat["picture"],
+            });
+            self.adds_words(one, &mut line)?;
+            list.push(line);
+        }
+        Ok(json!({ "list": list, "more": more }))
+    }
+
+    /// What was in it, as far as that is still known, and the message it is, or is about.
+    fn adds_words(&self, one: &HandedIn, line: &mut Value) -> anyhow::Result<()> {
+        let event = one.event.as_deref().filter(|event| !event.is_empty());
+        let reaction = match (&one.out, event) {
+            (Some(out), _) => out.reacts.as_ref().map(|what| (what.emoji.clone(), what.to.clone(), what.on)),
+            (None, Some(event)) => {
+                let sql = "SELECT key, target, 1 FROM reactions WHERE event_id = ?1 UNION ALL
+                    SELECT key, target, redaction IS NOT ?1 FROM reactions_over WHERE event_id = ?1 OR redaction = ?1";
+                self.store.db.query_row(sql, [event], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?
+            }
+            (None, None) => None,
+        };
+        if let Some((emoji, to, on)) = reaction {
+            (line["emoji"], line["on"], line["text"], line["message_id"]) = (json!(emoji), json!(on), json!(self.line(&to)?), json!(to));
+        } else if let Some(out) = &one.out {
+            (line["text"], line["message_id"]) = (json!(preview(&out.text, 160)), json!(event));
+        } else if let Some(event) = event
+            && let Some(text) = self.line(event)?
+        {
+            (line["text"], line["message_id"]) = (json!(text), json!(event));
+        }
+        Ok(())
     }
 }
 
@@ -195,6 +268,72 @@ mod tests {
         assert_eq!(asks(all, "a2", "Phone", now + 99 * HOUR), Asked::Ended, "nobody is asked anew about an ended key");
         assert!(!decides(all, "a2", true, now), "and it can't come back");
         assert!(ends(all, "c", now) && !ends(all, "c", now));
+    }
+
+    #[test]
+    fn the_window_shows_who_asks_and_who_stopped_not_long_ago() {
+        let (all, now) = (&mut vec![], HOUR);
+        let names = |all: &[Program], now| shown(all, now).as_array().unwrap().iter().map(|p| format!("{} {} {}", p["key"].as_str().unwrap(), p["may"].as_str().unwrap(), p["instead"])).collect::<Vec<_>>();
+        asks(all, "a", "Phone", now);
+        decides(all, "a", true, now);
+        asks(all, "b", "Watch", now + 1);
+        decides(all, "b", false, now + 1);
+        asks(all, "c", "phone", now + 2);
+        assert_eq!(names(all, now + 2), ["c asks true", "b no false", "a yes false"]);
+        assert_eq!((shown(all, now + 2)[0]["until"].as_i64(), shown(all, now + 700_000)[0]["until"].as_i64()), (Some(now + 600_002), None));
+        decides(all, "c", true, now + 3);
+        assert_eq!(names(all, now + 3), ["c yes false", "b no false"], "the one that was there before stopped for this one");
+        ends(all, "c", now + 4);
+        assert_eq!(names(all, now + 4)[..2], ["b no false", "c ended false"]);
+        assert_eq!(names(all, now + 4 + PAST), ["b no false"]);
+    }
+
+    #[test]
+    fn the_list_of_what_others_sent_says_who_what_and_what_became_of_it() {
+        use crate::outbox::{Out, Reacts};
+        let (dir, store) = crate::query::tests::filled();
+        let shelf = Shelf::new(dir.path().join("outbox.sqlite"));
+        let reader = Reader { store: &store, owner: "@owner:x".into(), blocked: Default::default(), pictures: true };
+        shelf.programs(|all| all.push(Program { key: "k".into(), name: "Phone".into(), may: May::Yes, asked: 0, at: 1 })).unwrap();
+        let out = |id: &str, text: &str| Out { id: id.into(), text: text.into(), by: Some("phone".into()), ..Default::default() };
+        let went = |id: &str, event: &str| Out { event: Some((event.into(), crate::moment::Moment::now())), ..out(id, "") };
+        let list = |before| {
+            let found = reader.sent_by_others(&shelf, before).unwrap();
+            let line = |l: &Value| ["id", "by", "chat", "text", "emoji", "message_id"].map(|k| l[k].as_str().unwrap_or("-")).join(" | ") + " | " + l["is"]["state"].as_str().unwrap();
+            (found["list"].as_array().unwrap().iter().map(line).collect::<Vec<_>>(), found["more"] == true)
+        };
+        shelf.change("!wa:x", &[], |lies| {
+            lies.outs = vec![Out { by: None, ..out("mine", "of the user") }, out("waits", "Not  yet"), out("back", "Never mind")];
+            lies.went = vec![went("1", "$whatsapp")];
+        }).unwrap();
+        std::thread::sleep(Duration::from_millis(3));
+        shelf.change("!wa:x", &[], |lies| lies.outs.truncate(2)).unwrap();
+        std::thread::sleep(Duration::from_millis(3));
+        store.db.execute("INSERT INTO reactions VALUES ('$r', '!li:x', '$linkedin', '@owner:x', '👍', 5)", []).unwrap();
+        shelf.change("!li:x", &[], |lies| lies.went = vec![Out { reacts: Some(Reacts { to: "$linkedin".into(), emoji: "👍".into(), on: true }), ..went("2", "$r") }]).unwrap();
+        let (title, other) = (reader.chat_info("!wa:x").unwrap()["title"].as_str().unwrap().to_string(), reader.chat_info("!li:x").unwrap()["title"].as_str().unwrap().to_string());
+        let all = |sent: &str| vec![
+            format!("waits | Phone | {title} | Not yet | - | - | waits"),
+            format!("2 | Phone | {other} | Termin am Donnerstag? | 👍 | $linkedin | sent"),
+            format!("back | Phone | {title} | - | - | - | gone"),
+            format!("1 | Phone | {title} | {sent} | - | $whatsapp | sent"),
+        ];
+        assert_eq!(list(None), (all(""), false));
+        // Later only the index knows what was in them, and that is what counts.
+        rusqlite::Connection::open(dir.path().join("outbox.sqlite")).unwrap().execute("UPDATE outs SET one = NULL WHERE over > 0", []).unwrap();
+        assert_eq!(list(None), (all("Donnerstag passt"), false));
+        // One after the other, also if many were over in the same moment.
+        shelf.change("!wa:x", &[], |lies| lies.went = (0..120).map(|n| went(&format!("n{n:03}"), &format!("$n{n}"))).collect()).unwrap();
+        let (mut seen, mut before) = (vec![], None);
+        loop {
+            let found = reader.sent_by_others(&shelf, before.as_ref().map(|(at, id): &(i64, String)| (*at, id.as_str()))).unwrap();
+            seen.extend(found["list"].as_array().unwrap().iter().map(|l| l["id"].as_str().unwrap().to_string()));
+            let last = &found["list"].as_array().unwrap().last().unwrap().clone();
+            before = Some((last["at"].as_i64().unwrap(), last["id"].as_str().unwrap().to_string()));
+            if found["more"] != true { break }
+        }
+        let once: std::collections::BTreeSet<_> = seen.iter().collect();
+        assert_eq!((seen.len(), once.len()), (124, 124));
     }
 
     #[test]

@@ -377,7 +377,9 @@ the same number for good, the same order.
 
 - **Each has a key it made itself**, and the user says yes in the window. Corvy keeps a
   checksum of it in `outbox.sqlite` (`programs.rs`), beside what waits. So a key ends in one
-  step with its messages: what isn't out in that moment goes nowhere by itself.
+  step with its messages: what isn't out in that moment goes nowhere by itself. The window
+  hears of a question through the file, like of a message, and is the only one that answers:
+  there is no command for it, on the command line either.
 - **The door remembers nothing.** Each request is one step with `outbox.sqlite`, which checks
   the key, the number and what becomes of it. It may end at any time, like whoever started it.
 - **What a program hears of a message** lies beside it as well and has a number that goes up

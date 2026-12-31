@@ -15,11 +15,11 @@ body { font: var(--size-text)/1.4 var(--font); color: var(--text); background: v
 :is(button, select, input):is(:disabled, [aria-disabled="true"]) { cursor: default !important; }
 /* Pressed, a button gives way in the same picture, and comes back in --quick. What opens a menu
    doesn't, nor what is as large as a picture: rows and headings get a ground instead. */
-button:not([aria-haspopup], [role], .main, .open, .group, .bar, .enlarge, .tile, .look, .ground) { transition: scale var(--quick) !important; }
-button:not([aria-haspopup], [role], .main, .open, .group, .bar, .enlarge, .tile, .look, .ground, :disabled):active { scale: var(--press) !important; transition: none !important; }
+button:not([aria-haspopup], [role], .main, .open, .group, .bar, .went, .enlarge, .tile, .look, .ground) { transition: scale var(--quick) !important; }
+button:not([aria-haspopup], [role], .main, .open, .group, .bar, .went, .enlarge, .tile, .look, .ground, :disabled):active { scale: var(--press) !important; transition: none !important; }
 /* It doesn't shrink away from under the pointer: a click at its very edge counts. What does that
    lies behind its words: on top of them it would be what is pressed, and WebKit ends the press. */
-button:not([aria-haspopup], [role], .main, .open, .group, .bar, .enlarge, .tile, .look, .ground, :disabled):active::before { content: ''; position: absolute; z-index: -1; inset: calc(-1px - 2%); }
+button:not([aria-haspopup], [role], .main, .open, .group, .bar, .went, .enlarge, .tile, .look, .ground, :disabled):active::before { content: ''; position: absolute; z-index: -1; inset: calc(-1px - 2%); }
 /* Nothing is smaller than 24 to hit, whatever it looks like. */
 :is(.chip button, #files .tile .away, .cmd .act, .msg .reacts)::after { content: ''; position: absolute; inset: var(--more, -2px); }
 /* The words of the window aren't a text to select; what others wrote and what went wrong is. */

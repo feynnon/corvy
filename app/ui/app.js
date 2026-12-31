@@ -894,6 +894,8 @@ function rested() {
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) rested(); });
 listen('index-changed', changed);
+listen('programs', programs.load);
+programs.load();
 startKeys();
 addEventListener('resize', fit);
 // The index says when it changes, but not when it no longer does.
