@@ -500,10 +500,21 @@ pub struct Place {
     pub live: bool,
 }
 
+/// Telegram's bridge quotes what was forwarded, also a place, and writes above it who it was
+/// from. Above an answer to another chat it writes whom that is for. Neither is its name.
+fn as_it_was(body: &str) -> String {
+    let below = |body: &str| body.split_once('\n').map(|(_, rest)| rest.trim_start_matches('\n').to_string()).unwrap_or_default();
+    let body = if body.starts_with("In reply to ") { below(body) } else { body.to_string() };
+    if !body.starts_with("Forwarded message from ") {
+        return body;
+    }
+    below(&body).lines().map(|l| l.strip_prefix('>').map_or(l, |l| l.strip_prefix(' ').unwrap_or(l))).collect::<Vec<_>>().join("\n")
+}
+
 /// Reads a message of the kind "location", as the bridges write them:
 /// "Location: name", the address, a link to a map.
 pub fn place(body: &str) -> Place {
-    let (_, body) = split_header(body);
+    let body = as_it_was(split_header(body).1);
     let body = body.trim_end().trim_end_matches("Live updates are only visible in the WhatsApp app.");
     let mut lines = body.lines().map(str::trim).filter(|l| !l.is_empty());
     let first = lines.next().unwrap_or("");
@@ -953,6 +964,11 @@ mod tests {
         let telegram = place("Lake Café: 1 Shore Road (48.137000, 11.575000)\nhttps://maps.google.com/?q=48.137000,11.575000");
         assert_eq!((telegram.name.as_deref(), telegram.address.as_deref()), (Some("Lake Café"), Some("1 Shore Road")));
         // A link that is no map has no place in it, and nowhere on earth is at 200.
+        for above in ["Forwarded message from Nadia Vogt\n\n", "In reply to Omar Lindt\n\nForwarded message from Nadia Vogt\n\n"] {
+            let quoted = |body: &str| place(&format!("{above}> {}", body.replace('\n', "\n> ")));
+            assert_eq!(quoted("Lake Café: 1 Shore Road (48.137000, 11.575000)\nhttps://maps.google.com/?q=48.137000,11.575000"), telegram);
+            assert!(quoted("Live Location (see your Telegram client for live updates): 48.137000, 11.575000\nhttps://maps.google.com/?q=48.137000,11.575000").live);
+        }
         assert_eq!(place("Location: Lake\nhttps://example.org/lake").at, None);
         assert_eq!(place("Location: Lake\nhttps://maps.google.com/?q=200,11").at, None);
         assert_eq!(place(""), Place::default());

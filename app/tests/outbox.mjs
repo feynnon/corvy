@@ -16,6 +16,12 @@ export async function tell(chat, how = {}) {
   outsOf(chat).filter((o) => !o.event_id || !how.failed).forEach((o) => Object.assign(o, how));
   await server.page?.evaluate((payload) => window.__heard?.outbox?.({ payload }), said(chat)).catch(() => {});
 }
+// The words of this one don't fit below its file: they become a message before it.
+export function part(chat, id) {
+  const outs = outsOf(chat), i = outs.findIndex((o) => o.id === id), file = outs[i];
+  server.outs.set(chat, [...outs.slice(0, i), { ...file, id: id + '-text', file: null }, { ...file, text: '', reply_to: null }, ...outs.slice(i + 1)]);
+  return tell(chat);
+}
 function go(chat, o) {
   if (o.file?.id && !o.packed) {
     const file = o.file;
@@ -58,10 +64,9 @@ export function posting(cmd, args, sent) {
     case 'again': outsOf(chat).filter((o) => o.id === args.id || o.failed).forEach((o) => { o.failed = null; go(chat, o); }); return said(chat);
     case 'take_back': {
       if (server.parting) {
-        const outs = outsOf(chat), i = outs.findIndex((o) => o.id === server.parting), file = outs[i];
-        server.outs.set(chat, [...outs.slice(0, i), { ...file, id: file.id + '-text', file: null }, { ...file, text: '', reply_to: null }, ...outs.slice(i + 1)]);
+        const { parting } = server;
         server.parting = null;
-        return tell(chat).then(() => posting(cmd, args, sent));
+        return part(chat, parting).then(() => posting(cmd, args, sent));
       }
       const it = outsOf(chat).find((o) => o.id === args.id);
       if (!it || it.event_id) throw 'It has been sent already.';

@@ -222,6 +222,22 @@ export async function filing({ page, check, out, sent, open }) {
   await comes(() => sent.length > texts);
   check(sent.length === texts + 1 && went() === 'Far.jpg: With a picture' && server.posts.at(-1).instead === server.posts.at(-2).parts[0].id && !(await page.locator('.unsent').count()) && (await empty()), 'but with it, in the place that was kept for it');
 
+  // The menu was open already when its files came.
+  const [slowly, prepares] = [hold('coming'), hold('Slow.jpg')];
+  await dropped([['Slow.jpg', 1000, 'picture']]);
+  await page.locator('#files [role=status]').waitFor();
+  await page.fill('#reply', 'Rather not');
+  await page.keyboard.press('Enter');
+  await page.locator('.unsent').waitFor();
+  await page.locator('#msgs .msg').last().click({ button: 'right' });
+  const { length: placed } = server.posts;
+  slowly();
+  await comes(() => server.posts.length > placed);
+  await page.getByRole('menuitem', { name: 'Don’t send' }).click();
+  check(await comes(async () => (await page.inputValue('#reply')) === 'Rather not') && server.taken.at(-1) === server.posts.at(-1).parts[0].id && !(await page.evaluate(() => goingIn(here()).some((o) => !o.event_id))), '“Don’t send” in a menu that was open before the files were here takes them back');
+  prepares();
+  await page.fill('#reply', '');
+
   // Send takes what is there when you press it, also if it has to wait for that.
   // What you add after it is for the next message.
   const [long, cloud] = [hold('Long.mov'), hold('coming')];

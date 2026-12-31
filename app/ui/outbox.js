@@ -13,15 +13,19 @@
 //   id        its number, for good; at: when you pressed ↩
 //   text, to  the words, and the message they answer
 //   file      its card (files.js); cards and waits: files are still on their way to it
+//   shown     what you see meanwhile, if that is more than one message; each has its `place`
+//   became    the messages that took its place when the files were there
 //   event_id  the server has it, since `went`
 //   failed    why it wasn't sent; unsure: it may have been; lost: there is nothing to try
 //             again; cut: its files are gone, only the words could go
 const going = new Map();
 const lastHeard = new Map(); // chat → the number of the last thing Rust said about it
 const lastSent = new Map(); // chat → what you sent last, for the list, until the index has it
-const arrived = new Set(); // what is in the index: Rust may still mention it
+const arrived = new Set(); // what is in the index, or gave way: Rust may still mention it
 
 const goingIn = (chat) => going.get(chat) || [];
+// As you see it: one that waits for files may stand for several.
+const seenIn = (chat) => goingIn(chat).flatMap((o) => (o.shown && !o.failed ? o.shown : [o]));
 const setGoing = (chat, outs) => { if (outs.length) going.set(chat, outs); else going.delete(chat); };
 const onItsWay = (o) => !o.failed && !o.event_id;
 
@@ -81,40 +85,37 @@ function drawAtEnd() {
 }
 
 // Into several chats at once, past their fields (forward.js): what is written or waits
-// there stays. `soon`: makes the cards of the files that go; Rust gets those after this.
-// `unsay`: takes back that it is on its way, if it isn't.
+// there stays. `soon`: makes the cards of the files that go; Rust gets those after this,
+// and holds a place for them until then. `unsay`: takes back that it is on its way.
 function sendPast(chats, text, soon, unsay) {
   const at = Date.now(), failed = new Map(); // chat → why
   const all = chats.map((chat) => {
-    const press = pressNumber(at), cards = inOrder(soon());
+    const press = pressNumber(at), cards = inOrder(soon()), place = { id: press, at, text, to: null, cards: [], waits: true };
     for (const f of cards) f.img = f.shows;
-    const outs = inParts(cards.length ? `soon-${press}` : press, at, text, cards, null);
-    if (cards.length) for (const o of outs) o.soon = true; // Rust doesn't know of it yet
+    const shown = inParts(cards.length ? `${press}-soon` : press, at, text, cards, null);
+    if (cards.length) for (const o of place.shown = shown) o.place = place;
+    const outs = cards.length ? [place] : shown;
     setGoing(chat, [...goingIn(chat), ...outs]);
-    lastSent.set(chat, outs.at(-1));
-    return { chat, press, cards, outs };
+    lastSent.set(chat, shown.at(-1));
+    return { chat, press, cards, place, outs, shown };
   });
   if (chats.includes(here())) drawAtEnd();
   drawList();
-  for (const { chat, press, cards, outs } of all) {
-    lookAgain(chat, outs);
-    if (!cards.length) { handPast(chat, outs); continue; }
-    passOn(chat, cards).then((files) => {
-      // Those that were taken back meanwhile.
-      const stay = outs.filter((o) => goingIn(chat).includes(o)), off = outs.filter((o) => !stay.includes(o));
-      const goes = files.filter((f) => !off.some((o) => o.file?.of === f.of));
+  for (const { chat, press, cards, place, outs, shown } of all) {
+    handPast(chat, outs);
+    lookAgain(chat, shown);
+    if (cards.length) passOn(chat, cards).then((files) => {
+      // Without what was taken back meanwhile.
+      const stay = goingIn(chat).includes(place) ? place.shown : [];
+      const goes = files.filter((f) => stay.some((o) => o.file?.of === f.of));
       files.filter((f) => !goes.includes(f)).forEach(detach);
       if (!stay.length) return;
-      const now = inParts(press, at, off.some((o) => !o.file) ? '' : text, goes, null);
-      setGoing(chat, goingIn(chat).flatMap((o) => (o === stay[0] ? now : outs.includes(o) ? [] : [o])));
-      if (outs.includes(lastSent.get(chat))) lastSent.set(chat, now.at(-1));
-      handPast(chat, now);
-      lookAgain(chat, now);
-      redrawSent(chat);
+      const now = inParts(press, at, stay.some((o) => o.text) ? text : '', goes, null);
+      for (const o of stay) o.became = now.filter((n) => (o.file ? n.file?.of === o.file.of : n.text));
+      fill(chat, place, now);
     }, (e) => {
-      if (!outs.some((o) => goingIn(chat).includes(o))) return;
-      setGoing(chat, goingIn(chat).filter((o) => !outs.includes(o)));
-      if (outs.includes(lastSent.get(chat))) lastSent.delete(chat);
+      if (!goingIn(chat).includes(place)) return;
+      giveUp(chat, place);
       redrawSent(chat);
       failed.set(chat, String(e));
       unsay();
@@ -141,11 +142,28 @@ async function withThem(chat, place, parts) {
     if (here() !== chat) notice(`${titleOf(chat)}: Nothing was sent. ${(troubles.get(chat) || []).join(' ')}`, true);
     return;
   }
-  const outs = parts();
+  fill(chat, place, parts());
+}
+// Its messages take the place that was kept for them, here and at Rust.
+function fill(chat, place, outs) {
+  place.became = outs;
+  arrived.add(place.id);
   setGoing(chat, goingIn(chat).flatMap((o) => (o === place ? outs : [o])));
-  if (lastSent.get(chat) === place) lastSent.set(chat, outs.at(-1));
-  hand(chat, outs, place.id);
+  if ([place, ...(place.shown || [])].includes(lastSent.get(chat))) lastSent.set(chat, outs.at(-1));
+  if (place.failed) handPast(chat, outs); else hand(chat, outs, place.id); // Rust has none if it failed
+  lookAgain(chat, outs);
   redrawSent(chat);
+}
+// Nothing comes of it.
+function giveUp(chat, place) {
+  arrived.add(place.id);
+  setGoing(chat, goingIn(chat).filter((o) => o !== place));
+  lastIs(chat);
+  inTurn('take_back', { chatId: chat, id: place.id, text: '' }).catch(() => {});
+}
+function lastIs(chat) {
+  const last = seenIn(chat).at(-1);
+  if (last) lastSent.set(chat, last); else lastSent.delete(chat);
 }
 
 // --- to Rust, and what it says -----------------------------------------------------------
@@ -188,7 +206,7 @@ function heard(now) {
   if (asSeen(chat) !== was) redrawSent(chat);
 }
 // Most of what Rust says changes nothing of what you see.
-const asSeen = (chat) => goingIn(chat).map((o) => JSON.stringify(asMessage(o))).join();
+const asSeen = (chat) => seenIn(chat).map((o) => JSON.stringify(asMessage(o))).join();
 
 // In another chat you don't see it: then it is said below the list.
 function failedIn(chat, o) {
@@ -225,12 +243,10 @@ async function startOutbox(kept) {
   });
   (await invoke('outbox').catch(() => []))?.forEach?.(heard);
   // Nobody fetches files any more for a window that is gone.
-  const left = [...going].map(([chat, outs]) => [chat, outs.filter((o) => o.waits && !o.late)]).filter(([, outs]) => outs.length);
+  const left = [...going].map(([chat, outs]) => [chat, outs.filter((o) => o.waits && !o.late && !o.shown)]).filter(([, outs]) => outs.length);
   await kept;
-  for (const [chat, outs] of left) {
-    await takeBack(chat, outs, true);
-    notice(`${titleOf(chat)}: Nothing was sent. The files weren’t here yet.`, true);
-  }
+  for (const [chat, outs] of left) await takeBack(chat, outs, true);
+  if (left.length) notice(`${left.map(([chat]) => titleOf(chat)).join(', ')}: Nothing was sent. The files weren’t here yet.`, true);
 }
 
 // --- trying again, and not at all ----------------------------------------------------------
@@ -246,17 +262,32 @@ async function tryAgain(chat, outs) {
 
 let mayStillGo = 0; // how often Rust said so of something that was taken back
 
+// What stands now where this one stood when you saw it. Meanwhile Corvy may have got its
+// file, or parted words from their file: a menu that is open doesn't know of that.
+function standsNow(chat, o) {
+  if (!o.became) return [o];
+  return o.became.flatMap((x) => {
+    if (o.file || o.waits || !x.file || x.text) return standsNow(chat, x);
+    const id = `${x.id}-text`; // if it has gone, Rust says so
+    return goingIn(chat).find((y) => y.id === id) || { id, posted: true };
+  });
+}
+
 // Deleted, or with `keep` into the field again: the words, what they answer, and
 // the files that wait there. The last one first, as each goes above what is there.
+// `all`: the messages as they were drawn, or what is in `going`.
 async function takeBack(chat, all, keep) {
-  const outs = all.filter((o) => !o.leaves); // pressed twice
+  // The words you saw. Rust may part them from their file, before this or while it is
+  // asked, and then they are no longer in `o` (`heard`).
+  const seen = new Map(all.flatMap((m) => {
+    const was = m.out || m;
+    return standsNow(chat, was).map((o) => [o, { text: (o === was ? m.text : o.text) || '', to: o.to }]);
+  }).filter(([o]) => !o.leaves)); // pressed twice
+  const outs = [...seen.keys()];
   if (!outs.length) return;
   if (keep) outs.reverse();
   for (const o of outs) o.leaves = true;
-  // As you see it now. While Rust is asked it may part the words from their file, and
-  // then they are no longer in `o` (`heard`).
-  const seen = new Map(outs.map((o) => [o, { text: o.text || '', to: o.to }]));
-  const known = (o) => o.posted || (!o.failed && !o.soon), ask = (o) => inTurn('take_back', { chatId: chat, id: o.id, text: seen.get(o).text });
+  const known = (o) => !o.place && (o.posted || !o.failed), ask = (o) => inTurn('take_back', { chatId: chat, id: o.id, text: seen.get(o).text });
   // An earlier try may have arrived, though the answer didn't: only Rust knows that.
   let maybe = outs.some((o) => o.unsure);
   const heardSo = mayStillGo; // then that is what has to be read, and not this
@@ -270,6 +301,10 @@ async function takeBack(chat, all, keep) {
     } else if (known(o)) ask(o).then((it) => { if (it?.unsure && !maybe) say(); }, () => {});
     const { text, to } = seen.get(o);
     setGoing(chat, goingIn(chat).filter((x) => x.id !== o.id && !(text && x.id === `${o.id}-text`)));
+    if (o.place) { // the others there still wait for theirs
+      o.place.shown = o.place.shown.filter((x) => x !== o);
+      if (!o.place.shown.length) giveUp(chat, o.place);
+    }
     if (!keep && isRecording(o.file) && !o.lost) throwAway(chat, o.file);
     if (!keep) continue;
     const now = drafts.get(chat) || '', cards = (isRecording(o.file) ? [o.file] : o.cards || []).filter((f) => !f.broken);
@@ -278,8 +313,7 @@ async function takeBack(chat, all, keep) {
     if (cards.length) attached.set(chat, [...cards, ...cardsOf(chat)]);
     drawStarted(chat);
   }
-  const last = goingIn(chat).at(-1);
-  if (last) lastSent.set(chat, last); else lastSent.delete(chat);
+  lastIs(chat);
   redrawSent(chat);
   if (maybe) say();
   if (here() === chat) $('reply').focus({ preventScroll: true });
@@ -294,7 +328,7 @@ const isSlow = (o) => onItsWay(o) && since(o) >= LONG;
 const prepares = (o) => onItsWay(o) && (o.waits || (!!o.file && !o.file.ready)) && since(o) >= SOON;
 function lookAgain(chat, outs) {
   outs.forEach(since);
-  for (const ms of [SOON, LONG]) setTimeout(() => { if (outs.some((o) => goingIn(chat).includes(o) && onItsWay(o) && (ms === LONG || prepares(o)))) redrawSent(chat); }, ms + 1);
+  for (const ms of [SOON, LONG]) setTimeout(() => { if (outs.some((o) => seenIn(chat).includes(o) && onItsWay(o) && (ms === LONG || prepares(o)))) redrawSent(chat); }, ms + 1);
 }
 function redrawSent(chat) {
   if (here() === chat) { drawMessages(); stay(); }
@@ -318,7 +352,7 @@ function asMessage(o) {
 // The messages of the open chat with what you sent: what has gone where it will
 // stand, the rest at the end, where you look.
 function withSent(all) {
-  const outs = goingIn(state.shown);
+  const outs = seenIn(state.shown);
   if (!outs.length) return all;
   const out = [...all];
   for (const o of outs) {
@@ -332,24 +366,24 @@ function withSent(all) {
 // Below its bubble: why it wasn't sent, or what it waits for. `parts`: the
 // pictures of an album fail and go together.
 function belowSent(parts) {
-  const outs = parts.map((m) => m.out).filter(Boolean), chat = state.shown, [o] = outs;
+  const mine = parts.filter((m) => m.out), outs = mine.map((m) => m.out), chat = state.shown, [o] = outs;
   const button = (text, run) => el('button', { type: 'button', text, onclick: run });
   if (o?.failed) {
     return el('div', { class: 'unsent bad', role: 'alert' }, el('span', { text: howFailed(o) }), ' ',
-      outs.some((x) => !x.lost) && button(anew(o), () => tryAgain(chat, outs.filter((x) => !x.lost))), ' ', button('Delete', () => takeBack(chat, outs)));
+      outs.some((x) => !x.lost) && button(anew(o), () => tryAgain(chat, outs.filter((x) => !x.lost))), ' ', button('Delete', () => takeBack(chat, mine)));
   }
   const slow = outs.filter(prepares);
   if (!slow.length) return null;
   const percent = slow.find((x) => x.file?.percent)?.file.percent;
   return el('div', { class: 'unsent', role: 'status' }, el('span', { class: 'how', 'data-id': slow[0].file?.id, text: slow[0].waits ? 'Getting the files…' : percent ? `Preparing… ${percent} %` : 'Preparing…' }), ' ',
-    button('Cancel', () => takeBack(chat, slow, true)));
+    button('Cancel', () => takeBack(chat, mine.filter((m) => slow.includes(m.out)), true)));
 }
 
 const sentMenu = (m, at) => menu(at, 'Message', [
   m.out.failed && !m.out.lost && { text: anew(m.out), sign: 'front', run: () => tryAgain(state.shown, [m.out]) },
   m.text && { text: 'Copy text', key: '⌘C', sign: 'copy', run: () => navigator.clipboard.writeText(m.text).catch((x) => notice(String(x), true)) },
-  m.out.failed ? { text: 'Delete', sign: 'close', run: () => takeBack(state.shown, [m.out]) }
-    : onItsWay(m.out) && { text: 'Don’t send', sign: 'close', run: () => takeBack(state.shown, [m.out], true) },
+  m.out.failed ? { text: 'Delete', sign: 'close', run: () => takeBack(state.shown, [m]) }
+    : onItsWay(m.out) && { text: 'Don’t send', sign: 'close', run: () => takeBack(state.shown, [m], true) },
 ].filter(Boolean));
 
 // --- its picture --------------------------------------------------------------------------------
@@ -403,7 +437,7 @@ function listWithSent(chats) {
   const last = (c) => Math.max(c.ts || 0, c.woke_at ? new Date(c.woke_at).getTime() : 0);
   const out = [...chats];
   for (const chat of new Set([...lastSent.keys(), ...going.keys()])) {
-    const i = out.findIndex((c) => c.chat_id === chat), c = out[i], outs = goingIn(chat);
+    const i = out.findIndex((c) => c.chat_id === chat), c = out[i], outs = seenIn(chat);
     if (!c) continue;
     const unsent = outs.find((o) => o.failed), newest = unsent || lastSent.get(chat) || outs.at(-1);
     if (!newest) continue;

@@ -278,8 +278,8 @@ on this Mac. A picture, a video and a voice message get a name that says only wh
 since their own can say when they were sent and on which network. From there on it is a file
 like any other. What others sent is only opened in a sandbox, a voice message too
 (`corvy sound-plain`), and so are the programs of macOS that do it: `avconvert` and `afinfo`
-have no network and read, of what is the user's, this one file (`files::confined`);
-`qlmanage` has a sandbox of its own. `make_ready` copies the file into a
+have no network, no clipboard and no settings of other programs, and read, of what is the
+user's, this one file (`files::confined`); `qlmanage` has a sandbox of its own. `make_ready` copies the file into a
 folder only the user can read (`corvy-files` in the temporary folder, emptied when Corvy
 quits or starts) and turns it into something the chat takes, so what doesn't work shows
 before anything is sent. The small pictures come from `media://localhost/attached/<number>`.
@@ -343,7 +343,8 @@ they were written, and one chat never waits for another.
   only waits behind a long video, or for its files, goes however long that takes.
 - **Files** go while you write on. Their copies end with Corvy, so after a restart a
   message whose file wasn't at the server yet says so. If there were words with it, the
-  button says "Send only the words".
+  button says "Send only the words". For files that aren't here at all yet, because Photos
+  still loads them or they come out of another chat, it holds a place (`waits`).
 
 **What the user says** is recorded by the app (`recorder.rs` and `voice.rs`, in the window
 `voice.js`). **Dictated** (`dictate.js`), it becomes words in the reply field and is never

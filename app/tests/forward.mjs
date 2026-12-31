@@ -3,7 +3,7 @@
 import { join } from 'node:path';
 import { keptIn } from './drafts.mjs';
 import { askedFor, hold, passes } from './files.mjs';
-import { forget, server } from './outbox.mjs';
+import { forget, part, server, tell } from './outbox.mjs';
 
 const FORWARDED = '↷ Forwarded message';
 
@@ -15,8 +15,8 @@ export async function forwarding({ page, check, out, sent, answers, chats, open 
   const photo = (i, more) => m('$s' + i, { kind: 'image', attachment: { name: `IMG_${i}.jpg`, type: 'image/jpeg', size: 240_000, w: 1600, h: 1200 }, ...more });
 const quiet = (chat_id, title, network, kind, ago, last_message) => ({ chat_id, title, network, workspace: 'private', kind, unread: 0, files: true, last_activity: new Date(start - ago).toISOString(), last_message });
   chats.push(quiet(CLUB, 'Book club', 'whatsapp', 'group', 8e8, { from: 'Tom Berger', text: 'Chapter 4' }), { ...quiet(MIRA, 'Mira Sömmer', 'signal', 'direct', 9e8, { from: 'me', text: 'Bye' }), state: 'settled', settled_itself: true });
-  let messages = [];
-  answers.set(family.chat_id, () => ({ chat: { ...family, unread: 0, members: ['Paula Weber', 'Ben Weber'] }, messages: [...messages, ...(server.there.get(family.chat_id) || [])], more_before: false }));
+  let messages = [], network = family.network;
+  answers.set(family.chat_id, () => ({ chat: { ...family, network, unread: 0, members: ['Paula Weber', 'Ben Weber'] }, messages: [...messages, ...(server.there.get(family.chat_id) || [])], more_before: false }));
   const show = async (...all) => {
     messages = all.flat();
     for (const x of messages) if (x.attachment) passes.files.set(x.id, [x.attachment.name || 'Picture.jpg', x.attachment.size || 0, x.kind === 'video' ? 'video' : x.kind === 'audio' ? 'sound' : x.kind === 'file' ? 'file' : 'picture']);
@@ -139,6 +139,29 @@ const quiet = (chat_id, title, network, kind, ago, last_message) => ({ chat_id, 
   await page.keyboard.press('Enter');
   check(await comes(() => sent.length === had + 1) && sent.at(-1).file.looks === 'sound' && sent.at(-1).text === '', 'a voice message goes without a word');
 
+  // Two bridges write above it who it was from when it had been forwarded already.
+  const named = async (where, ...all) => {
+    network = where;
+    await show(...all.map((text, i) => (text.photo === undefined ? m('$h' + i, { text }) : photo('h' + i, { text: text.photo, ts: start + ++n * 60e3 }))));
+    const got = [];
+    for (let i = 0; i < all.length; i++) got.push(await says(all[i].photo === undefined ? '$h' + i : '$sh' + i));
+    return got.join('|');
+  };
+  const [telegram, linkedin, whatsapp] = [
+    await named('telegram', 'Forwarded message from Nadia Vogt\n\n> Meet at 6\n> > at the pier', 'In reply to Nadia Vogt\n\nForwarded message from Omar Lindt\n\n> Meet at 7', 'In reply to a story by Nadia Vogt\n\nLovely', { photo: 'Forwarded message from Nadia Vogt\n\n> ' }, { photo: 'Forwarded message from Nadia Vogt\n\n> The pier' }),
+    await named('linkedin', '\n>Nadia Vogt:\nMeet at 6\nat the pier\n', 'Have a look\n>Nadia Vogt:\nMeet at 7\nSent by Nadia', '> quoted\nby hand'),
+    await named('whatsapp', 'In reply to your question\n\nYes', 'Forwarded message from the club:\n\n> Hi'),
+  ];
+  check(telegram === 'Meet at 6 > at the pier|Meet at 7|Lovely|Photo 240 KB|Photo 240 KB With its words: “The pier”' && linkedin === 'Meet at 6 at the pier|Have a look Meet at 7|> quoted by hand',
+    'who it was from before that, as Telegram’s and LinkedIn’s bridges have it above the words, stays here: ' + telegram + ' / ' + linkedin);
+  check(whatsapp === 'In reply to your question Yes|Forwarded message from the club: > Hi', 'where no bridge writes that, it is what someone wrote: ' + whatsapp);
+  network = 'linkedin';
+  await show(m('$h9', { text: '\n>Nadia Vogt:\n\n' }));
+  const nothing = await line('$h9', 'Forward…');
+  check(plain(await nothing.innerText()) === 'Forward… Nothing in it' && await nothing.getAttribute('aria-disabled') === 'true', 'and if nothing else is there, nothing goes');
+  await page.keyboard.press('Escape');
+  network = family.network;
+
   // --- what can't go ---
   await show(m('$n1', { kind: 'image', missing: { why: 'phone' } }), m('$n2', { kind: 'image', attachment: { name: 'x.jpg', type: 'image/jpeg', once: true } }), m('$n3', { kind: 'sticker', attachment: { name: 'x.was', type: 'application/was' } }), m('$n4', { text: 'x', place: { at: [48.1, 11.5], live: true } }));
   const no = [];
@@ -219,8 +242,9 @@ const quiet = (chat_id, title, network, kind, ago, last_message) => ({ chat_id, 
   check((await page.inputValue('#reply')) === 'A draft' && await files() === '' && (await page.locator('.msg.me').last().locator('img').count()) === 1, 'it stands in that chat already, and the draft there stays');
   let_go();
   passes.slow = null;
-  check(await comes(() => server.posts.length === now + 2), 'then Corvy gets a message for each');
-  check(await comes(() => keptIn(LEA) === 'A draft' && keptIn(family.chat_id) === 'Half a thought') && server.posts.length === now + 2, '⌘↩ pressed once too often sends nothing else, and what you had begun to write is still written down');
+  const filled = (since) => server.posts.slice(since).filter((p) => p.instead).length;
+  check(await comes(() => filled(now) === 2) && server.posts.slice(now, now + 2).every((p) => p.parts.length === 1 && p.parts[0].waits), 'Corvy knows at once that something goes, and then gets a message for each');
+  check(await comes(() => keptIn(LEA) === 'A draft' && keptIn(family.chat_id) === 'Half a thought') && server.posts.length === now + 4, '⌘↩ pressed once too often sends nothing else, and what you had begun to write is still written down');
   film();
   check(await comes(() => page.evaluate(() => [...going.values()].flat().every((o) => o.event_id || o.failed))) && sent.slice(was).map((s) => `${s.chatId} ${s.file.name} ${s.text}`).sort().join() === '!lea:x IMG_2.jpg ,!mira:x IMG_2.jpg ', 'the same for both, without its words');
   await page.fill('#reply', '');
@@ -237,7 +261,7 @@ const quiet = (chat_id, title, network, kind, ago, last_message) => ({ chat_id, 
   const taken = async () => { await page.locator('.unsent').getByRole('button', { name: 'Cancel' }).last().click(); return comes(async () => !(await page.locator('.unsent').count())); };
   const field = () => page.inputValue('#reply');
   // Those in that chat, on their way or there: here, and for the server.
-  const pictures = async () => [...(server.outs.get(LEA) || []), ...(server.there.get(LEA) || [])].filter((o) => o.file || o.attachment).length + ' ' + await page.evaluate((chat) => goingIn(chat).filter((o) => o.file && !o.event_id).length, LEA);
+  const pictures = async () => [...(server.outs.get(LEA) || []), ...(server.there.get(LEA) || [])].filter((o) => o.file || o.attachment).length + ' ' + await page.evaluate((chat) => seenIn(chat).filter((o) => o.file && !o.event_id).length, LEA);
   for (const early of [true, false]) {
     const [posts, went, asks, there] = [server.posts.length, sent.length, server.taken.length, await pictures()];
     const ready = hold('IMG_2.jpg');
@@ -250,9 +274,9 @@ const quiet = (chat_id, title, network, kind, ago, last_message) => ({ chat_id, 
       check(await taken() && await field() === 'Mine' && !(await page.locator('#notice .bad').count()), 'what is forwarded can be taken back before Corvy has the file');
       passes.slow = null;
       come();
-      check(await comes(() => sent.length === went + 1) && sent.at(-1).text === 'Look' && !sent.at(-1).file && server.posts.length === posts + 1, 'then only its words go');
+      check(await comes(() => sent.length === went + 1) && sent.at(-1).text === 'Look' && !sent.at(-1).file && filled(posts) === 1, 'then only its words go');
     } else {
-      check(await comes(() => server.posts.length === posts + 1), 'or while it is made ready');
+      check(await comes(() => filled(posts) === 1), 'or while it is made ready');
       const { id, text } = server.posts.at(-1).parts[0];
       check(await taken() && await field() === 'Look\nMine' && server.taken.length === asks + 1 && server.taken.at(-1) === id && text === 'Look', 'its words are in the field then, above what you had begun to write');
     }
@@ -260,6 +284,69 @@ const quiet = (chat_id, title, network, kind, ago, last_message) => ({ chat_id, 
     await page.waitForTimeout(50);
     check(await pictures() === there, 'and the picture doesn’t go');
     await page.fill('#reply', '');
+  }
+
+  // The menu was open already when Corvy got the file, or when it parted the words from it.
+  for (const [how, which] of [['gets', 0], ['gets', 1], ['parts', 0]]) {
+    const [posts, there] = [server.posts.length, await pictures()], ready = hold('IMG_2.jpg');
+    let come;
+    if (how === 'gets') passes.slow = new Promise((r) => { come = r; });
+    await toLea();
+    await page.fill('#reply', 'Mine');
+    const mine = page.locator('.msg.me').filter({ has: page.locator('.meta') }), n = how === 'gets' ? 2 : 1;
+    if (how === 'parts') await comes(() => filled(posts) === 1);
+    await mine.nth((await mine.count()) - n + which).click({ button: 'right' });
+    if (how === 'gets') { passes.slow = null; come(); await comes(() => filled(posts) === 1); } else await part(LEA, server.posts.at(-1).parts[0].id);
+    await page.waitForTimeout(50);
+    await page.getByRole('menuitem', { name: 'Don’t send' }).click();
+    const back = await comes(async () => await field() === 'Look\nMine');
+    ready();
+    await page.waitForTimeout(50);
+    check(back && !(server.outs.get(LEA) || []).some((o) => !o.event_id) && await pictures() === there && !(await page.locator('#notice .bad').count()), `“Don’t send” in a menu that was open before Corvy ${how === 'gets' ? `got the file, of the ${which ? 'picture' : 'words'}` : 'parted the words from it'}, takes it back: ` + await field());
+    await page.fill('#reply', '');
+    await forget(page);
+  }
+  // The words have gone already, in a menu that is still about them.
+  {
+    const ready = hold('IMG_2.jpg'), posts = server.posts.length;
+    let come;
+    passes.slow = new Promise((r) => { come = r; });
+    await toLea();
+    await page.locator('.msg.me').nth(-2).click({ button: 'right' });
+    passes.slow = null;
+    come();
+    await comes(() => filled(posts) === 1);
+    const { id } = server.posts.at(-1).parts[0];
+    await part(LEA, id);
+    server.outs.set(LEA, server.outs.get(LEA).filter((o) => o.id === id));
+    await tell(LEA);
+    await page.getByRole('menuitem', { name: 'Don’t send' }).click();
+    check(await comes(async () => (await page.locator('#notice').innerText()).startsWith('It has been sent already.')) && await field() === '' && server.outs.get(LEA).length === 1, 'words that have gone by then can’t be taken back, and it says so');
+    await page.locator('#notice .act').click();
+    ready();
+    await forget(page);
+  }
+  // Corvy ends, or its window is loaded anew, before it has the file: that is said, and nothing is sent.
+  {
+    const [went, posts] = [sent.length, server.posts.length];
+    let come;
+    passes.slow = new Promise((r) => { come = r; });
+    await open('Family');
+    await (await line('$s2', 'Forward…')).click();
+    await box.locator('label').click();
+    for (const name of ['Lea', 'Mira']) await box.locator('.goal', { hasText: name }).locator('.tick').click();
+    await page.keyboard.press('Meta+Enter');
+    check(await comes(() => server.posts.length === posts + 2) && [LEA, MIRA].every((c) => server.outs.get(c).map((o) => `${o.waits} ${o.text}`).join() === 'true Look'), 'Corvy writes down at once that something is to go');
+    await page.reload();
+    await page.waitForSelector('.row');
+    check(await comes(async () => plain(await page.locator('#notice').innerText()).startsWith('Lea Krause, Mira Sömmer: Nothing was sent. The files weren’t here yet.')) && sent.length === went && ![LEA, MIRA].some((c) => server.outs.get(c).length), 'if its window is loaded anew before it has the file, it says that nothing was sent, and where');
+    await open('Lea');
+    check(await field() === 'Look', 'and the words are in the field');
+    await page.fill('#reply', '');
+    await page.evaluate((chat) => drafts.delete(chat), MIRA);
+    await page.locator('#notice .act').click();
+    passes.slow = null;
+    come();
   }
 
   // One of them doesn't get it after all.
@@ -274,7 +361,7 @@ const quiet = (chat_id, title, network, kind, ago, last_message) => ({ chat_id, 
   await box.locator('.btn.fill').click();
   await page.waitForFunction(() => document.querySelector('#notice .bad'));
   check(!(await page.locator('.toast').count()), 'if it doesn’t go, nothing says that it is on its way');
-  check(plain(await page.locator('#notice').innerText()) === 'Mira Sömmer: Nothing was sent. That isn’t on this Mac, so it can’t be forwarded.' && (await page.evaluate(() => goingIn('!mira:x').length)) === waiting, 'what fails says where and why, and leaves nothing');
+  check(plain(await page.locator('#notice').innerText()) === 'Mira Sömmer: Nothing was sent. That isn’t on this Mac, so it can’t be forwarded.' && (await page.evaluate(() => goingIn('!mira:x').length)) === waiting && !(server.outs.get(MIRA) || []).some((o) => o.waits), 'what fails says where and why, and leaves nothing');
   await page.locator('#notice .act').click();
   await page.locator('#m-\\$s2').hover();
   await page.keyboard.press('Meta+l');
@@ -335,15 +422,15 @@ const quiet = (chat_id, title, network, kind, ago, last_message) => ({ chat_id, 
 
   // --- onto a chat in the list, and copied ---
   await open('Family');
-  const tell = (payload) => page.evaluate((payload) => window.__heard.dragged({ payload }), payload);
+  const drag = (payload) => page.evaluate((payload) => window.__heard.dragged({ payload }), payload);
   const spot = async (s) => { const r = await s.boundingBox(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; };
   const row = page.locator('#chats .row', { hasText: 'Lea Krause' });
   await page.evaluate(() => document.querySelector('#m-\\$s23 img').dispatchEvent(new DragEvent('dragstart', { bubbles: true })));
-  await tell({ over: true, ...(await spot(row)) });
+  await drag({ over: true, ...(await spot(row)) });
   check((await row.getAttribute('class')).includes('onto') && !(await page.locator('#drop').count()), 'a picture can be dragged onto a chat in the list');
   await shot('p8-drag.png');
   const forgot = askedFor('forget_drop').length;
-  await tell({ dropped: true, ...(await spot(row)) });
+  await drag({ dropped: true, ...(await spot(row)) });
   await page.waitForFunction(() => document.querySelector('#chat .title')?.textContent === 'Lea Krause' && document.querySelector('#files .tile'));
   check(await files() === 'IMG_23.jpg' && !(await page.locator('.row.onto').count()) && askedFor('forget_drop').length === forgot + 1, 'that opens with it in its field');
   await ready();
@@ -352,25 +439,33 @@ const quiet = (chat_id, title, network, kind, ago, last_message) => ({ chat_id, 
   await open('Family');
   const drags = (what) => page.evaluate((what) => document.querySelector('#m-\\$s23 img').dispatchEvent(new DragEvent(what, { bubbles: true })), what);
   await drags('dragstart');
-  await tell({ over: true, ...(await spot(row)) });
+  await drag({ over: true, ...(await spot(row)) });
   await drags('dragend');
   await page.waitForTimeout(700);
-  await tell({ dropped: true, ...(await spot(row)) });
+  await drag({ dropped: true, ...(await spot(row)) });
   check(await comes(async () => await files() === 'IMG_23.jpg'), 'also if macOS takes its time to say where it was let go');
   await ready();
   await page.getByLabel('Remove IMG_23.jpg').click();
   await open('Family');
   await drags('dragstart');
-  await tell({ over: true, ...(await spot(row)) });
-  await tell({ over: false });
+  await drag({ over: true, ...(await spot(row)) });
+  await drag({ over: false });
   await drags('dragend');
   await page.waitForTimeout(700);
-  await tell({ over: true, ...(await spot(row)) });
+  await drag({ over: true, ...(await spot(row)) });
   check(!(await page.locator('.row.onto').count()), 'but not once it was let go outside the window');
-  await tell({ over: false });
+  await drag({ over: false });
+  // Called off with esc: the page hears that it ended while it is still over the window.
+  await drags('dragstart');
+  await drag({ over: true, ...(await spot(row)) });
+  await drags('dragend');
+  await drag({ over: false });
+  await drag({ over: true, ...(await spot(row)) });
+  check(!(await page.locator('.row.onto').count()), 'nor once it was called off: what comes next is a file from elsewhere');
+  await drag({ over: false });
   await open('Lea');
   const asked = askedFor('attach').length;
-  await tell({ dropped: true, ...(await spot(row)) });
+  await drag({ dropped: true, ...(await spot(row)) });
   check(await files() === '' && askedFor('attach').length === asked, 'files from elsewhere still don’t go there');
   await open('Family');
   await page.locator('#m-\\$s22').click({ button: 'right' });

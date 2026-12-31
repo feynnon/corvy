@@ -57,12 +57,17 @@ impl Way {
     }
 
     /// The same with a voice message from another chat. That one comes from
-    /// someone else, so it is read where it can do no harm.
-    pub fn pass_on(&self, program: &Path, original: &Path, folder: &Path) -> Result<Ready> {
+    /// someone else, so it is read where it can do no harm. `lasts`: how many seconds its
+    /// message says; 0: it doesn't. If the file is damaged, only what is before that can be
+    /// read, and nobody would notice that the rest is missing.
+    pub fn pass_on(&self, program: &Path, original: &Path, folder: &Path, lasts: u64) -> Result<Ready> {
         let recording = folder.join("sound.wav");
         let made = sound::plain(program, &std::fs::read(original)?).and_then(|wav| {
             // Two bytes a sample.
-            ensure!(wav.len() as u64 / 2 / sound::RATE as u64 <= self.longest as u64, "it is too long for this chat");
+            let seconds = wav.len() as u64 / 2 / sound::RATE as u64;
+            ensure!(seconds <= self.longest as u64, "it is too long for this chat");
+            // The networks round, and some count what a phone cuts off at the end.
+            ensure!(seconds + 2 >= lasts, "only {seconds} of {lasts} seconds can be read");
             std::fs::write(&recording, wav)?;
             self.ready(&recording, folder)
         });

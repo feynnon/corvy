@@ -120,10 +120,12 @@ it, too. Pick a chat, on any network: the last ones come first, and typing searc
   many they are.
 
 Pictures, albums, videos, files, voice messages, contacts, places and words can go on. A
-sticker arrives as a picture. The other side never learns from Corvy who it is from or
-where it was; what was written with a picture goes only if you tick that. A chat that
-doesn't take it says so before you choose. What isn't on this Mac, what was meant to be
-seen once and a live location stay where they are.
+sticker arrives as a picture. Corvy doesn't say who it is from or where it was, and leaves
+out the line that names who it was from before, if it had been forwarded to you already.
+What was written with a picture goes only if you tick that. A chat that doesn't take it
+says so before you choose. What isn't on this Mac, a live location and what Signal shows
+only once stay where they are. (WhatsApp never hands over what is to be seen once; from
+Telegram it arrives like any other picture, and Corvy can't tell.)
 
 **Copy picture** (⇧⌘C in the same menu) is for other apps.
 

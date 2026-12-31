@@ -425,8 +425,10 @@ fn megabytes(size: u64) -> String {
 
 /// A program of macOS that opens a film or a sound, which may be a stranger's: of what
 /// belongs to the user it can read only this file, it writes only into this folder, and
-/// it reaches no network and starts nothing. What it needs of macOS differs from Mac to
-/// Mac, so everything else stays open; our own programs get less (ocr.rs).
+/// it reaches no network and starts nothing. Nor does it reach the parts of macOS that hand
+/// out what others copied and what all programs have set, or load something for whoever
+/// asks. What else it needs of macOS differs from Mac to Mac, so that stays open; our own
+/// programs get less (ocr.rs).
 pub(crate) fn confined(tool: &str, file: &Path, folder: &Path) -> Result<Command> {
     const SANDBOX: &str = r#"(version 1)
 (allow default)
@@ -439,6 +441,9 @@ pub(crate) fn confined(tool: &str, file: &Path, folder: &Path) -> Result<Command
 (allow file-write* (literal "/dev/null") (subpath (param "FOLDER")))
 (deny file-read-data (subpath "/Users") (subpath "/Volumes") (subpath "/private/var/folders") (subpath "/private/tmp"))
 (allow file-read-data (literal (param "FILE")) (subpath (param "FOLDER")))
+(deny mach-lookup
+  (global-name-prefix "com.apple.pasteboard") (global-name "com.apple.pboard") (global-name-prefix "com.apple.nsurlsessiond")
+  (global-name "com.apple.cfprefsd.agent") (global-name "com.apple.cfprefsd.daemon") (local-name "com.apple.cfprefsd.agent"))
 "#;
     let mut command = Command::new("/usr/bin/sandbox-exec");
     command.args(["-p", SANDBOX]);
@@ -738,6 +743,10 @@ mod tests {
         let listens = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listens.local_addr().unwrap().port().to_string();
         assert_eq!(does("/usr/bin/nc", &[Path::new("-z"), Path::new("127.0.0.1"), Path::new(&port)]), None);
+        // The settings of all programs, which macOS tells whoever asks.
+        let settings = [Path::new("read"), Path::new("-g")];
+        assert!(within(Duration::from_secs(5), Command::new("/usr/bin/defaults").args(settings)).is_ok_and(|all| !all.is_empty()));
+        assert_eq!(does("/usr/bin/defaults", &settings), None);
     }
 
     #[test]

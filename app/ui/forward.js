@@ -22,6 +22,7 @@ const forward = (() => {
     once: ['Only to be seen once', 'That was meant to be seen once, so it can’t be forwarded.'],
     moves: ['Only works in WhatsApp', 'This sticker only works in WhatsApp, so it can’t be forwarded.'],
     live: ['Can’t leave its chat', 'A live location can’t be forwarded.'],
+    empty: ['Nothing in it', 'There is nothing in that message that could be forwarded.'],
   };
 
   // --- what goes on ------------------------------------------------------------------
@@ -31,14 +32,29 @@ const forward = (() => {
     return all.filter(shareable).length > 1 && all.some((x) => x.id === m.id) ? all : [m];
   };
   const why = (m) => (m.place?.live ? 'live' : absent(m) ? 'absent' : m.attachment?.once ? 'once' : typeOf(m) === 'application/was' ? 'moves' : null);
+  // Two bridges write a name above what had been forwarded already: Telegram's does, also
+  // above an answer to another chat, and quotes the rest; LinkedIn's does, and has a line of
+  // the network below it. Nobody wrote any of that, and it stays here.
+  const UNNAMED = {
+    telegram(text) {
+      const rest = text.replace(/^In reply to [^\n]+(\n\n|$)/, ''), header = /^Forwarded message from [^\n]*\n*/.exec(rest);
+      return header ? rest.slice(header[0].length).replace(/^> ?/gm, '') : rest;
+    },
+    linkedin(text) {
+      const [own, ...theirs] = text.split(/(?:^|\n)>[^\n]+:\n/);
+      return [own, ...theirs.map((x) => x.replace(/\n[^\n]*$/, ''))].filter(Boolean).join('\n');
+    },
+  };
+  const unnamed = (text) => (UNNAMED[state.info?.network]?.(text) ?? text).trim();
   // `files`: the messages whose files go. `text`: what goes without being asked for.
   // `words`: what was written with the files; that goes only if you want it to.
   function goods(all) {
     const files = all.filter((m) => m.attachment && !m.deleted), [m] = files.length ? files : all, not = all.length === 1 && why(m);
     if (not) return { not: NOT[not] };
-    const said = all.map((x) => (x.transcript || (x.attachment && playable(x)) ? '' : isContact(x) ? cardOf(x)[1] : wordsIn(x))).filter(Boolean).join('\n');
+    const said = all.map((x) => (x.transcript || (x.attachment && playable(x)) ? '' : unnamed(isContact(x) ? cardOf(x)[1] : wordsIn(x)))).filter(Boolean).join('\n');
     if (m.place) return { files: [], text: [m.place.name, m.place.address, m.place.at && `https://maps.google.com/?q=${m.place.at.join(',')}`].filter(Boolean).join('\n'), words: m.place.words || '' };
-    return files.length ? { files, text: '', words: said } : { files, text: said, words: '' };
+    if (files.length) return { files, text: '', words: said };
+    return said ? { files, text: said, words: '' } : { not: NOT.empty };
   }
 
   const looksLike = (m) => (PICTURES.includes(typeOf(m)) ? 'picture' : isFilm(m) ? 'video' : playable(m) ? 'sound' : 'file');
@@ -264,21 +280,23 @@ const forward = (() => {
 
   // macOS drags a picture out of a chat by itself, also into another app. Let go over a
   // chat in the list, that one opens with it in its field. `carried`: whose picture it is.
-  let carried = null, above = false, forgets = null;
+  let carried = null, above = false, ended = false, forgets = null;
   addEventListener('dragstart', (e) => {
     const m = e.target.matches?.('#msgs img') && messages.get(e.target.closest('.tile[id], .msg'));
     clearTimeout(forgets);
+    ended = false;
     carried = m && quotable(m) && !why(m) ? m : null;
   });
   // The page hears that it ended before Corvy says where: it is still over the window then,
-  // and macOS may be writing the picture down first.
-  addEventListener('dragend', () => { forgets = setTimeout(() => { carried = null; }, above ? 10_000 : 500); });
+  // and macOS may be writing the picture down first. If it then hears that nothing is over
+  // the window any more, it was called off (esc): the next thing over it is something else.
+  addEventListener('dragend', () => { ended = true; forgets = setTimeout(() => { carried = null; }, above ? 10_000 : 500); });
   // True if it is on the list, where files from elsewhere can't go.
   function dragged({ over, dropped, x, y }) {
     document.querySelector('#chats .row.onto')?.classList.remove('onto');
     const m = carried, row = m && (over || dropped) && document.elementFromPoint(x, y)?.closest('#chats .row[data-id]');
     above = !!over;
-    if (dropped) carried = null;
+    if (dropped || (ended && !over)) carried = null;
     if (!row) return false;
     if (!dropped) { row.classList.add('onto'); return true; }
     into(row.dataset.id, goods([m]));

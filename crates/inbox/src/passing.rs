@@ -28,8 +28,8 @@ pub struct Passing {
     pub size: u64,
     /// Someone speaks: where a chat takes voice messages, it arrives as one.
     pub voice: bool,
-    /// How long that is, in seconds.
-    seconds: u64,
+    /// How long that is, in seconds, as the message says; 0: it doesn't.
+    pub seconds: u64,
 }
 
 impl Passing {
