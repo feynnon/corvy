@@ -181,6 +181,8 @@ struct Chat {
     known: VecDeque<String>,
     /// Went or were taken back, and may still be on the disk.
     gone: BTreeSet<String>,
+    /// What lies on the disk of it is older than this: it couldn't be written down.
+    behind: bool,
     /// Somebody is at it.
     works: bool,
     /// This one is out, and the answer isn't there yet.
@@ -292,11 +294,10 @@ impl Outbox {
         match drafts::queue(&self.at, chat, &c.outs, &c.gone, posted) {
             Ok(()) => {
                 c.gone.clear();
-                if !c.outs.is_empty() {
-                    self.warned.store(false, Ordering::Relaxed);
-                }
+                c.behind = false;
             }
             Err(e) => {
+                c.behind = true;
                 eprintln!("drafts.json can't be read or written: {e}");
                 if !c.outs.is_empty() && !self.warned.swap(true, Ordering::Relaxed) {
                     self.way.tell(&json!({ "trouble": "Corvy can’t write down what you send. Don’t quit until it is sent, or it is lost." }));
@@ -316,7 +317,26 @@ impl Outbox {
             self.way.tell(&said(chat, &shown));
             c.told = shown;
         }
+        if !c.behind {
+            self.catch_up(&mut chats);
+        }
         done
+    }
+
+    /// Writes down what couldn't be when it happened, in all chats: it may be long
+    /// until something happens there again, and at the next start what is old would go,
+    /// or stand there as not sent.
+    fn catch_up(&self, chats: &mut BTreeMap<String, Chat>) {
+        for (chat, c) in chats.iter_mut().filter(|(_, c)| c.behind) {
+            if drafts::queue(&self.at, chat, &c.outs, &c.gone, false).is_err() {
+                return;
+            }
+            c.gone.clear();
+            c.behind = false;
+        }
+        if chats.values().any(|c| !c.outs.is_empty()) {
+            self.warned.store(false, Ordering::Relaxed);
+        }
     }
 
     /// Takes messages over, all from one ↩. With `instead` they come in the place
@@ -440,13 +460,14 @@ impl Outbox {
     }
 
     /// Before Corvy ends: what is out may still get its answer. The rest is
-    /// written down.
+    /// written down, or is now if it couldn't be.
     pub fn finish(&self, patience: Duration) {
         let start = Instant::now();
         let busy = || self.lock().values().any(|c| c.works && c.tries == 0);
         while busy() && start.elapsed() < patience {
             sleep(Duration::from_millis(10));
         }
+        self.catch_up(&mut self.lock());
     }
 
     /// Sees to it that somebody sends what waits in this chat.
@@ -1342,6 +1363,22 @@ mod tests {
         c.outbox.take_back(CHAT, "1", "One").unwrap();
         may(0o600);
         assert_eq!((said(), c.written().len()), (1, 2), "both are still written down");
+    }
+
+    /// The disk was full when it was taken back, and isn't any more. Nothing happens in
+    /// that chat again before Corvy is quit, so that is the last chance to write it down.
+    #[test]
+    fn what_could_not_be_written_down_is_when_corvy_is_quit() {
+        let c = Corvy::new();
+        let may = |mode| std::fs::set_permissions(c.dir.path(), std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+        c.outbox.post(CHAT, vec![Out { waits: true, ..out("1", "One") }], None);
+        may(0o500);
+        c.outbox.take_back(CHAT, "1", "One").unwrap();
+        c.outbox.finish(Duration::ZERO);
+        assert_eq!(c.written().len(), 1, "it still can't be");
+        may(0o700);
+        c.outbox.finish(Duration::ZERO);
+        assert_eq!(c.written().len(), 0);
     }
 
     #[test]

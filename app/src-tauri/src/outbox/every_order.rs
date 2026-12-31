@@ -1502,7 +1502,7 @@ const SEVERAL: [&str; 8] = [
     "hi ho trouble back", "hi ho trouble patience", "hi ho trouble again", "hi ho sleep patience", "hi ho twice",
     "picture hi trouble", "voice hi trouble", "later hi back",
 ];
-const SEPARATE: [&str; 2] = ["hi yo trouble", "hi too trouble"];
+const SEPARATE: [&str; 3] = ["hi yo trouble", "hi yo full back", "hi too trouble"];
 /// Too many orders to go through all of them.
 const MIXED: [&str; 6] = [
     "hi picture song voice yo later ho trouble trouble trouble trouble trouble crash crash back back back anew anew again again again patience sleep twice",
@@ -1603,6 +1603,15 @@ fn it_says_so_if_it_can_not_write_down_that_something_is_taken_back() {
 #[test]
 fn it_says_so_too_if_it_can_not_look_what_is_written_down() {
     stays_right("hi shut back", &[Press, Goes(Window, Well), TakeBack("1-0"), Shut, Goes(Window, Well), Goes(Window, Well)]);
+}
+
+/// While the disk was full something was taken back. When there was room again only the
+/// chat was written down where something happened next, and it would still have gone.
+#[test]
+fn what_could_not_be_written_down_is_as_soon_as_it_can_in_all_chats() {
+    stays_right("hi yo full back", &[
+        Press, Goes(Window, Well), Goes(ADA, Well), Press, Goes(Window, Well), TakeBack("2-0"), Full, Goes(Window, Well), Goes(Window, Well), NotFull, Goes(ADA, Well),
+    ]);
 }
 
 /// On a full disk nothing can be noted beside a recording either.
