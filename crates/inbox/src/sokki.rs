@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 /// Where Sokki is. `LOCAL_INBOX_SOKKI`: somewhere else, for tests.
@@ -86,6 +86,33 @@ pub fn memory_free() -> bool {
     let level = Command::new("/usr/sbin/sysctl").args(["-n", "kern.memorystatus_level"]).output();
     let level = level.ok().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u32>().ok());
     level.is_none_or(|l| l >= 30)
+}
+
+/// Whether this Mac can have Sokki's language model, which sorts chats and tidies
+/// transcripts. Sokki has none for Intel, and offers it from 12 GB of memory on.
+pub fn model_fits() -> bool {
+    static FITS: LazyLock<bool> = LazyLock::new(|| {
+        let asked = Command::new("/usr/sbin/sysctl").args(["-n", "hw.optional.arm64", "hw.memsize"]).output();
+        asked.is_ok_and(|o| fits(&String::from_utf8_lossy(&o.stdout)))
+    });
+    *FITS
+}
+
+/// `sysctl`: a line for each of the two. An Intel Mac doesn't know the first.
+fn fits(sysctl: &str) -> bool {
+    let said: Vec<u64> = sysctl.lines().filter_map(|l| l.trim().parse().ok()).collect();
+    matches!(said[..], [1, memory] if memory >= 12 << 30)
+}
+
+/// What the last section of the settings offers: nothing to whoever has Sokki.
+pub fn offer() -> Option<Offer> {
+    (!app_there()).then(|| Offer { model: model_fits() })
+}
+
+#[derive(serde::Serialize)]
+pub struct Offer {
+    /// Its language model too.
+    model: bool,
 }
 
 /// Longest one run may take. Long voice messages take seconds.
@@ -340,6 +367,15 @@ mod tests {
         std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         p
+    }
+
+    #[test]
+    fn the_language_model_is_offered_only_where_it_runs() {
+        let with = |memory: u64| format!("1\n{memory}\n");
+        assert!(fits(&with(16 << 30)) && fits(&with(12 << 30)));
+        assert!(!fits(&with(8 << 30)));
+        assert!(!fits(&format!("{}\n", 64u64 << 30)), "Intel: sysctl knows only the memory");
+        assert!(!fits(""));
     }
 
     #[test]

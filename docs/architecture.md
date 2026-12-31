@@ -472,8 +472,10 @@ The indexer has four more threads:
   with the names of the people in the chat as a hint; the words as heard stay in
   `transcripts.raw`, the words put right in `transcripts.fixes`. A result with fewer than half the words
   is not taken. Without Sokki's language model that waits; every hour it is
-  looked for again. With `ask_claude` in `settings.json` (the setting
-  `voice-check`), it is `--web` instead: the user's Claude Code checks the text.
+  looked for again. Sokki has none for Intel and offers it from 12 GB of memory on, so
+  elsewhere the settings don't promise it (`model_fits` in `sokki.rs`). With `ask_claude`
+  in `settings.json` (the setting `voice-check`), it is `--web` instead: the user's
+  Claude Code checks the text.
   Chats and networks that are kept from agents are left out of that and tidied
   here, and so is everything while `agent-access.json` can't be read. Where the
   check fails, the message is tidied here and checked later, up to three times

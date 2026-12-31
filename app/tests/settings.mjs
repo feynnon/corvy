@@ -12,7 +12,7 @@ const LIST = [...code.slice(code.indexOf('pub const SWITCHES')).matchAll(/Switch
   .map(([, name, part, title, about, field, guard]) => ({ name, part: words[part], title, about, protects_you: guard === 'Some', on: usual.includes(`${field}: true`), usually: usual.includes(`${field}: true`), waits: null, helps: null, changed: null, note: null }));
 const NETWORKS = ['linkedin', 'signal', 'whatsapp'].map((n) => ({ name: `agents.${n}`, network: n, part: 'Accounts', title: `Agents may read ${n}`, about: '', protects_you: true, on: true, usually: true, waits: null, helps: null, changed: null, note: null }));
 
-const it = { list: [...LIST, ...NETWORKS], told: [], terminal: { is: 'missing' }, broken: null, trouble: [] };
+const it = { list: [...LIST, ...NETWORKS], offer: null, told: [], terminal: { is: 'missing' }, broken: null, trouble: [] };
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 const find = (name) => it.list.find((s) => s.name === name);
 export const agentAccess = () => it.list.filter((s) => s.network && !s.on).map((s) => s.network);
@@ -22,8 +22,8 @@ export const switchTo = (name, on) => { find(name).on = on; };
 
 export function setting(cmd, args) {
   switch (cmd) {
-    case 'settings': if (it.late) { const old = structuredClone({ list: it.list, trouble: it.trouble }), { late } = it; it.late = 0; return pause(late).then(() => old); }
-      return { list: it.trouble.length ? it.list.filter((s) => s.network) : it.list, trouble: it.trouble };
+    case 'settings': if (it.late) { const old = structuredClone({ list: it.list, trouble: it.trouble, offer: it.offer }), { late } = it; it.late = 0; return pause(late).then(() => old); }
+      return { list: it.trouble.length ? it.list.filter((s) => s.network) : it.list, trouble: it.trouble, offer: it.offer };
     case 'set_setting': if (it.slow) { const { slow } = it; it.slow = 0; return pause(slow).then(() => setting(cmd, args)); }
       if (it.broken) throw it.broken; Object.assign(find(args.name), { on: args.on, changed: null, note: null }); if (it.halfway) throw it.halfway; return {};
     // An answer counts only for the note that was seen, as in the app.
@@ -249,16 +249,47 @@ export async function settingUp({ page, check, out, calls, latest, accounts, kep
   await bar.click();
 
   // What is on but can't happen says so, and what helps.
-  Object.assign(find('voice-text'), { waits: 'Needs Sokki, a free app.', helps: 'get-sokki' });
-  Object.assign(find('voice-check'), { waits: 'Needs Sokki, which writes the voice messages down first.' });
+  Object.assign(find('sort-chats'), { waits: 'Needs the language model that Sokki loads for meetings.', helps: 'open-sokki' });
   await bar.click();
-  await row('voice-text').getByRole('button', { name: 'Get Sokki' }).click();
+  const sokki = box.getByRole('region', { name: 'More with Sokki' });
+  await row('sort-chats').getByRole('button', { name: 'Open Sokki' }).click();
   await page.waitForTimeout(100);
-  check(calls.includes('show_sokki') && (await knob('voice-text').count()) === 0 && (await knob('voice-check').isDisabled()) && (await row('voice-check').innerText()).includes('Anthropic'), 'without Sokki it offers Sokki, and still says what the check would send');
+  check(latest.show_sokki?.page === false && (await row('sort-chats').innerText()).includes('Needs the language model') && !(await sokki.count()), 'whoever has Sokki is told what helps there, and nobody tells them that it exists');
+
+  // Without Sokki: said once, at the end. The app is seen to be there or gone when the
+  // user comes back to the window.
+  const back = () => page.evaluate(() => dispatchEvent(new Event('focus')));
+  Object.assign(find('sort-chats'), { waits: 'Needs Sokki, a free app, and its language model on this Mac.', helps: 'get-sokki' });
+  Object.assign(find('voice-check'), { waits: 'Needs Sokki, a free app that looks for such words with your Claude.' });
+  it.offer = { model: true };
+  await back();
+  await sokki.waitFor();
+  check((await box.locator('h2').allInnerTexts()).at(-1) === 'More with Sokki' && (await box.getByRole('button', { name: 'Get Sokki' }).count()) === 1, 'without Sokki the last section says what it adds, with the only button for it');
+  check((await sokki.locator('li').count()) === 3 && /from the makers of this app\. You don’t need it/.test(await sokki.innerText()) && /sokki\.org.*5\sGB/.test(await sokki.innerText()), 'whose app it is, that nobody needs it, where the button leads and how much it loads');
+  check((await row('sort-chats').innerText()).includes('With Sokki') && (await knob('sort-chats').count()) === 0 && !(await row('sort-chats').getByRole('button').count()) && !(await row('sort-chats').innerText()).includes('Needs'), 'what takes Sokki says only that');
+  check((await knob('voice-check').isDisabled()) && (await row('voice-check').innerText()).includes('Anthropic'), 'and the check still says what it would send');
+  const shown = calls.length;
+  await sokki.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: join(out, '4-settings-sokki.png') });
+  check(!calls.slice(shown).includes('show_sokki') && !(await sokki.locator('a, img[src^="http"]').count()), 'looking at it asks nobody');
+  await sokki.getByRole('button', { name: 'Get Sokki' }).click();
+  await page.waitForTimeout(100);
+  check(latest.show_sokki.page === true, 'only a click opens its page');
+  it.offer = null;
+  Object.assign(find('sort-chats'), { waits: null, helps: null });
+  await back();
+  await sokki.waitFor({ state: 'detached' });
+  check(await on('sort-chats'), 'back with Sokki, the section is gone and the switch is there');
+  // On a Mac that can't have its language model it promises only the rest.
+  it.offer = { model: false };
+  await bar.click();
+  await bar.click();
+  await sokki.waitFor();
+  check((await sokki.locator('li').allInnerTexts()).join() === 'Dictating in every other app, too.' && !/5\sGB/.test(await sokki.innerText()), 'where its language model can’t run, nothing is said of what takes it');
   await byCommand(() => { find('voice-check').on = true; });
   await page.waitForFunction(() => !document.querySelector('[data-id="voice-check"] .switch').disabled);
   check(true, 'what protects the user can always be turned off');
-  await byCommand(() => { find('voice-check').on = false; for (const n of ['voice-text', 'voice-check']) Object.assign(find(n), { waits: null, helps: null }); });
+  await byCommand(() => { it.offer = null; Object.assign(find('voice-check'), { on: false, waits: null }); });
 
   // A file that can't be read takes only its own settings away, and says so.
   await byCommand(() => { it.trouble = ['/data/settings.json can’t be read.']; });

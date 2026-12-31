@@ -445,6 +445,9 @@ fn waits(name: &str, store: &Store) -> Option<(Cow<'static, str>, &'static str)>
             "Waits: Claude didn’t answer the last time. It isn’t installed on this Mac, nobody is signed in to it, or its limit is reached. Until then the text stays as it was written down.",
             "",
         ),
+        "sort-chats" if sokki::Model::installed().is_none() && !sokki::model_fits() => {
+            says("Not on this Mac: the language model for it needs Apple silicon and 12 GB of memory. You sort chats yourself.", "")
+        }
         "sort-chats" if sokki::Model::installed().is_none() => {
             says(if there { "Needs the language model that Sokki loads for meetings." } else { "Needs Sokki, a free app, and its language model on this Mac." }, get)
         }

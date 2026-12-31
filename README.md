@@ -17,9 +17,10 @@ readable by you and by your AI agents. Nothing passes through anyone else's clou
 For macOS 15 or later. Everything it needs is in the app; [more on installing](#installing-updating-uninstalling).
 
 **Better with [Sokki](https://sokki.org), but it works without.** Two things need that
-app beside Corvy: tidying up the text of voice messages, and sorting new chats into Work
-and Private. Without Sokki that text stays as it was heard, and you sort chats yourself.
-Everything else is the same.
+app, by the makers of this one, beside Corvy: tidying up the text of voice messages, and
+sorting new chats into Work and Private. They take Sokki's language model, so a Mac with
+Apple silicon and 12 GB of memory. Without it that text stays as it was heard, and you sort
+chats yourself. Everything else is the same.
 
 ## What it does
 

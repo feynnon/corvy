@@ -71,18 +71,34 @@ const settingsPage = (() => {
     return r.box;
   }
 
-  const SOKKI = { 'get-sokki': 'Get Sokki', 'open-sokki': 'Open Sokki' };
+  const showSokki = (text, page) => button(text, () => invoke('show_sokki', { page }).catch((e) => notice(String(e), true)));
   function settingRow(s) {
     // Something that is on but can't happen has what helps in place of its
-    // switch. What protects the user can always be turned off.
-    const helps = !s.protects_you && s.on && s.helps;
+    // switch. What protects the user can always be turned off. If Sokki isn't
+    // here, it only says so: the last section has the button, once for all.
+    const helps = !s.protects_you && s.on && s.helps, without = helps === 'get-sokki';
     return row(s.name, {
-      title: s.title, tag: s.protects_you && 'Leaves this Mac', changed: s.changed, note: s.note,
-      about: s.waits && !s.protects_you ? s.waits : s.about,
+      title: s.title, tag: s.protects_you ? 'Leaves this Mac' : without && 'With Sokki', changed: s.changed, note: s.note,
+      about: s.waits && !s.protects_you && !without ? s.waits : s.about,
       more: s.protects_you && s.waits,
-      controls: helps && { key: helps, make: () => button(SOKKI[helps], () => invoke('show_sokki', { page: helps === 'get-sokki' }).catch((e) => notice(String(e), true))) },
+      controls: helps && !without && { key: helps, make: () => showSokki('Open Sokki', false) },
       on: helps ? null : s.on, off: s.protects_you && !s.on && !!s.waits,
     });
+  }
+
+  // The one place that offers Sokki, and only to those who don't have it. `model`:
+  // this Mac can also have its language model.
+  function sokki({ model }) {
+    const line = (sign, text) => el('li', {}, drawing(sign), el('span', { text }));
+    return el('div', { class: 'srow sokki', 'data-id': 'sokki' }, el('img', { src: 'sokki.svg', alt: '' }),
+      el('div', { class: 'words' }, el('div', { class: 'title' }, el('span', { text: 'Sokki' })),
+        el('p', { text: 'Writes down what is said, on this Mac. Free, open source and from the makers of this app. You don’t need it. It adds:' }),
+        el('ul', {},
+          model && line('move', 'New chats sorted into Work and Private.'),
+          model && line('text', 'The text of long voice messages without the ums, in paragraphs.'),
+          line('dictate', 'Dictating in every other app, too.')),
+        el('p', { text: 'Opens sokki.org. Sokki loads about 1\u00a0GB for speech.' + (model ? ' The first two also need its language model: 5\u00a0GB more, in Sokki under Models.' : '') })),
+      el('div', { class: 'controls' }, showSokki('Get Sokki', true)));
   }
 
   // --- accounts, and whether agents may read them -----------------------------
@@ -169,6 +185,7 @@ const settingsPage = (() => {
       accounts.unshift(now.head);
       if (kept) { now.kept.textContent = kept; accounts.push(now.kept); }
     } else parts.delete('Accounts');
+    if (now.offer) parts.set('More with Sokki', [now.sokki ||= sokki(now.offer)]);
     for (const [title, rows] of parts) {
       let card = now.cards.get(title);
       if (!card) {
@@ -189,11 +206,12 @@ const settingsPage = (() => {
 
   async function load() {
     const mine = ++now.asked;
-    const got = await invoke('settings').catch((e) => ({ list: now.list, trouble: [String(e)] }));
+    const got = await invoke('settings').catch((e) => ({ list: now.list, trouble: [String(e)], offer: now.offer }));
     // Only the newest answer counts, and none from before a switch was moved:
     // it would jump back. When it is saved, the list is asked for again.
     if (!now.open || mine !== now.asked || now.saving) return;
     now.list = got.list;
+    now.offer = got.offer;
     now.loaded = true;
     now.trouble.replaceChildren(...got.trouble.map((text) => el('p', { text })));
     draw();
@@ -208,7 +226,7 @@ const settingsPage = (() => {
     stopRecording();
     hush();
     // Without an open chat its keys do nothing, and nothing counts as read.
-    Object.assign(now, { open: true, at, loaded: false, back: state.chat, list: [], rows: new Map(), cards: new Map(), wrong: new Map() });
+    Object.assign(now, { open: true, at, loaded: false, back: state.chat, list: [], offer: null, sokki: null, rows: new Map(), cards: new Map(), wrong: new Map() });
     state.chat = state.info = null;
     now.say = el('div', { class: 'say' });
     now.trouble = el('div', { class: 'error', role: 'alert' });
@@ -242,6 +260,9 @@ const settingsPage = (() => {
     if (now.back) openChat(now.back);
     else $('chat').replaceChildren(grip(), el('div', { class: 'empty', text: 'Pick a chat.' }));
   }
+
+  // Back from somewhere else, maybe with Sokki.
+  addEventListener('focus', () => now.open && load());
 
   const mark = () => $('settings').setAttribute('aria-current', String(now.open));
 

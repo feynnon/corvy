@@ -20,6 +20,7 @@
 # copy's folder `speech`. With voice messages turned on in the copy's settings, and in a
 # chat that takes them, it also records one, plays it muted and discards it.
 # OPEN=settings opens the settings and prints how each is set.
+# SOKKI=none is a Mac without Sokki: the settings then have a section that offers it.
 set -euo pipefail
 here="$(cd "$(dirname "$0")/../.." && pwd)"
 # From tauri build, or else from scripts/build-app.sh.
@@ -35,7 +36,7 @@ if $slow; then
   trap 'pkill -CONT -f "$bridges" || true' EXIT
   pkill -STOP -f "$bridges"
 fi
-open -g -n -W ${1:+--env "LOCAL_INBOX_WINDOW_AT=$1"} ${copy:+--env "LOCAL_INBOX_DATA=$copy"} ${OPEN:+--env "LOCAL_INBOX_OPEN=$OPEN"} ${MICROPHONE:+--env "LOCAL_INBOX_MICROPHONE=$MICROPHONE"} --env "LOCAL_INBOX_SELFTEST=$out" "$app"
+open -g -n -W ${1:+--env "LOCAL_INBOX_WINDOW_AT=$1"} ${copy:+--env "LOCAL_INBOX_DATA=$copy"} ${OPEN:+--env "LOCAL_INBOX_OPEN=$OPEN"} ${MICROPHONE:+--env "LOCAL_INBOX_MICROPHONE=$MICROPHONE"} ${SOKKI:+--env LOCAL_INBOX_SOKKI=/nowhere --env LOCAL_INBOX_TRANSCRIBER=/nowhere} --env "LOCAL_INBOX_SELFTEST=$out" "$app"
 jq . "$out"
 jq -e '.ms_until_shown | .networks < 3000 and .list < 3000' "$out" >/dev/null || { echo "FAIL: the window stayed empty too long" >&2; exit 1; }
 if [[ "${OPEN:-}" != settings ]]; then

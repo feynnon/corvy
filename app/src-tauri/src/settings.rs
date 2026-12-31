@@ -3,6 +3,7 @@
 
 use inbox::config;
 use inbox::settings::{self, By, What};
+use inbox::sokki;
 use inbox::store::Store;
 use inbox::terminal;
 use serde_json::{json, Value};
@@ -16,10 +17,10 @@ fn changing(f: impl FnOnce(&Store) -> anyhow::Result<()>) -> Res {
     Ok(Value::Null)
 }
 
-/// Every setting and how it is now, and why some are missing.
+/// Every setting and how it is now, why some are missing, and what Sokki would add.
 #[tauri::command(async)]
 pub fn settings() -> Res {
-    with_reader(settings::list).map(|(list, trouble)| json!({ "list": list, "trouble": trouble }))
+    with_reader(settings::list).map(|(list, trouble)| json!({ "list": list, "trouble": trouble, "offer": sokki::offer() }))
 }
 
 #[tauri::command(async)]

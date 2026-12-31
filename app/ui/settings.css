@@ -25,6 +25,11 @@
 .srow p.bad { color: var(--alert); }
 .srow .controls { display: flex; align-items: center; gap: 12px; flex-shrink: 0; margin-left: 12px; }
 .page .btn:disabled { opacity: .5; }
+.srow.sokki { align-items: flex-start; }
+.sokki img { flex-shrink: 0; width: 32px; height: 32px; }
+.sokki ul { display: grid; gap: 4px; margin: 8px 0; padding: 0; list-style: none; color: var(--soft); font-size: var(--size-small); line-height: 1.45; }
+.sokki li { display: flex; gap: 8px; }
+.sokki li .kind { flex-shrink: 0; width: 14px; height: 14px; margin: 2px 0 0; }
 .changed { display: flex; align-items: center; gap: 8px; margin-top: 4px; color: var(--soft); font-size: var(--size-small); }
 .changed::before { content: ''; flex-shrink: 0; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 .link { all: unset; margin: -4px; padding: 4px; border-radius: var(--r-tag); color: var(--accent); font-weight: 500; }
