@@ -4,9 +4,9 @@ import { join } from 'node:path';
 
 // `mood` is what becomes of what is sent: 'takes', 'away' (nobody is there),
 // 'refuses', or 'silent' (nothing is heard of it). `outs`: what waits, by chat;
-// `there`: what the index has by now; `posts`: each ↩, as it came; `full`:
-// nothing can be written down.
-export const server = { mood: 'takes', reason: null, n: 0, outs: new Map(), there: new Map(), posts: [], taken: [], known: new Set(), full: false };
+// `there`: what the index has by now; `posts`: each ↩, as it came; `asked`: these and
+// what else is asked of it; `full`: nothing can be written down.
+export const server = { mood: 'takes', reason: null, n: 0, outs: new Map(), there: new Map(), posts: [], taken: [], asked: [], known: new Set(), full: false };
 const outsOf = (chat) => server.outs.get(chat) || [];
 const said = (chat) => ({ chat_id: chat, n: ++server.n, out: outsOf(chat).map(({ packed, ...o }) => o) });
 
@@ -38,6 +38,7 @@ function asIndexed(o) {
 
 export function posting(cmd, args, sent) {
   const { chatId: chat } = args;
+  if (['post', 'again', 'take_back'].includes(cmd)) server.asked.push(cmd);
   if (cmd === 'post' && server.hold) return server.hold.then(() => posting(cmd, args, sent));
   switch (cmd) {
     case 'post': {
@@ -158,6 +159,23 @@ export async function sending({ page, check, out, sent, chats, open }) {
   check(await comes(async () => !(await below())) && sent.filter((s) => s.text === 'Too much for them').length === 1, 'another try sends the same one, not a second');
   await news();
   check((await last()) === 'Too much for them' && !(await top()).includes('Not sent'), 'and then it is a message like any other');
+
+  // ↩ hasn't reached Rust yet when you press Try again: it doesn't overtake it.
+  server.mood = 'refuses';
+  await press('Once more');
+  await page.locator('.unsent.bad').waitFor();
+  server.mood = 'takes';
+  server.hold = new Promise((r) => { server.let_go = r; });
+  server.asked = [];
+  await press('Before that');
+  await page.locator('.unsent').getByText('Try again').click();
+  await page.waitForTimeout(100);
+  const early = server.asked.join();
+  server.let_go();
+  server.hold = null;
+  check(await comes(() => server.asked.at(-1) === 'again') && early === 'post', 'Try again waits for the ↩ that was pressed before it ' + early);
+  await comes(async () => !(await below()));
+  await news();
 
   // Nobody is there: all wait, in their order, and one try is for all.
   server.mood = 'away';

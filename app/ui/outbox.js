@@ -185,7 +185,7 @@ async function tryAgain(chat, outs) {
   lookAgain(chat, outs);
   const known = outs.filter((o) => o.posted), rest = outs.filter((o) => !o.posted);
   if (rest.length) hand(chat, rest);
-  for (const o of known) await invoke('again', { chatId: chat, id: o.id }).then(heard, (e) => notice(String(e), true));
+  for (const o of known) await inTurn('again', { chatId: chat, id: o.id }).then(heard, (e) => notice(String(e), true));
 }
 
 let mayStillGo = 0; // how often Rust said so of something that was taken back
