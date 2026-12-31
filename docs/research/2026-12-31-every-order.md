@@ -5,12 +5,13 @@ goes twice. Its tests go through the orders somebody thought of. Go through all 
 itself and not a model of it, and repair what turns up.
 
 **Result:** in no order did the queue lose a message, and after a crash, a restart or a lost answer none went out under a
-second number. Ten mistakes were found where two things meet in the same moment. Mostly Corvy then said something wrong
+second number. Eleven mistakes were found where two things meet in the same moment. Mostly Corvy then said something wrong
 about a message ("Not sent", "back in the field"), and whoever believes that sends it again. All are repaired, each with a
 test of its own. Seven turned up in the orders or in what they need to know; three (8 to 10) a second pair of eyes found
-in the first repairs, one of them in the window, where these tests don't look. The merge gate now goes through 85,000
-orders of 24 small plans (67,000 different states) and 1,500 long ones at random, in 7 to 10 seconds beside the other
-tests. Of 27 mistakes built in on purpose it finds 25; the last two change nothing that matters.
+in the first repairs, one of them in the window, where these tests don't look; the last (11) came from longer runs with
+other numbers. The merge gate now goes through 105,000 orders of 25 small plans (78,000 different states) and 1,500 long
+ones at random, in 8 to 10 seconds beside the other tests. Of 27 mistakes built in on purpose it finds 25; the last two
+change nothing that matters.
 
 ## What must hold
 
@@ -20,7 +21,8 @@ Checked after every single step:
    be there twice. Corvy says so when it is taken back. A recording has one number for good, so even then it is there once.
 2. What was handed over is at the server, waits, stands there as not sent, or was taken back. *But:* if nothing can be written
    down, it is gone when Corvy ends. Corvy says so before.
-3. What was taken back doesn't go out. If it may have gone already, or may go at the next start, Corvy says so.
+3. What was taken back doesn't go out. If it may have gone already, or may go at the next start, Corvy says so. What is out
+   in this moment can't be taken back.
 4. In one chat the server gets them in the order they were written. What is tried again counts as written now. Two who write
    at the same time have no order between them.
 5. When all trouble is over, nothing waits for ever, nobody goes round in circles, and the window shows what is in the queue
@@ -71,6 +73,7 @@ and needs nothing of the app besides `drafts.rs`. A second one who hands over me
 | 8 | The window looked at the words only after it had asked for them back. If they were parted from their file meanwhile (1), they were gone, or with several files went all the same | – |
 | 9 | The file couldn't be read while something was taken back: it may still be in there, and nobody said so (5 only thought of a full disk) | 6 |
 | 10 | The same as 2 with a full disk: that the recording may have gone couldn't be written down, and was forgotten | 19 |
+| 11 | With a full disk something was sent or taken back. When there was room again, only the chat was written down where something happened next: after quitting and starting, the other one called it not sent, or sent what was taken back | 11 |
 
 8 was found by reading, and has its tests in `outbox.mjs`. 2, 3 and 10 are only about recordings that are sent as voice
 messages, which is off at first. Sent again they would have had the same number, so the server would have taken them once.
@@ -85,7 +88,7 @@ Built in one at a time, tests run, taken out again:
 | sends first and writes it down after that | yes | 7 |
 | doesn't write down that it is out | yes | 6 |
 | taking back doesn't look at `unsure` | yes | 9 |
-| taking back doesn't look whether it is out | yes ¹ | 13 |
+| taking back doesn't look whether it is out | yes ¹ | 6 |
 | a sender doesn't look whether it is still wanted | yes | 8 |
 | goes by the number, not by which ↩ it was | yes ¹ | 9 |
 | Try again leaves it at its old place | yes | 13 |
@@ -94,14 +97,14 @@ Built in one at a time, tests run, taken out again:
 | a no stops all that wait | yes | 10 |
 | taking back doesn't start those behind it | yes | 6 |
 | a sender ends without saying so | yes | 7 |
-| the user doesn't end a pause | yes ¹ | 12 |
+| the user doesn't end a pause | yes ¹ | 9 |
 | taking back doesn't end a pause | yes ¹ | 12 |
 | nobody asks how long the Mac slept | yes | 14 |
 | the Mac sleeps while a file is made ready, and it goes all the same | yes ¹ | 5 |
 | nobody asks how long Corvy was closed | no ³ | – |
 | the index takes what is out just now | no ² | – |
 | files that a restart took are left out silently | yes | 2 |
-| what couldn't be written before is forgotten | yes, at random ¹ | 15 |
+| what couldn't be written before is forgotten | yes ¹ | 13 |
 | the draft stays beside what was sent | yes | 4 |
 | writes into the file itself, not beside it | yes | – |
 | a lost answer counts as a no | yes | 8 |
@@ -113,7 +116,7 @@ Built in one at a time, tests run, taken out again:
 ² That line of the code only saves work: without it the message is taken off the queue a moment earlier, and all is well.
 ³ The next line that asks, before it goes, catches it: it isn't sent, only the reason says that the Mac slept.
 
-Each of the ten repairs was taken out again as well: its own test fails.
+Each of the eleven repairs was taken out again as well: its own test fails.
 
 ## What it doesn't see
 
@@ -125,7 +128,7 @@ Each of the ten repairs was taken out again as well: its own test fails.
   thread meanwhile isn't there.
 - **The window.** Its commands come one after the other, as `outbox.js` hands them over; what it does between a question and
   the answer (8) and what it draws is for `ui-smoke.mjs`. Making files ready (`attach.rs`) and recordings (`voice.rs`) are
-  made up.
+  made up. What was taken back is a draft 0.2 seconds later (`reply.js`); a crash in between isn't here.
 - **Between two locks** a thread goes on in one piece. That is right as long as threads share something only under a lock;
   the one flag without a lock (`warned`) is only used within one.
 - More messages than the plans have: one or two in every order, up to seven at random.
