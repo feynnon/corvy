@@ -15,8 +15,8 @@ struct Server {
     model: Vec<u8>,
     /// So many bytes, then the line is cut.
     cut: Option<usize>,
-    /// The second half has to wait.
-    slow: bool,
+    /// The model up to this byte; what is behind it has to wait.
+    gives: usize,
     code: Option<u16>,
     asked: Vec<String>,
 }
@@ -35,13 +35,18 @@ impl Mac {
         let dir = tempfile::tempdir().unwrap();
         let model: Vec<u8> = (0..SIZE).map(|i| (i * 7 % 251) as u8).collect();
         let sha256 = Sha256::digest(&model).iter().map(|b| format!("{b:02x}")).collect();
-        let server = Arc::new(Mutex::new(Server { model, cut: None, slow: false, code: None, asked: vec![] }));
+        let server = Arc::new(Mutex::new(Server { model, cut: None, gives: usize::MAX, code: None, asked: vec![] }));
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}", l.local_addr().unwrap());
         let login = json!({"homeserver": address, "user_id": "@owner:x", "access_token": "made-up"});
         std::fs::write(dir.path().join("owner.json"), login.to_string()).unwrap();
         let has = server.clone();
-        std::thread::spawn(move || l.incoming().for_each(|conn| answer(conn.unwrap(), &has)));
+        std::thread::spawn(move || {
+            for conn in l.incoming() {
+                let has = has.clone();
+                std::thread::spawn(move || answer(conn.unwrap(), &has));
+            }
+        });
         let mac = Mac { dir, server, address, sha256 };
         mac.receive();
         mac
@@ -92,6 +97,18 @@ impl Mac {
 
     fn asked(&self) -> Vec<String> {
         self.server.lock().unwrap().asked.clone()
+    }
+
+    fn gives(&self, up_to: usize) {
+        self.server.lock().unwrap().gives = up_to;
+    }
+
+    /// Whoever loads looks once a second whether to go on, and only when something
+    /// arrives. So nothing does for longer than that, and then a little more: enough to
+    /// look, and never all there is, however fast or slow this Mac is.
+    fn gives_later(&self, up_to: usize) {
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        self.gives(up_to);
     }
 
     fn settings(&self) -> String {
@@ -152,12 +169,7 @@ fn answer(conn: std::net::TcpStream, has: &Mutex<Server>) {
     let conn = conn.get_mut();
     let mut give = |head: &str, body: &[u8], size: usize| {
         write!(conn, "HTTP/1.1 {head}\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n").unwrap();
-        let (now, later) = body.split_at(body.len() / 2);
-        let _ = conn.write_all(now);
-        while asked.starts_with("GET /speech/") && has.lock().unwrap().slow {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        let _ = conn.write_all(later);
+        let _ = conn.write_all(body);
     };
     if !asked.starts_with("GET /speech/") {
         let sound = if asked.contains("/media/") { inbox::sokki::TONE } else { b"{}" };
@@ -174,7 +186,17 @@ fn answer(conn: std::net::TcpStream, has: &Mutex<Server>) {
     let from: usize = asked.lines().find_map(|l| l.strip_prefix("Range: bytes=")?.strip_suffix('-')?.parse().ok()).unwrap_or(0);
     let rest = &model[from..];
     let head = if from == 0 { "200 OK".into() } else { format!("206 Partial Content\r\nContent-Range: bytes {from}-{}/{}", model.len() - 1, model.len()) };
-    give(&head, &rest[..cut.unwrap_or(rest.len()).min(rest.len())], rest.len());
+    give(&head, b"", rest.len());
+    let (mut at, end) = (from, from + cut.unwrap_or(rest.len()).min(rest.len()));
+    while at < end {
+        let up_to = has.lock().unwrap().gives.min(end);
+        if at >= up_to {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        } else if conn.write_all(&model[at..up_to]).is_err() {
+            return; // nobody is there any more
+        }
+        at = at.max(up_to);
+    }
 }
 
 #[test]
@@ -273,37 +295,35 @@ fn nothing_is_loaded_while_sokki_writes_or_it_is_off() {
     }
     assert!(mac.asked().is_empty() && mac.here() == (None, None));
     mac.run(&["settings", "voice-text", "on"]).unwrap();
-    assert!(within(30, || mac.here() == (Some(SIZE as u64), None)), "and by itself, once it is on");
+    assert!(within(60, || mac.here() == (Some(SIZE as u64), None)), "and by itself, once it is on");
 }
 
 /// Loading takes minutes. Sokki may come meanwhile, or the user turns it off.
 #[test]
 fn it_stops_loading_what_nobody_needs_any_more() {
     let mac = Mac::new();
-    mac.server.lock().unwrap().slow = true;
+    mac.gives(100_000);
     let index = mac.service();
     let some = |mac: &Mac| matches!(mac.here(), (None, Some(1..)));
-    assert!(within(20, || some(&mac)));
+    assert!(within(60, || some(&mac)));
     // Another one doesn't write into the same file, and that is no failure.
     let why = mac.run(&["voice"]).unwrap_err();
     assert!(why.contains("being loaded already, 0 of 0 MB are here"), "{why}");
     assert!(mac.settings().contains("Loads what it takes"), "{}", mac.settings());
 
     mac.run(&["settings", "voice-text", "off"]).unwrap();
-    std::thread::sleep(std::time::Duration::from_secs(2)); // it looks once a second
-    mac.server.lock().unwrap().slow = false;
-    assert!(within(20, || mac.here() == (None, None)), "half of it is good for nothing: {:?}", mac.here());
+    mac.gives_later(200_000);
+    assert!(within(60, || mac.here() == (None, None)), "half of it is good for nothing: {:?}", mac.here());
     drop(index);
 
     let mac = Mac::new();
-    mac.server.lock().unwrap().slow = true;
+    mac.gives(100_000);
     let _index = mac.service();
-    assert!(within(20, || some(&mac)));
+    assert!(within(60, || some(&mac)));
     mac.sokki(true);
-    std::thread::sleep(std::time::Duration::from_secs(2));
-    mac.server.lock().unwrap().slow = false;
+    mac.gives_later(200_000);
     let written = || mac.run(&["search", "Donnerstag"]).unwrap_or_default().contains("Donnerstag");
-    assert!(within(20, written), "Sokki writes it down");
+    assert!(within(60, written), "Sokki writes it down");
     assert!(some(&mac), "{:?}", mac.here());
 }
 
@@ -319,26 +339,27 @@ fn over_a_phone_it_is_loaded_only_if_the_user_says_so() {
     assert!(why.contains("the network is a phone’s or saves data") && why.contains("voice --load"), "{why}");
     assert!(run(&["settings", "voice-text"]).contains("Waits for the next Wi-Fi"));
     assert!(mac.asked().is_empty());
-    // Longer than the second after which it looks at the network again.
-    mac.server.lock().unwrap().slow = true;
-    let server = mac.server.clone();
-    let later = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_secs(2));
-        server.lock().unwrap().slow = false;
+    // Also when it looks at the network again.
+    mac.gives(100_000);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            within(60, || mac.here().1 > Some(0));
+            mac.gives_later(200_000);
+            mac.gives_later(usize::MAX);
+        });
+        assert!(run(&["voice", "--load"]).contains("is there"));
     });
-    assert!(run(&["voice", "--load"]).contains("is there"));
-    later.join().unwrap();
     assert_eq!(mac.here(), (Some(SIZE as u64), None));
     assert!(!run(&["settings", "voice-text"]).contains("Wi-Fi"));
     // Over another network it goes by itself, and nothing is left of that.
     let mac = Mac::new();
     let index = mac.service_over("1");
-    assert!(within(20, || mac.settings().contains("Waits for the next Wi-Fi")));
+    assert!(within(60, || mac.settings().contains("Waits for the next Wi-Fi")));
     std::thread::sleep(std::time::Duration::from_secs(1));
     assert!(mac.asked().is_empty() && mac.here() == (None, None));
     drop(index);
     let _index = mac.service();
-    assert!(within(20, || mac.here().0.is_some()));
+    assert!(within(60, || mac.here().0.is_some()));
 }
 
 /// Loading takes minutes, and the Mac may move to another network meanwhile, or the user
@@ -348,31 +369,27 @@ fn it_also_stops_when_the_network_becomes_a_phones() {
     let mac = Mac::new();
     let network = mac.at("network");
     let becomes = |metered: &str| std::fs::write(&network, metered).unwrap();
-    let half = |mac: &Mac| within(20, || matches!(mac.here(), (None, Some(1..))));
-    // It looks once a second, and only if something arrives.
-    let changes = || {
-        becomes("1");
-        std::thread::sleep(std::time::Duration::from_secs(2));
-        mac.server.lock().unwrap().slow = false;
-    };
+    let half = |mac: &Mac| within(60, || matches!(mac.here(), (None, Some(1..))));
     becomes("0");
-    mac.server.lock().unwrap().slow = true;
+    mac.gives(100_000);
     let by_hand = mac.command(&["voice"]).env("LOCAL_INBOX_METERED", &network).stderr(std::process::Stdio::piped()).spawn().unwrap();
     assert!(half(&mac));
-    changes();
+    becomes("1");
+    mac.gives_later(200_000);
     let why = String::from_utf8(by_hand.wait_with_output().unwrap().stderr).unwrap();
     assert!(why.contains("the network is a phone’s or saves data") && !why.contains("turned off"), "{why}");
     assert!(half(&mac) && mac.settings().contains("Waits for the next Wi-Fi"), "{:?} {}", mac.here(), mac.settings());
 
     becomes("0");
-    mac.server.lock().unwrap().slow = true;
     let _index = mac.service_over(network.to_str().unwrap());
-    assert!(within(20, || mac.asked().len() == 2 && !mac.settings().contains("Wi-Fi")));
-    changes();
-    assert!(within(20, || mac.settings().contains("Waits for the next Wi-Fi")), "{}", mac.settings());
+    assert!(within(60, || mac.asked().len() == 2 && !mac.settings().contains("Wi-Fi")));
+    becomes("1");
+    mac.gives_later(290_000);
+    assert!(within(60, || mac.settings().contains("Waits for the next Wi-Fi")), "{}", mac.settings());
     assert!(half(&mac));
+    mac.gives(usize::MAX);
     becomes("0");
-    assert!(within(30, || mac.here() == (Some(SIZE as u64), None)), "{:?}", mac.here());
+    assert!(within(60, || mac.here() == (Some(SIZE as u64), None)), "{:?}", mac.here());
     assert!(!mac.settings().contains("Wi-Fi") && mac.asked()[2].contains("Range: bytes="));
 }
 

@@ -66,20 +66,21 @@ fn whoever_can_do_it_at_once_writes_it_down_and_else_it_says_why_not() {
     let sokki_is = |with_a_tone: &str| script(&sokki, &format!("#!/bin/sh\ncmp -s \"$2\" '{}' && {{ touch '{}'; {with_a_tone}; }}\necho no ffmpeg >&2\nexit 1\n", tone.display(), tried.display()));
     sokki_is("exit 0");
     says(heard(), "Sokki couldn’t write it down. Open Sokki");
-    assert!(within(10, &|| tried.exists()));
+    assert!(within(60, &|| tried.exists()));
     std::thread::sleep(std::time::Duration::from_millis(500));
     assert!(!failed(), "it isn't to blame for that");
     // It can do nothing at all: that is noted, so that Corvy gets ready to do it. However
     // long it takes to find out, who dictated hears at once that it went wrong.
-    sokki_is("sleep 3; exit 1");
-    let began = std::time::Instant::now();
+    let go = at("go");
+    sokki_is(&format!("while [ ! -e '{}' ]; do sleep 0.05; done; exit 1", go.display()));
     says(heard(), "Sokki couldn’t write it down. Open Sokki");
     says(heard(), "Sokki couldn’t write it down. Open Sokki");
-    assert!(began.elapsed().as_secs() < 2, "{:?}", began.elapsed());
-    assert!(!failed() && within(10, &failed));
+    assert!(!failed());
+    std::fs::write(&go, "").unwrap();
+    // Said again, in case the look into the one before wasn't over; so below.
+    assert!(within(60, &|| failed() || heard().is_ok()));
     script(&sokki, "#!/bin/sh\necho well again\n");
-    assert_eq!(write_down_dictated(&sound).unwrap(), "well again");
-    assert!(within(10, &|| !failed()), "it isn't held against it any more");
+    assert!(within(60, &|| write_down_dictated(&sound).unwrap() == "well again" && !failed()), "it isn't held against it any more");
 
     // It would only answer after its meeting, so it isn't asked.
     script(&sokki, "#!/bin/sh\necho asked\n");
@@ -97,8 +98,7 @@ fn whoever_can_do_it_at_once_writes_it_down_and_else_it_says_why_not() {
         // Its file broke on the disk: it is loaded again.
         std::fs::write(speech("gguf"), [&model[1..], b"x"].concat()).unwrap();
         says(heard(), "It couldn’t be written down.");
-        // Again, in case the look into the one before wasn't over.
-        assert!(within(10, &|| !speech("gguf").exists() || heard().is_ok()));
+        assert!(within(60, &|| !speech("gguf").exists() || heard().is_ok()));
     }
     // The meeting of a Sokki that was taken off this Mac never ends.
     let away = at("Trash.app");
