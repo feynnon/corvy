@@ -42,6 +42,7 @@ bundle id): renaming it would lose people's logins.
 ```sh
 cargo test --workspace
 cd app && bun install && node tests/ui-smoke.mjs   # the window in headless WebKit; SCHEME=dark, OUT=folder for pictures
+PLANS="hi ho crash" cargo test -p corvy-app looks_around -- --nocapture   # sending in every order (outbox/every_order.rs)
 node app/tests/instant.mjs                         # what you do shows in the next picture; how: press.js, also in the built app
 app/tests/window.sh X,Y                            # the built app, on a display nobody looks at; macOS brings a window outside all of them back
 scripts/build-app.sh && tests/setup.sh build/$(uname -m)/Corvy.app   # installs it in folders of its own, 5 minutes
@@ -55,7 +56,9 @@ so if it fails. `instant.mjs` fails otherwise; its limits only ever go down
 ([why these](docs/research/2026-12-30-instant-send.md)).
 
 A change to the window comes with a check in `ui-smoke.mjs`; one to the index with a
-test beside the code. A button or a line of a menu that has a key shows it, from the
+test beside the code. One to `outbox.rs` or `drafts.rs`: think of what may happen in the
+same moment, and add it as a step or a plan to `outbox/every_order.rs`; it goes through
+every order ([how](docs/research/2026-12-31-every-order.md)). A button or a line of a menu that has a key shows it, from the
 table in `keys.js`. Whatever can be clicked has the hand from one rule in `style.css`
 and needs a `:hover` of its own; `pointer.mjs` finds what has none. The ring, the press
 and the hint come by themselves; `feel.mjs` finds what is too small or stays still. What is about the

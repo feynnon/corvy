@@ -315,7 +315,11 @@ they were written, and one chat never waits for another.
   that it has it.
 - **Nothing lost.** From ↩ until the server has it, a message lies in `drafts.json`
   beside the drafts. If that file can't be written, sending goes on without it, and the
-  window says that what waits is lost if you quit.
+  window says that what waits is lost if you quit. The same goes for what you take back
+  then: it says that it may be sent at the next start. A recording outlasts Corvy, so what
+  became of its message is written down beside it first (`note`).
+- **In every order.** A test goes through all orders of a few messages and what may happen
+  to them, a crash at each step included ([how](research/2026-12-31-every-order.md)).
 - **Nobody answers**: it is tried again for a minute, with longer and longer pauses.
   Then it says "Not sent", with Try again and Delete, and so do those behind it, because
   they were waiting for it. One Try again sends all of them. Any new ↩ in that chat wakes

@@ -1397,17 +1397,52 @@ fn holds_in_every_order(plans: &[&str]) {
     }
 }
 
-// --- to look for more ----------------------------------------------------------------
+// --- what is gone through at each check ------------------------------------------------
 
-/// In every order, or with RUNS=1000 so many at random:
+const ONE: [&str; 12] = [
+    "hi trouble crash", "hi full crash", "hi trouble sleep again", "hi quit trouble", "hi fine full crash", "typed hi back anew crash",
+    "song trouble back", "song crash back", "picture crash again back", "voice crash again", "voice trouble back anew", "broken hi again back",
+];
+const SEVERAL: [&str; 10] = [
+    "hi ho trouble back", "hi ho trouble patience", "hi ho trouble again", "hi ho sleep patience", "hi ho twice", "hi yo trouble",
+    "picture hi trouble", "voice hi trouble", "later hi back", "hi too trouble",
+];
+/// Too many orders to go through all of them.
+const MIXED: [&str; 6] = [
+    "hi picture song voice yo later ho trouble trouble trouble trouble trouble crash crash back back back anew anew again again again patience sleep twice",
+    "hi voice ho broken song trouble trouble trouble back back anew anew again again patience crash",
+    "typed hi ho hey yo trouble trouble trouble crash crash back back anew anew again again",
+    "hi voice song later full full crash back back anew trouble trouble again",
+    "hi song voice ho fine crash back trouble trouble again full",
+    "hi too later also voice trouble trouble trouble back anew again crash patience",
+];
+
+#[test]
+fn one_message_arrives_once_or_says_why_not_in_every_order() {
+    holds_in_every_order(&ONE);
+}
+
+#[test]
+fn several_arrive_in_theirs_in_every_order() {
+    holds_in_every_order(&SEVERAL);
+}
+
+#[test]
+fn and_so_they_do_in_long_ways_at_random() {
+    MIXED.iter().for_each(|asked| at_random(asked, &plan(asked), 0, 250));
+}
+
+/// To look for more, in every order or at random:
 /// PLANS="hi ho crash, voice back anew" cargo test -p corvy-app looks_around -- --nocapture
+/// RUNS=20000 FIRST=250 cargo test -p corvy-app looks_around -- --nocapture
 #[test]
 fn looks_around() {
-    let Ok(plans) = std::env::var("PLANS") else { return };
-    let plans: Vec<&str> = plans.split(", ").collect();
-    match from_shell("RUNS") {
+    let (plans, runs) = (std::env::var("PLANS").ok(), from_shell("RUNS"));
+    let plans: Vec<&str> = plans.as_ref().map_or(MIXED.to_vec(), |plans| plans.split(", ").collect());
+    match runs {
         Some(runs) => plans.iter().for_each(|asked| at_random(asked, &plan(asked), from_shell("FIRST").unwrap_or(0) as u64, runs as u64)),
-        None => holds_in_every_order(&plans),
+        None if std::env::var("PLANS").is_ok() => holds_in_every_order(&plans),
+        None => {}
     }
 }
 
