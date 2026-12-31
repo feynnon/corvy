@@ -66,12 +66,49 @@ export async function dictating({ page, check, out, open }) {
   await say();
   await press();
   check(await until(async () => (await field()) === 'Hi Lea on Sunday at ten, see you.'), 'nothing that is selected is written over: ' + (await field()));
-  await page.evaluate(() => { document.getElementById('q').focus(); });
+  await page.fill('#reply', 'We could meet, too');
+  await page.evaluate(() => document.getElementById('reply').setSelectionRange(5, 5));
+  await say();
+  await press();
+  check(await until(async () => (await field()) === 'We could on Sunday at ten meet, too'), 'nor is a word cut in two: ' + (await field()));
+
+  // The keyboard is somewhere else when they come: it stays there, and ⌘Z can still take
+  // them back. After a click on the button nobody has it, and it comes back to the field.
+  const takesBack = () => page.evaluate(() => { document.execCommand('undo'); return document.getElementById('reply').value.includes('on Sunday'); });
+  await page.fill('#reply', '');
   await page.evaluate(() => document.getElementById('dictate').click());
   await listens();
-  await page.focus('#q');
+  await page.fill('#q', 'Lea');
+  await page.evaluate(() => document.getElementById('q').setSelectionRange(1, 1));
   await press();
-  check((await until(async () => (await field()).split('on Sunday').length === 3)) && !(await page.inputValue('#q')) && (await page.evaluate(() => document.activeElement.id)) === 'q', 'also if the keyboard is somewhere else, where it stays');
+  await until(async () => !!(await field()));
+  const [stays, mark] = await page.evaluate(() => [document.activeElement.id, document.activeElement.selectionStart]);
+  check((await field()) === 'on Sunday at ten' && (await page.inputValue('#q')) === 'Lea' && stays === 'q' && mark === 1, `also if the keyboard is somewhere else, where it stays: ${stays} ${mark}`);
+  check(!(await takesBack()), 'and they can be taken back all the same');
+  await page.fill('#q', '');
+  await page.fill('#reply', '');
+  await page.locator('#dictate').click();
+  await listens();
+  await speak(3);
+  await page.locator('#dictate').click();
+  await until(async () => !!(await field()));
+  check((await field()) === 'on Sunday at ten' && (await page.evaluate(() => document.activeElement.id)) === 'reply', 'after a click you can go on writing');
+  check(!(await takesBack()), 'or take them back');
+  await page.fill('#reply', '');
+
+  // You type while they come: they wait until you pause, in the order they were said.
+  done = later('Shall I bring bread?');
+  await say();
+  await press();
+  await page.keyboard.type('See you reall');
+  done();
+  const seen = [];
+  for (const letter of 'y soon.') { await page.waitForTimeout(120); seen.push(await field()); await page.keyboard.type(letter); }
+  check(seen.every((t) => 'See you really soon.'.startsWith(t)) && (await lines()).startsWith('Writing down'), 'they never come into the middle of what you type: ' + seen.at(-1));
+  says('Or wine?');
+  await say();
+  await press();
+  check(await until(async () => (await field()) === 'See you really soon. Shall I bring bread? Or wine?'), 'but behind it, once you pause, in the order they were said: ' + (await field()));
   await page.fill('#reply', '');
 
   // ↩ never sends what you haven't read.
@@ -213,7 +250,7 @@ export async function dictating({ page, check, out, open }) {
   says('What I had said');
   await open('Family');
   mic.left = [{ chat_id: '!lea:x', to_text: true, card: { id: 'v1980', name: 'Voice message', looks: 'voice', type: 'audio/wav', words: 0, duration: 4000 } }];
-  await page.evaluate(() => startVoice());
+  await page.evaluate(() => startVoice(Promise.resolve()));
   check(await until(async () => plain(await page.locator('#notice').innerText()).startsWith('Lea Krause: what you dictated waits there. It isn’t sent.')) && await until(() => gone('v1980')), 'what was left from before a restart is written down');
   mic.left = [];
   await page.locator('#notice .act').click();

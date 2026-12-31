@@ -97,6 +97,9 @@ pub fn transcribe(program: &Path, file: &Path, longest: Duration) -> Result<Stri
     run_for(longest, Command::new(program).arg("transcribe").arg(file), b"")
 }
 
+/// The same for `TONE`. Loading a model for the first time takes a while.
+pub const PATIENCE: Duration = Duration::from_secs(300);
+
 /// A second of a plain tone, Ogg/Opus as in a voice message.
 pub const TONE: &[u8] = include_bytes!("../tests/tone.ogg");
 
@@ -105,8 +108,6 @@ pub const TONE: &[u8] = include_bytes!("../tests/tone.ogg");
 /// well, something is missing on this Mac, such as the speech model, and no
 /// message is to blame.
 pub fn check(program: &Path, tone: &Path) -> Result<()> {
-    // Loading a model for the first time takes a while.
-    const PATIENCE: Duration = Duration::from_secs(300);
     run_for(PATIENCE, Command::new(program).arg("transcribe").arg(tone), b"").map(drop)
 }
 

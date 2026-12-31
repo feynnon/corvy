@@ -335,6 +335,14 @@ impl Writer {
         }
     }
 
+    fn note_failed(&self, store: &Store) -> anyhow::Result<()> {
+        store.set_state(self.failed_at(), &format!("{} {}", jiff::Timestamp::now().as_second(), self.version()))
+    }
+
+    fn note_works(&self, store: &Store) -> anyhow::Result<()> {
+        if self.failed(store) { store.set_state(self.failed_at(), "") } else { Ok(()) }
+    }
+
     fn failed(&self, store: &Store) -> bool {
         store.get_state(self.failed_at()).ok().flatten().is_some_and(|f| !f.is_empty())
     }
@@ -362,7 +370,7 @@ impl Writer {
         anyhow::ensure!(free.is_none_or(|f| f >= 1 << 30), "the disk is full");
         match self {
             Writer::Sokki(program) => as_file(sokki::TONE, |tone| sokki::check(program, tone)),
-            Writer::Corvy => speech::transcribe(sokki::TONE, sokki::TIMEOUT, false).map(drop).inspect_err(|_| {
+            Writer::Corvy => speech::transcribe(sokki::TONE, sokki::PATIENCE, false).map(drop).inspect_err(|_| {
                 if speech::forget_if_broken() {
                     eprintln!("the speech model on this Mac was broken, so it is loaded again");
                 }
@@ -403,8 +411,10 @@ fn may_load(store: &Store) -> anyhow::Result<()> {
         return Ok(());
     }
     note(store, METERED)?;
-    anyhow::bail!("this takes a speech model, 550 MB, and the network is a phone’s or saves data. `corvy voice --load` loads it all the same")
+    anyhow::bail!("{OVER_A_PHONE}")
 }
+
+const OVER_A_PHONE: &str = "this takes a speech model, 550 MB, and the network is a phone’s or saves data. `corvy voice --load` loads it all the same";
 
 /// Loads it while somebody waits for it. `whatever_network`: they know what it takes.
 fn load_now(store: &Store, whatever_network: bool) -> anyhow::Result<()> {
@@ -415,8 +425,9 @@ fn load_now(store: &Store, whatever_network: bool) -> anyhow::Result<()> {
         may_load(store)?;
     }
     eprintln!("Loading what it takes to understand speech, once: {} MB…", speech::megabytes(all));
-    match load_speech_model(store, || Settings::load().voice_text)? {
+    match load_speech_model(store, whatever_network, || Settings::load().voice_text)? {
         speech::Loaded::Yes => Ok(()),
+        speech::Loaded::Stopped if Settings::load().voice_text => anyhow::bail!("{OVER_A_PHONE}"),
         speech::Loaded::Stopped => anyhow::bail!("{off}"),
         speech::Loaded::Elsewhere => anyhow::bail!("it is being loaded already, {} of {} MB are here. Try again once it is there", have / 1_000_000, speech::megabytes(all)),
     }
@@ -467,24 +478,41 @@ pub fn write_down_dictated(sound: &std::path::Path) -> Result<String, NoDictatio
     if writers.is_empty() {
         can_dictate(&Store::open_read(&config::index_path()).map_err(|e| NoDictation::Because(format!("{e:#}")))?)?;
     }
-    let mut why = "Nobody on this Mac can write it down right now.";
+    let (mut why, mut failed) = ("Nobody on this Mac can write it down right now.", Vec::new());
     for writer in writers {
         let (words, who) = match &writer {
             Writer::Sokki(program) => (sokki::transcribe(program, sound, longest), "Sokki couldn’t write it down. Open Sokki to see whether it needs an update or is still loading something."),
             Writer::Corvy => (std::fs::read(sound).map_err(Into::into).and_then(|sound| speech::transcribe(&sound, longest, true)), "It couldn’t be written down."),
         };
         match words {
-            Ok(words) => return Ok(words),
+            Ok(words) => {
+                look_into(failed, Some(writer));
+                return Ok(words);
+            }
             Err(e) => {
                 eprintln!("what was dictated could not be written down: {e:#}");
                 why = who;
-                if matches!(writer, Writer::Corvy) {
-                    let _ = writer.works(); // a broken model is loaded again
-                }
+                failed.push(writer);
             }
         }
     }
+    look_into(failed, None);
     Err(NoDictation::Because(why.into()))
+}
+
+/// Notes who of them can write down nothing at all, for then Corvy gets ready to do it
+/// itself, and whether the one who did it is well again. That may take minutes, so
+/// nobody waits for it: neither who dictated nor what they dictate next.
+fn look_into(failed: Vec<Writer>, able: Option<Writer>) {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    std::thread::spawn(move || -> anyhow::Result<()> {
+        let Ok(_one) = ONE.try_lock() else { return Ok(()) };
+        let store = Store::open(&config::index_path())?;
+        for writer in failed.iter().filter(|w| w.works().is_err()) {
+            writer.note_failed(&store)?;
+        }
+        able.map_or(Ok(()), |writer| writer.note_works(&store))
+    });
 }
 
 /// Whether what is said can be written down on this Mac.
@@ -556,7 +584,7 @@ fn get_ready(asked: bool) -> anyhow::Result<()> {
             return Ok(());
         }
         // Until Sokki can do it, or it is turned off.
-        load_speech_model(&store, || Settings::load().voice_text && missing(&store)).map(drop)
+        load_speech_model(&store, false, || Settings::load().voice_text && missing(&store)).map(drop)
     };
     match done {
         Err(e) if !writers().is_empty() => {
@@ -567,19 +595,20 @@ fn get_ready(asked: bool) -> anyhow::Result<()> {
     }
 }
 
-/// Loads it, and notes how that went.
-fn load_speech_model(store: &Store, wanted: impl Fn() -> bool) -> anyhow::Result<speech::Loaded> {
+/// Loads it, and notes how that went. It takes minutes: meanwhile the Mac may come to
+/// another network, or nobody wants it any more.
+fn load_speech_model(store: &Store, whatever_network: bool, wanted: impl Fn() -> bool) -> anyhow::Result<speech::Loaded> {
     if paused(store) == Some(Pause::Metered) {
         note(store, "")?;
     }
-    let done = speech::load(wanted);
+    let done = speech::load(|| wanted() && (whatever_network || !network::metered()));
     match &done {
         Ok(speech::Loaded::Yes) => {
             note(store, "")?;
             // The one before may have been broken.
             store.set_state(Writer::Corvy.failed_at(), "")?;
         }
-        Ok(speech::Loaded::Stopped) => note(store, "")?,
+        Ok(speech::Loaded::Stopped) => note(store, if wanted() { METERED } else { "" })?,
         Ok(speech::Loaded::Elsewhere) => {}
         Err(e) => note(store, &format!("{} {e:#}", jiff::Timestamp::now().as_second()))?,
     }
@@ -641,7 +670,7 @@ fn transcribe_next(asked: bool) -> anyhow::Result<bool> {
         eprintln!("a voice message could not be transcribed: {why}");
         if let Err(missing) = writer.works() {
             store.voice_message_waits(&id, why, now())?;
-            store.set_state(writer.failed_at(), &format!("{} {}", now(), writer.version()))?;
+            writer.note_failed(&store)?;
             // The next one may do it.
             if awake.len() > 1 {
                 eprintln!("Sokki can write nothing down now: {missing:#}");
@@ -656,9 +685,7 @@ fn transcribe_next(asked: bool) -> anyhow::Result<bool> {
         }
     }
     store.set_transcript(&id, text.as_deref().map_err(String::as_str), now())?;
-    if writer.failed(&store) {
-        store.set_state(writer.failed_at(), "")?;
-    }
+    writer.note_works(&store)?;
     Ok(true)
 }
 

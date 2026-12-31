@@ -215,7 +215,9 @@ itself which one is spoken.
   hotspot, or a network for which you turned on Low Data Mode, it waits for another one;
   `corvy voice --load` loads it all the same. To load nothing,
   turn **Write down voice messages** off in the [settings](#settings); without the model
-  and without Sokki you can't dictate either.
+  and without Sokki you can't dictate either. What is there already stays, for dictating:
+  to have the 550 MB back, turn that off and then put
+  `~/Library/Application Support/local-inbox/speech` into the Trash.
 - **If you have [Sokki](https://sokki.org)**, Corvy uses the speech recognition you chose
   there and loads nothing of its own, unless Sokki can't do it.
 - **A sound from a stranger can't do harm:** it is read by a small program that may open

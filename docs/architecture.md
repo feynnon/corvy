@@ -373,8 +373,11 @@ the same way:
   file itself, else `corvy-speech` does it, this time without stepping back behind other
   programs, because the user sits there. A Sokki in a meeting isn't asked, it would answer
   after it. Before anyone listens, `can_dictate` says whether somebody could write it down
-  now, and if not why. Several are done in the order they were said. The window puts the
-  words where the cursor is, writes the draft down and only then has the sound deleted
+  now, and if not why. Whoever fails is tried with a second of tone afterwards, without
+  anybody waiting for it: a Sokki that can do nothing at all is noted in `state`, and Corvy
+  loads its own model. Several are done in the order they were said. The window puts the
+  words where the cursor is, once the user has stopped typing for 0.7 seconds and never
+  within a word, writes the draft down and only then has the sound deleted
   (`detach`): if Corvy ends in between, the words come once more, never not at all. ↩ sends
   nothing while words are on their way.
 - **The bridge says what a voice message is.** The same state event as for files has an
@@ -476,8 +479,8 @@ The indexer has four more threads:
     settings and with nothing that says who asks. It goes on where it stopped, leaves
     2 GB free on the disk, and is taken only if its SHA-256 is the one in `speech.rs`; that
     is looked at again if nothing can be written down with it. It stops when Sokki can do it
-    or `voice-text` is turned off, and doesn't begin over a phone's network or one that
-    saves data (`network.rs`, by macOS's `nw_path`), unless by `inbox voice --load`.
+    or `voice-text` is turned off, and doesn't begin or go on over a phone's network or one
+    that saves data (`network.rs`, by macOS's `nw_path`), unless by `inbox voice --load`.
     While it can't be loaded (no network, no such file, a full disk) messages wait, none
     counts as a try, the settings say why, and it is tried again every 15 minutes.
     Why this model, and what else was tried:

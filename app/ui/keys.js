@@ -212,6 +212,7 @@ function startKeys() {
   menuBar.again();
   menuBar.drawn.then(() => { menuBar.ready = true; });
   startFiles();
-  startVoice();
-  startOutbox(startDrafts());
+  const kept = startDrafts();
+  startVoice(kept);
+  startOutbox(kept);
 }

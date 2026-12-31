@@ -319,7 +319,15 @@ fn over_a_phone_it_is_loaded_only_if_the_user_says_so() {
     assert!(why.contains("the network is a phone’s or saves data") && why.contains("voice --load"), "{why}");
     assert!(run(&["settings", "voice-text"]).contains("Waits for the next Wi-Fi"));
     assert!(mac.asked().is_empty());
+    // Longer than the second after which it looks at the network again.
+    mac.server.lock().unwrap().slow = true;
+    let server = mac.server.clone();
+    let later = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        server.lock().unwrap().slow = false;
+    });
     assert!(run(&["voice", "--load"]).contains("is there"));
+    later.join().unwrap();
     assert_eq!(mac.here(), (Some(SIZE as u64), None));
     assert!(!run(&["settings", "voice-text"]).contains("Wi-Fi"));
     // Over another network it goes by itself, and nothing is left of that.
@@ -331,6 +339,41 @@ fn over_a_phone_it_is_loaded_only_if_the_user_says_so() {
     drop(index);
     let _index = mac.service();
     assert!(within(20, || mac.here().0.is_some()));
+}
+
+/// Loading takes minutes, and the Mac may move to another network meanwhile, or the user
+/// turns Low Data Mode on: then it waits there, too, and goes on where it stopped.
+#[test]
+fn it_also_stops_when_the_network_becomes_a_phones() {
+    let mac = Mac::new();
+    let network = mac.at("network");
+    let becomes = |metered: &str| std::fs::write(&network, metered).unwrap();
+    let half = |mac: &Mac| within(20, || matches!(mac.here(), (None, Some(1..))));
+    // It looks once a second, and only if something arrives.
+    let changes = || {
+        becomes("1");
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        mac.server.lock().unwrap().slow = false;
+    };
+    becomes("0");
+    mac.server.lock().unwrap().slow = true;
+    let by_hand = mac.command(&["voice"]).env("LOCAL_INBOX_METERED", &network).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    assert!(half(&mac));
+    changes();
+    let why = String::from_utf8(by_hand.wait_with_output().unwrap().stderr).unwrap();
+    assert!(why.contains("the network is a phone’s or saves data") && !why.contains("turned off"), "{why}");
+    assert!(half(&mac) && mac.settings().contains("Waits for the next Wi-Fi"), "{:?} {}", mac.here(), mac.settings());
+
+    becomes("0");
+    mac.server.lock().unwrap().slow = true;
+    let _index = mac.service_over(network.to_str().unwrap());
+    assert!(within(20, || mac.asked().len() == 2 && !mac.settings().contains("Wi-Fi")));
+    changes();
+    assert!(within(20, || mac.settings().contains("Waits for the next Wi-Fi")), "{}", mac.settings());
+    assert!(half(&mac));
+    becomes("0");
+    assert!(within(30, || mac.here() == (Some(SIZE as u64), None)), "{:?}", mac.here());
+    assert!(!mac.settings().contains("Wi-Fi") && mac.asked()[2].contains("Range: bytes="));
 }
 
 /// A disk can break a file and keep its size. Then nothing could be written down for ever.

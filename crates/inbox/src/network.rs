@@ -5,11 +5,11 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// If nobody can tell, it isn't. A yes counts for a minute: the service asks every few
-/// seconds. `LOCAL_INBOX_METERED`: for tests, 1 or 0.
+/// seconds. `LOCAL_INBOX_METERED`: for tests, 1 or 0, or a file with that in it.
 pub fn metered() -> bool {
     static YES: Mutex<Option<Instant>> = Mutex::new(None);
     if let Ok(set) = std::env::var("LOCAL_INBOX_METERED") {
-        return set == "1";
+        return set == "1" || std::fs::read_to_string(set).is_ok_and(|now| now == "1");
     }
     let mut yes = YES.lock().unwrap_or_else(|broken| broken.into_inner());
     if yes.is_none_or(|at| at.elapsed() > Duration::from_secs(60)) {

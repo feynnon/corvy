@@ -30,6 +30,8 @@ async function writeDown(chat, it, why) {
   } catch (e) { wrong = e === 'no-model' ? NO_MODEL : String(e); }
   if (it.making !== mine) return; // thrown away meanwhile
   if (words) {
+    await handsRest(chat);
+    if (it.making !== mine) return;
     notInTheField(chat, it);
     putIn(chat, words);
     // Only when the words are written down themselves is the sound gone.
@@ -51,9 +53,20 @@ function notInTheField(chat, it) {
   drawFiles();
 }
 
-// Where the cursor is, or at the end if you are elsewhere by now. Nothing that is
-// selected is written over. ⌘Z takes out these words alone: what is typed counts as one
-// step until the cursor moves, so it moves before and after them.
+// While you type, the words wait until your hands rest: else they would come into the
+// middle of what you are writing. In turn, so what was said first comes first.
+const PAUSE = 700;
+let typedAt = -Infinity, hands = Promise.resolve();
+addEventListener('input', (e) => { if (e.target.id === 'reply') typedAt = performance.now(); }, true);
+const handsRest = (chat) => (hands = hands.then(async () => {
+  for (let left; here() === chat && (left = typedAt + PAUSE - performance.now()) > 0;) await new Promise((r) => { setTimeout(r, left); });
+}));
+
+// Where the cursor is, but never within a word, or at the end if you are elsewhere by
+// now. Nothing that is selected is written over. ⌘Z takes out these words alone: what is
+// typed counts as one step until the cursor moves, so it moves before and after them. Only
+// a field that has the keyboard can take it back, so it gets it for that moment, and keeps
+// it if nobody else had it: a click on the button took it away.
 let cameAt = -Infinity;
 function putIn(chat, words) {
   const box = here() === chat ? $('reply') : null;
@@ -64,12 +77,19 @@ function putIn(chat, words) {
     return;
   }
   cameAt = performance.now();
-  const at = box.selectionEnd, text = spaced(box.value.slice(0, at), words, box.value.slice(at));
+  const had = document.activeElement, before = box.value.slice(0, box.selectionEnd);
+  const at = before.length + (/[\p{L}\p{N}]$/u.test(before) ? box.value.slice(before.length).match(/^[\p{L}\p{M}\p{N}]*/u)[0].length : 0);
+  const text = spaced(box.value.slice(0, at), words, box.value.slice(at));
   const stepEnds = (at) => { box.setSelectionRange(at ? 0 : box.value.length, at ? 0 : box.value.length); box.setSelectionRange(at, at); };
+  box.focus({ preventScroll: true });
   stepEnds(at);
-  if (document.activeElement === box && document.execCommand('insertText', false, text)) return stepEnds(at + text.length);
-  box.setRangeText(text, at, at, 'end');
-  box.dispatchEvent(new Event('input'));
+  if (document.activeElement === box && document.execCommand('insertText', false, text)) stepEnds(at + text.length);
+  else {
+    box.setRangeText(text, at, at, 'end');
+    box.dispatchEvent(new Event('input'));
+  }
+  typedAt = -Infinity; // that wasn't you
+  if (had !== box && had !== document.body) had.focus({ preventScroll: true });
 }
 // With a space where they would touch another word.
 const spaced = (before, words, after) => (/[^\s([{„‚«/-]$/.test(before) ? ' ' : '') + words + (/^[\p{L}\p{N}]/u.test(after) ? ' ' : '');

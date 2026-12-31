@@ -391,7 +391,7 @@ export async function recording({ page, check, out, sent, open }) {
   mic.left = [{ chat_id: '!lea:x', card: cardOf('v1970') }];
   [slow, whole] = waits();
   mic.slow = slow;
-  await page.evaluate(() => startVoice());
+  await page.evaluate(() => startVoice(Promise.resolve()));
   check(await until(async () => plain(await page.locator('#notice').innerText()) === 'Lea Krause: a voice message you recorded waits there. It isn’t sent.'), 'after a restart it says in which chat one waits that wasn’t sent');
   await page.locator('#notice .act').click();
   await open('Lea');
@@ -410,7 +410,7 @@ export async function recording({ page, check, out, sent, open }) {
   for (const [id, duration] of [['v1972', 5 * 60_000], ['v1973', 60 * 60_000]]) {
     recordingWaits(id);
     mic.left = [{ chat_id: '!lea:x', card: { ...cardOf(id), duration } }];
-    await page.evaluate(() => startVoice());
+    await page.evaluate(() => startVoice(Promise.resolve()));
     await there(card);
     await page.waitForTimeout(150);
     const read = await page.evaluate((id) => window.read.some((what) => what.includes(id)), id), long = duration > 5 * 60_000;
@@ -423,7 +423,7 @@ export async function recording({ page, check, out, sent, open }) {
   // Nobody can say any more which chat it was for.
   for (const [n, says] of [[1, 'A recording of yours is still here, but Corvy can’t say any more which chat it was for.'], [2, '2 recordings of yours are still here, but Corvy can’t say any more which chats they were for.']]) {
     mic.lost = n;
-    await page.evaluate(() => startVoice());
+    await page.evaluate(() => startVoice(Promise.resolve()));
     check(await until(async () => plain(await page.locator('#notice span').innerText().catch(() => '')) === says), 'it says if there is one nobody knows the chat of: ' + n);
   }
   await page.screenshot({ path: join(out, 'v4-lost-window.png') });

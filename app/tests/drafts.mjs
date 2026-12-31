@@ -1,6 +1,7 @@
 // What was written and not sent yet outlasts a restart, part of ui-smoke.mjs: a
 // stand-in for drafts.rs, and what the window does with it. All made up.
 import { handedOver, server } from './outbox.mjs';
+import { mic } from './voice.mjs';
 
 // `kept` is the file; `slow` lets the window wait for it; with `full` nothing
 // can be written.
@@ -76,8 +77,15 @@ export async function restarting({ page, check, sent, open }) {
   await page.keyboard.type('New');
   await page.waitForTimeout(1700);
   check((await field()) === 'New' && file.kept['!jonas:x'].text === 'New', 'what is written meanwhile counts more than what was there');
+  // So does what was dictated before the restart, and is written down only now.
+  file.kept = { '!lea:x': { text: 'What I wrote yesterday', reply_to: null } };
+  file.slow = 300;
+  mic.left = [{ chat_id: '!lea:x', to_text: true, card: { id: 'v1970', name: 'Voice message', looks: 'voice', type: 'audio/wav', words: 0, duration: 4000 } }];
+  mic.words = () => 'and what I said';
+  await restart();
+  check(await until(() => kept() === 'What I wrote yesterday and what I said'), 'what was dictated before goes behind what was written, not in its place: ' + kept());
+  mic.left = [];
   file.slow = 0;
-  await page.fill('#reply', '');
   await open('Lea');
   await page.fill('#reply', '');
   await until(() => !kept());

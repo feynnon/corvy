@@ -222,12 +222,13 @@ function drawLevels(it) {
 }
 
 // What waits since before the window was there. You may not know any more where that
-// was, least of all after a crash, so it is said.
-function startVoice() {
+// was, least of all after a crash, so it is said. `kept`: the drafts are here, so what
+// was dictated goes behind them and not in their place.
+function startVoice(kept) {
   listen('recording', (e) => listened(e.payload));
   record.ready = invoke('recordings_left').catch(() => ({ waiting: [], lost: 0 })).then(({ waiting, lost }) => {
     for (const { chat_id, card, to_text } of waiting) {
-      if (to_text) { writeDown(chat_id, { ...card, toText: true }); continue; }
+      if (to_text) { kept.then(() => writeDown(chat_id, { ...card, toText: true })); continue; }
       Object.assign(card, { whole: true });
       make(chat_id, card);
       addRecording(chat_id, card);
