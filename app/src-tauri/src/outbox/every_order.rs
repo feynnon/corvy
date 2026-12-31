@@ -1423,6 +1423,13 @@ fn what_is_pressed_as_corvy_gives_up_gets_its_own_try() {
     ]);
 }
 
+/// The disk was full: it stayed written down, would have gone at the next start, and
+/// nobody said so.
+#[test]
+fn it_says_so_if_it_can_not_write_down_that_something_is_taken_back() {
+    stays_right("hi full back", &[Press, Goes(Window, Well), TakeBack("1-0"), Full, Goes(Window, Well), Goes(Window, Well)]);
+}
+
 /// A mistake with another one said "Not sent" of it, and then its files came and it went.
 #[test]
 fn what_waits_for_its_files_is_not_said_to_be_not_sent() {

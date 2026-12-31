@@ -4,8 +4,9 @@ import { join } from 'node:path';
 
 // `mood` is what becomes of what is sent: 'takes', 'away' (nobody is there),
 // 'refuses', or 'silent' (nothing is heard of it). `outs`: what waits, by chat;
-// `there`: what the index has by now; `posts`: each ↩, as it came.
-export const server = { mood: 'takes', reason: null, n: 0, outs: new Map(), there: new Map(), posts: [], taken: [], known: new Set() };
+// `there`: what the index has by now; `posts`: each ↩, as it came; `full`:
+// nothing can be written down.
+export const server = { mood: 'takes', reason: null, n: 0, outs: new Map(), there: new Map(), posts: [], taken: [], known: new Set(), full: false };
 const outsOf = (chat) => server.outs.get(chat) || [];
 const said = (chat) => ({ chat_id: chat, n: ++server.n, out: outsOf(chat).map(({ packed, ...o }) => o) });
 
@@ -57,6 +58,7 @@ export function posting(cmd, args, sent) {
       const it = outsOf(chat).find((o) => o.id === args.id);
       if (!it || it.event_id) throw 'It has been sent already.';
       server.taken.push(args.id);
+      if (server.full) server.page.evaluate(() => window.__heard.outbox({ payload: { back: true, trouble: 'Corvy can’t write down that you took this back.' } }));
       // A recording has one number for good, and may go again.
       if (it?.file?.id === args.id && server.known.delete(args.id)) sent.splice(sent.findLastIndex((s) => s.id === args.id), 1);
       server.outs.set(chat, outsOf(chat).filter((o) => o !== it));
@@ -182,6 +184,17 @@ export async function sending({ page, check, out, sent, chats, open }) {
   await page.locator('#msgs .msg').last().click({ button: 'right' });
   await page.getByRole('menuitem', { name: 'Don’t send' }).click();
   check(await comes(async () => (await page.locator('#notice').innerText()).startsWith('Back in the field. It may have been sent all the same.')) && (await page.inputValue('#reply')) === 'See you at 7', 'what comes back into the field says so too, if it may have arrived');
+  await page.locator('#notice .act').click();
+  // The disk is full: it may go at the next start, and that is what you read then.
+  await press('See you at 8');
+  await comes(() => outsOf(LEA).some((o) => o.text === 'See you at 8'));
+  outsOf(LEA).at(-1).tried = server.full = true;
+  await page.locator('#msgs .msg').last().click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Don’t send' }).click();
+  await comes(async () => (await page.inputValue('#reply')) === 'See you at 8');
+  await page.waitForTimeout(100);
+  check((await page.locator('#notice').innerText()).startsWith('Corvy can’t write down that you took this back.'), 'if that can’t be written down, it says so, whatever else there is to say');
+  server.full = false;
   await page.locator('#notice .act').click();
   await page.fill('#reply', '');
   // It goes while the menu is still open.

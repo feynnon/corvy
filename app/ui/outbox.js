@@ -162,7 +162,11 @@ function areThere(chat, all) {
 // only the window was loaded anew.
 // `kept`: the drafts are here.
 async function startOutbox(kept) {
-  listen('outbox', ({ payload }) => (payload?.trouble ? notice(payload.trouble, true) : heard(payload)));
+  listen('outbox', ({ payload }) => {
+    if (!payload?.trouble) return heard(payload);
+    if (payload.back) mayStillGo++;
+    notice(payload.trouble, true);
+  });
   (await invoke('outbox').catch(() => []))?.forEach?.(heard);
   // Nobody fetches files any more for a window that is gone.
   const left = [...going].map(([chat, outs]) => [chat, outs.filter((o) => o.waits && !o.late)]).filter(([, outs]) => outs.length);
@@ -184,6 +188,8 @@ async function tryAgain(chat, outs) {
   for (const o of known) await invoke('again', { chatId: chat, id: o.id }).then(heard, (e) => notice(String(e), true));
 }
 
+let mayStillGo = 0; // how often Rust said so of something that was taken back
+
 // Deleted, or with `keep` into the field again: the words, what they answer, and
 // the files that wait there. The last one first, as each goes above what is there.
 async function takeBack(chat, all, keep) {
@@ -194,7 +200,8 @@ async function takeBack(chat, all, keep) {
   const known = (o) => o.posted || !o.failed, ask = (o) => inTurn('take_back', { chatId: chat, id: o.id });
   // An earlier try may have arrived, though the answer didn't: only Rust knows that.
   let maybe = outs.some((o) => o.unsure);
-  const say = () => notice(`${keep ? 'Back in the field' : 'Deleted here'}. It may have been sent all the same.`);
+  const heardSo = mayStillGo; // then that is what has to be read, and not this
+  const say = () => mayStillGo === heardSo && notice(`${keep ? 'Back in the field' : 'Deleted here'}. It may have been sent all the same.`);
   for (const o of outs) {
     o.late?.forEach((one) => one.callOff());
     if (keep && known(o)) {

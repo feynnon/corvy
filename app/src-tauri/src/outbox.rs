@@ -278,7 +278,8 @@ impl Outbox {
         let c = chats.entry(chat.into()).or_default();
         let before: Vec<String> = c.outs.iter().map(|o| o.id.clone()).collect();
         let done = how(c);
-        c.gone.extend(before.into_iter().filter(|id| c.outs.iter().all(|o| o.id != *id)));
+        let off: Vec<String> = before.into_iter().filter(|id| c.place(id).is_none()).collect();
+        c.gone.extend(off.iter().cloned());
         match drafts::queue(&self.at, chat, &c.outs, &c.gone, posted) {
             Ok(()) => {
                 c.gone.clear();
@@ -290,6 +291,12 @@ impl Outbox {
                 eprintln!("drafts.json can't be read or written: {e}");
                 if !c.outs.is_empty() && !self.warned.swap(true, Ordering::Relaxed) {
                     self.way.tell(&json!({ "trouble": "Corvy can’t write down what you send. Don’t quit until it is sent, or it is lost." }));
+                }
+                // As it lies there, it would go by itself at the next start.
+                let whole = |o: &Out| o.content.is_some() || o.file.is_none() || o.recording().is_some();
+                let back = |o: &Out| off.contains(&o.id) && c.went.iter().all(|went| went.id != o.id) && o.failed.is_none() && !o.waits && whole(o);
+                if !off.is_empty() && drafts::queued(&self.at).is_ok_and(|left| left.iter().any(|(on, outs)| on == chat && outs.iter().any(back))) {
+                    self.way.tell(&json!({ "back": true, "trouble": "Corvy can’t write down that you took this back. If you quit now, it may be sent at the next start." }));
                 }
             }
         }
