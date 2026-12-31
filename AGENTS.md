@@ -23,7 +23,7 @@ docs/design.md how it looks and speaks.
 
 | | |
 |---|---|
-| `crates/inbox` | index, MCP server, command line (`inbox`); `outbox.rs` is the queue that sends what you wrote, `drafts.rs` keeps what isn't sent yet |
+| `crates/inbox` | index, MCP server, command line (`inbox`); `outbox.rs` is the queue that sends what you wrote, `shelf.rs` keeps what isn't sent yet |
 | `app/src-tauri` | the window's commands: reads the index, sends as the owner; `attach.rs` takes files that are dropped, pasted, picked or passed on from a message, `outbox.rs` and `drafts.rs` pass what you wrote on to the queue, `recorder.rs` listens to the microphone and `voice.rs` keeps what was recorded |
 | `app/ui` | the window: plain HTML, CSS and JavaScript, no build step. `tokens.css` has every colour and size, `keys.js` every shortcut and the menu bar, `hints.js` what a button says about itself, `reply.js` the field you write in, `files.js` the files in it, `forward.js` passing something on to another chat, `voice.js` recording what you say, `dictate.js` words out of it, `outbox.js` what you sent until the index has it, `react.js` and `emoji.js` reactions, `sound.js` the player for voice messages, `album.js` pictures shared together and how a video looks, `viewer.js` a picture as large as the window, `things.js` stickers, files, contacts and what isn't on this Mac, `written.js` the card with what is written in a picture or was heard in a voice message, `places.js` settle, snooze, mute and pin, `settings.js` the settings, `map.js` draws maps, `location.js` places in the chat, `setup.js` the first screen, `update.js` new versions, `app.js` the rest |
 | `crates/inbox/src/voice.rs`, `sound.rs` | which format each network takes as a voice message, and turning a recording into it |
@@ -57,7 +57,7 @@ so if it fails. `instant.mjs` fails otherwise; its limits only ever go down
 ([why these](docs/research/2026-12-30-instant-send.md)).
 
 A change to the window comes with a check in `ui-smoke.mjs`; one to the index with a
-test beside the code. One to `outbox.rs` or `drafts.rs`: think of what may happen in the
+test beside the code. One to `outbox.rs` or `shelf.rs`: think of what may happen in the
 same moment, and add it as a step or a plan to `outbox/every_order.rs`; it goes through
 every order ([how](docs/research/2026-12-31-every-order.md)). A button or a line of a menu that has a key shows it, from the
 table in `keys.js`. Whatever can be clicked has the hand from one rule in `style.css`

@@ -147,7 +147,7 @@ installation next to the real one (`tests/setup.sh`): all five or none.
 | `~/Library/Application Support/local-inbox/appservices/` | registrations Tuwunel loads (`appservice_dir`) |
 | `~/Library/Application Support/local-inbox/index.sqlite` | the search index (WAL), and what only you can say: your spaces (`spaces`), which chat is in which (`workspaces`) and which are settled, snoozed, muted or pinned (`places`). A new sync can't bring those three tables back |
 | `~/Library/Application Support/local-inbox/settings.json`, `agent-access.json` | what the user has set, and what agents may not read |
-| `~/Library/Application Support/local-inbox/drafts.json` (600) | what was written and not sent yet, by chat. Only the window reads it |
+| `~/Library/Application Support/local-inbox/outbox.sqlite` (600) | what was written and not sent yet, by chat, and the numbers of all messages that went. Until the end of 2026 this was `drafts.json`, which stays there empty |
 | `~/Library/Application Support/local-inbox/speech/` (700) | the speech model, 550 MB, named after its checksum; `.part` while it is loaded, gone when `voice-text` is turned off. Not there if Sokki writes voice messages down |
 | `~/Library/Application Support/local-inbox/maps/` (700) | only with `maps` on: the squares of the map that were loaded, 300 MB at most; deleted when it is turned off |
 | `~/.config/local-inbox/` (700) | owner password and access token, registration token, double-puppet token; `work.md`: what counts as work for you |
@@ -324,7 +324,7 @@ they were written, and one chat never waits for another.
   goes out is written down right before (`unsure`), and after a broken connection, a crash
   or a restart exactly the same goes again: the server knows the number and only says
   that it has it.
-- **Nothing lost.** From ↩ until the server has it, a message lies in `drafts.json`
+- **Nothing lost.** From ↩ until the server has it, a message lies in `outbox.sqlite`
   beside the drafts. If that file can't be written, sending goes on without it, and the
   window says that what waits is lost if you quit. The same goes for what you take back
   then: it says that it may be sent at the next start. A recording outlasts Corvy, so what
@@ -416,14 +416,22 @@ or `denied`. No test listens: under `LOCAL_INBOX_SELFTEST` the real one is refus
 because anyone with a shell can start a test, and it presses buttons. Details and sources:
 [research](research/2026-12-28-sending-voice-messages.md).
 
-**What was written** outlasts a restart (`drafts.rs`): the text in the field and the
+**What was written** outlasts a restart (`shelf.rs`): the text in the field and the
 id of the message it answers, written down at most 200 ms after the last letter. Files
-that wait in the field aren't kept. The file is on the disk before it takes the place of
-the old one (`F_BARRIERFSYNC`). Only a file that isn't there is empty: one that can't be
-read now is left alone. If that was so when the window started, it doesn't know the texts
-in it, so they stay there for the next start, whatever is written or sent in those chats
-meanwhile. Of a broken one a copy is put aside as `drafts-broken.json`, what is good in it
-is kept, and the window says so.
+that wait in the field aren't kept. It lies in `outbox.sqlite`, with the messages on their
+way, and what lies there counts: each change begins with it, in one step, so several of
+Corvy's programs can be at it. In memory is only what couldn't be written down.
+
+- **What is over** leaves its number and what the server calls it, for good; its text goes
+  a minute later. So no number is ever taken for a new message.
+- **If it can't be read** when the window starts, the window doesn't know the texts in it.
+  They stay for the next start, whatever is written or sent in those chats meanwhile. One
+  that is broken for good is put aside as `outbox-broken.sqlite`, and the window says so.
+- **Its version** (`user_version`) goes up when an older Corvy would lose or misread
+  something. An older one then leaves it alone and says so.
+- **`drafts.json`**, where all this lay before, is taken over at the first start
+  (`drafts.rs`). The file stays, but empty: a Corvy from before that is put back finds
+  nothing in it that it would send again.
 
 **The window can be loaded anew** while Corvy runs: macOS ends the process of a page that
 crashed or took too much memory, and Tauri loads it again. The menu macOS shows on an
@@ -435,8 +443,8 @@ that were still being fetched are lost with the page; their words are in the fie
 
 Known, and left as it is:
 
-- Two copies of the app on the same data both send what is in `drafts.json`. The server
-  still has each message once, but the one doesn't see what the other wrote down last.
+- Two copies of the app on the same data both send what is in `outbox.sqlite`. The server
+  still has each message once.
 - A file that is slow to copy, from a network drive, holds up files in other chats: they
   are made ready one after the other.
 

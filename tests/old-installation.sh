@@ -55,6 +55,7 @@ sql() { sqlite3 -cmd ".timeout 10000" "$@"; }
 choices() {
   sql "$data/index.sqlite" "SELECT room_id, muted, pinned, place, at, seen FROM places WHERE room_id = '$room'; SELECT room_id, workspace, by, at FROM workspaces WHERE room_id = '$room'"
   jq -r '.[].text' "$data/drafts.json"
+  [[ ! -e "$data/outbox.sqlite" ]] || sql "$data/outbox.sqlite" "SELECT text FROM fields"  # where the window puts it
 }
 logins() { for n in "${networks[@]}"; do sql "$data/bridges/$n/bridge.db" "SELECT value FROM kv_store WHERE key = 'made-up login'"; done | xargs; }
 from() { grep -hA2 ProgramArguments "$agents"/*.plist | grep -c "<string>$1"; }

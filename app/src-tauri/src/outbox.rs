@@ -4,7 +4,8 @@
 use inbox::config::{self, Owner};
 use inbox::files::Packing;
 use inbox::matrix::{text_message, Client};
-use inbox::outbox::{Out, Outbox, Packed, Way, PACE, RECENT};
+use inbox::outbox::{Field, Out, Outbox, Packed, Way, PACE, RECENT};
+use inbox::shelf::Shelf;
 use inbox::store::Store;
 use serde_json::{json, Value};
 use std::sync::{Arc, OnceLock};
@@ -63,10 +64,24 @@ pub fn tested() -> bool {
 /// Goes on with what was on its way when Corvy last ended. In a test there is no
 /// outbox: a second Corvy may be running, and what waits is for that one to send.
 pub fn start(app: &tauri::AppHandle) {
-    if !tested() {
-        voice::restore();
-        OUTBOX.get_or_init(|| Outbox::open(inbox::drafts::path(), Box::new(ToServer(app.clone())), PACE)).start();
+    if tested() {
+        return;
     }
+    voice::restore();
+    let open = || {
+        let shelf = Shelf::new(Shelf::path());
+        if let Err(e) = inbox::drafts::moves(&inbox::drafts::path(), &shelf) {
+            eprintln!("drafts.json can't be taken over: {e:#}");
+            shelf.say("Corvy can’t read what you had written and not sent before the update. It isn’t lost: Corvy tries again when it starts.".into());
+        }
+        Outbox::open(shelf, Box::new(ToServer(app.clone())), PACE)
+    };
+    OUTBOX.get_or_init(open).start();
+}
+
+/// Where what was written lies. None in a test.
+pub fn shelf() -> Option<&'static Shelf> {
+    OUTBOX.get().map(|outbox| &outbox.shelf)
 }
 
 pub fn finish() {
@@ -98,7 +113,10 @@ pub fn post(chat_id: String, parts: Vec<Out>, instead: Option<String>) -> Res {
         // Only what the window can know.
         Out { id: p.id, at: p.at, text, reply_to: p.reply_to, file: p.file, waits: p.waits, lost: failed.is_some(), failed, unsure, ..Default::default() }
     });
-    outbox.post(&chat_id, parts.collect(), instead.as_deref());
+    // What takes the place of files that were still coming was written before what
+    // stands in the field by now.
+    let field = if instead.is_none() { Field::Emptied } else { Field::Stays };
+    outbox.post(&chat_id, parts.collect(), instead.as_deref(), field);
     Ok(outbox.of(&chat_id))
 }
 

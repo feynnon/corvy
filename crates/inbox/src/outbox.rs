@@ -4,7 +4,7 @@
 //! doesn't help. The window waits for none of it.
 //!
 //! Nothing gets lost: from the moment it is handed over until the server has it,
-//! it lies beside the drafts (drafts.rs). Nothing goes twice: a message has one
+//! it lies beside the drafts (shelf.rs). Nothing goes twice: a message has one
 //! number for good, which is its Matrix transaction, and it is written down as it
 //! goes out, before it does. After a broken connection, a crash or a restart the
 //! very same goes again, and a server that has it already says so
@@ -14,25 +14,25 @@
 //! server is away, the later ones wait with the first. If it says no to one, only
 //! that one stays, and the others go on.
 
-use crate::drafts;
 use crate::matrix::{maybe_done, passes, reason};
+use crate::moment::Moment;
+use crate::shelf::{Lies, Shelf};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 #[cfg(not(test))]
-use std::{sync::{Condvar, Mutex, MutexGuard}, thread::{sleep, spawn}, time::Instant};
+use std::{sync::{Condvar, Mutex, MutexGuard}, thread::{sleep, spawn}};
 // The same, but every_order.rs can say who goes next.
 #[cfg(test)]
-use crate::turns::{sleep, spawn, Condvar, Instant, Mutex, MutexGuard};
+use crate::turns::{sleep, spawn, Condvar, Mutex, MutexGuard};
 
 /// One message on its way: a text, or a file with or without one.
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Out {
     /// Its number, for the window, for the server and in the index.
@@ -55,6 +55,9 @@ pub struct Out {
     /// The server may have it: it was asked, and gave no answer yet.
     #[serde(skip_serializing_if = "is_not")]
     pub unsure: bool,
+    /// It is out in this moment, and the answer isn't there yet.
+    #[serde(skip_serializing_if = "is_not")]
+    pub goes: bool,
     /// Why it wasn't sent, as a sentence. It stays until the user decides.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failed: Option<String>,
@@ -67,15 +70,15 @@ pub struct Out {
     /// Its files are gone, but there were words with them: only those could go.
     #[serde(skip_serializing_if = "is_not")]
     pub cut: bool,
-    /// What the server calls it, once it has it.
-    #[serde(skip)]
-    pub event: Option<(String, Instant)>,
+    /// What the server calls it, once it has it, and since when.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event: Option<(String, Moment)>,
     /// Since when it is being tried.
-    #[serde(skip)]
-    pub since: Option<Instant>,
-    /// Since when this Corvy has it. That clock stands still while the Mac sleeps.
-    #[serde(skip)]
-    pub here: Option<Instant>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub since: Option<Moment>,
+    /// Since when somebody has it who can send it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub here: Option<Moment>,
 }
 
 impl Out {
@@ -109,7 +112,7 @@ fn is_not(b: &bool) -> bool {
 
 /// A file as the window shows it. `id` is the one it has while Corvy runs
 /// (attach.rs).
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct File {
     pub id: String,
@@ -174,14 +177,14 @@ struct Chat {
     /// Went a moment ago.
     went: Vec<Out>,
     known: VecDeque<String>,
+    /// It is known here what lies there.
+    read: bool,
+    /// What is here couldn't be written down the last time.
+    unsaved: bool,
     /// Went or were taken back, and may still be on the disk.
     gone: BTreeSet<String>,
-    /// What lies on the disk of it is older than this: it couldn't be written down.
-    behind: bool,
     /// Somebody is at it.
     works: bool,
-    /// This one is out, and the answer isn't there yet.
-    goes: Option<String>,
     /// Tries in a row that met nobody.
     tries: u32,
     /// Counts what the user does here; it ends a pause.
@@ -205,10 +208,15 @@ impl Chat {
         self.outs.iter().position(|o| o.id == id)
     }
 
+    /// Whether this one is out, and the answer isn't there yet.
+    fn goes(&self, id: &str) -> bool {
+        self.outs.iter().any(|o| o.id == id && o.goes)
+    }
+
     fn went(&mut self, id: &str, event: String) -> Option<Out> {
         let mut out = self.outs.remove(self.place(id)?);
-        (out.content, out.failed, out.unsure) = (None, None, false);
-        out.event = Some((event, Instant::now()));
+        (out.content, out.failed, out.unsure, out.goes) = (None, None, false, false);
+        out.event = Some((event, Moment::now()));
         self.went.push(out.clone());
         Some(out)
     }
@@ -217,6 +225,27 @@ impl Chat {
     fn hopes(&self, pace: &Pace) -> bool {
         let new = |o: &Out| o.failed.is_none() && o.since.is_none_or(|s| s.elapsed() < pace.patience) && o.missed() < pace.young;
         self.outs.iter().any(new)
+    }
+
+    /// What lies there counts: others may have changed it. Only what couldn't be
+    /// written down is known better here. `left`: what becomes of those that lie there
+    /// since before this Corvy began.
+    fn takes(&mut self, lies: &Lies, left: impl Fn(Out) -> Out) {
+        let here: BTreeSet<&str> = self.outs.iter().chain(&self.went).map(|o| o.id.as_str()).collect();
+        let new = |o: &&Out| !self.unsaved || (!self.gone.contains(&o.id) && !here.contains(o.id.as_str()));
+        let mut outs: Vec<Out> = lies.outs.iter().filter(new).cloned().collect();
+        if !self.read {
+            outs = outs.into_iter().map(left).collect();
+            self.known.extend(outs.iter().map(|o| o.id.clone()));
+        }
+        if !self.unsaved {
+            (self.outs, self.went) = (outs, lies.went.clone());
+        } else if self.read {
+            self.outs.extend(outs);
+        } else {
+            self.outs.splice(0..0, outs);
+        }
+        self.read = true;
     }
 
     fn shown(&self) -> Vec<Value> {
@@ -238,8 +267,17 @@ fn now() -> i64 {
 #[cfg(test)]
 use crate::turns::wall as now;
 
+/// What stood in the reply field when something is handed over.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Field {
+    /// It is among the messages now, so it is no draft any more. One step: a crash
+    /// between the two would leave it in both places or in none.
+    Emptied,
+    Stays,
+}
+
 pub struct Outbox {
-    at: PathBuf,
+    pub shelf: Shelf,
     way: Box<dyn Way>,
     pace: Pace,
     chats: Mutex<BTreeMap<String, Chat>>,
@@ -250,18 +288,22 @@ pub struct Outbox {
 
 impl Outbox {
     /// With what was still on its way when Corvy last ended. `start` sends it.
-    pub fn open(at: PathBuf, way: Box<dyn Way>, pace: Pace) -> Arc<Outbox> {
-        let mut chats = BTreeMap::new();
-        let left = drafts::queued(&at).unwrap_or_else(|e| {
-            eprintln!("drafts.json can't be read: {e}");
-            vec![] // it stays as it is (drafts::queue), for the next start
+    pub fn open(shelf: Shelf, way: Box<dyn Way>, pace: Pace) -> Arc<Outbox> {
+        let left = shelf.all().unwrap_or_else(|e| {
+            eprintln!("outbox.sqlite can't be read: {e:#}");
+            vec![] // it stays as it is, for the next one who looks
         });
-        for (chat, outs) in left {
-            let outs: Vec<Out> = outs.into_iter().map(|o| after_a_restart(o, &pace, |file, id| way.still(&chat, file, id))).collect();
-            let known = outs.iter().map(|o| o.id.clone()).collect();
-            chats.insert(chat, Chat { outs, known, ..Default::default() });
+        let mut chats = BTreeMap::new();
+        for (chat, _) in left.into_iter().filter(|(_, lies)| !lies.outs.is_empty()) {
+            let mut c = Chat::default();
+            let written = shelf.change(&chat, &[], |lies| {
+                c.takes(lies, |o| after_a_restart(o, &pace, |file, id| way.still(&chat, file, id)));
+                lies.outs = c.outs.clone();
+            });
+            c.unsaved = written.is_err();
+            chats.insert(chat, c);
         }
-        Arc::new(Outbox { at, way, pace, chats: Mutex::new(chats), warned: AtomicBool::new(false), stir: Condvar::new() })
+        Arc::new(Outbox { shelf, way, pace, chats: Mutex::new(chats), warned: AtomicBool::new(false), stir: Condvar::new() })
     }
 
     pub fn start(self: &Arc<Self>) {
@@ -276,24 +318,38 @@ impl Outbox {
 
     /// Changes a chat's messages, writes them down and tells the window. If they
     /// can't be written down, they go all the same, and the window says once what
-    /// that means for those that wait. `posted`: what stood in the
-    /// field is among them now, so it is no draft any more; one step, or a crash
-    /// between the two would leave it in both places or in none.
-    fn change<T>(&self, chat: &str, posted: bool, how: impl FnOnce(&mut Chat) -> T) -> T {
+    /// that means for those that wait.
+    fn change<T>(&self, chat: &str, field: Field, how: impl FnOnce(&mut Chat) -> T) -> T {
+        let knows = field == Field::Emptied && self.shelf.knows(chat);
         let mut chats = self.lock();
         let c = chats.entry(chat.into()).or_default();
-        let before: Vec<(String, bool)> = c.outs.iter().map(|o| (o.id.clone(), o.outlasts())).collect();
-        let done = how(c);
-        let off: Vec<(String, bool)> = before.into_iter().filter(|(id, _)| c.place(id).is_none()).collect();
-        c.gone.extend(off.iter().map(|(id, _)| id.clone()));
-        match drafts::queue(&self.at, chat, &c.outs, &c.gone, posted) {
+        let mut how = Some(how);
+        let mut does = |c: &mut Chat| {
+            let before: Vec<(String, bool)> = c.outs.iter().map(|o| (o.id.clone(), o.outlasts())).collect();
+            let done = how.take().expect("it is done once")(c);
+            let off: Vec<(String, bool)> = before.into_iter().filter(|(id, _)| c.place(id).is_none()).collect();
+            c.gone.extend(off.iter().map(|(id, _)| id.clone()));
+            (done, off)
+        };
+        let mut done = None;
+        let written = self.shelf.change(chat, &[], |lies| {
+            c.takes(lies, |o| after_a_restart(o, &self.pace, |file, id| self.way.still(chat, file, id)));
+            done = Some(does(c));
+            (lies.outs, lies.went) = (c.outs.clone(), c.went.clone());
+            if knows {
+                lies.put(String::new(), None);
+            }
+        });
+        // Else nobody could look what lies there.
+        let (done, off) = done.unwrap_or_else(|| does(c));
+        match written {
             Ok(()) => {
                 c.gone.clear();
-                c.behind = false;
+                c.unsaved = false;
             }
             Err(e) => {
-                c.behind = true;
-                eprintln!("drafts.json can't be read or written: {e}");
+                eprintln!("outbox.sqlite can't be read or written: {e:#}");
+                c.unsaved = true;
                 if !c.outs.is_empty() && !self.warned.swap(true, Ordering::Relaxed) {
                     self.way.tell(&json!({ "trouble": "Corvy can’t write down what you send. Don’t quit until it is sent, or it is lost." }));
                 }
@@ -301,7 +357,7 @@ impl Outbox {
                 // look now, it may.
                 let back: Vec<&String> = off.iter().filter(|(id, outlasts)| *outlasts && c.went.iter().all(|went| went.id != *id)).map(|(id, _)| id).collect();
                 let goes = |o: &Out| back.contains(&&o.id) && o.failed.is_none() && o.outlasts();
-                if !back.is_empty() && drafts::queued(&self.at).map_or(true, |left| left.iter().any(|(on, outs)| on == chat && outs.iter().any(goes))) {
+                if !back.is_empty() && self.shelf.all().map_or(true, |left| left.iter().any(|(on, lies)| on == chat && lies.outs.iter().any(goes))) {
                     self.way.tell(&json!({ "back": true, "trouble": "Corvy can’t write down that you took this back. If you quit now, it may be sent at the next start." }));
                 }
             }
@@ -312,7 +368,7 @@ impl Outbox {
             self.way.tell(&said(chat, &shown));
             c.told = shown;
         }
-        if !c.behind {
+        if !c.unsaved {
             self.catch_up(&mut chats);
         }
         done
@@ -322,12 +378,16 @@ impl Outbox {
     /// until something happens there again, and at the next start what is old would go,
     /// or stand there as not sent.
     fn catch_up(&self, chats: &mut BTreeMap<String, Chat>) {
-        for (chat, c) in chats.iter_mut().filter(|(_, c)| c.behind) {
-            if drafts::queue(&self.at, chat, &c.outs, &c.gone, false).is_err() {
+        for (chat, c) in chats.iter_mut().filter(|(_, c)| c.unsaved) {
+            let written = self.shelf.change(chat, &[], |lies| {
+                c.takes(lies, |o| after_a_restart(o, &self.pace, |file, id| self.way.still(chat, file, id)));
+                (lies.outs, lies.went) = (c.outs.clone(), c.went.clone());
+            });
+            if written.is_err() {
                 return;
             }
             c.gone.clear();
-            c.behind = false;
+            c.unsaved = false;
         }
         if chats.values().any(|c| !c.outs.is_empty()) {
             self.warned.store(false, Ordering::Relaxed);
@@ -338,12 +398,12 @@ impl Outbox {
     /// of the one that waited for its files. The same again changes nothing: if
     /// the window is loaded anew while it waits for the answer, Tauri takes that
     /// for a failure and calls the command again (its ipc-protocol.js).
-    pub fn post(self: &Arc<Self>, chat: &str, parts: Vec<Out>, instead: Option<&str>) {
-        self.change(chat, instead.is_none(), |c| {
+    pub fn post(self: &Arc<Self>, chat: &str, parts: Vec<Out>, instead: Option<&str>, field: Field) {
+        self.change(chat, field, |c| {
             if parts.iter().any(|p| c.known.contains(&p.id)) {
                 return;
             }
-            let now = Some(Instant::now());
+            let now = Some(Moment::now());
             let (at, here) = match instead.map(|id| c.place(id)) {
                 None => (c.outs.len(), now),
                 Some(Some(place)) => (place, c.outs.remove(place).here),
@@ -361,14 +421,14 @@ impl Outbox {
     /// stand there for the same reason go too, in their order. It counts as
     /// written now: it comes after what has gone since.
     pub fn again(self: &Arc<Self>, chat: &str, id: &str) {
-        self.change(chat, false, |c| {
+        self.change(chat, Field::Stays, |c| {
             let Some(one) = c.find(id).filter(|o| o.failed.is_some() && !o.lost) else { return };
             let away = one.away;
             let (mut again, rest): (Vec<Out>, Vec<Out>) =
                 std::mem::take(&mut c.outs).into_iter().partition(|o| o.id == id || (away && o.away && o.failed.is_some()));
             for o in &mut again {
                 (o.failed, o.away, o.cut, o.at) = (None, false, false, now());
-                (o.since, o.here) = (Some(Instant::now()), Some(Instant::now()));
+                (o.since, o.here) = (Some(Moment::now()), Some(Moment::now()));
             }
             c.outs = rest;
             c.outs.append(&mut again);
@@ -383,16 +443,16 @@ impl Outbox {
     /// user saw with it. If they were parted from their file in this very moment
     /// (`apart`), they are meant too, and it is taken back as a whole or not at all.
     pub fn take_back(self: &Arc<Self>, chat: &str, id: &str, words: &str) -> Result<bool, String> {
-        let (gone, unsure) = self.change(chat, false, |c| {
+        let (gone, unsure) = self.change(chat, Field::Stays, |c| {
             let on_its_way = Err("It is on its way already.".to_string());
-            if c.goes.as_deref() == Some(id) {
+            if c.goes(id) {
                 return on_its_way;
             }
             let mut place = c.place(id).ok_or("It has been sent already.")?;
             let mut unsure = c.outs[place].unsure;
             if !words.is_empty() && c.outs[place].text.is_empty() {
                 let text = text_of(id);
-                let Some(before) = c.place(&text).filter(|_| c.goes.as_ref() != Some(&text)) else { return on_its_way };
+                let Some(before) = c.place(&text).filter(|_| !c.goes(&text)) else { return on_its_way };
                 unsure |= c.outs.remove(before).unsure;
                 place = c.place(id).expect("it stood behind its words");
             }
@@ -419,7 +479,7 @@ impl Outbox {
     pub fn arrived(&self, chat: &str, messages: &Value) {
         let there = |c: &Chat, m: &Value| {
             let id = m["txn"].as_str()?;
-            (c.goes.as_deref() != Some(id) && c.outs.iter().any(|o| o.id == id)).then(|| (id.to_string(), m["id"].as_str().unwrap_or_default().to_string()))
+            c.outs.iter().any(|o| o.id == id && !o.goes).then(|| (id.to_string(), m["id"].as_str().unwrap_or_default().to_string()))
         };
         let found: Vec<(String, String)> = {
             let chats = self.lock();
@@ -433,8 +493,7 @@ impl Outbox {
 
     /// The server has it.
     fn has(&self, chat: &str, id: &str, event: String) {
-        let went = self.change(chat, false, |c| {
-            c.goes.take_if(|goes| goes == id);
+        let went = self.change(chat, Field::Stays, |c| {
             c.tries = 0;
             let went = c.went(id, event);
             went.iter().filter_map(Out::recording).for_each(|recording| self.way.note(recording, true));
@@ -457,7 +516,7 @@ impl Outbox {
     /// Before Corvy ends: what is out may still get its answer. The rest is
     /// written down, or is now if it couldn't be.
     pub fn finish(&self, patience: Duration) {
-        let start = Instant::now();
+        let start = Moment::now();
         let busy = || self.lock().values().any(|c| c.works && c.tries == 0);
         while busy() && start.elapsed() < patience {
             sleep(Duration::from_millis(10));
@@ -480,8 +539,9 @@ impl Outbox {
         spawn(move || {
             let work = || while let Some(out) = me.next(&chat) { me.one(&chat, out) };
             if catch_unwind(AssertUnwindSafe(work)).is_err() {
-                me.change(&chat, false, |c| {
-                    (c.works, c.goes) = (false, None);
+                me.change(&chat, Field::Stays, |c| {
+                    c.works = false;
+                    c.outs.iter_mut().for_each(|o| o.goes = false);
                     c.outs.iter_mut().filter(|o| o.failed.is_none() && !o.waits).for_each(|o| o.failed = Some("Corvy made a mistake.".into()));
                 });
             }
@@ -500,7 +560,7 @@ impl Outbox {
     fn one(&self, chat: &str, out: Out) {
         if out.missed() >= self.pace.young {
             let late = |o: &&mut Out| o.failed.is_none() && !o.waits && o.missed() >= self.pace.young;
-            return self.change(chat, false, |c| {
+            return self.change(chat, Field::Stays, |c| {
                 c.outs.iter_mut().filter(late).for_each(|o| o.too_late("The Mac slept"));
             });
         }
@@ -515,14 +575,13 @@ impl Outbox {
         };
         // The last moment to take it back. What is written down now goes again if
         // Corvy ends before the answer is there.
-        let goes = self.change(chat, false, |c| {
+        let goes = self.change(chat, Field::Stays, |c| {
             let Some(o) = c.same(&out) else { return false };
             o.content = Some(content.clone());
             if o.missed() >= self.pace.young {
                 return false; // the Mac slept while it was made ready: the next round says so
             }
-            o.unsure = true;
-            c.goes = Some(out.id.clone());
+            (o.unsure, o.goes) = (true, true);
             true
         });
         if !goes {
@@ -533,9 +592,8 @@ impl Outbox {
             Err(e) => {
                 // An earlier try may have arrived, whatever this one met.
                 let unsure = out.unsure || maybe_done(&e);
-                self.change(chat, false, |c| {
-                    c.goes = None;
-                    c.find(&out.id).into_iter().for_each(|o| o.unsure = unsure);
+                self.change(chat, Field::Stays, |c| {
+                    c.find(&out.id).into_iter().for_each(|o| (o.unsure, o.goes) = (unsure, false));
                 });
                 self.failed(chat, &out, &e);
             }
@@ -544,7 +602,7 @@ impl Outbox {
 
     /// The text goes before its file, and answers what the two answered.
     fn apart(&self, chat: &str, id: &str) {
-        self.change(chat, false, |c| {
+        self.change(chat, Field::Stays, |c| {
             let Some(place) = c.place(id) else { return };
             let file = &mut c.outs[place];
             let text = Out {
@@ -580,7 +638,7 @@ impl Outbox {
                 return;
             }
         }
-        self.change(chat, false, |c| {
+        self.change(chat, Field::Stays, |c| {
             if away && c.hopes(&self.pace) {
                 return; // another ↩ came in this very moment
             }
@@ -612,7 +670,7 @@ fn said(chat: &str, out: &Value) -> Value {
 /// gone, unless the server has it already or `still` knows better; a text never
 /// is. Nothing goes without a word: if there is nothing left to send, it says so.
 fn after_a_restart(mut o: Out, pace: &Pace, still: impl Fn(&str, &str) -> bool) -> Out {
-    (o.since, o.here) = (Some(Instant::now()), Some(Instant::now()));
+    (o.goes, o.since, o.here) = (false, Some(Moment::now()), Some(Moment::now()));
     let gone = match &mut o.file {
         _ if o.waits => Some("Corvy was closed before its files were here.".to_string()),
         Some(file) if still(&file.id, &o.id) => None,
@@ -751,7 +809,7 @@ mod tests {
 
         fn opened(dir: &tempfile::TempDir, server: &Arc<Server>) -> Arc<Outbox> {
             let pace = Pace { pause: Duration::from_millis(1), most: Duration::from_millis(5), patience: Duration::from_secs(60), young: PACE.young };
-            Outbox::open(dir.path().join("drafts.json"), Box::new(server.clone()), pace)
+            Outbox::open(Shelf::with_patience(dir.path().join("outbox.sqlite"), Duration::from_millis(20)), Box::new(server.clone()), pace)
         }
 
         fn pace(&mut self) -> &mut Pace {
@@ -766,20 +824,26 @@ mod tests {
         /// As after a restart: only what was written down is known, and it was
         /// `ago` that ↩ was pressed.
         fn restart(&mut self, ago: Duration) {
-            let at = self.dir.path().join("drafts.json");
-            let mut all: Value = serde_json::from_slice(&std::fs::read(&at).unwrap()).unwrap();
-            for out in all.as_object_mut().unwrap().values_mut().flat_map(|d| d["out"].as_array_mut().into_iter().flatten()) {
-                out["at"] = json!(out["at"].as_i64().unwrap() - ago.as_millis() as i64);
+            let shelf = &self.outbox.shelf;
+            for (chat, _) in shelf.all().unwrap() {
+                shelf.change(&chat, &[], |lies| lies.outs.iter_mut().for_each(|o| o.at -= ago.as_millis() as i64)).unwrap();
             }
-            std::fs::write(&at, all.to_string()).unwrap();
             // The one before belongs to a Corvy that has ended: it hears nothing.
             let got = self.server.got.lock().unwrap().clone();
             self.server = Arc::new(Server { got: Mutex::new(got), ..Default::default() });
             self.outbox = Corvy::opened(&self.dir, &self.server);
         }
 
+        /// Until this is let go, nobody can read what lies there, or write.
+        fn shut(&self) -> rusqlite::Connection {
+            let other = rusqlite::Connection::open(self.dir.path().join("outbox.sqlite")).unwrap();
+            other.busy_timeout(Duration::from_secs(5)).unwrap();
+            other.execute_batch("BEGIN IMMEDIATE").unwrap();
+            other
+        }
+
         fn post(&self, id: &str, text: &str) {
-            self.outbox.post(CHAT, vec![out(id, text)], None);
+            self.outbox.post(CHAT, vec![out(id, text)], None, Field::Emptied);
         }
 
         /// What stands there and isn't sent: "id: reason", with ? if it may be.
@@ -790,7 +854,7 @@ mod tests {
         }
 
         fn written(&self) -> Vec<Out> {
-            drafts::queued(&self.dir.path().join("drafts.json")).unwrap().into_iter().flat_map(|(_, all)| all).collect()
+            self.outbox.shelf.all().unwrap().into_iter().flat_map(|(_, lies)| lies.outs).collect()
         }
     }
 
@@ -807,7 +871,7 @@ mod tests {
     }
 
     fn until(what: &str, is: impl Fn() -> bool) {
-        let start = Instant::now();
+        let start = std::time::Instant::now();
         while !is() {
             assert!(start.elapsed() < Duration::from_secs(10), "{what}");
             std::thread::sleep(Duration::from_millis(1));
@@ -840,7 +904,7 @@ mod tests {
     fn nobody_waits_for_a_server_that_gives_no_answer() {
         let c = Corvy::new();
         let hangs = c.server.hangs.lock().unwrap();
-        let start = Instant::now();
+        let start = std::time::Instant::now();
         c.post("1", "One");
         c.post("2", "Two");
         assert!(start.elapsed() < Duration::from_secs(1));
@@ -860,7 +924,7 @@ mod tests {
     #[test]
     fn a_chat_does_not_wait_for_another() {
         let c = Corvy::new();
-        c.outbox.post("!waits:x", vec![Out { waits: true, ..out("0", "") }], None);
+        c.outbox.post("!waits:x", vec![Out { waits: true, ..out("0", "") }], None, Field::Emptied);
         c.post("1", "One");
         all_done(&c);
         assert_eq!(c.server.got(), ["One"]);
@@ -908,11 +972,11 @@ mod tests {
     fn a_recording_that_was_taken_back_can_go_again() {
         let c = Corvy::new();
         c.server.moods(&[Refuses]);
-        c.outbox.post(CHAT, vec![recording("v1")], None);
+        c.outbox.post(CHAT, vec![recording("v1")], None, Field::Emptied);
         all_done(&c);
         c.outbox.take_back(CHAT, "v1", "").unwrap();
         for _ in 0..2 {
-            c.outbox.post(CHAT, vec![recording("v1")], None);
+            c.outbox.post(CHAT, vec![recording("v1")], None, Field::Emptied);
             all_done(&c);
         }
         assert_eq!((c.server.got(), c.stand().len()), (vec![" [Voice]".to_string()], 0));
@@ -930,10 +994,10 @@ mod tests {
                 out
             };
             let ready = c.server.packs.lock().unwrap();
-            c.outbox.post(CHAT, vec![first(recording("v1"))], None);
+            c.outbox.post(CHAT, vec![first(recording("v1"))], None, Field::Emptied);
             until("it is being made ready", || c.server.packing.load(Ordering::Relaxed));
             c.outbox.take_back(CHAT, "v1", "").unwrap();
-            c.outbox.post(CHAT, vec![recording("v1")], None);
+            c.outbox.post(CHAT, vec![recording("v1")], None, Field::Emptied);
             drop(ready);
             all_done(&c);
             assert_eq!((c.server.got(), c.stand()), (vec![" [Voice]".to_string()], vec![]), "{broken}");
@@ -946,7 +1010,7 @@ mod tests {
         c.server.moods(&[Refuses]);
         let hangs = c.server.hangs.lock().unwrap();
         c.post("1", "One");
-        c.outbox.post(CHAT, vec![file("2", "broken.jpg", "picture", "Look"), file("3", "b.jpg", "picture", "")], None);
+        c.outbox.post(CHAT, vec![file("2", "broken.jpg", "picture", "Look"), file("3", "b.jpg", "picture", "")], None, Field::Emptied);
         c.post("4", "Four");
         drop(hangs);
         all_done(&c);
@@ -1023,7 +1087,7 @@ mod tests {
     fn what_the_mac_slept_through_does_not_go_by_itself() {
         let c = Corvy::new();
         let hours = |h: i64| now() - h * 3_600_000;
-        c.outbox.post(CHAT, vec![Out { at: hours(8), ..out("1", "On my way") }, Out { at: hours(8), ..out("2", "Bread?") }], None);
+        c.outbox.post(CHAT, vec![Out { at: hours(8), ..out("1", "On my way") }, Out { at: hours(8), ..out("2", "Bread?") }], None, Field::Emptied);
         c.post("3", "Good morning");
         all_done(&c);
         assert_eq!(c.server.got(), ["Good morning"]);
@@ -1037,10 +1101,10 @@ mod tests {
         c.pace().young = Duration::from_millis(100);
         let hangs = c.server.hangs.lock().unwrap();
         c.post("1", "A long video");
-        c.outbox.post(CHAT, vec![Out { waits: true, ..out("2", "") }], None);
+        c.outbox.post(CHAT, vec![Out { waits: true, ..out("2", "") }], None, Field::Emptied);
         c.post("3", "And this");
         std::thread::sleep(Duration::from_millis(300));
-        c.outbox.post(CHAT, vec![Out { at: now() - 300, ..file("2-0", "b.jpg", "picture", "") }], Some("2"));
+        c.outbox.post(CHAT, vec![Out { at: now() - 300, ..file("2-0", "b.jpg", "picture", "") }], Some("2"), Field::Stays);
         drop(hangs);
         all_done(&c);
         assert_eq!(c.server.got(), ["A long video", " [b.jpg]", "And this"]);
@@ -1051,11 +1115,11 @@ mod tests {
     fn what_was_made_ready_in_a_sleep_does_not_go_by_itself() {
         let c = Corvy::new();
         let ready = c.server.packs.lock().unwrap();
-        c.outbox.post(CHAT, vec![file("1", "film.mp4", "video", "The film")], None);
+        c.outbox.post(CHAT, vec![file("1", "film.mp4", "video", "The film")], None, Field::Emptied);
         c.post("2", "Did you see it?");
         until("it is being made ready", || c.server.packing.load(Ordering::Relaxed));
         // Eight hours pass, but not on the clock that stands still in a sleep.
-        c.outbox.lock().get_mut(CHAT).unwrap().outs.iter_mut().for_each(|o| o.at -= 8 * 3_600_000);
+        c.outbox.shelf.change(CHAT, &[], |lies| lies.outs.iter_mut().for_each(|o| o.at -= 8 * 3_600_000)).unwrap();
         drop(ready);
         all_done(&c);
         assert_eq!(c.server.got(), [""; 0]);
@@ -1088,11 +1152,10 @@ mod tests {
             c.post("1", "One");
             all_done(&c);
             // As it was written down right before it went.
-            let at = c.dir.path().join("drafts.json");
             let mut left = c.written();
             (left[0].failed, left[0].away) = (None, false);
             assert!(left[0].unsure && left[0].content.is_some());
-            drafts::queue(&at, CHAT, &left, &BTreeSet::new(), false).unwrap();
+            c.outbox.shelf.change(CHAT, &[], |lies| lies.outs = left.clone()).unwrap();
             assert_eq!(first.got().len(), usize::from(arrived));
 
             c.restart(Duration::from_secs(5));
@@ -1103,7 +1166,7 @@ mod tests {
             assert!(c.written().is_empty());
 
             // Much later it stands there, and says what is known.
-            drafts::queue(&at, CHAT, &left, &BTreeSet::new(), false).unwrap();
+            c.outbox.shelf.change(CHAT, &[], |lies| lies.outs = left.clone()).unwrap();
             c.restart(Duration::from_secs(3600));
             c.outbox.start();
             all_done(&c);
@@ -1120,16 +1183,16 @@ mod tests {
         let hangs = c.server.hangs.lock().unwrap();
         c.post("0", "First");
         until("the first holds up the others", || c.server.asked.load(Ordering::Relaxed) == 1);
-        c.outbox.post(CHAT, vec![file("1", "a.jpg", "picture", "Look"), file("2", "b.jpg", "picture", "")], None);
-        c.outbox.post(CHAT, vec![Out { waits: true, ..out("3", "And these") }], None);
-        c.outbox.post(CHAT, vec![Out { waits: true, ..out("4", "") }], None);
+        c.outbox.post(CHAT, vec![file("1", "a.jpg", "picture", "Look"), file("2", "b.jpg", "picture", "")], None, Field::Emptied);
+        c.outbox.post(CHAT, vec![Out { waits: true, ..out("3", "And these") }], None, Field::Emptied);
+        c.outbox.post(CHAT, vec![Out { waits: true, ..out("4", "") }], None, Field::Emptied);
         // One the user recorded outlasts Corvy, so it just goes.
-        c.outbox.post(CHAT, vec![recording("v5")], None);
-        let written = std::fs::read(c.dir.path().join("drafts.json")).unwrap();
+        c.outbox.post(CHAT, vec![recording("v5")], None, Field::Emptied);
+        let written = c.outbox.shelf.all().unwrap().remove(0).1.outs;
         drop(hangs);
         until("it has gone", || c.server.got().len() == 3);
         all_done(&c);
-        std::fs::write(c.dir.path().join("drafts.json"), written).unwrap();
+        c.outbox.shelf.change(CHAT, &[], |lies| lies.outs = written).unwrap();
         c.server.got.lock().unwrap().clear();
         c.restart(Duration::ZERO);
         assert_eq!(c.stand(), [
@@ -1155,21 +1218,21 @@ mod tests {
     fn files_that_are_still_fetched_hold_their_place() {
         let c = Corvy::new();
         let quote = |o: Out| Out { reply_to: Some("$q".into()), ..o };
-        c.outbox.post(CHAT, vec![quote(Out { waits: true, ..out("1", "Look") })], None);
+        c.outbox.post(CHAT, vec![quote(Out { waits: true, ..out("1", "Look") })], None, Field::Emptied);
         c.post("2", "Two");
         std::thread::sleep(Duration::from_millis(20));
         assert!(c.server.got().is_empty());
         // The text can't go with a sound, so it goes before it, with the quote.
         let came = || vec![quote(file("1-0", "a.mp3", "sound", "Look")), file("1-1", "b.jpg", "picture", "")];
-        c.outbox.post(CHAT, came(), Some("1"));
-        c.outbox.post(CHAT, came(), Some("1"));
+        c.outbox.post(CHAT, came(), Some("1"), Field::Stays);
+        c.outbox.post(CHAT, came(), Some("1"), Field::Stays);
         all_done(&c);
         assert_eq!(c.server.got(), ["↩ Look", " [a.mp3]", " [b.jpg]", "Two"]);
         // Taken back meanwhile, they aren't wanted any more, and hold up nobody.
-        c.outbox.post(CHAT, vec![Out { waits: true, ..out("3", "Three") }], None);
+        c.outbox.post(CHAT, vec![Out { waits: true, ..out("3", "Three") }], None, Field::Emptied);
         c.post("4", "Four");
         c.outbox.take_back(CHAT, "3", "").unwrap();
-        c.outbox.post(CHAT, vec![file("3-0", "c.jpg", "picture", "Three")], Some("3"));
+        c.outbox.post(CHAT, vec![file("3-0", "c.jpg", "picture", "Three")], Some("3"), Field::Stays);
         all_done(&c);
         assert_eq!(c.server.got().last().unwrap(), "Four");
         assert_eq!(c.server.got().len(), 5);
@@ -1178,8 +1241,8 @@ mod tests {
     #[test]
     fn if_nothing_can_be_written_down_it_goes_all_the_same() {
         let c = Corvy::new();
-        let may = |mode| std::fs::set_permissions(c.dir.path(), std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
-        may(0o500);
+        c.outbox.shelf.all().unwrap();
+        let shut = c.shut();
         c.post("1", "One");
         all_done(&c);
         // Those that wait now would be lost with Corvy: the window says it, once.
@@ -1188,19 +1251,19 @@ mod tests {
         c.post("2", "Two");
         all_done(&c);
         assert_eq!(warned(), 1);
-        may(0o700);
+        drop(shut);
         assert_eq!(c.server.got(), ["One", "Two"]);
         // What went or was deleted meanwhile is gone with the next that can be.
-        c.outbox.post("!ben:x", vec![Out { waits: true, ..out("3", "Three") }], None);
-        may(0o500);
+        c.outbox.post("!ben:x", vec![Out { waits: true, ..out("3", "Three") }], None, Field::Emptied);
+        let shut = c.shut();
         c.outbox.take_back("!ben:x", "3", "").unwrap();
         assert_eq!(warned(), 1, "there is nothing to lose");
-        c.outbox.post("!cleo:x", vec![Out { waits: true, ..out("5", "Five") }], None);
+        c.outbox.post("!cleo:x", vec![Out { waits: true, ..out("5", "Five") }], None, Field::Emptied);
         assert_eq!(warned(), 2, "it had worked meanwhile");
         c.outbox.take_back("!cleo:x", "5", "").unwrap();
-        may(0o700);
+        drop(shut);
         assert_eq!(c.written().len(), 1);
-        c.outbox.post("!ben:x", vec![Out { waits: true, ..out("4", "Four") }], None);
+        c.outbox.post("!ben:x", vec![Out { waits: true, ..out("4", "Four") }], None, Field::Emptied);
         assert_eq!(c.written().iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["4"]);
     }
 
@@ -1208,15 +1271,13 @@ mod tests {
     #[test]
     fn what_could_not_be_read_at_the_start_stays_for_the_next_one() {
         let mut c = Corvy::new();
-        c.outbox.post(CHAT, vec![Out { waits: true, ..out("1", "One") }], None);
-        let at = c.dir.path().join("drafts.json");
-        let may = |mode| std::fs::set_permissions(&at, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
-        may(0o000);
+        c.outbox.post(CHAT, vec![Out { waits: true, ..out("1", "One") }], None, Field::Emptied);
+        let shut = c.shut();
         c.outbox = Corvy::opened(&c.dir, &c.server);
-        c.outbox.post(CHAT, vec![Out { waits: true, ..out("2", "Two") }], None);
-        may(0o600);
+        c.outbox.post(CHAT, vec![Out { waits: true, ..out("2", "Two") }], None, Field::Emptied);
+        drop(shut);
         assert_eq!(c.written().iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["1"], "nothing was written over it");
-        c.outbox.post(CHAT, vec![Out { waits: true, ..out("3", "Three") }], None);
+        c.outbox.post(CHAT, vec![Out { waits: true, ..out("3", "Three") }], None, Field::Emptied);
         assert_eq!(c.written().iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["1", "2", "3"]);
     }
 
@@ -1228,14 +1289,13 @@ mod tests {
         c.server.moods(&[Gone; 100]);
         c.post("1", "One");
         until("the first try is over", || c.outbox.lock()[CHAT].tries > 0);
-        c.outbox.post("!ben:x", vec![Out { waits: true, ..out("2", "Two") }], None);
-        let may = |mode| std::fs::set_permissions(c.dir.path().join("drafts.json"), std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
-        may(0o000);
+        c.outbox.post("!ben:x", vec![Out { waits: true, ..out("2", "Two") }], None, Field::Emptied);
+        let shut = c.shut();
         let said = || c.server.told.lock().unwrap().iter().filter(|t| t["back"] == true).count();
-        c.outbox.post("!ben:x", vec![Out { waits: true, ..out("3", "Two") }], Some("2"));
+        c.outbox.post("!ben:x", vec![Out { waits: true, ..out("3", "Two") }], Some("2"), Field::Stays);
         assert_eq!(said(), 0);
         c.outbox.take_back(CHAT, "1", "One").unwrap();
-        may(0o600);
+        drop(shut);
         assert_eq!((said(), c.written().len()), (1, 2), "both are still written down");
     }
 
@@ -1244,13 +1304,12 @@ mod tests {
     #[test]
     fn what_could_not_be_written_down_is_when_corvy_is_quit() {
         let c = Corvy::new();
-        let may = |mode| std::fs::set_permissions(c.dir.path(), std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
-        c.outbox.post(CHAT, vec![Out { waits: true, ..out("1", "One") }], None);
-        may(0o500);
+        c.outbox.post(CHAT, vec![Out { waits: true, ..out("1", "One") }], None, Field::Emptied);
+        let shut = c.shut();
         c.outbox.take_back(CHAT, "1", "One").unwrap();
         c.outbox.finish(Duration::ZERO);
-        assert_eq!(c.written().len(), 1, "it still can't be");
-        may(0o700);
+        drop(shut);
+        assert_eq!(c.written().len(), 1, "it still couldn't be");
         c.outbox.finish(Duration::ZERO);
         assert_eq!(c.written().len(), 0);
     }
@@ -1260,7 +1319,7 @@ mod tests {
         let c = Corvy::new();
         let hangs = c.server.hangs.lock().unwrap();
         c.post("1", "One");
-        let start = Instant::now();
+        let start = std::time::Instant::now();
         c.outbox.finish(Duration::from_millis(50));
         assert!((50..5000).contains(&start.elapsed().as_millis()));
         assert_eq!(c.written().len(), 1);

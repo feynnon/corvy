@@ -55,7 +55,10 @@ PLANS="hi ho crash, voice back anew" cargo test -p inbox looks_around -- --nocap
 RUNS=20000 FIRST=250 cargo test -p inbox looks_around -- --nocapture                    # at random, with other numbers
 ```
 
-All of it moved from the app to the crate `inbox` later that day, with these tests as they were. A second one who hands over messages is there already (`Other`, the words
+All of it moved from the app to the crate `inbox` later that day, with these tests as they were. Then `outbox.sqlite` took
+the place of `drafts.json` (`shelf.rs`). The made-up disk is one step since, there as a whole or not at all, which SQLite
+sees to; `drafts.rs` only takes the old file over. That is 54,000 states instead of 67,000: the start after a crash doesn't
+wait for a lock of its own any more, and all else is as before. A second one who hands over messages is there already (`Other`, the words
 `too` and `also` in a plan), and calls `post` at the same time as the window.
 
 ## What was found

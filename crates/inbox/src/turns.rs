@@ -1,5 +1,5 @@
 //! For tests that try every order (outbox/every_order.rs): threads, locks, clocks
-//! and files that go only as far as the test lets them. A thread stops before it
+//! and a disk that go only as far as the test lets them. A thread stops before it
 //! takes a lock, while it waits, and where the test's own code says so (`stop`).
 //! Then the test says who goes on, how the clocks stand, or that all of it ends
 //! like after a crash. So a run is a list of steps, and the same list gives the
@@ -13,7 +13,7 @@ use std::ops::{Deref, DerefMut};
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe, Location};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{LockResult, OnceLock, PoisonError};
+use std::sync::{LockResult, PoisonError};
 use std::time::Duration;
 
 /// Where a thread stands.
@@ -62,11 +62,11 @@ struct Inner {
     awake: Duration,
     wall: Duration,
     files: BTreeMap<PathBuf, Vec<u8>>,
-    /// Nothing can be written.
+    /// Nothing can be written down.
     full: bool,
-    /// No thread can read a file. The test itself can.
+    /// No thread can read what is written down. The test itself can.
     shut: bool,
-    /// Stops at every step of writing a file as well.
+    /// Stops in the middle of writing something down as well.
     fine: bool,
     panicked: Option<String>,
 }
@@ -221,8 +221,8 @@ impl World {
         self.inner().wall.as_millis() as i64
     }
 
-    pub fn file(&self, at: &Path) -> Vec<u8> {
-        self.inner().files.get(at).cloned().unwrap_or_default()
+    pub fn file(&self, at: &str) -> Vec<u8> {
+        self.inner().files.get(Path::new(at)).cloned().unwrap_or_default()
     }
 
     pub fn full(&self, full: bool) {
@@ -283,39 +283,17 @@ pub fn wall() -> i64 {
     me().map_or_else(|| jiff::Timestamp::now().as_millisecond(), |me| me.world.wall())
 }
 
-/// Where drafts.json is in this world. Tests that run beside each other have different
-/// ones, as some of what drafts.rs knows is one for all of Corvy.
-pub fn folder() -> Option<PathBuf> {
-    thread_local!(static FOLDER: PathBuf = PathBuf::from(format!("/in-memory/{:?}", std::thread::current().id())));
-    me().map(|_| FOLDER.with(PathBuf::clone))
-}
+/// Where outbox.sqlite is in this world.
+pub const SHELF: &str = "/in-memory/outbox.sqlite";
 
-pub fn own(shared: &'static Mutex<()>) -> &'static Mutex<()> {
-    thread_local!(static OWN: &'static Mutex<()> = Box::leak(Box::default()));
-    if me().is_some() { OWN.with(|own| *own) } else { shared }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Instant(std::time::Instant);
-
-impl Instant {
-    fn in_world(awake: Duration) -> Instant {
-        static BEGIN: OnceLock<std::time::Instant> = OnceLock::new();
-        Instant(*BEGIN.get_or_init(std::time::Instant::now) + awake)
-    }
-
-    /// No two are the same.
-    pub fn now() -> Instant {
-        let Some(me) = me() else { return Instant(std::time::Instant::now()) };
-        let mut inner = me.world.inner();
+/// The clock that stands still while the Mac sleeps. `new`: no two are the same.
+pub fn awake(new: bool) -> Option<Duration> {
+    let me = me()?;
+    let mut inner = me.world.inner();
+    if new {
         inner.awake += Duration::from_nanos(1);
-        Instant::in_world(inner.awake)
     }
-
-    pub fn elapsed(&self) -> Duration {
-        let now = me().map_or_else(std::time::Instant::now, |me| Instant::in_world(me.world.inner().awake).0);
-        now.saturating_duration_since(self.0)
-    }
+    Some(inner.awake)
 }
 
 // --- locks ------------------------------------------------------------------------
@@ -433,78 +411,67 @@ impl Condvar {
     }
 }
 
-// --- files ------------------------------------------------------------------------
+// --- what is written down -----------------------------------------------------------
 
-/// What drafts.rs does with files. In a test's world they are in memory, and may be
-/// left half written.
-pub mod disk {
+/// shelf.rs in a test's world: in memory, and nobody may be able to read or to
+/// write it. What SQLite sees to itself is taken for granted: a change is there as a
+/// whole or not at all.
+pub mod shelf {
     use super::*;
-    use std::io::{Error, ErrorKind, Result};
+    use crate::shelf::Lies;
+    use anyhow::{bail, Result};
+    use serde::{Deserialize, Serialize};
 
-    fn world(what: &str) -> Option<Rc<World>> {
-        let me = me()?;
-        if me.world.inner().fine {
-            stop(what);
-        }
-        Some(me.world)
+    #[derive(Default, Serialize, Deserialize)]
+    struct All {
+        chats: BTreeMap<String, Lies>,
+        over: BTreeMap<String, Option<String>>,
     }
 
-    fn missing() -> Error {
-        Error::from(ErrorKind::NotFound)
+    pub fn is_there() -> bool {
+        me().is_some()
     }
 
-    pub fn read(at: &Path) -> Result<Vec<u8>> {
-        let Some(me) = me() else { return std::fs::read(at) };
+    fn what_lies(at: &Path) -> Result<(Me, All)> {
+        let me = me().expect("it is a world");
         if me.n.is_some() && me.world.inner().shut {
-            return Err(ErrorKind::PermissionDenied.into());
+            bail!("it can't be read");
         }
-        me.world.inner().files.get(at).cloned().ok_or_else(missing)
+        let all = me.world.inner().files.get(at).map(|bytes| serde_json::from_slice(bytes)).transpose()?.unwrap_or_default();
+        Ok((me, all))
     }
 
-    /// Between two tries to read. In a test's world nothing happens meanwhile.
-    pub fn sleep(time: Duration) {
-        if me().is_none() {
-            std::thread::sleep(time);
+    pub fn all(at: &Path) -> Result<Vec<(String, Lies)>> {
+        let (_, all) = what_lies(at)?;
+        Ok(all.chats.into_iter().filter(|(_, lies)| !lies.outs.is_empty() || !lies.field.text.is_empty()).collect())
+    }
+
+    pub fn change<T>(at: &Path, chat: &str, asked: &[&str], how: impl FnOnce(&mut Lies) -> T) -> Result<T> {
+        let (me, mut all) = what_lies(at)?;
+        let mut before = all.chats.remove(chat).unwrap_or_default();
+        before.went.retain(|out| out.event.as_ref().is_some_and(|(_, when)| when.elapsed() < crate::outbox::RECENT));
+        let over = asked.iter().filter_map(|id| Some((id.to_string(), all.over.get(*id)?.clone()))).collect();
+        let mut lies = Lies { over, ..before.clone() };
+        let done = how(&mut lies);
+        lies.over.clear();
+        if me.world.inner().fine {
+            stop("writes it down");
         }
-    }
-
-    pub fn exists(at: &Path) -> Result<bool> {
-        let Some(me) = me() else { return std::fs::exists(at) };
-        Ok(me.world.inner().files.contains_key(at))
-    }
-
-    pub fn whole(new: &Path, bytes: &[u8]) -> Result<()> {
-        let Some(it) = world("begins a file") else { return crate::drafts::whole(new, bytes) };
-        if it.inner().full {
-            it.inner().files.insert(new.into(), vec![]);
-            return Err(ErrorKind::StorageFull.into());
+        if lies == before {
+            return Ok(done);
         }
-        if it.inner().fine {
-            it.inner().files.insert(new.into(), bytes[..bytes.len() / 2].into());
-            stop("has written half a file");
+        if me.world.inner().full {
+            bail!("the disk is full");
         }
-        it.inner().files.insert(new.into(), bytes.into());
-        Ok(())
-    }
-
-    pub fn rename(from: PathBuf, to: &Path) -> Result<()> {
-        let Some(it) = world("gives a file its name") else { return std::fs::rename(from, to) };
-        let mut inner = it.inner();
-        let bytes = inner.files.remove(&from).ok_or_else(missing)?;
-        inner.files.insert(to.into(), bytes);
-        Ok(())
-    }
-
-    pub fn copy(from: &Path, to: &Path) -> Result<u64> {
-        let Some(it) = world("copies a file") else { return std::fs::copy(from, to) };
-        let mut inner = it.inner();
-        let bytes = inner.files.get(from).cloned().ok_or_else(missing)?;
-        inner.files.insert(to.into(), bytes);
-        Ok(0)
-    }
-
-    pub fn remove_file(at: &Path) -> Result<()> {
-        let Some(me) = me() else { return std::fs::remove_file(at) };
-        me.world.inner().files.remove(at).map(|_| ()).ok_or_else(missing)
+        for out in before.outs.iter().filter(|out| lies.outs.iter().all(|o| o.id != out.id)) {
+            all.over.insert(out.id.clone(), None);
+        }
+        for out in &lies.went {
+            all.over.insert(out.id.clone(), out.event.as_ref().map(|(event, _)| event.clone()));
+        }
+        lies.outs.iter().for_each(|out| { all.over.remove(&out.id); });
+        all.chats.insert(chat.into(), lies);
+        me.world.inner().files.insert(at.into(), serde_json::to_vec(&all)?);
+        Ok(done)
     }
 }

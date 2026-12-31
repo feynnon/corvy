@@ -1,27 +1,34 @@
-//! What was written and isn't sent yet, for the window: `inbox::drafts` keeps it.
+//! What was written and isn't sent yet, for the window: `inbox::shelf` keeps it. In a
+//! test of the built app nothing is written down (`outbox::tested`).
 
-use crate::{outbox, Res};
-use inbox::drafts;
+use crate::{err, outbox, Res};
+use inbox::shelf::Shelf;
 use serde_json::{json, Value};
 
 /// What stands in the reply field now, for a restart. Answers with what the
 /// window has to say about what was there, if anything.
 #[tauri::command(async)]
 pub fn keep_draft(chat_id: String, text: String, reply_to: Option<String>) -> Res {
-    let trouble = if outbox::tested() { drafts::trouble() } else { drafts::keep(&chat_id, text, reply_to).map_err(crate::err)? };
-    Ok(json!(trouble))
+    let Some(shelf) = outbox::shelf() else { return Ok(Value::Null) };
+    shelf.keep(&chat_id, text, reply_to).map_err(err)?;
+    Ok(json!(shelf.trouble()))
 }
 
 /// What stood in the fields, when the window starts.
 #[tauri::command(async)]
 pub fn drafts() -> Res {
-    drafts::waiting(message).map_err(crate::err)
+    match outbox::shelf() {
+        Some(shelf) => shelf.fields(message),
+        None if Shelf::path().exists() => Shelf::new(Shelf::path()).fields(message),
+        None => Ok(json!({})),
+    }
+    .map_err(err)
 }
 
 /// What the window has to say when it starts, if some of it couldn't be read.
 #[tauri::command(async)]
 pub fn drafts_trouble() -> Value {
-    json!(drafts::trouble())
+    json!(outbox::shelf().and_then(Shelf::trouble))
 }
 
 /// A message of a chat, unless it was deleted.

@@ -4,7 +4,7 @@
 'use strict';
 
 // What was started, by chat: going to another chat keeps it, and so does a
-// restart (drafts.rs). The files are in files.js; they wait only as long as Corvy
+// restart (shelf.rs). The files are in files.js; they wait only as long as Corvy
 // runs. outbox.js sends all of it.
 class Started extends Map {
   set(chat, what) { super.set(chat, what); keep(chat); return this; }
@@ -38,7 +38,7 @@ async function keep(...changed) {
 
 const writeDraft = (chatId) => inTurn('keep_draft', { chatId, text: drafts.get(chatId) || '', replyTo: quoted.get(chatId)?.id ?? null }).then(lostSome);
 
-// Something that was written couldn't be read (drafts.rs).
+// Something that was written couldn't be read (shelf.rs).
 const lostSome = (trouble) => { if (typeof trouble === 'string') notice(trouble, true); };
 
 // What was there when Corvy last ended. What was written since then counts more.

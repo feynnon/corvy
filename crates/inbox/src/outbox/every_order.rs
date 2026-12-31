@@ -74,7 +74,7 @@ struct Plan {
     may: May,
     /// What is written is a draft first.
     typed: bool,
-    /// Stops in the middle of writing a file, too.
+    /// Stops in the middle of writing something down, too.
     fine: bool,
 }
 
@@ -411,7 +411,7 @@ struct Run<'a> {
 }
 
 /// The messages of a chat, and which ↩ or Try again put each of them there.
-type Waiting = Vec<(String, Option<Instant>)>;
+type Waiting = Vec<(String, Option<Moment>)>;
 
 impl<'a> Run<'a> {
     fn new(plan: &'a Plan) -> Run<'a> {
@@ -465,7 +465,7 @@ impl<'a> Run<'a> {
     fn start(&mut self) {
         let (everyone, slot) = (self.everyone.clone(), self.outbox.clone());
         self.sets_out(Start, move || {
-            let outbox = Outbox::open(drafts::path(), Box::new(everyone.clone()), PACE);
+            let outbox = Outbox::open(shelf(), Box::new(everyone.clone()), PACE);
             *slot.lock().unwrap() = Some(outbox.clone());
             outbox.all().iter().for_each(|now| everyone.heard(now));
             outbox.start();
@@ -733,11 +733,11 @@ impl<'a> Run<'a> {
         if self.plan.may.full + self.plan.may.shut == 0 || !self.world.is_free() {
             return;
         }
-        let written = self.world.file(&self.world.within(drafts::path));
+        let written = self.world.file(turns::SHELF);
         if written != self.written {
             // It could be written down after all: what was said about that is over.
             self.written = written;
-            let waits = !self.world.within(|| drafts::queued(&drafts::path())).unwrap().is_empty();
+            let waits = self.lies().iter().any(|(_, lies)| !lies.outs.is_empty());
             let warned = &mut self.everyone.street().warned;
             *warned = [warned[0] && !waits, false];
         }
@@ -756,9 +756,9 @@ impl<'a> Run<'a> {
             Type => {
                 let Written { chat, words, .. } = self.plan.written[self.pressed];
                 (self.typed, self.last) = (true, None);
-                let everyone = self.everyone.clone();
+                let (outbox, everyone) = (self.outbox().unwrap(), self.everyone.clone());
                 self.sets_out(Window, move || {
-                    drafts::keep(chat, words.into(), None).unwrap();
+                    outbox.shelf.keep(chat, words.into(), None).unwrap();
                     everyone.street().things.insert(words, Thing { chat, by: Window, place: 0, stands: Stands::Typed, maybe: false, answers: false, draft: true, slept: Duration::ZERO });
                 });
             }
@@ -909,7 +909,7 @@ impl<'a> Run<'a> {
                 let unsure = p.recording().is_some_and(|id| { let street = everyone.street(); street.maybe.contains(id) || street.files.get(id).is_some_and(|f| f.maybe) });
                 Out { lost: failed.is_some(), failed, unsure, ..p }
             });
-            outbox.post(chat, claimed.collect(), instead);
+            outbox.post(chat, claimed.collect(), instead, if instead.is_none() && who == Window { Field::Emptied } else { Field::Stays });
             everyone.street().those(&mine).filter(|t| t.stands == Stands::Pressed).for_each(|t| t.stands = Stands::Handed);
         });
     }
@@ -976,9 +976,10 @@ impl<'a> Run<'a> {
     /// was written next still stands in the field.
     fn what_is_left(&self) -> bool {
         let next = self.plan.written.get(self.pressed).map_or("", |w| w.words);
-        let queued: Vec<Out> = drafts::queued(&drafts::path()).unwrap().into_iter().flat_map(|(_, outs)| outs).collect();
+        let lies = shelf().all().unwrap();
+        let queued: Vec<&Out> = lies.iter().flat_map(|(_, lies)| &lies.outs).collect();
         let left: Vec<&str> = queued.iter().flat_map(|o| names(&json!(o))).collect();
-        let field: Vec<(String, String)> = drafts::waiting(|_, _| None).unwrap().as_object().unwrap().iter().map(|(chat, d)| (chat.clone(), d["text"].as_str().unwrap().into())).collect();
+        let field: Vec<(String, String)> = lies.iter().filter(|(_, lies)| !lies.field.text.is_empty()).map(|(chat, lies)| (chat.clone(), lies.field.text.clone())).collect();
         let street = &mut *self.everyone.street();
         street.excused |= street.warned[0];
         let warned = std::mem::take(&mut street.warned);
@@ -1086,11 +1087,11 @@ impl<'a> Run<'a> {
         // What is written down, and what of it would go by itself after a crash: not a
         // file that wasn't ready yet, as its copy is gone by then, nor a recording that
         // was let go.
-        let written = self.world.within(|| drafts::queued(&drafts::path())).unwrap();
+        let written = self.lies();
         let street = &mut *self.everyone.street();
         let all = |goes: bool| -> BTreeSet<&'static str> {
             let may = |o: &Out| o.failed.is_none() && !o.waits && (o.content.is_some() || o.file.as_ref().is_none_or(|f| f.name.starts_with(VOICE) && street.files.contains_key(&f.name)));
-            let outs = written.iter().flat_map(|(_, outs)| outs).filter(|o| !goes || may(o));
+            let outs = written.iter().flat_map(|(_, lies)| &lies.outs).filter(|o| !goes || may(o));
             outs.flat_map(|o| names(&json!(o))).collect()
         };
         let (written, goes) = (all(false), all(true));
@@ -1118,7 +1119,7 @@ impl<'a> Run<'a> {
         let Some(chats) = self.look(|chats| {
             let one = |(chat, c): (&String, &Chat)| {
                 let stuck = c.outs.iter().find(|o| o.failed.is_none()).filter(|o| !o.waits).map(|o| o.id.clone());
-                (chat.clone(), stuck, c.works || c.goes.is_some(), c.outs.iter().map(|o| o.id.clone()).collect::<Vec<_>>(), c.shown())
+                (chat.clone(), stuck, c.works || c.outs.iter().any(|o| o.goes), c.outs.iter().map(|o| o.id.clone()).collect::<Vec<_>>(), c.shown())
             };
             chats.iter().map(one).collect::<Vec<_>>()
         }) else { return self.everyone.wrong("nobody goes on, and somebody holds the queue") };
@@ -1205,8 +1206,7 @@ impl<'a> Run<'a> {
             (who, self.world.within(|| mark_of_out(mine)), same)
         }).collect();
         let chats = self.look(|chats| self.mark_of(chats));
-        let path = self.world.within(drafts::path);
-        let disk = [self.world.file(&path), self.world.file(&path.with_extension("json.tmp"))].map(|bytes| self.mark_of_file(&bytes));
+        let disk = self.mark_of_what_lies_there();
         let street = self.everyone.street();
         let got: BTreeSet<_> = street.got.iter().map(|(_, id, names)| (id, names)).collect();
         let window: Vec<_> = street.window.iter().map(|(chat, (_, outs))| (chat, outs.iter().map(mark_of_shown).collect::<Vec<_>>())).collect();
@@ -1222,8 +1222,7 @@ impl<'a> Run<'a> {
     }
 
     fn mark_of_what_a_crash_leaves(&self) -> u64 {
-        let path = self.world.within(drafts::path);
-        let disk = [self.world.file(&path), self.world.file(&path.with_extension("json.tmp"))].map(|bytes| self.mark_of_file(&bytes));
+        let disk = self.mark_of_what_lies_there();
         let street = self.everyone.street();
         let got: BTreeSet<_> = street.got.iter().map(|(_, id, names)| (id, names)).collect();
         let recordings: Vec<_> = street.files.values().filter(|f| f.name.starts_with(VOICE)).map(|f| (f.name, f.maybe, f.went)).collect();
@@ -1238,24 +1237,22 @@ impl<'a> Run<'a> {
             let outs: Vec<u64> = c.outs.iter().map(mark_of_out).collect();
             let went: Vec<_> = c.went.iter().map(|o| (o.id.clone(), o.event.as_ref().is_some_and(|(_, when)| when.elapsed() < RECENT))).collect();
             let told: Vec<u64> = c.told.as_array().into_iter().flatten().map(mark_of_shown).collect();
-            mark((chat, outs, went, told, &c.known, &c.gone, c.works, &c.goes, c.tries == 0))
+            mark((chat, outs, went, told, &c.known, &c.gone, c.works, c.unsaved, c.tries == 0))
         };
         mark(chats.iter().map(one).collect::<Vec<_>>())
     }
 
-    /// Of the time in it only whether it is long ago.
-    fn mark_of_file(&self, bytes: &[u8]) -> u64 {
-        const AT: &[u8] = b"\"at\":";
-        let (mut h, mut rest) = (DefaultHasher::new(), bytes);
-        while let Some(i) = rest.windows(AT.len()).position(|w| w == AT) {
-            let (before, after) = rest.split_at(i + AT.len());
-            let digits = after.iter().take_while(|b| b.is_ascii_digit()).count();
-            let at: i64 = std::str::from_utf8(&after[..digits]).unwrap().parse().unwrap_or(0);
-            (before, self.world.wall() - at >= PACE.young.as_millis() as i64).hash(&mut h);
-            rest = &after[digits..];
-        }
-        rest.hash(&mut h);
-        h.finish()
+    fn mark_of_what_lies_there(&self) -> u64 {
+        let one = |(chat, lies): &(String, Lies)| {
+            let Lies { field, outs, went, .. } = lies;
+            mark((chat, &field.text, &field.reply_to, outs.iter().map(mark_of_out).collect::<Vec<_>>(), went.iter().map(|o| &o.id).collect::<Vec<_>>()))
+        };
+        let lies = self.lies();
+        self.world.within(|| mark(lies.iter().map(one).collect::<Vec<_>>()))
+    }
+
+    fn lies(&self) -> Vec<(String, Lies)> {
+        self.world.within(|| shelf().all()).unwrap()
     }
 }
 
@@ -1263,6 +1260,10 @@ impl Drop for Run<'_> {
     fn drop(&mut self) {
         self.world.crash();
     }
+}
+
+fn shelf() -> Shelf {
+    Shelf::new(turns::SHELF.into())
 }
 
 fn mark(what: impl Hash) -> u64 {
@@ -1274,7 +1275,7 @@ fn mark(what: impl Hash) -> u64 {
 fn mark_of_out(o: &Out) -> u64 {
     let file = o.file.as_ref().map(|f| (&f.id, &f.name));
     let old = (o.since.map(|s| s.elapsed() >= PACE.patience), o.missed() >= PACE.young);
-    mark(((&o.id, &o.text, &o.reply_to, file, o.waits, o.content.is_some()), (o.unsure, &o.failed, o.away, o.lost, o.cut), old))
+    mark(((&o.id, &o.text, &o.reply_to, file, o.waits, o.content.is_some()), (o.unsure, o.goes, &o.failed, o.away, o.lost, o.cut), old))
 }
 
 fn mark_of_shown(o: &Value) -> u64 {
