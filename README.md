@@ -112,8 +112,9 @@ ten minutes because the Mac slept or Corvy was closed waits for your Try again.
 
 ## Forwarding
 
-Right-click a message and choose Forward, or press ⌘L; the large picture has a button for
-it, too. Pick a chat, on any network: the last ones come first, and typing searches.
+Point at a message and press the arrow beside it, right-click it, or press ⌘L; the large
+picture has a button for it, too. Pick a chat, on any network: the last ones come first,
+and typing searches.
 
 - **One chat** (↩) opens with it in the field. You see where it goes, can write something
   with it, and Send sends it. Or drag a picture onto a chat in the list.

@@ -103,6 +103,11 @@ nothing for a field that was there before, because the page still thinks it is o
 first chat, and ↩ after three letters took that one instead of the one that was typed. Asking the field for its place
 first (`getBoundingClientRect`) makes WebKit look again. A check for it is in `app/tests/forward.mjs`.
 
+**A button on every message costs time at every ↩.** With a third button on each of 3,000 loaded messages, half of the
+↩ showed within 125 ms instead of 93 (means of the medians of five runs of 20 each, by turns with main on the same Mac;
+`instant.mjs` failed). So there is only one Forward button, and it goes to the message that has the pointer: 88 ms
+against 87 in six runs by turns.
+
 ## Sources
 
 1. mautrix-whatsapp 5175488, `pkg/msgconv/from-whatsapp.go:345`; mautrix-go v0.34.0, `event/forwarded.go`

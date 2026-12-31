@@ -159,7 +159,7 @@ function quoteStep(by) {
   (next || all[all.length - 1])?.scrollIntoView({ block: 'nearest' });
 }
 
-// On a message: the button beside it, and the menu under a right click.
+// On a message: the buttons beside it, and the menu under a right click.
 // What was selected before a click: a right click on a word selects it first.
 let selected = '';
 addEventListener('pointerdown', () => { selected = String(getSelection()).trim(); }, true);
@@ -180,7 +180,7 @@ function answerable(b, m) {
   if (!quotable(m)) return b;
   if (reactable(m)) b.append(reactButton(b, m));
   b.append(el('button', { type: 'button', class: 'answer', tabindex: '-1', 'aria-label': 'Reply to this message', title: 'Reply to this message', onclick: () => answerTo(m) }, el('span', { class: 'act' }, drawing('reply'))));
-  return b;
+  return b; // and Forward, once the pointer is on it (forward.js)
 }
 
 // Only the menu: also on each picture of an album.

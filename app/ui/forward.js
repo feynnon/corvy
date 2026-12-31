@@ -320,5 +320,21 @@ const forward = (() => {
     return [row(`Forward all ${n}…`, all, COMMANDS.forward.key), row(`Forward this ${m.kind === 'video' ? 'video' : 'photo'}…`, [m])];
   }
 
+  // The button beside a message. There is only one, and it goes to the message that has the
+  // pointer: one on each of 3,000 made every ↩ in that chat a third slower.
+  let beside = null;
+  function goesTo(b) {
+    if (beside?.parentNode === b) return;
+    beside?.remove();
+    beside = null;
+    const m = messages.get(b);
+    if (!m || !quotable(m) || goods([m]).not) return;
+    beside = el('button', { type: 'button', class: 'pass', tabindex: '-1', 'aria-label': 'Forward this message', title: `Forward this message (${COMMANDS.forward.key})`, 'aria-haspopup': 'dialog', onclick: () => open(whole(m)) },
+      el('span', { class: 'act' }, drawing('forward'), kbd(COMMANDS.forward.key, 'hold')));
+    b.append(beside);
+  }
+  // Also `pointermove`: a chat that is drawn again may put another bubble below a pointer that rests.
+  for (const what of ['pointerover', 'pointermove']) addEventListener(what, (e) => { const b = e.target.closest?.('#msgs .msg'); if (b) goesTo(b); }, { passive: true });
+
   return { open, whole, knows, target, rows, dragged, name: (chat) => everyone?.find((c) => c.chat_id === chat)?.title, get box() { return box; } };
 })();

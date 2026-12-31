@@ -39,6 +39,48 @@ const quiet = (chat_id, title, network, kind, ago, last_message) => ({ chat_id, 
   await forget(page);
   await page.evaluate(() => refresh());
 
+  // --- with the button beside it ---
+  await show(m('$w1', { text: 'Who has a boat?' }), photo(1, { text: 'The boat <b>at</b> the lake' }), m('$w1b', { text: 'Mine is free' }, 'me'));
+  await page.waitForFunction(() => document.querySelector('#m-\\$s1 img')?.naturalWidth);
+  // Which buttons are in sight beside a message under the pointer, from the left; whether nothing cuts them off.
+  const beside = async (id) => {
+    await page.locator(`#m-\\${id}`).hover();
+    await page.waitForTimeout(150);
+    return page.evaluate((id) => {
+      const all = [...document.getElementById('m-' + id).closest('.msg').querySelectorAll('.react, .answer, .pass')].filter((b) => getComputedStyle(b).opacity === '1').map((b) => [b.className, b.firstChild.getBoundingClientRect()]).sort((a, b) => a[1].x - b[1].x);
+      const pane = document.getElementById('msgs').getBoundingClientRect(), [first, last] = [all[0]?.[1], all.at(-1)?.[1]];
+      const reached = all.every(([name, r]) => document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest('.' + name));
+      return [all.map(([name]) => name).join(), all.slice(1).every(([, r], i) => r.x - all[i][1].x === 32 && r.y === first.y), !!first && reached && first.left >= pane.left && last.right <= pane.right].join(' ');
+    }, id);
+  };
+  check(await beside('$s1') === 'react,answer,pass true true' && await beside('$w1b') === 'pass,answer,react true true', 'beside a message there are a smiley, Reply and Forward, beside yours the other way round');
+  await page.setViewportSize({ width: 760, height: 600 });
+  const long = 'A long message that is as wide as it can be, so that there is as little room beside it as there ever is.';
+  await show(m('$w1', { text: long }), photo(1, { text: 'The boat <b>at</b> the lake' }), m('$w1b', { text: long }, 'me'));
+  const narrow = [await beside('$w1'), await beside('$s1'), await beside('$w1b')].join('|');
+  check(narrow === 'react,answer,pass true true|react,answer,pass true true|pass,answer,react true true', 'also in the smallest window: ' + narrow);
+  await shot('p0-narrow.png');
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.locator('#m-\\$s1').hover();
+  await page.locator('#m-\\$s1 .pass').hover();
+  await page.waitForFunction(() => document.querySelector('#hint:popover-open'));
+  check(plain(await page.locator('#hint').innerText()).replace(' ⌘L', '⌘L') === 'Forward this message⌘L', 'it says what it does, and its key: ' + plain(await page.locator('#hint').innerText()));
+  await shot('p0-button.png');
+  await page.locator('#m-\\$s1 .pass').click();
+  check(await box.isVisible() && (await head()).startsWith('Photo 240 KB') && !(await page.locator('.quoted').count()), 'and asks where that picture is to go');
+  await page.keyboard.press('Escape');
+  await page.locator('#m-\\$w1b').hover();
+  await page.locator('#m-\\$w1b .pass').click();
+  check(await head() === long, 'words go from there, too');
+  await page.keyboard.press('Escape');
+  await page.locator('#m-\\$s1').hover();
+  await page.locator('#m-\\$w1').hover();
+  check((await page.locator('#msgs .pass').count()) === 1 && (await page.locator('#m-\\$w1 .pass').count()) === 1, 'there is only one such button, on the message under the pointer');
+  await page.evaluate(() => { for (const b of document.querySelectorAll('#msgs .msg')) b.remove(); return refreshMessages(); });
+  await page.waitForSelector('#m-\\$w1');
+  await page.mouse.move(...await page.locator('#m-\\$w1').boundingBox().then((b) => [b.x + 21, b.y + 11]));
+  check((await page.locator('#m-\\$w1 .pass').count()) === 1, 'also after the chat was drawn again under it');
+
   // --- from the menu ---
   await show(m('$w1', { text: 'Who has a boat?' }), photo(1, { text: 'The boat <b>at</b> the lake' }));
   await page.waitForFunction(() => document.querySelector('#m-\\$s1 img')?.naturalWidth);
@@ -172,6 +214,9 @@ const quiet = (chat_id, title, network, kind, ago, last_message) => ({ chat_id, 
     await page.keyboard.press('Escape');
   }
   check(no.join('|') === 'Forward… Not on this Mac true|Forward… Only to be seen once true|Forward… Only works in WhatsApp true|Forward… Can’t leave its chat true' && !(await box.isVisible()), 'what can’t go on says why, in the menu: ' + no.join('|'));
+  const without = [];
+  for (const id of ['$n1', '$n2', '$n3', '$n4']) { await page.locator(`#m-\\${id}`).hover(); without.push(await page.locator('#msgs .answer').count(), await page.locator('#msgs .pass').count()); }
+  check(without.join() === '4,0,4,0,4,0,4,0', 'and has no button beside it for that: ' + without);
   await page.locator('#m-\\$n2').hover();
   await page.keyboard.press('Meta+l');
   check(plain(await page.locator('#notice').innerText()) === 'That was meant to be seen once, so it can’t be forwarded.' && !(await box.isVisible()), 'and with the key');
@@ -393,6 +438,10 @@ const quiet = (chat_id, title, network, kind, ago, last_message) => ({ chat_id, 
   await page.locator('#m-\\$s22').hover();
   await page.keyboard.press('Meta+l');
   check(await head() === '3 photos 720 KB With its words: “Our trip”' && (await box.locator('.some img').count()) === 3, 'the key takes all of them');
+  await page.keyboard.press('Escape');
+  await page.locator('#m-\\$s22').hover();
+  await page.locator('#msgs .album .pass').click();
+  check(await head() === '3 photos 720 KB With its words: “Our trip”', 'as does the button beside them');
   await shot('p6-album.png');
   await page.keyboard.type('club');
   await page.keyboard.press('Enter');
