@@ -92,6 +92,9 @@ export async function hearing({ page, check, out, voice }) {
   const sign = signOf(voice), card = cardOf(page), word = (state) => voice.locator('mark.' + state);
   const size = () => voice.evaluate((b) => [b.offsetWidth, b.offsetHeight].join());
   await voice.evaluate((b) => b.scrollIntoView({ block: 'center' })); // room on every side of it
+  // That is the end of the chat, so what came meanwhile is drawn now, and moves it a little. A
+  // click that finds its button moving scrolls by itself, to where there is no room.
+  await page.evaluate(() => refreshMessages());
   const said = await voice.innerText(), was = await size();
   check(said.includes('- the agenda\n- the room') && !said.includes('Original') && (await page.locator('.msg').getByText('Save', { exact: true }).count()) === 0, 'what was said stands in the chat, tidied and with its list, and nothing else');
   check((await word('done').innerText()) === 'Thursday' && (await word('maybe').innerText()) === 'agenda', 'words put right and unsure ones are marked');
@@ -100,7 +103,11 @@ export async function hearing({ page, check, out, voice }) {
 
   await sign.click();
   await card.waitFor();
-  check((await card.locator('.read').innerText()) === 'um hi just calling about Thursday' && (await card.locator('.head').innerText()) === 'As it was heard' && (await size()) === was && (await sideOf(page)) === 'right', 'a click shows them on the card, right beside the sign, and the message stays as it is: ' + await sideOf(page));
+  // Where the chat still moves, the card follows it in the next frame.
+  const sides = [];
+  for (let i = 0; i < 20 && sides.at(-1) !== 'right'; i++) { sides.push(await sideOf(page)); await page.waitForTimeout(10); }
+  const now = [await card.locator('.read').innerText(), await card.locator('.head').innerText(), await size()].join('|');
+  check(now === `um hi just calling about Thursday|As it was heard|${was}` && sides.at(-1) === 'right', `a click shows them on the card, right beside the sign, and the message stays as it is: ${sides} ${now}`);
   const lines = await card.locator('.fixes li').evaluateAll((all) => all.map((l) => l.textContent));
   check(lines.join() === 'Thirsty → ThursdayUndo,agenda → addenda?looked upUse', 'below them what was put right: ' + lines);
   await page.screenshot({ path: join(out, '6-heard.png') });
