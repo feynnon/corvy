@@ -154,7 +154,12 @@ fn run() -> Result<()> {
 fn index(once: bool) -> Result<()> {
     inbox::setup::private_folders()?;
     let store = Store::open(&config::index_path())?;
+    let mut outbox = None;
     if !once {
+        let folder = config::data_dir();
+        let queue = inbox::sender::outbox_of_the_service(&folder);
+        outbox = Some(queue.clone());
+        std::thread::spawn(move || inbox::sender::service(&queue, &folder));
         std::thread::spawn(inbox::watch_logins);
         std::thread::spawn(inbox::write_down_voice_messages);
         std::thread::spawn(inbox::read_pictures);
@@ -190,6 +195,9 @@ fn index(once: bool) -> Result<()> {
             Ok(m) => {
                 backoff = 1;
                 more = m;
+                if let Some(outbox) = &outbox {
+                    outbox.finds(|chat, number| store.sent_as(chat, number).ok().flatten());
+                }
             }
             Err(e) => {
                 eprintln!("sync failed: {e:#}; retrying in {backoff}s");

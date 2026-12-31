@@ -4,17 +4,24 @@
 //! Then the test says who goes on, how the clocks stand, or that all of it ends
 //! like after a crash. So a run is a list of steps, and the same list gives the
 //! same run. Everywhere else, in every other test too, these are the ones of std.
+//!
+//! Threads belong to programs. Each program can end by itself, and then it lets go of
+//! the files it had locked. What programs share is only the disk and these locks. If a
+//! thread has just used one of them and uses one again, others may come in between.
 
 use corosensei::stack::DefaultStack;
 use corosensei::{Coroutine, CoroutineResult, Yielder};
 use std::cell::{RefCell, RefMut};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::io;
 use std::ops::{Deref, DerefMut};
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe, Location};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{LockResult, PoisonError};
 use std::time::Duration;
+
+use crate::sender::{real, For};
 
 /// Where a thread stands.
 #[derive(Clone, Debug, PartialEq)]
@@ -25,6 +32,11 @@ pub enum At {
     Lock { lock: usize, line: u32 },
     Waits { on: usize, lock: usize, until: Duration, woken: bool },
     Sleeps { until: Duration },
+    /// Waits until it can have this file.
+    File { at: PathBuf, how: For },
+    /// Waits until another program writes something down. `seen`: how often they had,
+    /// and how often something else had happened that it would find if it looked.
+    Hears { seen: u64, else_: u64 },
     /// Where the test's own code stopped it.
     Does(String),
     Gone,
@@ -49,6 +61,11 @@ type Thread = Coroutine<Go, (), (), DefaultStack>;
 
 struct Turns {
     at: At,
+    program: usize,
+    /// It has used something that other programs use since it last stopped.
+    shares: bool,
+    /// It has looked at all that is written down since then, and may go by that.
+    read: bool,
     /// None while it runs, and when it is gone.
     thread: Option<Thread>,
     yields: *const Yielder<Go, ()>,
@@ -57,7 +74,15 @@ struct Turns {
 #[derive(Default)]
 struct Inner {
     threads: Vec<Turns>,
-    held: BTreeSet<usize>,
+    /// Lock → which program has it.
+    held: BTreeMap<usize, usize>,
+    /// Files that are locked: which, by which program, how, and a number.
+    locked: Vec<(PathBuf, usize, For, usize)>,
+    locks: usize,
+    /// How often each program has written something down, and locked a file.
+    wrote: BTreeMap<usize, [u64; 2]>,
+    /// How often something couldn't be read or written.
+    failed: u64,
     /// The clock that stands still while the Mac sleeps, and the one on the wall.
     awake: Duration,
     wall: Duration,
@@ -76,6 +101,7 @@ pub struct World(RefCell<Inner>);
 #[derive(Clone)]
 struct Me {
     world: Rc<World>,
+    program: usize,
     /// Which thread this is. None: the test itself, which never stops.
     n: Option<usize>,
 }
@@ -111,11 +137,11 @@ impl World {
 
     /// The test itself lives in this world meanwhile: its clocks and its files.
     pub fn within<T>(self: &Rc<Self>, f: impl FnOnce() -> T) -> T {
-        as_one(Me { world: self.clone(), n: None }, f)
+        as_one(Me { world: self.clone(), program: 0, n: None }, f)
     }
 
     /// A thread that stands before its first step.
-    pub fn spawn(self: &Rc<Self>, f: impl FnOnce() + 'static) -> usize {
+    pub fn spawn(self: &Rc<Self>, program: usize, f: impl FnOnce() + 'static) -> usize {
         let stack = STACKS.with(|all| all.borrow_mut().pop()).unwrap_or_else(|| DefaultStack::new(1 << 20).unwrap());
         let n = self.inner().threads.len();
         // Not the world itself, or neither would ever be let go.
@@ -129,22 +155,22 @@ impl World {
                 world.inner().panicked = Some(said.unwrap_or_default());
             }
         });
-        self.inner().threads.push(Turns { at: At::Begins, thread: Some(thread), yields: std::ptr::null() });
+        self.inner().threads.push(Turns { at: At::Begins, program, shares: false, read: false, thread: Some(thread), yields: std::ptr::null() });
         n
     }
 
     /// Lets one thread go on until it stops again, and nobody else.
     pub fn step(self: &Rc<Self>, n: usize, go: Go) {
-        let mut thread = {
+        let (mut thread, program) = {
             let mut inner = self.inner();
             if let (At::Waits { until, .. } | At::Sleeps { until }, Go::TimeUp) = (&inner.threads[n].at, go) {
                 let left = until.saturating_sub(inner.awake);
                 (inner.awake, inner.wall) = (inner.awake + left, inner.wall + left);
             }
-            inner.threads[n].at = At::Runs;
-            inner.threads[n].thread.take().expect("it stands somewhere")
+            (inner.threads[n].at, inner.threads[n].read) = (At::Runs, false);
+            (inner.threads[n].thread.take().expect("it stands somewhere"), inner.threads[n].program)
         };
-        let ended = as_one(Me { world: self.clone(), n: Some(n) }, || matches!(thread.resume(go), CoroutineResult::Return(())));
+        let ended = as_one(Me { world: self.clone(), program, n: Some(n) }, || matches!(thread.resume(go), CoroutineResult::Return(())));
         if ended {
             self.inner().threads[n].at = At::Gone;
             STACKS.with(|all| all.borrow_mut().push(thread.into_stack()));
@@ -161,12 +187,19 @@ impl World {
         self.inner().threads[n].at.clone()
     }
 
+    /// Whether it looked at all that is written down in its last step.
+    pub fn has_read(&self, n: usize) -> bool {
+        self.inner().threads[n].read
+    }
+
     /// Whether this one could go on now, if it were its turn.
     pub fn can(&self, n: usize) -> bool {
         let inner = self.inner();
         match &inner.threads[n].at {
-            At::Lock { lock, .. } => !inner.held.contains(lock),
-            At::Waits { lock, woken, .. } => *woken && !inner.held.contains(lock),
+            At::Lock { lock, .. } => !inner.held.contains_key(lock),
+            At::Waits { lock, woken, .. } => *woken && !inner.held.contains_key(lock),
+            At::File { at, how } => inner.is_free(at, *how),
+            At::Hears { seen, .. } => inner.others_did(inner.threads[n].program)[0] > *seen,
             At::Begins | At::Does(_) => true,
             At::Sleeps { .. } | At::Runs | At::Gone => false,
         }
@@ -176,24 +209,32 @@ impl World {
     pub fn may_be_up(&self, n: usize) -> bool {
         let inner = self.inner();
         match &inner.threads[n].at {
-            At::Waits { lock, woken, .. } => !woken && !inner.held.contains(lock),
+            At::Waits { lock, woken, .. } => !woken && !inner.held.contains_key(lock),
             At::Sleeps { .. } => true,
+            // Now and then it looks by itself.
+            At::Hears { else_, .. } => inner.others_did(inner.threads[n].program)[1] + inner.failed > *else_,
             _ => false,
         }
     }
 
-    /// Nobody holds a lock.
-    pub fn is_free(&self) -> bool {
-        self.inner().held.is_empty()
+    /// Nobody holds a lock in this program.
+    pub fn is_free(&self, program: usize) -> bool {
+        self.inner().held.values().all(|by| *by != program)
+    }
+
+    /// Which files are locked, and by which program.
+    pub fn locked(&self) -> Vec<(PathBuf, usize)> {
+        self.inner().locked.iter().map(|(at, by, ..)| (at.clone(), *by)).collect()
     }
 
     pub fn panicked(&self) -> Option<String> {
         self.inner().panicked.clone()
     }
 
-    /// Corvy is gone: no thread of it does anything any more. What it wrote stays.
-    pub fn crash(self: &Rc<Self>) {
-        for n in 0..self.many() {
+    /// This program is gone: no thread of it does anything any more. What it wrote stays.
+    pub fn crash(self: &Rc<Self>, program: usize) {
+        let mine = |n: &usize| self.inner().threads[*n].program == program;
+        for n in (0..self.many()).filter(mine).collect::<Vec<_>>() {
             match self.at(n) {
                 At::Gone => {}
                 At::Begins => {
@@ -204,8 +245,11 @@ impl World {
             }
         }
         let mut inner = self.inner();
-        inner.threads.clear();
-        inner.held.clear();
+        inner.held.retain(|_, by| *by != program);
+        inner.locked.retain(|(_, by, ..)| *by != program);
+        if inner.threads.iter().all(|thread| thread.at == At::Gone) {
+            inner.threads.clear();
+        }
     }
 
     /// `slept`: the Mac did, or Corvy was closed.
@@ -237,7 +281,7 @@ impl World {
     fn stop(&self, n: usize, at: At) -> Go {
         let yields = {
             let mut inner = self.inner();
-            inner.threads[n].at = at;
+            (inner.threads[n].at, inner.threads[n].shares) = (at, false);
             inner.threads[n].yields
         };
         // SAFETY: only the thread itself comes here, and its yielder lives as long as
@@ -250,10 +294,32 @@ impl World {
     }
 }
 
+impl Inner {
+    /// Whether somebody could have this file now.
+    fn is_free(&self, at: &Path, how: For) -> bool {
+        self.locked.iter().all(|(file, _, by, _)| file != at || (how == For::All && *by == For::All))
+    }
+
+    fn others_did(&self, program: usize) -> [u64; 2] {
+        [0, 1].map(|what| self.wrote.iter().filter(|(by, _)| **by != program).map(|(_, times)| times[what]).sum())
+    }
+}
+
+impl Me {
+    /// It uses something now that other programs use, too.
+    fn shares(&self, what: &str) {
+        let Some(n) = self.n else { return };
+        if self.world.inner().threads[n].shares {
+            self.world.stop(n, At::Does(what.into()));
+        }
+        self.world.inner().threads[n].shares = true;
+    }
+}
+
 /// The test's own code stands here, and hears what the test chose.
 pub fn stop(what: impl Into<String>) -> usize {
     match me() {
-        Some(Me { world, n: Some(n) }) => match world.stop(n, At::Does(what.into())) {
+        Some(Me { world, n: Some(n), .. }) => match world.stop(n, At::Does(what.into())) {
             Go::On(choice) => choice,
             _ => 0,
         },
@@ -263,14 +329,14 @@ pub fn stop(what: impl Into<String>) -> usize {
 
 pub fn spawn(f: impl FnOnce() + Send + 'static) {
     match me() {
-        Some(me) => { me.world.spawn(f); }
+        Some(me) => { me.world.spawn(me.program, f); }
         None => { std::thread::spawn(f); }
     }
 }
 
 pub fn sleep(time: Duration) {
     match me() {
-        Some(Me { world, n: Some(n) }) => {
+        Some(Me { world, n: Some(n), .. }) => {
             let until = world.inner().awake + time;
             world.stop(n, At::Sleeps { until });
         }
@@ -318,19 +384,19 @@ impl<T> Mutex<T> {
 
     #[track_caller]
     pub fn lock(&self) -> LockResult<MutexGuard<'_, T>> {
-        if let Some(Me { world, n }) = me() {
+        if let Some(Me { world, n, program }) = me() {
             let lock = self.number();
             if let Some(n) = n {
                 // Within another lock nothing is gained by stopping before a free
                 // one, unless somebody may stop while holding it.
                 let inner = world.inner();
-                let stops = inner.fine || inner.held.is_empty() || inner.held.contains(&lock);
+                let stops = inner.fine || inner.held.values().all(|by| *by != program) || inner.held.contains_key(&lock);
                 drop(inner);
                 if stops {
                     world.stop(n, At::Lock { lock, line: Location::caller().line() });
                 }
             }
-            assert!(world.inner().held.insert(lock), "this lock is taken");
+            assert!(world.inner().held.insert(lock, program).is_none(), "this lock is taken");
         }
         self.taken()
     }
@@ -388,7 +454,7 @@ impl Condvar {
 
     /// Says beside the guard whether the time was up.
     pub fn wait_timeout_while<'a, T>(&self, mut guard: MutexGuard<'a, T>, time: Duration, mut still: impl FnMut(&mut T) -> bool) -> LockResult<(MutexGuard<'a, T>, bool)> {
-        let Some(Me { world, n: Some(n) }) = me() else {
+        let Some(Me { world, n: Some(n), program }) = me() else {
             let lock = guard.lock;
             let inner = guard.guard.take().expect("it is held");
             return match self.0.wait_timeout_while(inner, time, still) {
@@ -401,7 +467,7 @@ impl Condvar {
             let mutex = guard.lock;
             drop(guard);
             let up = world.stop(n, At::Waits { on: self.number(), lock: mutex.number(), until, woken: false }) == Go::TimeUp;
-            assert!(world.inner().held.insert(mutex.number()), "this lock is taken");
+            assert!(world.inner().held.insert(mutex.number(), program).is_none(), "this lock is taken");
             guard = mutex.taken().unwrap_or_else(|broken| broken.into_inner());
             if up {
                 return Ok((guard, true));
@@ -411,49 +477,103 @@ impl Condvar {
     }
 }
 
+// --- locked files -------------------------------------------------------------------
+
+/// Held as long as this is there, or until its program ends.
+pub enum Lock {
+    Real(#[expect(dead_code, reason = "it is let go with this")] std::fs::File),
+    MadeUp(usize),
+}
+
+pub fn lock(at: &Path, how: For, waits: bool) -> io::Result<Option<Lock>> {
+    let Some(me) = me() else { return Ok(real::lock(at, how, waits)?.map(Lock::Real)) };
+    Ok(me.locks(at, how, waits, "turns to a lock"))
+}
+
+impl Me {
+    /// The test itself needs none.
+    fn locks(&self, at: &Path, how: For, waits: bool, what: &str) -> Option<Lock> {
+        self.shares(what);
+        let (world, n) = (&self.world, self.n?);
+        if !world.inner().is_free(at, how) {
+            if !waits {
+                return None;
+            }
+            world.stop(n, At::File { at: at.into(), how });
+            world.inner().threads[n].shares = true;
+        }
+        let mut inner = world.inner();
+        inner.locks += 1;
+        let number = inner.locks;
+        inner.locked.push((at.into(), self.program, how, number));
+        if at != Path::new(SHELF) {
+            inner.wrote.entry(self.program).or_default()[1] += 1;
+        }
+        Some(Lock::MadeUp(number))
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        if let (Lock::MadeUp(number), Some(me)) = (self, me()) {
+            me.world.inner().locked.retain(|(.., n)| n != number);
+        }
+    }
+}
+
 // --- what is written down -----------------------------------------------------------
 
 /// shelf.rs in a test's world: in memory, and nobody may be able to read or to
 /// write it. What SQLite sees to itself is taken for granted: a change is there as a
-/// whole or not at all.
+/// whole or not at all, only one program changes something at a time, and whoever only
+/// reads finds it as it was before.
 pub mod shelf {
     use super::*;
-    use crate::shelf::Lies;
+    use crate::shelf::{Known, Lies};
     use anyhow::{bail, Result};
     use serde::{Deserialize, Serialize};
 
     #[derive(Default, Serialize, Deserialize)]
     struct All {
         chats: BTreeMap<String, Lies>,
-        over: BTreeMap<String, Option<String>>,
+        over: BTreeMap<String, Known>,
     }
 
     pub fn is_there() -> bool {
         me().is_some()
     }
 
-    fn what_lies(at: &Path) -> Result<(Me, All)> {
-        let me = me().expect("it is a world");
+    const TURNS: &str = "turns to what is written down";
+
+    fn what_lies(me: &Me, at: &Path) -> Result<All> {
         if me.n.is_some() && me.world.inner().shut {
+            me.world.inner().failed += 1;
             bail!("it can't be read");
         }
-        let all = me.world.inner().files.get(at).map(|bytes| serde_json::from_slice(bytes)).transpose()?.unwrap_or_default();
-        Ok((me, all))
+        Ok(me.world.inner().files.get(at).map(|bytes| serde_json::from_slice(bytes)).transpose()?.unwrap_or_default())
     }
 
     pub fn all(at: &Path) -> Result<Vec<(String, Lies)>> {
-        let (_, all) = what_lies(at)?;
+        let me = me().expect("it is a world");
+        me.shares(TURNS);
+        let all = what_lies(&me, at)?;
+        if let Some(n) = me.n {
+            me.world.inner().threads[n].read = true;
+        }
         Ok(all.chats.into_iter().filter(|(_, lies)| !lies.outs.is_empty() || !lies.field.text.is_empty()).collect())
     }
 
     pub fn change<T>(at: &Path, chat: &str, asked: &[&str], how: impl FnOnce(&mut Lies) -> T) -> Result<T> {
-        let (me, mut all) = what_lies(at)?;
+        let me = me().expect("it is a world");
+        let _alone = me.locks(at, For::One, true, TURNS);
+        let mut all = what_lies(&me, at)?;
         let mut before = all.chats.remove(chat).unwrap_or_default();
         before.went.retain(|out| out.event.as_ref().is_some_and(|(_, when)| when.elapsed() < crate::outbox::RECENT));
-        let over = asked.iter().filter_map(|id| Some((id.to_string(), all.over.get(*id)?.clone()))).collect();
-        let mut lies = Lies { over, ..before.clone() };
+        let waits = |id: &str| all.chats.values().chain([&before]).flat_map(|lies| &lies.outs).any(|o| o.id == id).then_some(Known::Waits);
+        let known = asked.iter().filter_map(|id| Some((id.to_string(), waits(id).or_else(|| all.over.get(*id).cloned())?))).collect();
+        let mut lies = Lies { known, ..before.clone() };
         let done = how(&mut lies);
-        lies.over.clear();
+        lies.known.clear();
         if me.world.inner().fine {
             stop("writes it down");
         }
@@ -461,17 +581,56 @@ pub mod shelf {
             return Ok(done);
         }
         if me.world.inner().full {
+            me.world.inner().failed += 1;
             bail!("the disk is full");
         }
         for out in before.outs.iter().filter(|out| lies.outs.iter().all(|o| o.id != out.id)) {
-            all.over.insert(out.id.clone(), None);
+            all.over.insert(out.id.clone(), Known::Back);
         }
         for out in &lies.went {
-            all.over.insert(out.id.clone(), out.event.as_ref().map(|(event, _)| event.clone()));
+            all.over.insert(out.id.clone(), Known::Went(out.event.as_ref().map(|(event, _)| event.clone()).unwrap_or_default()));
         }
         lies.outs.iter().for_each(|out| { all.over.remove(&out.id); });
         all.chats.insert(chat.into(), lies);
         me.world.inner().files.insert(at.into(), serde_json::to_vec(&all)?);
+        me.wrote();
         Ok(done)
+    }
+
+    impl Me {
+        fn wrote(&self) {
+            self.world.inner().wrote.entry(self.program).or_default()[0] += 1;
+        }
+    }
+
+    pub fn alone<T>(at: &Path, f: impl FnOnce() -> T) -> Result<T> {
+        let me = me().expect("it is a world");
+        let _alone = me.locks(at, For::One, true, TURNS);
+        what_lies(&me, at)?;
+        Ok(f())
+    }
+
+    pub fn stir(at: &Path) -> Result<()> {
+        let me = me().expect("it is a world");
+        let _alone = me.locks(at, For::One, true, TURNS);
+        what_lies(&me, at)?;
+        if me.world.inner().full {
+            me.world.inner().failed += 1;
+            bail!("the disk is full");
+        }
+        me.wrote();
+        Ok(())
+    }
+
+    pub fn each_change(mut tell: impl FnMut() -> bool) -> Result<()> {
+        let me = me().expect("it is a world");
+        loop {
+            let [seen, locked] = me.world.inner().others_did(me.program);
+            let else_ = locked + me.world.inner().failed;
+            if !tell() {
+                return Ok(());
+            }
+            me.world.stop(me.n.expect("the test itself waits for nobody"), At::Hears { seen, else_ });
+        }
     }
 }

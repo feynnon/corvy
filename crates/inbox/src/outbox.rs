@@ -13,10 +13,13 @@
 //! In each chat one goes after the other, in the order they were written. If the
 //! server is away, the later ones wait with the first. If it says no to one, only
 //! that one stays, and the others go on.
+//!
+//! Several of Corvy's programs have such a queue over the same messages. All can hand
+//! over, take back and try again; only one of them sends (sender.rs).
 
-use crate::matrix::{maybe_done, passes, reason};
+use crate::matrix::{maybe_done, passes, reason, Away};
 use crate::moment::Moment;
-use crate::shelf::{Lies, Shelf};
+use crate::shelf::{Known, Lies, Shelf};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -79,6 +82,9 @@ pub struct Out {
     /// Since when somebody has it who can send it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub here: Option<Moment>,
+    /// The program that handed it in, if it wasn't Corvy's window.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
 }
 
 impl Out {
@@ -134,8 +140,23 @@ pub enum Packed {
 pub trait Way: Send + Sync {
     /// Makes the message, which may take long: a video is written anew first.
     fn pack(&self, chat: &str, out: &Out) -> anyhow::Result<Packed>;
+    /// Whether this program can do that, or only another one.
+    fn can(&self, _: &Out) -> bool {
+        true
+    }
+    /// Whether the user sees what this program knows, also if it couldn't be written
+    /// down. If not, only what lies there counts, and nothing goes out that can't be
+    /// written down as such: somebody could take it back meanwhile.
+    fn shows(&self) -> bool {
+        true
+    }
     /// Returns what the server calls it.
     fn send(&self, chat: &str, content: &Value, id: &str) -> anyhow::Result<String>;
+    /// Whether no window is open. If one is, it knows better what became of files. Asked
+    /// while nobody else can change what lies there.
+    fn closed(&self) -> bool {
+        true
+    }
     /// After a restart: whether this file is still there for its message.
     fn still(&self, chat: &str, file: &str, message: &str) -> bool;
     /// This file has gone, or was taken back.
@@ -171,18 +192,23 @@ pub const RECENT: Duration = Duration::from_secs(60);
 /// So many numbers are known in each chat, so that none is taken twice.
 const KNOWN: usize = 200;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Chat {
     outs: Vec<Out>,
     /// Went a moment ago.
     went: Vec<Out>,
     known: VecDeque<String>,
-    /// It is known here what lies there.
+    /// Of those here: this program has looked whether they can still go as they are, or
+    /// was handed them itself. `since` tells whether another one has touched them.
+    mine: BTreeMap<String, Option<Moment>>,
+    /// What lies there could be read since this program began to send.
     read: bool,
     /// What is here couldn't be written down the last time.
     unsaved: bool,
     /// Went or were taken back, and may still be on the disk.
     gone: BTreeSet<String>,
+    /// These waited on the disk the last time.
+    there: BTreeSet<String>,
     /// Somebody is at it.
     works: bool,
     /// Tries in a row that met nobody.
@@ -228,24 +254,55 @@ impl Chat {
     }
 
     /// What lies there counts: others may have changed it. Only what couldn't be
-    /// written down is known better here. `left`: what becomes of those that lie there
-    /// since before this Corvy began.
-    fn takes(&mut self, lies: &Lies, left: impl Fn(Out) -> Out) {
-        let here: BTreeSet<&str> = self.outs.iter().chain(&self.went).map(|o| o.id.as_str()).collect();
-        let new = |o: &&Out| !self.unsaved || (!self.gone.contains(&o.id) && !here.contains(o.id.as_str()));
-        let mut outs: Vec<Out> = lies.outs.iter().filter(new).cloned().collect();
-        if !self.read {
-            outs = outs.into_iter().map(left).collect();
-            self.known.extend(outs.iter().map(|o| o.id.clone()));
+    /// written down is known better here, if this program `shows` it. None if it can't be
+    /// read now. `left`, if this program sends: what becomes of one that it hasn't seen
+    /// yet, and whether that is all there is to say about it.
+    fn takes(&mut self, lies: Option<&Lies>, shows: bool, left: Option<impl Fn(Out) -> (Out, bool)>) {
+        if let Some(lies) = lies {
+            self.unsaved &= shows;
+            // What lay there and is over by now another program has sent or taken back.
+            let over = |o: &Out| self.there.contains(&o.id) && matches!(lies.known.get(&o.id), Some(Known::Went(_) | Known::Back));
+            let mut outs = std::mem::take(&mut self.outs);
+            outs.retain(|o| !over(o));
+            for o in &mut outs {
+                // Whoever sends knows it better, except what others did before that.
+                match lies.outs.iter().find(|there| there.id == o.id) {
+                    Some(there) if left.is_none() => *o = there.clone(),
+                    Some(there) if !self.read => o.unsure |= there.unsure,
+                    _ => {}
+                }
+            }
+            self.outs = outs;
+            let here: BTreeSet<&str> = self.outs.iter().chain(&self.went).map(|o| o.id.as_str()).collect();
+            let new = |o: &&Out| !self.unsaved || (!self.gone.contains(&o.id) && !here.contains(o.id.as_str()));
+            let outs: Vec<Out> = lies.outs.iter().filter(new).cloned().collect();
+            let went: Vec<Out> = lies.went.iter().filter(|o| !here.contains(o.id.as_str())).cloned().collect();
+            if !self.unsaved {
+                (self.outs, self.went) = (outs, lies.went.clone());
+            } else if left.is_some() && !self.read {
+                self.outs.splice(0..0, outs); // from before
+            } else {
+                self.outs.extend(outs);
+            }
+            if self.unsaved {
+                self.went.extend(went);
+            }
+            self.there = lies.outs.iter().map(|o| o.id.clone()).collect();
+            self.read |= left.is_some();
         }
-        if !self.unsaved {
-            (self.outs, self.went) = (outs, lies.went.clone());
-        } else if self.read {
-            self.outs.extend(outs);
-        } else {
-            self.outs.splice(0..0, outs);
+        let Some(left) = left else { return };
+        for o in &mut self.outs {
+            if self.mine.get(&o.id) != Some(&o.since) {
+                let (as_it_is, seen_to) = left(std::mem::take(o));
+                // If nobody can look, another program may have sent it meanwhile.
+                *o = Out { unsure: as_it_is.unsure || lies.is_none(), ..as_it_is };
+                if seen_to {
+                    self.mine.insert(o.id.clone(), o.since);
+                } else {
+                    self.mine.remove(&o.id);
+                }
+            }
         }
-        self.read = true;
     }
 
     fn shown(&self) -> Vec<Value> {
@@ -281,34 +338,88 @@ pub struct Outbox {
     way: Box<dyn Way>,
     pace: Pace,
     chats: Mutex<BTreeMap<String, Chat>>,
+    /// This program is the one that sends. Changes only while `chats` is held.
+    sends: AtomicBool,
     /// The window knows that nothing can be written down.
     warned: AtomicBool,
     stir: Condvar,
 }
 
 impl Outbox {
-    /// With what was still on its way when Corvy last ended. `start` sends it.
+    /// With what is on its way. Nothing is sent before `begins`.
     pub fn open(shelf: Shelf, way: Box<dyn Way>, pace: Pace) -> Arc<Outbox> {
         let left = shelf.all().unwrap_or_else(|e| {
             eprintln!("outbox.sqlite can't be read: {e:#}");
             vec![] // it stays as it is, for the next one who looks
         });
         let mut chats = BTreeMap::new();
-        for (chat, _) in left.into_iter().filter(|(_, lies)| !lies.outs.is_empty()) {
-            let mut c = Chat::default();
-            let written = shelf.change(&chat, &[], |lies| {
-                c.takes(lies, |o| after_a_restart(o, &pace, |file, id| way.still(&chat, file, id)));
-                lies.outs = c.outs.clone();
-            });
-            c.unsaved = written.is_err();
+        for (chat, lies) in left.into_iter().filter(|(_, lies)| !lies.outs.is_empty()) {
+            let there = lies.outs.iter().map(|o| o.id.clone()).collect();
+            let mut c = Chat { outs: lies.outs, there, ..Default::default() };
+            c.told = json!(c.shown());
             chats.insert(chat, c);
         }
-        Arc::new(Outbox { shelf, way, pace, chats: Mutex::new(chats), warned: AtomicBool::new(false), stir: Condvar::new() })
+        let (sends, warned) = (AtomicBool::new(false), AtomicBool::new(false));
+        Arc::new(Outbox { shelf, way, pace, chats: Mutex::new(chats), sends, warned, stir: Condvar::new() })
     }
 
-    pub fn start(self: &Arc<Self>) {
-        let chats: Vec<String> = self.lock().keys().cloned().collect();
-        chats.iter().for_each(|chat| self.go(chat));
+    /// From now on this program sends, and no other does. It goes on with what is on
+    /// its way.
+    pub fn begins(self: &Arc<Self>) {
+        let mut chats: BTreeSet<String> = self.shelf.all().unwrap_or_default().into_iter().filter(|(_, lies)| !lies.outs.is_empty()).map(|(chat, _)| chat).collect();
+        {
+            let mut here = self.lock();
+            self.sends.store(true, Ordering::Relaxed);
+            for c in here.values_mut() {
+                // Another program was at them until now, but for the files that are coming.
+                let waits: BTreeSet<&str> = c.outs.iter().filter(|o| o.waits).map(|o| o.id.as_str()).collect();
+                c.mine.retain(|id, _| waits.contains(id.as_str()));
+                c.read = false;
+            }
+            chats.extend(here.keys().cloned());
+        }
+        chats.iter().for_each(|chat| self.change(chat, Field::Stays, |_| ()));
+    }
+
+    /// From now on another program sends. Comes back once nothing is out any more.
+    pub fn ends(&self) {
+        let mut chats = self.lock();
+        self.sends.store(false, Ordering::Relaxed);
+        chats.values_mut().for_each(|c| c.stirred += 1);
+        self.stir.notify_all();
+        while chats.values().any(|c| c.works) {
+            let busy = |chats: &mut BTreeMap<String, Chat>| chats.values().any(|c| c.works);
+            chats = self.stir.wait_timeout_while(chats, self.pace.patience, busy).unwrap_or_else(|broken| broken.into_inner()).0;
+        }
+    }
+
+    /// Another program may have changed what is written down. Whatever it did counts
+    /// like something the user did here. If it says no, something couldn't be read or
+    /// written, and it should look again soon.
+    pub fn look(self: &Arc<Self>) -> bool {
+        let Ok(there) = self.shelf.all() else { return false };
+        let there: BTreeMap<String, Lies> = there.into_iter().collect();
+        let changed: Vec<(String, Vec<Out>)> = {
+            let chats = self.lock();
+            let nothing = Lies::default();
+            let sends = self.sends.load(Ordering::Relaxed);
+            let same = |chat: &str, c: &Chat| {
+                let lies = there.get(chat).unwrap_or(&nothing);
+                let seen_to = || c.outs.iter().all(|o| c.mine.contains_key(&o.id));
+                !c.unsaved && (!sends || seen_to()) && c.outs == lies.outs && lies.went.iter().all(|went| c.went.iter().any(|o| o.id == went.id))
+            };
+            let new = there.iter().filter(|(chat, lies)| !chats.contains_key(*chat) && !lies.outs.is_empty()).map(|(chat, _)| chat);
+            let new = new.map(|chat| (chat.clone(), vec![]));
+            chats.iter().filter(|(chat, c)| !same(chat, c)).map(|(chat, c)| (chat.clone(), c.outs.clone())).chain(new).collect()
+        };
+        for (chat, before) in &changed {
+            self.change(chat, Field::Stays, |c| {
+                if c.outs != *before {
+                    (c.stirred, c.tries) = (c.stirred + 1, 0);
+                }
+            });
+        }
+        changed.is_empty() || !self.lock().values().any(|c| c.unsaved)
     }
 
     #[cfg_attr(test, track_caller)]
@@ -318,38 +429,74 @@ impl Outbox {
 
     /// Changes a chat's messages, writes them down and tells the window. If they
     /// can't be written down, they go all the same, and the window says once what
-    /// that means for those that wait.
-    fn change<T>(&self, chat: &str, field: Field, how: impl FnOnce(&mut Chat) -> T) -> T {
+    /// that means for those that wait. Then it sees to it that somebody sends what can
+    /// go: what others have handed in is known from now on, too. And it lets go of the
+    /// files of what others found to have gone.
+    fn change<T>(self: &Arc<Self>, chat: &str, field: Field, how: impl FnOnce(&mut Chat) -> T) -> T {
+        self.change_knowing(chat, &[], field, |c, _| how(c)).0
+    }
+
+    /// `how` also hears what these numbers are already, in whatever chat. Says beside
+    /// what that says whether all of it is written down.
+    fn change_knowing<T>(self: &Arc<Self>, chat: &str, ids: &[&str], field: Field, how: impl FnOnce(&mut Chat, &BTreeMap<String, Known>) -> T) -> (T, bool) {
+        self.change_or_not(chat, ids, field, false, how).expect("it is done in any case")
+    }
+
+    /// Something that is on its way changes. While another program sends, that is so only
+    /// if it is written down. Else nothing happens.
+    fn change_for_all<T>(self: &Arc<Self>, chat: &str, how: impl FnOnce(&mut Chat) -> T) -> Option<T> {
+        self.change_or_not(chat, &[], Field::Stays, true, |c, _| how(c)).map(|(done, _)| done)
+    }
+
+    fn change_or_not<T>(self: &Arc<Self>, chat: &str, ids: &[&str], field: Field, for_all: bool, how: impl FnOnce(&mut Chat, &BTreeMap<String, Known>) -> T) -> Option<(T, bool)> {
         let knows = field == Field::Emptied && self.shelf.knows(chat);
         let mut chats = self.lock();
         let c = chats.entry(chat.into()).or_default();
+        let stirred = c.stirred;
+        let files: Vec<(String, String)> = c.outs.iter().filter_map(|o| Some((o.id.clone(), o.file.as_ref()?.id.clone()))).collect();
+        // Of what couldn't be written down it isn't known what others have made of it.
+        let unsaved: Vec<String> = c.outs.iter().filter(|_| c.unsaved).map(|o| o.id.clone()).collect();
+        let more = unsaved.iter().chain(files.iter().map(|(id, _)| id)).map(String::as_str);
+        let ids: Vec<&str> = ids.iter().copied().chain(more).collect();
+        let shows = self.way.shows();
         let mut how = Some(how);
-        let mut does = |c: &mut Chat| {
+        let sends = self.sends.load(Ordering::Relaxed);
+        let before = (for_all && !sends).then(|| c.clone());
+        let left = || sends.then_some(|o| after_a_restart(o, &self.pace, chat, &*self.way));
+        let mut does = |c: &mut Chat, known: &BTreeMap<String, Known>| {
             let before: Vec<(String, bool)> = c.outs.iter().map(|o| (o.id.clone(), o.outlasts())).collect();
-            let done = how.take().expect("it is done once")(c);
+            let done = how.take().expect("it is done once")(c, known);
             let off: Vec<(String, bool)> = before.into_iter().filter(|(id, _)| c.place(id).is_none()).collect();
             c.gone.extend(off.iter().map(|(id, _)| id.clone()));
             (done, off)
         };
-        let mut done = None;
-        let written = self.shelf.change(chat, &[], |lies| {
-            c.takes(lies, |o| after_a_restart(o, &self.pace, |file, id| self.way.still(chat, file, id)));
-            done = Some(does(c));
+        let (mut done, mut over) = (None, vec![]);
+        let written = self.shelf.change(chat, &ids, |lies| {
+            c.takes(Some(lies), shows, left());
+            over = files.iter().filter(|(id, _)| c.place(id).is_none() && matches!(lies.known.get(id), Some(Known::Went(_)))).map(|(_, file)| file).collect();
+            done = Some(does(c, &lies.known));
             (lies.outs, lies.went) = (c.outs.clone(), c.went.clone());
             if knows {
                 lies.put(String::new(), None);
             }
         });
+        if let (Some(before), Err(e)) = (before, &written) {
+            eprintln!("outbox.sqlite can't be read or written: {e:#}");
+            *c = before;
+            return None;
+        }
         // Else nobody could look what lies there.
-        let (done, off) = done.unwrap_or_else(|| does(c));
+        let (done, off) = done.unwrap_or_else(|| { c.takes(None, shows, left()); does(c, &BTreeMap::new()) });
         match written {
             Ok(()) => {
                 c.gone.clear();
+                c.there = c.outs.iter().map(|o| o.id.clone()).collect();
                 c.unsaved = false;
             }
             Err(e) => {
-                eprintln!("outbox.sqlite can't be read or written: {e:#}");
-                c.unsaved = true;
+                if !std::mem::replace(&mut c.unsaved, true) {
+                    eprintln!("outbox.sqlite can't be read or written: {e:#}");
+                }
                 if !c.outs.is_empty() && !self.warned.swap(true, Ordering::Relaxed) {
                     self.way.tell(&json!({ "trouble": "Corvy can’t write down what you send. Don’t quit until it is sent, or it is lost." }));
                 }
@@ -362,45 +509,58 @@ impl Outbox {
                 }
             }
         }
+        let waits: BTreeMap<&str, Option<Moment>> = c.outs.iter().map(|o| (o.id.as_str(), o.since)).collect();
+        c.mine.retain(|id, since| waits.get(id.as_str()).map(|now| *since = *now).is_some());
         c.went.retain(|o| o.event.as_ref().is_some_and(|(_, when)| when.elapsed() < RECENT));
         let shown = json!(c.shown());
         if shown != c.told {
             self.way.tell(&said(chat, &shown));
             c.told = shown;
         }
-        if !c.unsaved {
-            self.catch_up(&mut chats);
+        if c.stirred != stirred {
+            self.stir.notify_all();
         }
-        done
+        let (saved, idle) = (!c.unsaved, !c.works && self.first(c).is_some());
+        c.works |= idle;
+        let behind = chats.values().any(|c| c.unsaved);
+        if !behind {
+            self.warned.store(false, Ordering::Relaxed);
+        }
+        drop(chats);
+        if idle {
+            self.go(chat);
+        }
+        over.into_iter().for_each(|file| self.way.done(file, true));
+        if saved && behind {
+            self.catch_up();
+        }
+        Some((done, saved))
     }
 
-    /// Writes down what couldn't be when it happened, in all chats: it may be long
-    /// until something happens there again, and at the next start what is old would go,
-    /// or stand there as not sent.
-    fn catch_up(&self, chats: &mut BTreeMap<String, Chat>) {
-        for (chat, c) in chats.iter_mut().filter(|(_, c)| c.unsaved) {
-            let written = self.shelf.change(chat, &[], |lies| {
-                c.takes(lies, |o| after_a_restart(o, &self.pace, |file, id| self.way.still(chat, file, id)));
-                (lies.outs, lies.went) = (c.outs.clone(), c.went.clone());
-            });
-            if written.is_err() {
-                return;
-            }
-            c.gone.clear();
-            c.unsaved = false;
-        }
-        if chats.values().any(|c| !c.outs.is_empty()) {
-            self.warned.store(false, Ordering::Relaxed);
+    /// Writes down what couldn't be when it happened, one chat after the other as long as
+    /// that works: it may be long until something happens there again, and at the next
+    /// start what is old would go, or stand there as not sent.
+    fn catch_up(self: &Arc<Self>) {
+        let behind = self.lock().iter().find(|(_, c)| c.unsaved).map(|(chat, _)| chat.clone());
+        if let Some(chat) = behind {
+            self.change(&chat, Field::Stays, |_| ());
         }
     }
 
     /// Takes messages over, all from one ↩. With `instead` they come in the place
     /// of the one that waited for its files. The same again changes nothing: if
     /// the window is loaded anew while it waits for the answer, Tauri takes that
-    /// for a failure and calls the command again (its ipc-protocol.js).
-    pub fn post(self: &Arc<Self>, chat: &str, parts: Vec<Out>, instead: Option<&str>, field: Field) {
-        self.change(chat, field, |c| {
-            if parts.iter().any(|p| c.known.contains(&p.id)) {
+    /// for a failure and calls the command again (its ipc-protocol.js). If it says no,
+    /// they aren't written down, and only this program knows of them.
+    pub fn post(self: &Arc<Self>, chat: &str, parts: Vec<Out>, instead: Option<&str>, field: Field) -> bool {
+        let ids: Vec<String> = parts.iter().map(|p| p.id.clone()).collect();
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let post = |c: &mut Chat, known: &BTreeMap<String, Known>| {
+            // Only a recording that was taken back may come again, also if that couldn't
+            // be written down.
+            let back = |p: &Out, known: &Known| p.recording().is_some() && (*known == Known::Back || c.gone.contains(&p.id));
+            let there = |p: &Out| known.get(&p.id).is_some_and(|known| !back(p, known));
+            if parts.iter().any(|p| c.known.contains(&p.id) || c.place(&p.id).is_some() || there(p)) {
                 return;
             }
             let now = Some(Moment::now());
@@ -411,21 +571,25 @@ impl Outbox {
             };
             c.known.extend(parts.iter().map(|p| p.id.clone()));
             c.known.drain(..c.known.len().saturating_sub(KNOWN));
+            c.mine.extend(parts.iter().map(|p| (p.id.clone(), now)));
             c.stirred += 1;
             c.outs.splice(at..at, parts.into_iter().map(|p| Out { since: now, here, ..p }));
-        });
-        self.go(chat);
+        };
+        self.change_knowing(chat, &ids, field, post).1
     }
 
     /// The user wants this one tried again; if nobody was there for it, all that
     /// stand there for the same reason go too, in their order. It counts as
-    /// written now: it comes after what has gone since.
+    /// written now: it comes after what has gone since. Only what the window has said
+    /// already counts: that one wasn't sent, and that it has lost its file.
     pub fn again(self: &Arc<Self>, chat: &str, id: &str) {
-        self.change(chat, Field::Stays, |c| {
-            let Some(one) = c.find(id).filter(|o| o.failed.is_some() && !o.lost) else { return };
-            let away = one.away;
+        self.change_for_all(chat, |c| {
+            let told = std::mem::take(&mut c.told);
+            let said = |o: &Out| told.as_array().into_iter().flatten().any(|t| t["id"] == o.id.as_str() && t["failed"].is_string() && t["cut"] == o.cut);
+            let one = c.find(id).filter(|o| o.failed.is_some() && !o.lost && said(o)).map(|o| o.away);
+            let Some(away) = one else { return c.told = told };
             let (mut again, rest): (Vec<Out>, Vec<Out>) =
-                std::mem::take(&mut c.outs).into_iter().partition(|o| o.id == id || (away && o.away && o.failed.is_some()));
+                std::mem::take(&mut c.outs).into_iter().partition(|o| o.id == id || (away && o.away && o.failed.is_some() && said(o)));
             for o in &mut again {
                 (o.failed, o.away, o.cut, o.at) = (None, false, false, now());
                 (o.since, o.here) = (Some(Moment::now()), Some(Moment::now()));
@@ -434,7 +598,6 @@ impl Outbox {
             c.outs.append(&mut again);
             (c.stirred, c.tries) = (c.stirred + 1, 0);
         });
-        self.go(chat);
     }
 
     /// The user doesn't want it any more. One that is out can't be taken back, nor
@@ -443,7 +606,7 @@ impl Outbox {
     /// user saw with it. If they were parted from their file in this very moment
     /// (`apart`), they are meant too, and it is taken back as a whole or not at all.
     pub fn take_back(self: &Arc<Self>, chat: &str, id: &str, words: &str) -> Result<bool, String> {
-        let (gone, unsure) = self.change(chat, Field::Stays, |c| {
+        let taken = self.change_for_all(chat, |c| {
             let on_its_way = Err("It is on its way already.".to_string());
             if c.goes(id) {
                 return on_its_way;
@@ -466,17 +629,17 @@ impl Outbox {
                 }
             }
             Ok((gone, unsure))
-        })?;
+        });
+        let (gone, unsure) = taken.unwrap_or_else(|| Err("Corvy can’t write anything down right now. Try again in a moment.".into()))?;
         if let Some(file) = gone.file {
             self.way.done(&file.id, false);
         }
-        self.go(chat); // it may have held up the others
         Ok(unsure)
     }
 
     /// These messages are in the index. If one is among those nobody knew the
     /// fate of, it did arrive.
-    pub fn arrived(&self, chat: &str, messages: &Value) {
+    pub fn arrived(self: &Arc<Self>, chat: &str, messages: &Value) {
         let there = |c: &Chat, m: &Value| {
             let id = m["txn"].as_str()?;
             c.outs.iter().any(|o| o.id == id && !o.goes).then(|| (id.to_string(), m["id"].as_str().unwrap_or_default().to_string()))
@@ -486,14 +649,29 @@ impl Outbox {
             let Some(c) = chats.get(chat).filter(|c| !c.outs.is_empty()) else { return };
             messages.as_array().into_iter().flatten().filter_map(|m| there(c, m)).collect()
         };
-        for (id, event) in found {
-            self.has(chat, &id, event);
+        found.into_iter().for_each(|(id, event)| self.has(chat, &id, event, false));
+    }
+
+    /// For the program that keeps the index. `event`: what the message with this number
+    /// is called there, in that chat, if it is in the index.
+    pub fn finds(self: &Arc<Self>, event: impl Fn(&str, &str) -> Option<String>) {
+        self.look(); // if it can't, it finds them the next time
+        let unsure = |(chat, c): (&String, &Chat)| c.outs.iter().filter(|o| o.unsure && !o.goes).map(|o| (chat.clone(), o.id.clone())).collect::<Vec<_>>();
+        let unsure: Vec<(String, String)> = self.lock().iter().flat_map(unsure).collect();
+        for (chat, id) in unsure {
+            if let Some(event) = event(&chat, &id) {
+                self.has(&chat, &id, event, false);
+            }
         }
     }
 
-    /// The server has it.
-    fn has(&self, chat: &str, id: &str, event: String) {
+    /// The server has it. `mine`: this program has the answer. Else who waits for that
+    /// says so.
+    fn has(self: &Arc<Self>, chat: &str, id: &str, event: String, mine: bool) {
         let went = self.change(chat, Field::Stays, |c| {
+            if !mine && c.goes(id) {
+                return None;
+            }
             c.tries = 0;
             let went = c.went(id, event);
             went.iter().filter_map(Out::recording).for_each(|recording| self.way.note(recording, true));
@@ -515,32 +693,22 @@ impl Outbox {
 
     /// Before Corvy ends: what is out may still get its answer. The rest is
     /// written down, or is now if it couldn't be.
-    pub fn finish(&self, patience: Duration) {
+    pub fn finish(self: &Arc<Self>, patience: Duration) {
         let start = Moment::now();
         let busy = || self.lock().values().any(|c| c.works && c.tries == 0);
         while busy() && start.elapsed() < patience {
             sleep(Duration::from_millis(10));
         }
-        self.catch_up(&mut self.lock());
+        self.catch_up();
     }
 
-    /// Sees to it that somebody sends what waits in this chat.
+    /// Somebody sends what waits in this chat (`works`), as long as something can go.
     fn go(self: &Arc<Self>, chat: &str) {
-        self.stir.notify_all();
-        {
-            let mut chats = self.lock();
-            let Some(c) = chats.get_mut(chat) else { return };
-            if c.works || next(c).is_none() {
-                return;
-            }
-            c.works = true;
-        }
         let (me, chat) = (self.clone(), chat.to_string());
         spawn(move || {
             let work = || while let Some(out) = me.next(&chat) { me.one(&chat, out) };
-            if catch_unwind(AssertUnwindSafe(work)).is_err() {
+            while catch_unwind(AssertUnwindSafe(work)).is_err() {
                 me.change(&chat, Field::Stays, |c| {
-                    c.works = false;
                     c.outs.iter_mut().for_each(|o| o.goes = false);
                     c.outs.iter_mut().filter(|o| o.failed.is_none() && !o.waits).for_each(|o| o.failed = Some("Corvy made a mistake.".into()));
                 });
@@ -551,13 +719,24 @@ impl Outbox {
     fn next(&self, chat: &str) -> Option<Out> {
         let mut chats = self.lock();
         let c = chats.get_mut(chat)?;
-        let next = next(c).cloned();
+        let next = self.first(c).cloned();
         c.works = next.is_some();
+        if next.is_none() {
+            self.stir.notify_all(); // `ends` may wait for it
+        }
         next
     }
 
+    /// The first that can go, if this program is the one that sends. One that waits for
+    /// its files holds up those after it, and so does one that only another program can
+    /// make ready.
+    fn first<'a>(&self, c: &'a Chat) -> Option<&'a Out> {
+        let first = c.outs.iter().find(|o| o.failed.is_none()).filter(|o| !o.waits && (o.content.is_some() || self.way.can(o)));
+        first.filter(|_| self.sends.load(Ordering::Relaxed))
+    }
+
     /// One try with one message.
-    fn one(&self, chat: &str, out: Out) {
+    fn one(self: &Arc<Self>, chat: &str, out: Out) {
         if out.missed() >= self.pace.young {
             let late = |o: &&mut Out| o.failed.is_none() && !o.waits && o.missed() >= self.pace.young;
             return self.change(chat, Field::Stays, |c| {
@@ -575,7 +754,11 @@ impl Outbox {
         };
         // The last moment to take it back. What is written down now goes again if
         // Corvy ends before the answer is there.
-        let goes = self.change(chat, Field::Stays, |c| {
+        let (goes, saved) = self.change_knowing(chat, &[], Field::Stays, |c, _| {
+            // Another program does from now on, or another one is before it by now.
+            if self.first(c).is_none_or(|first| first.id != out.id) {
+                return false;
+            }
             let Some(o) = c.same(&out) else { return false };
             o.content = Some(content.clone());
             if o.missed() >= self.pace.young {
@@ -587,8 +770,14 @@ impl Outbox {
         if !goes {
             return;
         }
-        match self.way.send(chat, &content, &out.id) {
-            Ok(event) => self.has(chat, &out.id, event),
+        // What others handed in they can take back, by what is written down.
+        let answer = if saved || (self.way.shows() && out.by.is_none()) {
+            self.way.send(chat, &content, &out.id)
+        } else {
+            Err(Away("Corvy can’t write anything down right now".into()).into())
+        };
+        match answer {
+            Ok(event) => self.has(chat, &out.id, event, true),
             Err(e) => {
                 // An earlier try may have arrived, whatever this one met.
                 let unsure = out.unsure || maybe_done(&e);
@@ -601,7 +790,7 @@ impl Outbox {
     }
 
     /// The text goes before its file, and answers what the two answered.
-    fn apart(&self, chat: &str, id: &str) {
+    fn apart(self: &Arc<Self>, chat: &str, id: &str) {
         self.change(chat, Field::Stays, |c| {
             let Some(place) = c.place(id) else { return };
             let file = &mut c.outs[place];
@@ -615,19 +804,23 @@ impl Outbox {
                 ..Default::default()
             };
             c.known.push_back(text.id.clone());
+            c.mine.insert(text.id.clone(), text.since);
             c.outs.insert(place, text);
         });
     }
 
     /// Waits a moment if it may work then. Else it stands there as not sent: that
     /// one alone after a no, all that wait if nobody is there.
-    fn failed(&self, chat: &str, out: &Out, e: &anyhow::Error) {
+    fn failed(self: &Arc<Self>, chat: &str, out: &Out, e: &anyhow::Error) {
         let away = passes(e);
         {
             let mut chats = self.lock();
             let Some(c) = chats.get_mut(chat) else { return };
             if c.same(out).is_none() {
                 return; // taken back meanwhile
+            }
+            if away && !self.sends.load(Ordering::Relaxed) {
+                return; // whoever sends from now on tries again
             }
             if away && c.hopes(&self.pace) {
                 let pause = self.pace.pause.saturating_mul(1 << c.tries.min(16)).min(self.pace.most);
@@ -639,8 +832,8 @@ impl Outbox {
             }
         }
         self.change(chat, Field::Stays, |c| {
-            if away && c.hopes(&self.pace) {
-                return; // another ↩ came in this very moment
+            if away && (c.hopes(&self.pace) || !self.sends.load(Ordering::Relaxed)) {
+                return; // another ↩ came in this very moment, or another program sends now
             }
             c.tries = 0;
             for o in c.outs.iter_mut().filter(|o| o.failed.is_none() && ((o.id == out.id && o.since == out.since) || (away && !o.waits))) {
@@ -655,11 +848,6 @@ fn text_of(id: &str) -> String {
     format!("{id}-text")
 }
 
-/// The first that can go. One that waits for its files holds up those after it.
-fn next(c: &Chat) -> Option<&Out> {
-    c.outs.iter().find(|o| o.failed.is_none()).filter(|o| !o.waits)
-}
-
 /// The window may hear two of these in the wrong order, so they are counted.
 fn said(chat: &str, out: &Value) -> Value {
     static N: AtomicU64 = AtomicU64::new(1);
@@ -669,11 +857,19 @@ fn said(chat: &str, out: &Value) -> Value {
 /// What becomes of a message that was on its way when Corvy ended. Its file is
 /// gone, unless the server has it already or `still` knows better; a text never
 /// is. Nothing goes without a word: if there is nothing left to send, it says so.
-fn after_a_restart(mut o: Out, pace: &Pace, still: impl Fn(&str, &str) -> bool) -> Out {
+/// Not yet, if a window is open that this program can't speak for.
+fn after_a_restart(mut o: Out, pace: &Pace, chat: &str, way: &dyn Way) -> (Out, bool) {
+    let not_yet = (o.waits || o.file.is_some()) && !way.closed();
+    if not_yet && o.content.is_none() {
+        return (o, false);
+    }
     (o.goes, o.since, o.here) = (false, Some(Moment::now()), Some(Moment::now()));
+    if not_yet {
+        return (o, true);
+    }
     let gone = match &mut o.file {
         _ if o.waits => Some("Corvy was closed before its files were here.".to_string()),
-        Some(file) if still(&file.id, &o.id) => None,
+        Some(file) if way.still(chat, &file.id, &o.id) => None,
         Some(file) => {
             file.id.clear(); // the next file gets that number
             o.content.is_none().then(|| format!("“{}” was still being prepared when Corvy was closed.", file.name))
@@ -684,10 +880,10 @@ fn after_a_restart(mut o: Out, pace: &Pace, still: impl Fn(&str, &str) -> bool) 
         (o.failed, o.away, o.waits) = (gone, false, false);
         (o.lost, o.cut) = (o.text.is_empty(), !o.text.is_empty());
         o.file.take_if(|_| o.cut);
-    } else if o.failed.is_none() && o.missed() >= pace.young {
+    } else if o.failed.is_none() && (o.missed() >= pace.young || (o.content.is_none() && !way.can(&o))) {
         o.too_late("Corvy was closed");
     }
-    o
+    (o, true)
 }
 
 #[cfg(test)]
@@ -804,6 +1000,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let server = Arc::new(Server::default());
             let outbox = Corvy::opened(&dir, &server);
+            outbox.begins();
             Corvy { dir, server, outbox }
         }
 
@@ -834,12 +1031,8 @@ mod tests {
             self.outbox = Corvy::opened(&self.dir, &self.server);
         }
 
-        /// Until this is let go, nobody can read what lies there, or write.
-        fn shut(&self) -> rusqlite::Connection {
-            let other = rusqlite::Connection::open(self.dir.path().join("outbox.sqlite")).unwrap();
-            other.busy_timeout(Duration::from_secs(5)).unwrap();
-            other.execute_batch("BEGIN IMMEDIATE").unwrap();
-            other
+        fn shut(&self) -> crate::shelf::tests::Shut {
+            crate::shelf::tests::Shut::new(&self.dir.path().join("outbox.sqlite"))
         }
 
         fn post(&self, id: &str, text: &str) {
@@ -1160,7 +1353,7 @@ mod tests {
 
             c.restart(Duration::from_secs(5));
             assert!(c.stand().is_empty(), "it was just written, so it goes on");
-            c.outbox.start();
+            c.outbox.begins();
             all_done(&c);
             assert_eq!(c.server.got(), ["One"]);
             assert!(c.written().is_empty());
@@ -1168,7 +1361,7 @@ mod tests {
             // Much later it stands there, and says what is known.
             c.outbox.shelf.change(CHAT, &[], |lies| lies.outs = left.clone()).unwrap();
             c.restart(Duration::from_secs(3600));
-            c.outbox.start();
+            c.outbox.begins();
             all_done(&c);
             assert_eq!(c.stand(), ["1?: Corvy was closed before the answer came."]);
             c.outbox.again(CHAT, "1");
@@ -1195,6 +1388,8 @@ mod tests {
         c.outbox.shelf.change(CHAT, &[], |lies| lies.outs = written).unwrap();
         c.server.got.lock().unwrap().clear();
         c.restart(Duration::ZERO);
+        c.outbox.begins();
+        all_done(&c);
         assert_eq!(c.stand(), [
             "1: “a.jpg” was still being prepared when Corvy was closed.",
             "2: “b.jpg” was still being prepared when Corvy was closed.",
@@ -1204,7 +1399,6 @@ mod tests {
         let shown = c.outbox.of(CHAT);
         let which = |what: &str| shown["out"].as_array().unwrap().iter().filter(|o| o[what] == true).map(|o| o["id"].as_str().unwrap()).collect::<Vec<_>>();
         assert_eq!((which("cut"), which("lost")), (vec!["1", "3"], vec!["2", "4"]), "only the words are left, or nothing");
-        c.outbox.start();
         for id in ["1", "2", "3"] {
             c.outbox.again(CHAT, id);
         }
@@ -1274,6 +1468,7 @@ mod tests {
         c.outbox.post(CHAT, vec![Out { waits: true, ..out("1", "One") }], None, Field::Emptied);
         let shut = c.shut();
         c.outbox = Corvy::opened(&c.dir, &c.server);
+        c.outbox.begins();
         c.outbox.post(CHAT, vec![Out { waits: true, ..out("2", "Two") }], None, Field::Emptied);
         drop(shut);
         assert_eq!(c.written().iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["1"], "nothing was written over it");
@@ -1295,6 +1490,7 @@ mod tests {
         c.outbox.post("!ben:x", vec![Out { waits: true, ..out("3", "Two") }], Some("2"), Field::Stays);
         assert_eq!(said(), 0);
         c.outbox.take_back(CHAT, "1", "One").unwrap();
+        let _nobody_goes_on = c.outbox.lock();
         drop(shut);
         assert_eq!((said(), c.written().len()), (1, 2), "both are still written down");
     }

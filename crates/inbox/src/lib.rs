@@ -34,6 +34,7 @@ pub mod react;
 mod renew;
 pub mod settings;
 pub mod setup;
+pub mod sender;
 pub mod shelf;
 pub mod sokki;
 pub mod sorter;

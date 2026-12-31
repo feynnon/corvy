@@ -214,8 +214,11 @@ pub fn clear(folder: &Path) {
 }
 
 /// At the start: what was recorded and didn't go before Corvy last ended. It is
-/// in its chat's reply field, or on its way (outbox.rs).
-pub fn restore() {
+/// in its chat's reply field, or on its way (outbox.rs). `went`: whether the message of
+/// this recording has gone since, sent by another of Corvy's programs.
+pub fn restore(went: impl Fn(&str) -> bool) {
+    let number = |folder: &PathBuf| folder.file_name().and_then(|name| name.to_str()).is_some_and(&went);
+    folders().filter(|folder| waits(folder)).filter(number).for_each(|folder| done(&folder));
     let nothing = |folder: &PathBuf| match waits(folder) {
         true => is_lost(folder) && length(&folder.join("sound.wav")).is_ok_and(|seconds| seconds < SHORTEST),
         false => true,
@@ -502,7 +505,7 @@ mod tests {
         may(full.folder(), 0o500); // nothing can be written there
         may(away.sound(), 0o000);
         std::fs::write(empty.sound(), []).unwrap();
-        restore();
+        restore(|_| false);
         assert!(!empty.folder().exists(), "nothing was heard");
         assert!([&full, &away].iter().all(|r| attach::sound(&r.id).is_some() && attach::outlasts(&r.id)));
         let left = left();
@@ -513,7 +516,7 @@ mod tests {
         // Later it goes.
         may(full.folder(), 0o700);
         may(away.sound(), 0o600);
-        restore();
+        restore(|_| false);
         assert!(recordings().iter().all(|r| r.about.seconds == Some(2.0)) && recordings().len() == 2);
         for r in [full, away] {
             attach::detach(r.id);
@@ -524,12 +527,12 @@ mod tests {
     #[test]
     fn what_became_of_its_message_is_known_after_a_restart() {
         let (taken_back, sent) = (record(2.0), record(2.0));
-        restore();
+        restore(|_| false);
         assert!(!may_have_gone(&taken_back.id));
         note(&taken_back.id, false);
         note(&sent.id, true);
         maybe().remove(&taken_back.id); // Corvy ended, and began anew
-        restore();
+        restore(|_| false);
         assert_eq!(recordings().iter().map(|r| &r.id).collect::<Vec<_>>(), [&taken_back.id], "what was sent doesn't come back");
         assert!(may_have_gone(&taken_back.id));
         assert_eq!(recordings()[0].about.seconds, Some(2.0), "and the rest of what is known about it stays");
@@ -542,6 +545,16 @@ mod tests {
         for r in [taken_back, sent, full] {
             attach::detach(r.id);
         }
+    }
+
+    /// The window was closed, and the program that always runs has sent it.
+    #[test]
+    fn what_another_program_has_sent_does_not_come_back() {
+        let (sent, waits) = (record(2.0), record(2.0));
+        restore(|id| id == sent.id);
+        assert!(!sent.folder().exists() && !attach::outlasts(&sent.id));
+        assert_eq!(recordings().iter().map(|r| &r.id).collect::<Vec<_>>(), [&waits.id]);
+        attach::detach(waits.id);
     }
 
     /// What says which chat it was for is empty, cut off or gone.
@@ -564,14 +577,14 @@ mod tests {
         bytes[40..44].fill(0);
         std::fs::write(all_of_it[0].sound(), bytes).unwrap();
         std::fs::write(all().join(".DS_Store"), []).unwrap(); // whoever looks there leaves one
-        restore();
+        restore(|_| false);
         assert_eq!(lost().iter().collect::<std::collections::BTreeSet<_>>(), all_of_it.iter().map(Recording::sound).collect::<Vec<_>>().iter().collect());
         assert!(all_of_it.iter().all(|r| sound::measure(&r.sound()).unwrap().0 == 60.0));
         assert!([&slip, &none, &sent].iter().all(|r| !r.folder().exists()), "nothing to hear, or not wanted");
         assert!(recordings().is_empty());
         // Thrown away in the Finder, it isn't spoken of any more.
         std::fs::remove_file(all_of_it[0].sound()).unwrap();
-        restore();
+        restore(|_| false);
         assert!(lost().len() == 2 && !all_of_it[0].folder().exists());
     }
 
@@ -585,7 +598,7 @@ mod tests {
         assert_eq!(words(&one.id, |_| Err(NoDictation::Because("Open Sokki.".into()))), Err("Open Sokki.".into()));
         assert_eq!(words(&one.id, |sound| Ok(format!("{:.0} seconds", sound::measure(sound).unwrap().0))), Ok(json!("2 seconds")));
         assert!(ready("!a:x", &one.folder()).unwrap_err().to_string().contains("isn’t sent"));
-        restore();
+        restore(|_| false);
         assert!(left().iter().any(|r| r.id == one.id && r.about.to_text), "until then it isn't gone");
         attach::detach(one.id.clone());
         assert!(!one.folder().exists());
@@ -621,7 +634,7 @@ mod tests {
         discard(one.id.clone(), true);
         assert_eq!(recordings().len(), 1, "said twice, it can still be taken back");
         discard(one.id.clone(), false);
-        restore();
+        restore(|_| false);
         assert!(!one.folder().exists());
         attach::detach(one.id);
     }
@@ -656,7 +669,7 @@ mod tests {
         let mut bytes = std::fs::read(cut.sound()).unwrap();
         bytes[40..44].fill(0);
         std::fs::write(cut.sound(), bytes).unwrap();
-        restore();
+        restore(|_| false);
         assert!(!slip.folder().exists(), "a slip of the finger is nothing");
         let left = left();
         assert_eq!(left.iter().map(|r| r.about.seconds).collect::<Vec<_>>(), [Some(1.0), Some(2.0)]);
@@ -683,7 +696,7 @@ mod tests {
         attach::claim("!a:x", &one.id, &one.id).unwrap();
         attach::remove(&one.id, std::time::Duration::from_secs(60));
         assert!(attach::sound(&one.id).is_some() && !attach::outlasts(&one.id) && recordings().is_empty());
-        restore();
+        restore(|_| false);
         assert!(!one.folder().exists());
     }
 }

@@ -46,7 +46,7 @@ pub fn moves(at: &Path, to: &Shelf) -> anyhow::Result<()> {
         let Some(draft) = left.get_mut(chat) else { continue };
         let ids: Vec<&str> = draft.out.iter().map(|o| o.id.as_str()).collect();
         let all = to.change(chat, &ids, |lies| {
-            let new = |o: &&Out| !lies.over.contains_key(&o.id) && lies.outs.iter().all(|there| there.id != o.id);
+            let new = |o: &&Out| !lies.known.contains_key(&o.id);
             let new: Vec<Out> = draft.out.iter().filter(new).cloned().collect();
             lies.outs.splice(0..0, new);
             // What stands in the field by now came later: then the old text waits.

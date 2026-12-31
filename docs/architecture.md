@@ -148,6 +148,7 @@ installation next to the real one (`tests/setup.sh`): all five or none.
 | `~/Library/Application Support/local-inbox/index.sqlite` | the search index (WAL), and what only you can say: your spaces (`spaces`), which chat is in which (`workspaces`) and which are settled, snoozed, muted or pinned (`places`). A new sync can't bring those three tables back |
 | `~/Library/Application Support/local-inbox/settings.json`, `agent-access.json` | what the user has set, and what agents may not read |
 | `~/Library/Application Support/local-inbox/outbox.sqlite` (600) | what was written and not sent yet, by chat, and the numbers of all messages that went. Until the end of 2026 this was `drafts.json`, which stays there empty |
+| `~/Library/Application Support/local-inbox/window.lock`, `sending.lock` | empty; who has them locked is the window, and the program that sends |
 | `~/Library/Application Support/local-inbox/speech/` (700) | the speech model, 550 MB, named after its checksum; `.part` while it is loaded, gone when `voice-text` is turned off. Not there if Sokki writes voice messages down |
 | `~/Library/Application Support/local-inbox/maps/` (700) | only with `maps` on: the squares of the map that were loaded, 300 MB at most; deleted when it is turned off |
 | `~/.config/local-inbox/` (700) | owner password and access token, registration token, double-puppet token; `work.md`: what counts as work for you |
@@ -325,8 +326,8 @@ they were written, and one chat never waits for another.
   or a restart exactly the same goes again: the server knows the number and only says
   that it has it.
 - **Nothing lost.** From ↩ until the server has it, a message lies in `outbox.sqlite`
-  beside the drafts. If that file can't be written, sending goes on without it, and the
-  window says that what waits is lost if you quit. The same goes for what you take back
+  beside the drafts. If that file can't be written, the window sends all the same, and
+  says that what waits is lost if you quit. The same goes for what you take back
   then: it says that it may be sent at the next start. A recording outlasts Corvy, so what
   became of its message is written down beside it first (`note`).
 - **In every order.** A test goes through all orders of a few messages and what may happen
@@ -348,6 +349,26 @@ they were written, and one chat never waits for another.
   message whose file wasn't at the server yet says so. If there were words with it, the
   button says "Send only the words". For files that aren't here at all yet, because Photos
   still loads them or they come out of another chat, it holds a place (`waits`).
+
+**Who sends** (`sender.rs`). Several of Corvy's programs can hand over messages, take them
+back or try them again, by what lies in `outbox.sqlite`. Only one sends: while a window is
+open it is the window, as only that has the files, else `inbox index`. Two locks (`flock`)
+say who it is, and macOS lets go of them when a program ends, however that happens:
+
+- `window.lock`: a window has it as long as it runs. It takes it in one step with
+  `outbox.sqlite`, and only in such a step does anybody else look whether it is free.
+- `sending.lock`: whoever sends has it. A window that opens knocks (a change in
+  `outbox.sqlite`), the other program waits for the answer to what is out, and lets go.
+  Once the window has ended, that one sends again three seconds later, so that an update
+  or a restart changes nothing.
+
+Only the window can say something that isn't written down. So the other program sends
+nothing it can't write down first, and neither does the window if another program handed
+it in: that one could take it back meanwhile. What became of a file only the window says.
+
+`inbox index` also knows what has arrived: if an answer got lost and the same message
+comes in with its number, "This may not have been sent" goes away by itself (`finds`),
+also in a chat you don't open. The window learns it from `outbox.sqlite`.
 
 **What the user says** is recorded by the app (`recorder.rs` and `voice.rs`, in the window
 `voice.js`). **Dictated** (`dictate.js`), it becomes words in the reply field and is never
@@ -443,8 +464,8 @@ that were still being fetched are lost with the page; their words are in the fie
 
 Known, and left as it is:
 
-- Two copies of the app on the same data both send what is in `outbox.sqlite`. The server
-  still has each message once.
+- Two copies of the app on the same data: the first one sends, also what is written in the
+  second. Files put into the second don't go, and it says so.
 - A file that is slow to copy, from a network drive, holds up files in other chats: they
   are made ready one after the other.
 

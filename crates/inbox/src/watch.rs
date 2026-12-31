@@ -1,7 +1,7 @@
-//! Hears of what the indexer has written in the moment it is there, without
-//! asking for it again and again: macOS says when SQLite's log of changes, the
-//! file beside the index, is written to. Now and then it looks by itself too, so
-//! nothing is missed for long if macOS says nothing.
+//! Hears of what another program has written into the index or into the queue, in the
+//! moment it is there, without asking for it again and again: macOS says when SQLite's
+//! log of changes, the file beside the database, is written to. Now and then it looks by
+//! itself too, so nothing is missed for long if macOS says nothing.
 
 use crate::store::Store;
 use std::fs::File;
@@ -83,11 +83,17 @@ fn log_of(index: &Path) -> PathBuf {
 /// Calls `tell` once the index can be read, and after each change of it, until
 /// that says it is enough. Ends with an error if the index can't be read.
 pub fn each_change(index: &Path, mut tell: impl FnMut() -> bool) -> anyhow::Result<()> {
+    each_change_and(index, |changed| !changed || tell())
+}
+
+/// The same, but `tell` is asked now and then if nothing changes, too, and hears which
+/// of both it is.
+pub fn each_change_and(index: &Path, mut tell: impl FnMut(bool) -> bool) -> anyhow::Result<()> {
     let store = Store::open_read(index)?;
     let version = || store.db.query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0));
     let mut last = version()?;
     let mut log = Log::open(&log_of(index)).ok();
-    let mut more = tell();
+    let mut more = tell(true);
     while more {
         let heard = match &log {
             Some(log) => log.wait(NOW_AND_THEN),
@@ -109,8 +115,10 @@ pub fn each_change(index: &Path, mut tell: impl FnMut() -> bool) -> anyhow::Resu
         }
         if now != last {
             last = now;
-            more = tell();
+            more = tell(true);
             std::thread::sleep(TOGETHER);
+        } else if heard == Heard::Nothing {
+            more = tell(false);
         }
     }
     Ok(())

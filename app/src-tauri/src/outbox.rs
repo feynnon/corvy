@@ -5,7 +5,8 @@ use inbox::config::{self, Owner};
 use inbox::files::Packing;
 use inbox::matrix::{text_message, Client};
 use inbox::outbox::{Field, Out, Outbox, Packed, Way, PACE, RECENT};
-use inbox::shelf::Shelf;
+use inbox::sender;
+use inbox::shelf::{Known, Shelf};
 use inbox::store::Store;
 use serde_json::{json, Value};
 use std::sync::{Arc, OnceLock};
@@ -61,22 +62,27 @@ pub fn tested() -> bool {
     std::env::var_os("LOCAL_INBOX_SELFTEST").is_some()
 }
 
-/// Goes on with what was on its way when Corvy last ended. In a test there is no
-/// outbox: a second Corvy may be running, and what waits is for that one to send.
+/// Goes on with what was on its way when Corvy last ended, or what other programs have
+/// handed in since. In a test there is no outbox: a second Corvy may be running, and
+/// what waits is for that one to send.
 pub fn start(app: &tauri::AppHandle) {
     if tested() {
         return;
     }
-    voice::restore();
     let open = || {
         let shelf = Shelf::new(Shelf::path());
         if let Err(e) = inbox::drafts::moves(&inbox::drafts::path(), &shelf) {
             eprintln!("drafts.json can't be taken over: {e:#}");
             shelf.say("Corvy can’t read what you had written and not sent before the update. It isn’t lost: Corvy tries again when it starts.".into());
         }
-        Outbox::open(shelf, Box::new(ToServer(app.clone())), PACE)
+        let outbox = Outbox::open(shelf, Box::new(ToServer(app.clone())), PACE);
+        // A recording may have gone while no window was there. If it goes in this very
+        // moment, the outbox has it still, and lets go of it later.
+        voice::restore(|id| matches!(outbox.shelf.knows_of(id), Ok(Some(Known::Went(_)))));
+        sender::window(&outbox, &config::data_dir());
+        outbox
     };
-    OUTBOX.get_or_init(open).start();
+    OUTBOX.get_or_init(open);
 }
 
 /// Where what was written lies. None in a test.

@@ -89,6 +89,10 @@ or `no`. What happens later comes by itself, as `is` without `n`.
   content and the `event_id` stay for good. The same number again is answered with its
   state, never sent again.
 
+- **Taking back what the network has refused** takes it out of the chat as well: the server
+  has it, and it would go on standing there as if it had been sent. `gone` comes once that is
+  done, or written down so that it is done as soon as the server is there.
+
 ## No
 
 Nothing was taken over. The same line again gets the same answer, except after `later`

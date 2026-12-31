@@ -1023,6 +1023,12 @@ impl Store {
         Ok(self.db.query_row(sql, [event_id], |r| r.get(0)).optional()?)
     }
 
+    /// What the message is called that this program sent with that number (outbox.rs).
+    pub fn sent_as(&self, room: &str, number: &str) -> Result<Option<String>> {
+        let sql = "SELECT event_id FROM events WHERE room_id = ?1 AND txn = ?2";
+        Ok(self.db.query_row(sql, [room, number], |r| r.get(0)).optional()?)
+    }
+
     pub fn has_event(&self, event_id: &str) -> Result<bool> {
         Ok(self
             .db

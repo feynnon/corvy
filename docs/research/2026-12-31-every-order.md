@@ -11,7 +11,7 @@ test of its own. Seven turned up in the orders or in what they need to know; thr
 in the first repairs, one of them in the window, where these tests don't look; the last (11) came from longer runs with
 other numbers. The merge gate now goes through 105,000 orders of 25 small plans (78,000 different states) and 1,500 long
 ones at random, in 8 to 10 seconds beside the other tests. Of 27 mistakes built in on purpose it finds 25; the last two
-change nothing that matters.
+change nothing that matters. These numbers are from when one program sent; [now two can](#two-programs-that-send).
 
 ## What must hold
 
@@ -80,6 +80,46 @@ wait for a lock of its own any more, and all else is as before. A second one who
 8 was found by reading, and has its tests in `outbox.mjs`. 2, 3 and 10 are only about recordings that are sent as voice
 messages, which is off at first. Sent again they would have had the same number, so the server would have taken them once.
 
+## Two programs that send
+
+Later that day a second program learned to send: `inbox index`, while no window is open (`sender.rs`,
+[who sends](../architecture.md)). With the word `service` in a plan both are there, each with its own memory, and a third
+one through which others hand over, take back and try again. What they share is only `outbox.sqlite` and two locks. New
+steps: the window is closed and opened again, either of them is killed anywhere, the same number comes twice through the
+door, and `inbox index` finds in the index what has arrived. New words: `service`, `away` (no window at first), `close`,
+`dies`, `doubt`, `undo`, `retry`, `finds`.
+
+What must hold is the same, and also:
+
+9. Never do two programs send at the same time.
+10. Once nobody has anything to do, each knows what lies there, and nothing waits because each takes the other for the one
+    who sends.
+11. What only the window knows, as it couldn't be written down, nobody else sends or changes.
+
+Found on the way, all before anything of it was in use:
+
+- The second program judged files of an open window, and called them lost. Now it asks whether a window is open, in one
+  step with what lies there. For the same reason a window takes its lock in such a step: a program that only looked
+  whether it is free would otherwise keep it from the window in just that moment.
+- What another program handed over was known, and nobody began to send it, until something else happened in that chat.
+- Another program had taken a message back, or tried it again, while this one couldn't write down its own version: the old
+  one went. Now only the window may know something that isn't written down, and never of a message that came from elsewhere.
+- With a full disk a window that opened wasn't heard. Both now look every few seconds, whether they heard something or not.
+- Try again through the door took a message that had just lost its file, and it was gone without a word. It only takes what
+  the window has shown as not sent.
+- A file whose message another program found to have arrived stayed in memory until Corvy ended.
+
+In all orders: a message and a crash, or a window that closes, 15,000 to 21,000 states each. With `finds` too, these have
+97,000 and 224,000, which held once and are too many for each check. The check now goes through 150,000 states in 237,000 runs, and
+3,000 long ways at random, in 30 seconds. Before a change to `sender.rs` goes on, let these run at random, 20,000 times each:
+
+```sh
+RUNS=20000 PLANS="service hi voice too song yo close close dies trouble trouble trouble back anew again patience finds finds finds, service away hi too voice crash close dies trouble trouble doubt back anew again undo retry full finds finds, service hi yo too voice full full close crash back undo trouble finds quit" cargo test -p inbox looks_around -- --nocapture
+```
+
+The locks of macOS, a real file and real programs that are killed are in `crates/inbox/tests/sending.rs`, once with a
+made-up server and once with Tuwunel.
+
 ## Does it find mistakes?
 
 Built in one at a time, tests run, taken out again:
@@ -125,7 +165,8 @@ Each of the eleven repairs was taken out again as well: its own test fails.
 - **The real disk.** A file is written whole, by half, or not at all. That what was written is there after a power cut, and
   in which order, is up to macOS and `F_BARRIERFSYNC`. A file that another program changes isn't there either.
 - **The real server.** The made-up one takes each number once, as Tuwunel does by its code
-  ([instant send](2026-12-30-instant-send.md)). What the bridges and the networks make of a message comes after that.
+  ([instant send](2026-12-30-instant-send.md)) and in a test with it (`crates/inbox/tests/sending.rs`). What the bridges
+  and the networks make of a message comes after that.
 - **The Mac's sleep.** It is two clocks, one that stands still and one that goes on. What macOS does to a connection or a
   thread meanwhile isn't there.
 - **The window.** Its commands come one after the other, as `outbox.js` hands them over; what it does between a question and

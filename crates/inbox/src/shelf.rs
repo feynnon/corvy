@@ -35,10 +35,18 @@ pub struct Lies {
     pub outs: Vec<Out>,
     /// Went a moment ago, and may not be in the index yet.
     pub went: Vec<Out>,
-    /// Of the numbers that were asked for: those that are over, and what the server
-    /// calls the message if it has it.
+    /// Of the numbers that were asked for: what they are already, in whatever chat.
     #[serde(skip)]
-    pub over: BTreeMap<String, Option<String>>,
+    pub known: BTreeMap<String, Known>,
+}
+
+/// What has this number already.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Known {
+    Waits,
+    /// The server has it, and calls it that.
+    Went(String),
+    Back,
 }
 
 impl Lies {
@@ -79,6 +87,8 @@ const SCHEMA: &str = "
   ) WITHOUT ROWID;
   CREATE INDEX IF NOT EXISTS outs_waiting ON outs (chat, place) WHERE place IS NOT NULL;
   CREATE INDEX IF NOT EXISTS outs_went ON outs (over) WHERE one IS NOT NULL AND over IS NOT NULL;
+  -- Changed by whoever wants the others to look.
+  CREATE TABLE IF NOT EXISTS stirred (one INTEGER PRIMARY KEY CHECK (one = 1), times INTEGER NOT NULL);
 ";
 
 /// What went stays whole for so long: the index has it after a moment.
@@ -128,8 +138,12 @@ impl Shelf {
         Ok(std::fs::metadata(&self.at)?.ino())
     }
 
-    /// `f` gets what lies there now, and nobody else does meanwhile.
+    /// `f` gets what lies there now, and nobody else changes it meanwhile.
     fn within<T>(&self, f: impl FnOnce(&Connection) -> anyhow::Result<T>) -> anyhow::Result<T> {
+        self.in_one_step(TransactionBehavior::Immediate, f)
+    }
+
+    fn in_one_step<T>(&self, how: TransactionBehavior, f: impl FnOnce(&Connection) -> anyhow::Result<T>) -> anyhow::Result<T> {
         let mut slot = held(&self.db);
         // Another program may have put it aside, or all of Corvy was deleted.
         slot.take_if(|(_, which)| self.which().ok() != Some(*which));
@@ -137,7 +151,7 @@ impl Shelf {
             *slot = Some(self.open().or_else(|e| if is_broken(&e) { self.puts_aside()?; self.open() } else { Err(e) })?);
         }
         let done = (|| {
-            let tx = slot.as_mut().expect("it is open").0.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let tx = slot.as_mut().expect("it is open").0.transaction_with_behavior(how)?;
             anyhow::ensure!(version(&tx)? <= VERSION, "a newer Corvy has written it");
             let done = f(&tx)?;
             tx.commit()?;
@@ -166,8 +180,8 @@ impl Shelf {
     }
 
     /// Changes what lies there of a chat, in one step or not at all. `asked`: numbers
-    /// of which it should say whether they are over. If it fails before anything could
-    /// be read, `how` isn't called.
+    /// of which it should say what they are already (`known`). If it fails before
+    /// anything could be read, `how` isn't called.
     pub fn change<T>(&self, chat: &str, asked: &[&str], how: impl FnOnce(&mut Lies) -> T) -> anyhow::Result<T> {
         #[cfg(test)]
         if made_up::is_there() {
@@ -188,11 +202,53 @@ impl Shelf {
         if made_up::is_there() {
             return made_up::all(&self.at);
         }
-        self.within(|db| {
+        self.in_one_step(TransactionBehavior::Deferred, |db| {
             let mut chats = db.prepare("SELECT chat FROM fields UNION SELECT chat FROM outs WHERE place IS NOT NULL ORDER BY 1")?;
             let chats: Vec<String> = chats.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
             chats.into_iter().map(|chat| { let lies = read(db, &chat, &[])?; Ok((chat, lies)) }).collect()
         })
+    }
+
+    /// What this number is already.
+    pub fn knows_of(&self, id: &str) -> anyhow::Result<Option<Known>> {
+        self.change("", &[id], |lies| lies.known.remove(id))
+    }
+
+    /// Nobody changes anything here while `f` is at it.
+    pub fn alone<T>(&self, f: impl FnOnce() -> T) -> anyhow::Result<T> {
+        #[cfg(test)]
+        if made_up::is_there() {
+            return made_up::alone(&self.at, f);
+        }
+        self.within(|_| Ok(f()))
+    }
+
+    /// Whoever hears of changes looks again, though nothing has changed.
+    pub fn stir(&self) -> anyhow::Result<()> {
+        #[cfg(test)]
+        if made_up::is_there() {
+            return made_up::stir(&self.at);
+        }
+        self.within(|db| Ok(db.execute("INSERT INTO stirred VALUES (1, 1) ON CONFLICT DO UPDATE SET times = times + 1", []).map(drop)?))
+    }
+
+    /// Calls `tell` now, each time another program has changed what lies here, and now
+    /// and then, until that says it is enough. After changes of its own it may come too.
+    pub fn each_change(&self, mut tell: impl FnMut() -> bool) -> anyhow::Result<()> {
+        #[cfg(test)]
+        if made_up::is_there() {
+            return made_up::each_change(tell);
+        }
+        self.in_one_step(TransactionBehavior::Deferred, |_| Ok(()))?; // it is there from now on
+        #[cfg(target_os = "macos")]
+        return crate::watch::each_change_and(&self.at, |_| tell());
+        #[cfg(not(target_os = "macos"))]
+        {
+            while tell() {
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            Ok(())
+        }
     }
 
     // --- the reply fields ---
@@ -261,14 +317,15 @@ fn read(db: &Connection, chat: &str, asked: &[&str]) -> anyhow::Result<Lies> {
     };
     let outs = several("SELECT one FROM outs WHERE chat = ?1 AND place IS NOT NULL AND ?2 = 0 ORDER BY place", 0)?;
     let went = several("SELECT one FROM outs WHERE one IS NOT NULL AND event IS NOT NULL AND over > ?2 AND chat = ?1 ORDER BY over", now() - RECENT.as_millis() as i64)?;
-    let mut over = BTreeMap::new();
+    let mut known = BTreeMap::new();
     for id in asked {
-        let mut st = db.prepare_cached("SELECT event FROM outs WHERE id = ?1 AND place IS NULL")?;
-        if let Some(event) = st.query_row([id], |r| r.get(0)).optional()? {
-            over.insert(id.to_string(), event);
+        let mut st = db.prepare_cached("SELECT place IS NOT NULL, event FROM outs WHERE id = ?1")?;
+        let what = |r: &rusqlite::Row| Ok(match (r.get(0)?, r.get(1)?) { (true, _) => Known::Waits, (_, Some(event)) => Known::Went(event), _ => Known::Back });
+        if let Some(what) = st.query_row([id], what).optional()? {
+            known.insert(id.to_string(), what);
         }
     }
-    Ok(Lies { field, outs, went, over })
+    Ok(Lies { field, outs, went, known })
 }
 
 fn write(db: &Connection, chat: &str, before: &Lies, now_lies: &Lies) -> anyhow::Result<()> {
@@ -302,9 +359,30 @@ fn write(db: &Connection, chat: &str, before: &Lies, now_lies: &Lies) -> anyhow:
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    /// Until this is let go, nobody can read what lies there, or write: something else
+    /// stands in its place.
+    pub struct Shut(PathBuf);
+
+    impl Shut {
+        pub fn new(at: &Path) -> Shut {
+            std::fs::rename(at, at.with_extension("away")).unwrap();
+            while std::fs::create_dir(at).is_err() {
+                let _ = std::fs::remove_file(at); // somebody was quicker, and made a new one
+            }
+            Shut(at.into())
+        }
+    }
+
+    impl Drop for Shut {
+        fn drop(&mut self) {
+            std::fs::remove_dir(&self.0).unwrap();
+            std::fs::rename(self.0.with_extension("away"), &self.0).unwrap();
+        }
+    }
 
     const ADA: &str = "!ada:x";
     const BEN: &str = "!ben:x";
@@ -357,13 +435,15 @@ mod tests {
             went.event = Some(("$4".into(), crate::moment::Moment::now()));
             lies.went.push(went);
         }).unwrap();
-        let (over, went) = shelf.change(ADA, &["1", "3", "4", "5"], |lies| (lies.over.clone(), lies.went.clone())).unwrap();
-        assert_eq!(over, [("3".to_string(), None), ("4".into(), Some("$4".into()))].into());
+        let (known, went) = shelf.change(BEN, &["1", "3", "4", "5"], |lies| (lies.known.clone(), lies.went.len())).unwrap();
+        assert_eq!((known, went), ([("1".to_string(), Known::Waits), ("3".into(), Known::Back), ("4".into(), Known::Went("$4".into()))].into(), 0));
+        let went = shelf.change(ADA, &[], |lies| lies.went.clone()).unwrap();
         assert_eq!((went.len(), went[0].text.as_str()), (1, "Hi 4"));
         // A minute later only its number is left. Whoever has the number again, waits again.
         shelf.within(|db| Ok(db.execute("UPDATE outs SET over = over - 60001 WHERE over IS NOT NULL", [])?)).unwrap();
         put(&["2", "1", "3"]);
-        assert_eq!(shelf.change(ADA, &["3", "4"], |lies| (lies.over.len(), lies.went.len())).unwrap(), (1, 0));
+        assert_eq!((shelf.knows_of("3").unwrap(), shelf.knows_of("4").unwrap()), (Some(Known::Waits), Some(Known::Went("$4".into()))));
+        assert!(shelf.change(ADA, &[], |lies| lies.went.is_empty()).unwrap());
         let whole: i64 = shelf.within(|db| Ok(db.query_row("SELECT count(one) FROM outs WHERE over IS NOT NULL", [], |r| r.get(0))?)).unwrap();
         assert_eq!(whole, 0, "no text is left of what is over");
     }
@@ -374,10 +454,9 @@ mod tests {
         let (dir, shelf) = shelf();
         let keep = |chat: &str, text: &str| shelf.keep(chat, text.into(), None);
         keep(ADA, "From yesterday").unwrap();
-        let other = Connection::open(dir.path().join("outbox.sqlite")).unwrap();
-        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let shut = Shut::new(&dir.path().join("outbox.sqlite"));
         assert!(shelf.fields(|_, _| None).is_err() && keep(ADA, "Hi").is_err());
-        other.execute_batch("COMMIT").unwrap();
+        drop(shut);
         // It can be read again, but the window has another text in that field.
         keep(ADA, "Hi").unwrap();
         keep(ADA, "").unwrap();
@@ -412,6 +491,23 @@ mod tests {
         assert!(Shelf::new(at.clone()).all().is_err());
         Connection::open(&at).unwrap().pragma_update(None, "user_version", VERSION).unwrap();
         assert_eq!(there(&shelf), ["!ada:x Hi | "]);
+    }
+
+    /// What another program hands in is heard at once, and also a mere knock.
+    #[test]
+    fn others_hear_of_it() {
+        let (dir, shelf) = shelf();
+        let (tx, heard) = std::sync::mpsc::channel();
+        let other = Shelf::new(dir.path().join("outbox.sqlite"));
+        std::thread::spawn(move || other.each_change(|| tx.send(other.all().unwrap().len()).is_ok()));
+        let next = || heard.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert_eq!(next(), 0);
+        shelf.keep(ADA, "Hi".into(), None).unwrap();
+        while next() != 1 {}
+        std::thread::sleep(Duration::from_millis(300));
+        while heard.try_recv().is_ok() {}
+        shelf.stir().unwrap();
+        assert_eq!(next(), 1);
     }
 
     /// Several programs hand over messages at the same time: each is there, once.

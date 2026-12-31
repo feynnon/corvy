@@ -63,7 +63,9 @@ What was found about numbers (transaction ids) [on 30 December](2026-12-30-insta
   `descriptor.rs`), and there RocksDB only writes old files anew; it deletes them just with FIFO (11). So numbers stay
   for good. Removing a device leaves them, too (`remove_device_locked`).
 
-This is read, not tried. The test for it comes with the queue.
+Tried on the same day with Tuwunel 2.1.1 (`the_real_server_has_each_number_once` in `crates/inbox/tests/sending.rs`,
+which wants to know where Tuwunel is): the same number again gets the same event, also after the server was killed; with
+another login it is a new message.
 
 ## Who wrote it
 
