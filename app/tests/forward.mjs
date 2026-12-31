@@ -225,6 +225,43 @@ const quiet = (chat_id, title, network, kind, ago, last_message) => ({ chat_id, 
   check(await comes(() => page.evaluate(() => [...going.values()].flat().every((o) => o.event_id || o.failed))) && sent.slice(was).map((s) => `${s.chatId} ${s.file.name} ${s.text}`).sort().join() === '!lea:x IMG_2.jpg ,!mira:x IMG_2.jpg ', 'the same for both, without its words');
   await page.fill('#reply', '');
 
+  // Taken back: before Corvy has the file, and while it is made ready. It goes with its words.
+  const toLea = async () => {
+    await open('Family');
+    await (await line('$s2', 'Forward…')).click();
+    await box.locator('label').click();
+    await box.locator('.goal', { hasText: 'Lea' }).locator('.tick').click();
+    await page.keyboard.press('Meta+Enter');
+    await open('Lea');
+  };
+  const taken = async () => { await page.locator('.unsent').getByRole('button', { name: 'Cancel' }).last().click(); return comes(async () => !(await page.locator('.unsent').count())); };
+  const field = () => page.inputValue('#reply');
+  // Those in that chat, on their way or there: here, and for the server.
+  const pictures = async () => [...(server.outs.get(LEA) || []), ...(server.there.get(LEA) || [])].filter((o) => o.file || o.attachment).length + ' ' + await page.evaluate((chat) => goingIn(chat).filter((o) => o.file && !o.event_id).length, LEA);
+  for (const early of [true, false]) {
+    const [posts, went, asks, there] = [server.posts.length, sent.length, server.taken.length, await pictures()];
+    const ready = hold('IMG_2.jpg');
+    let come;
+    if (early) passes.slow = new Promise((r) => { come = r; });
+    await toLea();
+    await page.fill('#reply', 'Mine');
+    if (early) {
+      // The words wait as a message of their own here, and stay if only the picture is taken back.
+      check(await taken() && await field() === 'Mine' && !(await page.locator('#notice .bad').count()), 'what is forwarded can be taken back before Corvy has the file');
+      passes.slow = null;
+      come();
+      check(await comes(() => sent.length === went + 1) && sent.at(-1).text === 'Look' && !sent.at(-1).file && server.posts.length === posts + 1, 'then only its words go');
+    } else {
+      check(await comes(() => server.posts.length === posts + 1), 'or while it is made ready');
+      const { id, text } = server.posts.at(-1).parts[0];
+      check(await taken() && await field() === 'Look\nMine' && server.taken.length === asks + 1 && server.taken.at(-1) === id && text === 'Look', 'its words are in the field then, above what you had begun to write');
+    }
+    ready();
+    await page.waitForTimeout(50);
+    check(await pictures() === there, 'and the picture doesn’t go');
+    await page.fill('#reply', '');
+  }
+
   // One of them doesn't get it after all.
   await open('Family');
   passes.no = 'That isn’t on this Mac, so it can’t be forwarded.';

@@ -89,6 +89,7 @@ function sendPast(chats, text, soon, unsay) {
     const press = pressNumber(at), cards = inOrder(soon());
     for (const f of cards) f.img = f.shows;
     const outs = inParts(cards.length ? `soon-${press}` : press, at, text, cards, null);
+    if (cards.length) for (const o of outs) o.soon = true; // Rust doesn't know of it yet
     setGoing(chat, [...goingIn(chat), ...outs]);
     lastSent.set(chat, outs.at(-1));
     return { chat, press, cards, outs };
@@ -99,13 +100,19 @@ function sendPast(chats, text, soon, unsay) {
     lookAgain(chat, outs);
     if (!cards.length) { handPast(chat, outs); continue; }
     passOn(chat, cards).then((files) => {
-      const now = inParts(press, at, text, files, null);
-      setGoing(chat, goingIn(chat).flatMap((o) => (o === outs[0] ? now : outs.includes(o) ? [] : [o])));
+      // Those that were taken back meanwhile.
+      const stay = outs.filter((o) => goingIn(chat).includes(o)), off = outs.filter((o) => !stay.includes(o));
+      const goes = files.filter((f) => !off.some((o) => o.file?.of === f.of));
+      files.filter((f) => !goes.includes(f)).forEach(detach);
+      if (!stay.length) return;
+      const now = inParts(press, at, off.some((o) => !o.file) ? '' : text, goes, null);
+      setGoing(chat, goingIn(chat).flatMap((o) => (o === stay[0] ? now : outs.includes(o) ? [] : [o])));
       if (outs.includes(lastSent.get(chat))) lastSent.set(chat, now.at(-1));
       handPast(chat, now);
       lookAgain(chat, now);
       redrawSent(chat);
     }, (e) => {
+      if (!outs.some((o) => goingIn(chat).includes(o))) return;
       setGoing(chat, goingIn(chat).filter((o) => !outs.includes(o)));
       if (outs.includes(lastSent.get(chat))) lastSent.delete(chat);
       redrawSent(chat);
@@ -249,7 +256,7 @@ async function takeBack(chat, all, keep) {
   // As you see it now. While Rust is asked it may part the words from their file, and
   // then they are no longer in `o` (`heard`).
   const seen = new Map(outs.map((o) => [o, { text: o.text || '', to: o.to }]));
-  const known = (o) => o.posted || !o.failed, ask = (o) => inTurn('take_back', { chatId: chat, id: o.id, text: seen.get(o).text });
+  const known = (o) => o.posted || (!o.failed && !o.soon), ask = (o) => inTurn('take_back', { chatId: chat, id: o.id, text: seen.get(o).text });
   // An earlier try may have arrived, though the answer didn't: only Rust knows that.
   let maybe = outs.some((o) => o.unsure);
   const heardSo = mayStillGo; // then that is what has to be read, and not this

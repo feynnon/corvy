@@ -19,7 +19,7 @@ export async function tell(chat, how = {}) {
 function go(chat, o) {
   if (o.file?.id && !o.packed) {
     const file = o.file;
-    server.pack(file).then((now) => { o.packed = true; Object.assign(file, now); go(chat, o); return tell(chat); }, (e) => { o.failed = e; return tell(chat); });
+    server.pack(file).then((now) => { o.packed = true; Object.assign(file, now); if (outsOf(chat).includes(o)) go(chat, o); return tell(chat); }, (e) => { o.failed = e; return tell(chat); });
     return;
   }
   if (server.mood === 'takes' && !o.waits) {
