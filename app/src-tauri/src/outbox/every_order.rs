@@ -1067,15 +1067,16 @@ impl<'a> Run<'a> {
             (there, outs().filter(|o| o.failed.is_some() && !o.unsure).map(|o| o.id.clone()).collect::<Vec<_>>())
         }) else { return };
         // What is written down, and what of it would go by itself after a crash: not a
-        // file that wasn't ready yet, as its copy is gone by then.
+        // file that wasn't ready yet, as its copy is gone by then, nor a recording that
+        // was let go.
         let written = self.world.within(|| drafts::queued(&drafts::path())).unwrap();
+        let street = &mut *self.everyone.street();
         let all = |goes: bool| -> BTreeSet<&'static str> {
-            let may = |o: &Out| o.failed.is_none() && !o.waits && (o.content.is_some() || o.file.as_ref().is_none_or(|f| f.name.starts_with(VOICE)));
+            let may = |o: &Out| o.failed.is_none() && !o.waits && (o.content.is_some() || o.file.as_ref().is_none_or(|f| f.name.starts_with(VOICE) && street.files.contains_key(&f.name)));
             let outs = written.iter().flat_map(|(_, outs)| outs).filter(|o| !goes || may(o));
             outs.flat_map(|o| names(&json!(o))).collect()
         };
         let (written, goes) = (all(false), all(true));
-        let street = &mut *self.everyone.street();
         let mut wrong = vec![];
         for (n, thing) in &street.things {
             let (got, waits) = (street.has(n), there.contains(n));
