@@ -244,10 +244,11 @@ no_room() {
   as_before "it stays"
 }
 
-# The same, but only from the moment when it has begun, and when nearly all is done.
+# The same, but only from the moment when it has begun; and from when the copies have
+# their folder, so that only the last step finds no room, which keeps the old `inbox`.
 no_room_any_more() {
   local setup from
-  for from in stage.json data/index.sqlite; do
+  for from in stage.json data/tuwunel/db/CURRENT; do
     env "${moved[@]}" "$programs/inbox" setup 2>"$top/said" & setup=$!
     until [[ -s "$kept/$from" ]]; do sleep 0.01; done
     chmod a-w "$kept"
@@ -456,14 +457,19 @@ only_copy_stays() {
 # comes up for a moment while the networks move, and a message comes. A copy would be
 # without it.
 server_in_between() {
-  local setup
-  instead_of mautrix-slack "$now" <<END
-"$programs/real-mautrix-slack" "\$@" &
-trap 'sleep 15; kill \$!; wait; exit' TERM
+  local setup s
+  # So that there is time for it: each takes four seconds to stop. After five,
+  # launchd ends a program itself.
+  for s in signal facebook instagram slack; do
+    instead_of mautrix-$s "$now" <<END
+"$programs/real-mautrix-$s" "\$@" &
+trap 'sleep 4; kill \$!; wait; exit' TERM
 wait
 END
+  done
   cut_off_when index; server_starts
   mv "$data/bin/tuwunel" "$data/bin/tuwunel-real"
+  "$data/bin/tuwunel-real" --version >/dev/null  # macOS looks at it the first time
   cat > "$top/program" <<END
 #!/bin/sh
 [ "\$1" != --version ] || exec "$data/bin/tuwunel-real" "\$@"
@@ -749,8 +755,14 @@ deleted_while_it_waits() {
   sleep 10
   is "it waits" 7 "$(from "$data/bin/")"
   until inbox uninstall --services 2>/dev/null; do sleep 0.3; done
-  # As --everything does, but not into the Trash of whoever runs this.
-  mkdir "$home/trash"; mv "$data" "$home/trash/data"; mv "$secrets" "$home/trash/secrets"; mv "$logs" "$home/trash/logs"
+  # As --everything does, with nobody else at it, but not into the Trash of whoever runs this.
+  mkdir "$home/trash"
+  python3 - "$home/trash" "$data" "$secrets" "$logs" <<'EOF'
+import fcntl, os, sys
+trash, *folders = sys.argv[1:]
+lock = open(folders[0] + "/setup.lock", "a"); fcntl.flock(lock, fcntl.LOCK_EX)
+for folder in folders: os.rename(folder, trash + "/" + folder.split("/")[-2])
+EOF
   wait $opened; kill $login
   is "Corvy doesn't come back, empty" "" "$(services)$(ls "$agents" "$home/data" "$home/secrets" "$home/logs" | grep local-inbox)"
 }
