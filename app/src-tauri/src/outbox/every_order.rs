@@ -185,6 +185,8 @@ struct Thing {
     maybe: bool,
     /// What went anew from the field answers something, unlike before.
     answers: bool,
+    /// It stood in the field and was a draft when ↩ was pressed.
+    draft: bool,
     /// `Run::slept`, when it was written.
     slept: Duration,
 }
@@ -339,8 +341,9 @@ impl Way for Everyone {
             if !went {
                 street.maybe.insert(recording.into());
             }
-            if let Some(file) = street.files.get_mut(recording).filter(|_| !street.full) {
-                if went { file.went = true } else { file.maybe = true }
+            // The one is a new name for a file, the other is written: that takes room.
+            if let Some(file) = street.files.get_mut(recording) {
+                if went { file.went = true } else { file.maybe |= !street.full }
             }
         }
         turns::stop(format!("has noted {recording}"));
@@ -493,6 +496,13 @@ impl<'a> Run<'a> {
         let stood = matches!(who, Window | Other).then(|| self.waiting()).flatten();
         self.world.step(n, go);
         if let (Some(stood), Some(stands)) = (stood, self.waiting()) {
+            // What is out in this moment can't be taken back, and that is what it says then.
+            for (chat, id) in stood.iter().flat_map(|(chat, outs)| outs.iter().map(move |(id, _)| (chat, id))) {
+                let out = self.who.get(&To(name(chat))).is_some_and(|n| matches!(self.world.at(*n), At::Does(what) if what == format!("sends {id}") || what == format!("answers {id}")));
+                if out && stands[chat].iter().all(|(there, _)| there != id) {
+                    self.everyone.wrong(format!("{id} is taken back while it goes out"));
+                }
+            }
             for chat in stands.iter().filter(|(chat, outs)| stood.get(*chat) != Some(outs)).map(|(chat, _)| chat) {
                 *self.did.entry(name(chat)).or_default() += 1;
             }
@@ -693,7 +703,9 @@ impl<'a> Run<'a> {
             self.everyone.wrong(format!("{n} was said to be not sent, and goes all the same"));
         }
         self.came_in_order(got, &before);
-        self.was_tried_long_enough(&before);
+        if !(matches!(step, Crash | CrashAndLater) && self.everyone.street().excused) {
+            self.was_tried_long_enough(&before);
+        }
         self.check();
     }
 
@@ -747,7 +759,7 @@ impl<'a> Run<'a> {
                 let everyone = self.everyone.clone();
                 self.sets_out(Window, move || {
                     drafts::keep_draft(chat.into(), words.into(), None).unwrap();
-                    everyone.street().things.insert(words, Thing { chat, by: Window, place: 0, stands: Stands::Typed, maybe: false, answers: false, slept: Duration::ZERO });
+                    everyone.street().things.insert(words, Thing { chat, by: Window, place: 0, stands: Stands::Typed, maybe: false, answers: false, draft: true, slept: Duration::ZERO });
                 });
             }
             Press => {
@@ -877,8 +889,8 @@ impl<'a> Run<'a> {
         let things = &mut self.everyone.street().things;
         for name in names.iter().filter(|n| !n.is_empty()) {
             let place = things.values().map(|t| t.place + 1).max().unwrap_or(1);
-            let maybe = things.get(name).is_some_and(|t| t.maybe);
-            things.insert(name, Thing { chat, by, place, stands: Stands::Pressed, maybe, answers: false, slept: self.slept });
+            let (maybe, draft) = things.get(name).map_or((false, false), |t| (t.maybe, t.stands == Stands::Typed));
+            things.insert(name, Thing { chat, by, place, stands: Stands::Pressed, maybe, answers: false, draft, slept: self.slept });
         }
     }
 
@@ -964,12 +976,17 @@ impl<'a> Run<'a> {
     /// was written next still stands in the field.
     fn what_is_left(&self) -> bool {
         let next = self.plan.written.get(self.pressed).map_or("", |w| w.words);
-        let left: Vec<&str> = drafts::queued(&drafts::path()).unwrap().iter().flat_map(|(_, outs)| outs).flat_map(|o| names(&json!(o))).collect();
+        let queued: Vec<Out> = drafts::queued(&drafts::path()).unwrap().into_iter().flat_map(|(_, outs)| outs).collect();
+        let left: Vec<&str> = queued.iter().flat_map(|o| names(&json!(o))).collect();
         let field: Vec<(String, String)> = drafts::drafts().unwrap().as_object().unwrap().iter().map(|(chat, d)| (chat.clone(), d["text"].as_str().unwrap().into())).collect();
         let street = &mut *self.everyone.street();
         street.excused |= street.warned[0];
         let warned = std::mem::take(&mut street.warned);
         let got: BTreeSet<&str> = street.got.iter().flat_map(|(.., names)| names).map(String::as_str).collect();
+        // The words were parted from their file and it has gone without them, but that
+        // couldn't be written down: they end with the file's message, as Corvy had said.
+        let without = |o: &Out| street.got.iter().any(|(_, id, names)| *id == o.id && !names.contains(&o.text));
+        let parted: BTreeSet<&str> = queued.iter().filter(|o| warned[0] && !o.text.is_empty() && without(o)).map(|o| name(&o.text)).collect();
         let after = street.things.values().map(|t| t.place + 1).max().unwrap_or(1);
         for (name, thing) in &mut street.things {
             thing.maybe |= warned[0];
@@ -978,8 +995,7 @@ impl<'a> Run<'a> {
                 thing.place = after + i;
             }
             let (sent, typed) = (left.contains(name) || got.contains(*name), field.iter().any(|(_, text)| text == name));
-            let was_typed = self.plan.typed && self.plan.written.iter().any(|w| w.words == *name);
-            if was_typed && matches!(thing.stands, Stands::Typed | Stands::Pressed) && sent == typed {
+            if thing.draft && matches!(thing.stands, Stands::Typed | Stands::Pressed) && sent == typed {
                 street.wrong.get_or_insert(format!("after a crash {name} is in {} the field and the queue", if sent { "both" } else { "neither" }));
             }
             if name.starts_with(VOICE) && !left.contains(name) && street.files.contains_key(*name) {
@@ -995,6 +1011,7 @@ impl<'a> Run<'a> {
                 Stands::Typed if typed => Stands::Typed,
                 Stands::Pressed | Stands::Typed if sent => Stands::Handed,
                 Stands::Pressed | Stands::Typed => Stands::GivenUp,
+                Stands::Handed | Stands::Leaves | Stands::Back if parted.contains(name) => Stands::GivenUp,
                 // The user was told nothing, so they can't be sure.
                 Stands::Leaves => { thing.maybe |= !sent; if sent { Stands::Handed } else { Stands::Back } }
                 Stands::Handed if !sent && warned[0] => Stands::GivenUp,
@@ -1193,7 +1210,7 @@ impl<'a> Run<'a> {
         let street = self.everyone.street();
         let got: BTreeSet<_> = street.got.iter().map(|(_, id, names)| (id, names)).collect();
         let window: Vec<_> = street.window.iter().map(|(chat, (_, outs))| (chat, outs.iter().map(mark_of_shown).collect::<Vec<_>>())).collect();
-        let mut things: Vec<_> = street.things.iter().map(|(n, t)| (t.place, *n, t.stands, t.maybe, (t.answers, self.slept - t.slept >= PACE.young))).collect();
+        let mut things: Vec<_> = street.things.iter().map(|(n, t)| (t.place, *n, t.stands, t.maybe, (t.answers, t.draft, self.slept - t.slept >= PACE.young))).collect();
         things.sort_by_key(|(place, ..)| *place);
         let things: Vec<_> = things.into_iter().map(|(_, n, stands, maybe, answers)| (n, stands, maybe, answers)).collect();
         let last = self.last.as_ref().filter(|_| self.may.twice > 0).map(|(_, parts, instead)| (parts.iter().map(|p| p.id.clone()).collect::<Vec<_>>(), instead));
@@ -1210,7 +1227,7 @@ impl<'a> Run<'a> {
         let street = self.everyone.street();
         let got: BTreeSet<_> = street.got.iter().map(|(_, id, names)| (id, names)).collect();
         let recordings: Vec<_> = street.files.values().filter(|f| f.name.starts_with(VOICE)).map(|f| (f.name, f.maybe, f.went)).collect();
-        let mut things: Vec<_> = street.things.iter().map(|(n, t)| (t.place, *n, t.stands, t.maybe, (t.answers, self.slept - t.slept >= PACE.young))).collect();
+        let mut things: Vec<_> = street.things.iter().map(|(n, t)| (t.place, *n, t.stands, t.maybe, (t.answers, t.draft, self.slept - t.slept >= PACE.young))).collect();
         things.sort_by_key(|(place, ..)| *place);
         let things: Vec<_> = things.into_iter().map(|(_, n, stands, maybe, answers)| (n, stands, maybe, answers)).collect();
         mark((disk, got, recordings, things, street.warned, street.excused, self.may, self.pressed, self.others, self.full, self.shut))
@@ -1481,10 +1498,11 @@ const ONE: [&str; 14] = [
     "hi trouble crash", "hi full crash", "hi shut back crash", "hi trouble sleep again", "picture sleep crash", "hi quit trouble", "hi fine full crash", "typed hi back anew crash",
     "song trouble back", "song crash back", "picture crash again back", "voice crash again", "voice trouble back anew", "broken hi again back",
 ];
-const SEVERAL: [&str; 10] = [
-    "hi ho trouble back", "hi ho trouble patience", "hi ho trouble again", "hi ho sleep patience", "hi ho twice", "hi yo trouble",
-    "picture hi trouble", "voice hi trouble", "later hi back", "hi too trouble",
+const SEVERAL: [&str; 8] = [
+    "hi ho trouble back", "hi ho trouble patience", "hi ho trouble again", "hi ho sleep patience", "hi ho twice",
+    "picture hi trouble", "voice hi trouble", "later hi back",
 ];
+const SEPARATE: [&str; 2] = ["hi yo trouble", "hi too trouble"];
 /// Too many orders to go through all of them.
 const MIXED: [&str; 6] = [
     "hi picture song voice yo later ho trouble trouble trouble trouble trouble crash crash back back back anew anew again again again patience sleep twice",
@@ -1503,6 +1521,11 @@ fn one_message_arrives_once_or_says_why_not_in_every_order() {
 #[test]
 fn several_arrive_in_theirs_in_every_order() {
     holds_in_every_order(&SEVERAL);
+}
+
+#[test]
+fn two_chats_and_two_who_write_are_not_in_each_others_way_in_every_order() {
+    holds_in_every_order(&SEPARATE);
 }
 
 #[test]
