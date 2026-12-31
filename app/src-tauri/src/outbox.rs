@@ -89,6 +89,11 @@ impl Out {
         self.file.as_ref().map(|f| f.id.as_str()).filter(|id| *id == self.id)
     }
 
+    /// Whether it could still go if Corvy started anew: copies of files end with it.
+    fn outlasts(&self) -> bool {
+        !self.waits && (self.content.is_some() || self.file.is_none() || self.recording().is_some())
+    }
+
     /// For how long of the time since ↩ the Mac slept, or Corvy didn't run.
     fn missed(&self) -> Duration {
         let ago = Duration::from_millis((now() - self.at).max(0) as u64);
@@ -280,10 +285,10 @@ impl Outbox {
     fn change<T>(&self, chat: &str, posted: bool, how: impl FnOnce(&mut Chat) -> T) -> T {
         let mut chats = self.lock();
         let c = chats.entry(chat.into()).or_default();
-        let before: Vec<String> = c.outs.iter().map(|o| o.id.clone()).collect();
+        let before: Vec<(String, bool)> = c.outs.iter().map(|o| (o.id.clone(), o.outlasts())).collect();
         let done = how(c);
-        let off: Vec<String> = before.into_iter().filter(|id| c.place(id).is_none()).collect();
-        c.gone.extend(off.iter().cloned());
+        let off: Vec<(String, bool)> = before.into_iter().filter(|(id, _)| c.place(id).is_none()).collect();
+        c.gone.extend(off.iter().map(|(id, _)| id.clone()));
         match drafts::queue(&self.at, chat, &c.outs, &c.gone, posted) {
             Ok(()) => {
                 c.gone.clear();
@@ -296,10 +301,11 @@ impl Outbox {
                 if !c.outs.is_empty() && !self.warned.swap(true, Ordering::Relaxed) {
                     self.way.tell(&json!({ "trouble": "Corvy can’t write down what you send. Don’t quit until it is sent, or it is lost." }));
                 }
-                // As it lies there, it would go by itself at the next start.
-                let whole = |o: &Out| o.content.is_some() || o.file.is_none() || o.recording().is_some();
-                let back = |o: &Out| off.contains(&o.id) && c.went.iter().all(|went| went.id != o.id) && o.failed.is_none() && !o.waits && whole(o);
-                if !off.is_empty() && drafts::queued(&self.at).is_ok_and(|left| left.iter().any(|(on, outs)| on == chat && outs.iter().any(back))) {
+                // As it lies there, it would go by itself at the next start. If nobody can
+                // look now, it may.
+                let back: Vec<&String> = off.iter().filter(|(id, outlasts)| *outlasts && c.went.iter().all(|went| went.id != *id)).map(|(id, _)| id).collect();
+                let goes = |o: &Out| back.contains(&&o.id) && o.failed.is_none() && o.outlasts();
+                if !back.is_empty() && drafts::queued(&self.at).map_or(true, |left| left.iter().any(|(on, outs)| on == chat && outs.iter().any(goes))) {
                     self.way.tell(&json!({ "back": true, "trouble": "Corvy can’t write down that you took this back. If you quit now, it may be sent at the next start." }));
                 }
             }
@@ -1317,6 +1323,25 @@ mod tests {
         assert_eq!(c.written().iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["1"], "nothing was written over it");
         c.outbox.post(CHAT, vec![Out { waits: true, ..out("3", "Three") }], None);
         assert_eq!(c.written().iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["1", "2", "3"]);
+    }
+
+    /// Taken back while nobody can read the file: it may lie there, and go with the next
+    /// start. What goes on without it, or never outlasts Corvy, is no reason to say so.
+    #[test]
+    fn it_says_so_if_nobody_can_look_whether_what_was_taken_back_is_gone() {
+        let c = Corvy::new();
+        c.server.moods(&[Gone; 100]);
+        c.post("1", "One");
+        until("the first try is over", || c.outbox.lock()[CHAT].tries > 0);
+        c.outbox.post("!ben:x", vec![Out { waits: true, ..out("2", "Two") }], None);
+        let may = |mode| std::fs::set_permissions(c.dir.path().join("drafts.json"), std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+        may(0o000);
+        let said = || c.server.told.lock().unwrap().iter().filter(|t| t["back"] == true).count();
+        c.outbox.post("!ben:x", vec![Out { waits: true, ..out("3", "Two") }], Some("2"));
+        assert_eq!(said(), 0);
+        c.outbox.take_back(CHAT, "1", "One").unwrap();
+        may(0o600);
+        assert_eq!((said(), c.written().len()), (1, 2), "both are still written down");
     }
 
     #[test]

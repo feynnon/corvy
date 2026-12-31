@@ -21,7 +21,7 @@ use std::sync::{Mutex, MutexGuard};
 #[cfg(not(test))]
 mod disk {
     pub use super::whole;
-    pub use std::fs::{copy, exists, read, remove_file, rename};
+    pub use std::{fs::{copy, exists, read, remove_file, rename}, thread::sleep};
 }
 // The same, but outbox/every_order.rs can say who goes next, and end Corvy
 // in the middle of it.
@@ -84,7 +84,7 @@ fn read(at: &Path) -> std::io::Result<Drafts> {
         if bytes.as_ref().is_ok() || bytes.as_ref().is_err_and(|e| e.kind() == ErrorKind::NotFound) {
             break;
         }
-        std::thread::sleep(Duration::from_millis(20));
+        disk::sleep(Duration::from_millis(20));
         bytes = disk::read(at);
     }
     let bytes = match bytes {

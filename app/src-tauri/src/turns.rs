@@ -64,6 +64,8 @@ struct Inner {
     files: BTreeMap<PathBuf, Vec<u8>>,
     /// Nothing can be written.
     full: bool,
+    /// No thread can read a file. The test itself can.
+    shut: bool,
     /// Stops at every step of writing a file as well.
     fine: bool,
     panicked: Option<String>,
@@ -225,6 +227,10 @@ impl World {
 
     pub fn full(&self, full: bool) {
         self.inner().full = full;
+    }
+
+    pub fn shut(&self, shut: bool) {
+        self.inner().shut = shut;
     }
 
     /// This thread stands at `at` until the test lets it go on.
@@ -449,7 +455,17 @@ pub mod disk {
 
     pub fn read(at: &Path) -> Result<Vec<u8>> {
         let Some(me) = me() else { return std::fs::read(at) };
+        if me.n.is_some() && me.world.inner().shut {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
         me.world.inner().files.get(at).cloned().ok_or_else(missing)
+    }
+
+    /// Between two tries to read. In a test's world nothing happens meanwhile.
+    pub fn sleep(time: Duration) {
+        if me().is_none() {
+            std::thread::sleep(time);
+        }
     }
 
     pub fn exists(at: &Path) -> Result<bool> {

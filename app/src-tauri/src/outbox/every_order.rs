@@ -61,6 +61,8 @@ struct May {
     twice: u8,
     /// The disk is full, and then it isn't any more.
     full: u8,
+    /// What is written down can't be read for a while.
+    shut: u8,
     quit: u8,
 }
 
@@ -141,6 +143,8 @@ enum Step {
     CrashAndLater,
     Full,
     NotFull,
+    Shut,
+    Open,
 }
 use Step::*;
 
@@ -382,6 +386,7 @@ struct Run<'a> {
     last: Option<(&'static str, Vec<Out>, Option<&'static str>)>,
     count: usize,
     full: bool,
+    shut: bool,
     /// How long the Mac slept or Corvy was closed, all in all.
     slept: Duration,
     /// How often the user did something in a chat.
@@ -419,6 +424,7 @@ impl<'a> Run<'a> {
             last: None,
             count: 0,
             full: false,
+            shut: false,
             slept: Duration::ZERO,
             did: Default::default(),
             waits_to_take_back: false,
@@ -637,6 +643,11 @@ impl<'a> Run<'a> {
         } else if may.full > 0 {
             steps.push(Full);
         }
+        if self.shut {
+            steps.push(Open);
+        } else if may.shut > 0 {
+            steps.push(Shut);
+        }
         drop(street);
         if (may.patience > 0 || may.sleep > 0) && self.look(|chats| chats.values().flat_map(|c| &c.outs).any(|o| o.failed.is_none())).unwrap_or(false) {
             steps.extend([(may.patience, Patience), (may.sleep, Sleep)].into_iter().filter(|(may, _)| *may > 0).map(|(_, step)| step));
@@ -694,7 +705,7 @@ impl<'a> Run<'a> {
 
     fn does(&mut self, step: Step) {
         self.goes_through(step);
-        if self.plan.may.full == 0 || !self.world.is_free() {
+        if self.plan.may.full + self.plan.may.shut == 0 || !self.world.is_free() {
             return;
         }
         let written = self.world.file(&self.world.within(drafts::path));
@@ -812,6 +823,11 @@ impl<'a> Run<'a> {
                 self.may.full -= u8::from(self.full);
                 self.world.full(self.full);
             }
+            Shut | Open => {
+                self.shut = step == Shut;
+                self.may.shut -= u8::from(self.shut);
+                self.world.shut(self.shut);
+            }
             Crash | CrashAndLater => self.crashes(step == CrashAndLater),
         }
     }
@@ -914,7 +930,8 @@ impl<'a> Run<'a> {
         (self.who, self.seen, self.mine, self.works, self.places) = Default::default();
         (self.waits, self.met_nobody) = Default::default();
         (self.last, self.typed) = (None, false);
-        self.waits_to_take_back = false;
+        (self.shut, self.waits_to_take_back) = (false, false);
+        self.world.shut(false); // or nobody knows what there was
         if later {
             self.slept += Duration::from_secs(660);
             self.world.passes(Duration::from_secs(660), true);
@@ -1105,6 +1122,9 @@ impl<'a> Run<'a> {
         if self.full {
             self.take(NotFull);
         }
+        if self.shut {
+            self.take(Open);
+        }
         for _ in 0..400 {
             if self.wrong().is_some() {
                 return;
@@ -1165,7 +1185,7 @@ impl<'a> Run<'a> {
         mark((
             (who, mine, chats, disk),
             (got, window, things, &street.field, &street.files, street.warned, street.excused),
-            (self.may, self.pressed, self.others, self.typed, self.places.keys().collect::<Vec<_>>(), last, self.full),
+            (self.may, self.pressed, self.others, self.typed, self.places.keys().collect::<Vec<_>>(), last, self.full, self.shut),
         ))
     }
 
@@ -1178,7 +1198,7 @@ impl<'a> Run<'a> {
         let mut things: Vec<_> = street.things.iter().map(|(n, t)| (t.place, *n, t.stands, t.maybe, (t.answers, self.slept - t.slept >= PACE.young))).collect();
         things.sort_by_key(|(place, ..)| *place);
         let things: Vec<_> = things.into_iter().map(|(_, n, stands, maybe, answers)| (n, stands, maybe, answers)).collect();
-        mark((disk, got, recordings, things, street.warned, street.excused, self.may, self.pressed, self.others, self.full))
+        mark((disk, got, recordings, things, street.warned, street.excused, self.may, self.pressed, self.others, self.full, self.shut))
     }
 
     fn mark_of(&self, chats: &BTreeMap<String, Chat>) -> u64 {
@@ -1425,7 +1445,7 @@ fn plan(asked: &str) -> Plan {
     });
     let may = May {
         trouble: many("trouble"), crash: many("crash"), back: many("back"), anew: many("anew"), again: many("again"),
-        patience: many("patience"), sleep: many("sleep"), twice: many("twice"), full: many("full"), quit: many("quit"),
+        patience: many("patience"), sleep: many("sleep"), twice: many("twice"), full: many("full"), shut: many("shut"), quit: many("quit"),
     };
     Plan { written: written.collect(), others: others.collect(), may, typed: many("typed") > 0, fine: many("fine") > 0 }
 }
@@ -1442,8 +1462,8 @@ fn holds_in_every_order(plans: &[&str]) {
 
 // --- what is gone through at each check ------------------------------------------------
 
-const ONE: [&str; 13] = [
-    "hi trouble crash", "hi full crash", "hi trouble sleep again", "picture sleep crash", "hi quit trouble", "hi fine full crash", "typed hi back anew crash",
+const ONE: [&str; 14] = [
+    "hi trouble crash", "hi full crash", "hi shut back crash", "hi trouble sleep again", "picture sleep crash", "hi quit trouble", "hi fine full crash", "typed hi back anew crash",
     "song trouble back", "song crash back", "picture crash again back", "voice crash again", "voice trouble back anew", "broken hi again back",
 ];
 const SEVERAL: [&str; 10] = [
@@ -1455,7 +1475,7 @@ const MIXED: [&str; 6] = [
     "hi picture song voice yo later ho trouble trouble trouble trouble trouble crash crash back back back anew anew again again again patience sleep twice",
     "hi voice ho broken song trouble trouble trouble back back anew anew again again patience crash",
     "typed hi ho hey yo trouble trouble trouble crash crash back back anew anew again again",
-    "hi voice song later full full crash back back anew trouble trouble again sleep",
+    "hi voice song later full shut crash back back anew trouble trouble again sleep",
     "hi song voice ho fine crash back trouble trouble again full",
     "hi too later also voice trouble trouble trouble back anew again crash patience",
 ];
@@ -1539,6 +1559,12 @@ fn what_is_pressed_as_corvy_gives_up_gets_its_own_try() {
 #[test]
 fn it_says_so_if_it_can_not_write_down_that_something_is_taken_back() {
     stays_right("hi full back", &[Press, Goes(Window, Well), TakeBack("1-0"), Full, Goes(Window, Well), Goes(Window, Well)]);
+}
+
+/// Nor was that said if the file couldn't be read, as if nothing were in it.
+#[test]
+fn it_says_so_too_if_it_can_not_look_what_is_written_down() {
+    stays_right("hi shut back", &[Press, Goes(Window, Well), TakeBack("1-0"), Shut, Goes(Window, Well), Goes(Window, Well)]);
 }
 
 /// A mistake with another one said "Not sent" of it, and then its files came and it went.
