@@ -320,7 +320,17 @@ export async function sending({ page, check, out, sent, chats, open }) {
   await news();
   const up = await last();
   // Or goes up while it is still being read.
-  const stays = await page.evaluate(async () => { const m = document.getElementById('msgs'); m.scrollTop = m.scrollHeight; await new Promise((r) => setTimeout(r, 50)); const read = refreshMessages(); m.scrollTop = 0; await read; return m.scrollTop === 0; });
+  const stays = await page.evaluate(async () => {
+    const m = document.getElementById('msgs'), wait = () => new Promise((r) => setTimeout(r, 50));
+    m.scrollTop = m.scrollHeight;
+    // A sound that can't be loaded gets another height, and the end stays in sight then: not
+    // in the moment between scrolling up and the window hearing of it.
+    do await wait(); while ([...m.querySelectorAll('.sound')].some((s) => !s.audio.readyState));
+    const read = refreshMessages();
+    m.scrollTop = 0;
+    await read;
+    return m.scrollTop === 0;
+  });
   check(stays, 'who scrolls up isn’t thrown back to the end by what comes in that moment');
   await page.evaluate(() => { const m = document.getElementById('msgs'); m.scrollTop = m.scrollHeight; });
   check(up !== 'Kettle is on' && await comes(async () => (await last()) === 'Kettle is on'), 'what came while you read further up is there when you are back');
