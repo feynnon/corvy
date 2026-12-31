@@ -811,10 +811,7 @@ fn put_back(again: bool) -> Vec<anyhow::Error> {
         must(fs::rename(old, link).map_err(Into::into));
     }
     for s in every_service() {
-        // It runs with the app's as well.
-        if let Err(e) = put_back_config(&s) {
-            eprintln!("{e:#}");
-        }
+        put_back_config(&s);
         let started = put_back_one(&s);
         let waits = s == SERVER && (!again || matches!(started, Ok(true)));
         must(started.map(drop));
@@ -832,7 +829,12 @@ fn try_the_copy(why: anyhow::Error) -> Result<()> {
     let Some(copy) = way_back().filter(|_| keeps_ending(&why) && loaded(SERVER).unwrap_or(false)) else { return Err(why) };
     eprintln!("the server doesn't open its data any more; it gets the copy");
     no_way_back();
-    swap(SERVER, &fs::read_to_string(kept_plist(SERVER))?, || use_copy(&copy))?;
+    swap(SERVER, &fs::read_to_string(kept_plist(SERVER))?, || {
+        use_copy(&copy)?;
+        // The copy was made when the app had renewed it already.
+        put_back_config(SERVER);
+        Ok(())
+    })?;
     wait_for_server()
 }
 
@@ -842,12 +844,12 @@ fn keeps_ending(why: &anyhow::Error) -> bool {
     why.downcast_ref::<NoAnswer>().is_some_and(|n| !n.lives)
 }
 
-/// Unless somebody has changed it since.
-fn put_back_config(service: &str) -> Result<()> {
-    let (Some((conf, renewed)), Ok(before)) = (renewal(service), fs::read_to_string(kept_config(service))) else { return Ok(()) };
-    match fs::read_to_string(&conf) {
-        Ok(now) if now != before && now == renewed(&before) => rewrite(&conf, &before),
-        _ => Ok(()),
+/// Unless somebody has changed it since. If that fails, it runs with the app's as well.
+fn put_back_config(service: &str) {
+    let (Some((conf, renewed)), Ok(before)) = (renewal(service), fs::read_to_string(kept_config(service))) else { return };
+    let ours = fs::read_to_string(&conf).is_ok_and(|now| now != before && now == renewed(&before));
+    if ours && let Err(e) = rewrite(&conf, &before) {
+        eprintln!("{} can't be put back: {e:#}", conf.display());
     }
 }
 
