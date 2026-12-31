@@ -435,7 +435,7 @@ impl Outbox {
             if catch_unwind(AssertUnwindSafe(work)).is_err() {
                 me.change(&chat, false, |c| {
                     (c.works, c.goes) = (false, None);
-                    c.outs.iter_mut().filter(|o| o.failed.is_none()).for_each(|o| o.failed = Some("Corvy made a mistake.".into()));
+                    c.outs.iter_mut().filter(|o| o.failed.is_none() && !o.waits).for_each(|o| o.failed = Some("Corvy made a mistake.".into()));
                 });
             }
         });

@@ -1422,3 +1422,9 @@ fn what_is_pressed_as_corvy_gives_up_gets_its_own_try() {
         Press, Goes(Window, Well), Goes(ADA, Well), Goes(ADA, Well), Goes(ADA, Well), Goes(ADA, Silent), Patience, Goes(ADA, Well), Press, Goes(ADA, Well),
     ]);
 }
+
+/// A mistake with another one said "Not sent" of it, and then its files came and it went.
+#[test]
+fn what_waits_for_its_files_is_not_said_to_be_not_sent() {
+    stays_right("picture later trouble", &[Press, Goes(Window, Well), Goes(ADA, Well), Press, Goes(Window, Well), Goes(ADA, Mistake), Come("2")]);
+}
