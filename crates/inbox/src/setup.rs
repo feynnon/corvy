@@ -710,7 +710,7 @@ fn server_answers() -> bool {
 /// The server hasn't answered, not even once in all that time.
 #[derive(Debug)]
 struct NoAnswer {
-    /// It runs, and hasn't ended for a while.
+    /// It runs and doesn't keep ending: it may only be slow.
     lives: bool,
 }
 
@@ -720,15 +720,39 @@ impl std::fmt::Display for NoAnswer {
     }
 }
 
+/// How a service's process does while it is waited for.
+struct Watched {
+    process: Option<String>,
+    since: Instant,
+    ends: u32,
+}
+
+impl Watched {
+    fn sees(&mut self, process: Option<String>, now: Instant) {
+        if self.process != process {
+            self.ends += u32::from(self.process.is_some());
+            (self.process, self.since) = (process, now);
+        }
+    }
+
+    /// One that can't start ends every ten seconds, as fast as launchd starts it.
+    /// Once says nothing: somebody may have ended it, or the Mac had too much to do.
+    /// Nor does it if one comes late.
+    fn lives(&self, now: Instant) -> bool {
+        let secs = (now - self.since).as_secs();
+        match self.process {
+            Some(_) => self.ends < 2 || secs > 60,
+            None => self.ends < 2 && secs < 30,
+        }
+    }
+}
+
 fn wait_for_server() -> Result<()> {
     let start = Instant::now();
-    let mut seen = (None, start);
+    let mut server = Watched { process: None, since: start, ends: 0 };
     while !server_answers() {
-        let process = takeover::process(SERVER);
-        if seen.0 != process {
-            seen = (process, Instant::now());
-        }
-        let lives = seen.0.is_some() && seen.1.elapsed() > Duration::from_secs(60);
+        server.sees(takeover::process(SERVER), Instant::now());
+        let lives = server.lives(Instant::now());
         // macOS checks a new program of this size before it runs the first time. And
         // one that doesn't end may have much to do: a new version may write all of a
         // large store anew.
@@ -1180,6 +1204,33 @@ fn trash(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server that keeps ending is told from one that takes long, whatever launchd,
+    /// macOS or somebody else does to it once.
+    #[test]
+    fn only_a_server_that_ends_again_and_again_is_given_up() {
+        let start = Instant::now();
+        // When it was seen as which process, and whether it lives after two minutes.
+        let after = |seen: &[(u64, u64)]| {
+            let at = |s| start + Duration::from_secs(s);
+            let mut server = Watched { process: None, since: start, ends: 0 };
+            for (when, pid) in seen {
+                server.sees((*pid > 0).then(|| pid.to_string()), at(*when));
+            }
+            server.lives(at(121))
+        };
+        assert!(after(&[(1, 7)]), "it only takes long");
+        assert!(after(&[(1, 7), (80, 0), (90, 8)]), "it ended once");
+        assert!(after(&[(1, 7), (100, 8)]), "… and was there again at once");
+        assert!(after(&[(1, 7), (118, 0)]), "launchd is about to start it again");
+        assert!(after(&[(90, 7)]), "it came late");
+        assert!(after(&[(1, 7), (5, 0), (15, 8), (20, 0), (30, 9)]), "it runs at last");
+        assert!(!after(&[]), "it never came");
+        assert!(!after(&[(1, 7), (60, 0)]), "it didn't come back");
+        let ends: Vec<_> = (0..11).flat_map(|n| [(n * 11 + 1, n + 7), (n * 11 + 2, 0)]).collect();
+        assert!(!after(&ends), "it ends again and again");
+        assert!(!after(&ends[..ends.len() - 1]), "… also at a moment when it runs");
+    }
 
     #[test]
     fn a_job_is_a_plist_that_names_its_program() {

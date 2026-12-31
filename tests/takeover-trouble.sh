@@ -531,7 +531,8 @@ old_server_is_better() {
 }
 
 # The new server works, and only it opens its data from then on. Slack doesn't run. In
-# the next version it does, but the server is busy with its data for a while at first.
+# the next version it does, but the server is busy with its data for a while at first,
+# and ends once in the middle of that.
 server_that_answered() {
   local setup
   newer_server; instead_of mautrix-slack "$now" <<<'sleep 40; exit 1'
@@ -545,9 +546,13 @@ server_that_answered() {
   still_the_last
   repaired mautrix-slack; repaired tuwunel
   newer_server "[ -e '$home/until' ] || echo \$((\$(date +%s) + 150)) > '$home/until'
-while [ \$(date +%s) -lt \$(cat '$home/until') ]; do sleep 1; done"
+while [ \$(date +%s) -lt \$(cat '$home/until') ]; do
+  sleep 1
+  [ -e '$home/ended' ] || [ \$(date +%s) -lt \$((\$(cat '$home/until') - 70)) ] || { touch '$home/ended'; exit 1; }
+done"
   touch "$programs/inbox"
   put_right "a new version puts it right, and gets the time that takes" 330
+  is "… also if it ends once" yes "$([[ -e "$home/ended" ]] && echo yes)"
   still_the_last
 }
 
