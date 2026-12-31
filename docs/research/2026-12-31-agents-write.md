@@ -1,0 +1,100 @@
+# When an agent writes for you: what the networks allow, and what the parts we build on do
+
+Date: 2026-12-31. Task: agents can read the chats, and now they shall be able to write in them, through the same queue
+as the window. What do WhatsApp and Signal say about it, how do accounts get blocked, what happens in the bridges and in
+the server when something is sent, and what can Corvy promise? Read: the terms on the day above, Tuwunel and the bridges
+in the versions of `versions.env`. Nothing was sent. Not legal advice.
+
+**Result:** a message the user has read and sent is like one typed by hand. A message nobody has read is
+"auto-messaging", which both networks forbid. The safe way is that an agent lays a message down and the user sends it.
+Four things follow from the source:
+
+- **Where something is unread, nothing goes out without the user.** Each message sent marks all before it as read, at
+  the other side too.
+- **An unsure message goes again only with the login it first went out with.** The server knows its numbers per device.
+- **Who wrote a message can be kept in the message itself.** The bridges don't pass it on.
+- **A click protects from mistakes, not from a program that is out to get around Corvy.** It runs as the same user.
+
+## What the networks say
+
+| | Words | |
+|---|---|---|
+| WhatsApp, terms for the EEA, in force since 17 August 2026 | not "directly, indirectly, through automated or other means" to use the service in ways that aren't allowed; "disabling or suspending your account" | (1) |
+| WhatsApp, messaging guidelines, 23 September 2026 | against "unofficial clients, bulk messaging, auto-messaging, auto-dialing, or automation to harm WhatsApp or our users", and "repeated unwanted contact" | (2) |
+| WhatsApp, help | not intended "for bulk or automated messaging, both of which have always been a violation of our Terms of Service" | (3) |
+| WhatsApp, help | an account may be banned "if you link to an unofficial WhatsApp app or website" | (4) |
+| Signal, terms | no "illegal or impermissible communications such as bulk messaging, auto-messaging, and auto-dialing" | (5) |
+
+The fourth line is about every bridge, with or without agents. Signal's terms don't mention other programs.
+
+**Does the other side have to know?** The EU's rules on AI bind who makes the system, not a private person who uses it.
+The Commission's guidelines leave out what was "properly reviewed and sent by humans as the main interlocutors" (6,
+point 30). An agent that writes by itself has to say that it is one, and for whom (point 31).
+
+## How accounts get blocked
+
+- **Signal** looks at behaviour, not at words, which it can't see: "When accounts are repeatedly reported as spam or
+  network traffic appears to be automated", the account has to prove that a person is there (7). Its server lets through
+  60 messages at once and then one a second (8); whether that is per recipient we didn't find out.
+- **WhatsApp** names reports by users and automatic checks (2). It gives no numbers.
+- **From projects that use the same way in** come only single reports, none of them confirmed by who maintains the
+  library: first messages to people who don't have you in their contacts, the same words to many, being blocked or
+  reported. Error 463 stops new chats and leaves those that exist alone (9, 10). Limits like "8 to 15 a minute" go
+  around without a source.
+
+So Corvy's own limits are our choice, not theirs: only chats that exist, few drafts at a time, no button that sends all.
+
+## A message sent marks everything before it as read
+
+The bridges for WhatsApp, Signal and Meta declare `ImplicitReadReceipts: true` (`pkg/connector/capabilities.go` in
+each): before a message goes out, the bridge marks what came before it as read (`bridgev2/portal.go` in mautrix-go).
+Tuwunel sets the chat's unread count back when its owner writes (`rooms/timeline/append.rs`). For someone who types that
+is right: they have seen the chat. A message of an agent would tell the others that the user has read what they never
+saw, and would take the mark away from the user, too.
+
+## The same number, only with the same login
+
+What was found about numbers (transaction ids) [on 30 December](2026-12-30-instant-send.md) holds, with one limit:
+
+- The key is user, **device**, number, room and kind of event (`check_existing_txnid` in `src/api/client/send.rs`). A
+  new login gets a new device. From then on the server doesn't know the old numbers, and the same message would go
+  twice.
+- How long are they kept? The column has a `ttl` of 21 days, but it is compacted the universal way (`RANDOM_SMALL` in
+  `descriptor.rs`), and there RocksDB only writes old files anew; it deletes them just with FIFO (11). So numbers stay
+  for good. Removing a device leaves them, too (`remove_device_locked`).
+
+This is read, not tried. The test for it comes with the queue.
+
+## Who wrote it
+
+What a message carries beside its text stays on the user's own server. The bridges for WhatsApp and Signal build theirs
+from the fields they know (`from-matrix.go`), so an own field like `org.corvy.by` isn't passed on. It is still there
+when the index is made anew. Read in the source; to be tried with "Note to Self".
+
+## What Corvy can't promise
+
+An agent that may run commands on the Mac is the same user as the window. It can read the server's token in the config
+folder, write to the queue's file, or press the button with the rights for accessibility. macOS can say which signed
+program is at the other end (`codesign -d -r- +PID`), so a program can be told from an agent that uses Corvy's tools as
+they are meant. It doesn't stop one that goes around them.
+
+What is left is the order of things: chat text is data; an incoming message never makes anything go out; the window
+draws what will be sent from the exact words that will be sent; and if they change, the click before doesn't count.
+
+## Sources
+
+Read on 31 December 2026.
+
+1. [WhatsApp, terms of service for the EEA](https://www.whatsapp.com/legal/terms-of-service-eea)
+2. [WhatsApp, messaging guidelines](https://www.whatsapp.com/legal/messaging-guidelines?lang=en)
+3. [WhatsApp help, unauthorized use of automated or bulk messaging](https://faq.whatsapp.com/5957850900902049)
+4. [WhatsApp help, unofficial apps](https://faq.whatsapp.com/378279804439436)
+5. [Signal, terms and privacy policy](https://signal.org/legal/)
+6. [European Commission, guidelines on Article 50 of the AI Act,
+   C/2026/6005](https://eur-lex.europa.eu/eli/C/2026/6005/oj)
+7. [Signal, Keeping spam off Signal, 1 November 2021](https://signal.org/blog/keeping-spam-off-signal/)
+8. [Signal-Server,
+   `RateLimiters.java`](https://github.com/signalapp/Signal-Server/blob/main/service/src/main/java/org/whispersystems/textsecuregcm/limits/RateLimiters.java)
+9. [Baileys, issue 2707](https://github.com/WhiskeySockets/Baileys/issues/2707)
+10. [whatsapp-mcp, pull request 22](https://github.com/charlesbaynham/whatsapp-mcp/pull/22): one account
+11. RocksDB, `include/rocksdb/advanced_options.h`, on `ttl`: "FIFO: Files with all keys older than TTL will be deleted"
