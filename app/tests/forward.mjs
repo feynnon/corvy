@@ -69,6 +69,7 @@ const quiet = (chat_id, title, network, kind, ago, last_message) => ({ chat_id, 
   await page.locator('#m-\\$s1 .pass').click();
   check(await box.isVisible() && (await head()).startsWith('Photo 240 KB') && !(await page.locator('.quoted').count()), 'and asks where that picture is to go');
   await page.keyboard.press('Escape');
+  check(await active() === 'reply', 'without it you go on writing where you were: ' + await active());
   await page.locator('#m-\\$w1b').hover();
   await page.locator('#m-\\$w1b .pass').click();
   check(await head() === long, 'words go from there, too');

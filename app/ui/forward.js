@@ -321,7 +321,9 @@ const forward = (() => {
     return [row(`Forward all ${n}…`, all, COMMANDS.forward.key), row(`Forward this ${m.kind === 'video' ? 'video' : 'photo'}…`, [m])];
   }
 
-  const button = (m) => (goods([m]).not ? null : el('button', { type: 'button', class: 'pass', tabindex: '-1', 'aria-label': 'Forward this message', title: `Forward this message (${COMMANDS.forward.key})`, 'aria-haspopup': 'dialog', onclick: () => open(whole(m)) },
+  const button = (m) => (goods([m]).not ? null : el('button', { type: 'button', class: 'pass', tabindex: '-1', 'aria-label': 'Forward this message', title: `Forward this message (${COMMANDS.forward.key})`, 'aria-haspopup': 'dialog',
+    onmousedown: (e) => e.preventDefault(), // you go on writing where you were
+    onclick: () => open(whole(m)) },
     el('span', { class: 'act' }, drawing('forward'), kbd(COMMANDS.forward.key, 'hold'))));
 
   return { open, whole, knows, target, rows, button, dragged, name: (chat) => everyone?.find((c) => c.chat_id === chat)?.title, get box() { return box; } };
