@@ -779,16 +779,20 @@ impl Watched {
     }
 }
 
+/// macOS checks a new program of this size before it runs the first time. And one that
+/// doesn't end may have much to do: a new version may write all of a large store anew.
 fn wait_for_server() -> Result<()> {
+    wait_for_server_with(|lives| if lives { 600 } else { 120 })
+}
+
+/// `patience`: how many seconds for one that lives, and for one that keeps ending.
+fn wait_for_server_with(patience: impl Fn(bool) -> u64) -> Result<()> {
     let start = Instant::now();
     let mut server = Watched { process: None, since: start, ends: 0 };
     while !server_answers() {
         server.sees(takeover::process(SERVER), Instant::now());
         let lives = server.lives(Instant::now());
-        // macOS checks a new program of this size before it runs the first time. And
-        // one that doesn't end may have much to do: a new version may write all of a
-        // large store anew.
-        let patience = if lives { 600 } else { 120 };
+        let patience = patience(lives);
         if start.elapsed() > Duration::from_secs(patience) {
             return Err(anyhow!("no answer after {patience} seconds").context(NoAnswer { lives }));
         }
