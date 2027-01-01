@@ -41,7 +41,7 @@ for v in 0.0.1 0.0.2; do
   codesign --force --sign - "$work/$v/Corvy.app" 2>/dev/null
 done
 
-mkdir "$work/web"
+mkdir "$work/web" "$work/logs"
 publish() {  # VERSION AS: puts it on the server, called AS there
   COPYFILE_DISABLE=1 tar -czf "$work/web/new.tar.gz" -C "$work/$1" Corvy.app
   TAURI_SIGNING_PRIVATE_KEY="$(cat "$work/key")" TAURI_SIGNING_PRIVATE_KEY_PASSWORD="" tauri signer sign "$work/web/new.tar.gz" >/dev/null
@@ -71,12 +71,12 @@ pkill -f "$work/app/" || true
 
 publish 0.0.1 0.0.3
 try
-[[ "$(jq -r .page.update "$work/seen.json")" == *"it is 0.0.1, not 0.0.3"* ]] || fail "it says: $(jq -r .page.update "$work/seen.json")"
+[[ "$(jq -r .page.update "$work/seen.json")" == *"The update didn’t work."* ]] && grep -q "it is 0.0.1, not 0.0.3" "$work/logs/window.log" || fail "it says: $(jq -r .page.update "$work/seen.json")"
 echo "ok   an old version that is announced as a new one is refused, though it is signed"
 
 publish 0.0.2 0.0.2
 echo tampered >> "$work/web/new.tar.gz"
 try
 [[ "$(version "$work/app/Corvy.app")" == 0.0.1 ]] || fail "it installed a file that was tampered with"
-[[ "$(jq -r .page.update "$work/seen.json")" == *"could not be installed"* ]] || fail "it says: $(jq -r .page.update "$work/seen.json")"
+[[ "$(jq -r .page.update "$work/seen.json")" == *"The update didn’t work."* ]] || fail "it says: $(jq -r .page.update "$work/seen.json")"
 echo "ok   a file that was tampered with is refused"

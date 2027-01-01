@@ -189,9 +189,9 @@ export async function linked({ page, check, out, calls, latest, answers, family,
   check((lit.match(/<mark[^>]*>parcel<\/mark>/g) || []).length === 2 && /<a>https:\/\/example\.org\/<mark/.test(lit) && lit.endsWith(' https://example.org/parcel/4711'), 'what the search found is marked in a link as well: ' + lit);
 
   // --- if it can't be opened
-  await page.evaluate(() => { const { core } = window.__TAURI__, was = core.invoke; core.invoke = (cmd, args) => (cmd === 'open_link' ? Promise.reject('Your Mac couldn’t open this link. Right-click the link to copy it.') : was(cmd, args)); window.noMore = () => { core.invoke = was; }; });
+  await page.evaluate(() => { const { core } = window.__TAURI__, was = core.invoke; core.invoke = (cmd, args) => (cmd === 'open_link' ? Promise.reject('link-not-opened') : was(cmd, args)); window.noMore = () => { core.invoke = was; }; });
   await link('$note').click({ position: { x: 12, y: 8 } });
-  check(await page.getByText('Your Mac couldn’t open this link. Right-click the link to copy it.').first().waitFor().then(() => true, () => false), 'if a link can’t be opened, it says so');
+  check(await page.getByText('Your Mac couldn’t open the link. Right-click it in the message to copy it.').first().waitFor().then(() => true, () => false), 'if a link can’t be opened, it says so');
   await page.screenshot({ path: join(out, 'l5-trouble.png') });
   await page.evaluate(() => noMore());
   page.off('request', asks);

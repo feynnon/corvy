@@ -329,7 +329,7 @@ export async function locations({ page, check, out, chats, slowly, switchMaps, o
   it.fails = true;
   await page.evaluate(() => map.forget());
   await ground('$mia').click();
-  await atlas.getByText('The map could not be loaded.').waitFor();
+  await atlas.getByText('The map couldn’t be loaded.').waitFor();
   check((await atlas.locator('.pin').count()) === 2, 'without a connection it says so, and the names stay');
   await page.keyboard.press('Escape');
   // The cards too, and they try again once they come back into sight.
@@ -337,7 +337,7 @@ export async function locations({ page, check, out, chats, slowly, switchMaps, o
   await page.evaluate(() => refreshStatus());
   await switchMaps(true);
   await page.evaluate(() => refreshStatus());
-  await ground('$mia').getByText('The map could not be loaded.').waitFor();
+  await ground('$mia').getByText('The map couldn’t be loaded.').waitFor();
   it.fails = false;
   const tried = it.asked.length;
   await settled();

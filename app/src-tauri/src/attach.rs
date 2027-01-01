@@ -20,6 +20,7 @@ use inbox::config::{self, Owner};
 use inbox::files::{self, copies, Preparing, Ready, Taken};
 use inbox::matrix::{passes, Client};
 use inbox::passing::{self, Passing};
+use inbox::says::{because, no};
 use inbox::store::Store;
 
 /// So many in one chat at once, as WhatsApp does it.
@@ -122,9 +123,9 @@ impl Came {
         for _ in 0..count {
             match written.recv_timeout(PATIENCE.saturating_sub(start.elapsed())) {
                 Ok(Ok(file)) => self.files.push(file),
-                Ok(Err(e)) => self.errors.push(format!("A file didn’t arrive: {e}")),
+                Ok(Err(e)) => self.errors.push(because("files-missing", e)),
                 Err(_) => {
-                    self.errors.push("Not every file arrived. Save them first, then drag them from the Finder.".into());
+                    self.errors.push("files-missing".into());
                     break;
                 }
             }
@@ -149,7 +150,7 @@ pub async fn attach(window: tauri::WebviewWindow, chat_id: String, from: String)
             _ => return Err("drop, paste or pick".into()),
         };
         if came.files.is_empty() && came.errors.is_empty() && from != "pick" {
-            came.errors.push("That is no file and no picture.".into());
+            came.errors.push("no-file".into());
         }
         put_in(&chat_id, came, |looks| taken.words_with(looks))
     })
@@ -198,9 +199,9 @@ pub async fn copy_picture(window: tauri::WebviewWindow, message_id: String) -> R
     tauri::async_runtime::spawn_blocking(move || {
         let store = Store::open_read(&config::index_path()).map_err(err)?;
         let file = Passing::of(&store, &message_id).map_err(err)?;
-        let bytes = fetched(&file).map_err(|e| format!("This picture can’t be fetched: {e:#}."))?;
+        let bytes = fetched(&file).map_err(|e| because("picture-not-loaded", format!("{e:#}")))?;
         let program = std::env::current_exe().map_err(err)?;
-        let made = inbox::picture::made_ready(&program, &bytes, true, u32::MAX).map_err(|_| "This picture can’t be read.".to_string())?;
+        let made = inbox::picture::made_ready(&program, &bytes, true, u32::MAX).map_err(|e| because("picture-not-loaded", format!("{e:#}")))?;
         mac::copy(&window, made.about.mime == "image/png", made.bytes)?;
         Ok(Value::Null)
     })
@@ -267,7 +268,7 @@ fn put_in(chat: &str, came: Came, words: impl Fn(&str) -> u64) -> Res {
         }
     }
     if left_out {
-        errors.push(format!("Only {MOST} files go at once, so some were left out."));
+        errors.push(no("too-many-files", json!({ "most": MOST })));
     }
     Ok(json!({ "files": put, "errors": errors }))
 }
@@ -568,7 +569,7 @@ mod mac {
         };
         match kept() {
             Ok(file) => Came { files: vec![file], ..Default::default() },
-            Err(e) => Came { errors: vec![format!("The picture can’t be kept: {e}.")], ..Default::default() },
+            Err(e) => Came { errors: vec![because("files-missing", e)], ..Default::default() },
         }
     }
 
@@ -599,7 +600,7 @@ mod mac {
         }
         let folder = match new_folder() {
             Ok((_, folder)) => NSURL::fileURLWithPath(&NSString::from_str(&folder.to_string_lossy())),
-            Err(e) => return Came { errors: vec![format!("The files can’t be kept: {e}.")], ..Default::default() },
+            Err(e) => return Came { errors: vec![because("files-missing", e)], ..Default::default() },
         };
         let (tx, written) = channel();
         let queue = NSOperationQueue::new();
@@ -779,7 +780,7 @@ mod tests {
     fn what_cannot_be_sent_is_said_at_once() {
         let many: Vec<String> = (0..MOST + 3).map(|n| format!("{n}.txt")).collect();
         let (dir, ids, errors) = put("!many:x", &many.iter().map(String::as_str).collect::<Vec<_>>());
-        assert_eq!((ids.len(), errors.last().unwrap().as_str()), (MOST, "Only 30 files go at once, so some were left out."));
+        assert_eq!((ids.len(), errors.last().unwrap().as_str()), (MOST, r#"{"most":30,"no":"too-many-files"}"#));
         assert!(many.iter().all(|n| dir.path().join(n).exists()), "the user's own files stay");
         // Once they are on their way there is room for others.
         claim("!many:x", &ids[0], "1").unwrap();

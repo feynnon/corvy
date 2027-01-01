@@ -223,14 +223,6 @@ fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
     lock.lock().unwrap_or_else(|broken| broken.into_inner())
 }
 
-/// Why something couldn't be written down here, as the user hears it.
-pub fn not_written(e: &anyhow::Error) -> &'static str {
-    match e.downcast_ref::<rusqlite::Error>().and_then(|e| e.sqlite_error_code()) {
-        Some(rusqlite::ErrorCode::DiskFull) => "This Mac’s disk is full.",
-        _ => "Try again.",
-    }
-}
-
 impl Shelf {
     pub fn new(at: PathBuf) -> Shelf {
         Shelf::with_patience(at, Duration::from_secs(5))
@@ -638,7 +630,7 @@ fn makes(at: &Path) -> std::io::Result<()> {
 /// That something couldn't be read, and where it is now.
 pub fn told(aside: &Path) -> String {
     let name = aside.file_name().unwrap_or_default().to_string_lossy();
-    format!("Corvy couldn’t read all of what you had written and not sent. As it was, it is in the file “{name}” in Corvy’s data folder.")
+    crate::says::because("drafts-lost", format!("as it was, it is in {name}"))
 }
 
 fn version(db: &Connection) -> rusqlite::Result<i64> {
@@ -808,15 +800,6 @@ pub mod tests {
     }
 
     #[test]
-    fn why_it_could_not_be_written_down_is_said_in_plain_words() {
-        let db = rusqlite::Connection::open_in_memory().unwrap();
-        db.execute_batch("PRAGMA max_page_count = 2; CREATE TABLE a (b TEXT);").unwrap();
-        let full = db.execute("INSERT INTO a VALUES (?1)", ["x".repeat(100_000)]).unwrap_err();
-        assert_eq!(not_written(&anyhow::Error::from(full).context("more")), "This Mac’s disk is full.");
-        assert_eq!(not_written(&anyhow::anyhow!("something else")), "Try again.");
-    }
-
-    #[test]
     fn what_was_written_stays_until_it_is_sent_or_emptied() {
         let (dir, shelf) = shelf();
         let keep = |chat: &str, text: &str| shelf.keep(chat, text.into(), Some("$q".into())).unwrap();
@@ -892,7 +875,7 @@ pub mod tests {
         let service = Shelf::new(at.clone());
         assert!(there(&service).is_empty());
         shelf.keep(ADA, "Hi".into(), None).unwrap();
-        assert!(shelf.has_trouble() && shelf.trouble().unwrap().contains("“outbox.sqlite”"), "the window says so all the same");
+        assert!(shelf.has_trouble() && shelf.trouble().unwrap().contains(" outbox.sqlite"), "the window says so all the same");
         assert!(!shelf.has_trouble() && shelf.trouble().is_none() && service.trouble().is_none(), "once");
         assert!(std::fs::read_to_string(&at).unwrap().starts_with("This is no"), "it stays as it was");
         assert_eq!((there(&shelf), there(&service)), (vec!["!ada:x Hi | ".to_string()], vec!["!ada:x Hi | ".to_string()]));
@@ -917,7 +900,7 @@ pub mod tests {
         let anew = Shelf::new(at.clone());
         anew.keep(BEN, "Hey".into(), None).unwrap();
         assert_eq!(there(&service), ["!ben:x Hey | "], "whoever had it open sees the new one");
-        assert!(shelf.trouble().unwrap().contains("“outbox-2.sqlite”"));
+        assert!(shelf.trouble().unwrap().contains(" outbox-2.sqlite"));
         // All of Corvy was deleted meanwhile.
         for file in std::fs::read_dir(&dir).unwrap().flatten() {
             std::fs::remove_file(file.path()).unwrap();

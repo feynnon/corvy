@@ -19,6 +19,7 @@
 
 use crate::matrix::{maybe_done, passes, reason, Away, LoggedOut, NotNow, Refused};
 use crate::moment::Moment;
+use crate::says;
 use crate::shelf::{Known, Lies, Shelf};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -450,7 +451,7 @@ impl Chat {
             .filter(|o| o.reacts.is_none())
             .map(|o| {
                 json!({ "id": o.id, "at": o.at, "text": o.text, "reply_to": o.reply_to, "file": o.file, "waits": o.waits,
-                    "failed": o.failed, "unsure": o.failed.is_some() && o.unsure, "lost": o.lost, "cut": o.cut, "asks": o.asks, "event_id": o.event.as_ref().map(|(id, _)| id) })
+                    "failed": o.failed, "unsure": o.failed.is_some() && o.unsure, "lost": o.lost, "cut": o.cut, "asks": o.asks, "by": o.by, "event_id": o.event.as_ref().map(|(id, _)| id) })
             })
             .collect()
     }
@@ -559,7 +560,7 @@ impl Outbox {
         let waits = move |o: &Out| o.failed.is_none() && !o.waits && o.since.is_none_or(|since| since.elapsed() >= long);
         std::thread::spawn(move || while !me.sends.load(Ordering::Relaxed) {
             if start.elapsed() >= long && me.lock().values().flat_map(|c| &c.outs).any(waits) {
-                return me.way.tell(&json!({ "trouble": "What you sent still waits: another part of Corvy is sending and doesn’t answer. It goes as soon as that one is done. If this lasts, restart your Mac." }));
+                return me.way.tell(&json!({ "trouble": "stuck" }));
             }
             std::thread::sleep(long / 20);
         });
@@ -690,14 +691,14 @@ impl Outbox {
                     eprintln!("outbox.sqlite can't be read or written: {e:#}");
                 }
                 if !c.outs.is_empty() && !self.warned.swap(true, Ordering::Relaxed) {
-                    self.way.tell(&json!({ "trouble": "Corvy can’t write down what you send. Don’t quit until it is sent, or it is lost." }));
+                    self.way.tell(&json!({ "trouble": says::because("cant-save", format!("{e:#}")) }));
                 }
                 // As it lies there, it would go by itself at the next start. If nobody can
                 // look now, it may.
                 let back: Vec<&String> = off.iter().filter(|o| o.outlasts() && c.went.iter().all(|went| went.id != o.id)).map(|o| &o.id).collect();
                 let goes = |o: &Out| back.contains(&&o.id) && o.failed.is_none() && o.outlasts();
                 if !back.is_empty() && self.shelf.all().map_or(true, |left| left.iter().any(|(on, lies)| on == chat && lies.outs.iter().any(goes))) {
-                    self.way.tell(&json!({ "back": true, "trouble": "Corvy can’t write down that you took this back. If you quit now, it may be sent at the next start." }));
+                    self.way.tell(&json!({ "back": true, "trouble": says::because("cant-take-back", format!("{e:#}")) }));
                 }
             }
         }
@@ -1372,7 +1373,7 @@ mod tests {
     #[test]
     fn if_whoever_sends_hangs_it_says_so() {
         let mut c = Corvy::new();
-        let told = |c: &Corvy| c.server.told.lock().unwrap().iter().filter(|t| t["trouble"].as_str().is_some_and(|t| t.starts_with("What you sent still waits"))).count();
+        let told = |c: &Corvy| c.server.told.lock().unwrap().iter().filter(|t| t["trouble"] == "stuck").count();
         c.restart(Duration::ZERO); // nobody sends yet
         c.patience(Duration::from_millis(200));
         c.outbox.says_if_another_hangs();
@@ -1513,6 +1514,8 @@ mod tests {
             c.server.away.store(false, Ordering::Relaxed);
             until("the user's goes", || c.server.got() == ["Zero", "Nine", "Two"]);
             assert!(c.written().iter().any(|o| o.id == "3" && o.asks), "{first}");
+            let shown = c.outbox.all().into_iter().find(|one| one["chat_id"] == "!cora:x").unwrap();
+            assert_eq!((&shown["out"][0]["asks"], &shown["out"][0]["by"]), (&json!(true), &json!("Phone")), "the window knows whose it was");
             c.outbox.again("!cora:x", "3", false);
             until("the other one, if the user wants it", || c.server.got() == ["Zero", "Nine", "Two", "Three"]);
         }

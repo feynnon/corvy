@@ -318,7 +318,7 @@ export async function filing({ page, check, out, sent, open }) {
   for (const elsewhere of [false, true]) {
     for (const coming of [false, true]) {
       const ends = hold(coming ? 'coming' : 'Torn.mov');
-      await dropped(coming ? [] : [['Torn.mov', 1000, 'video']], coming ? ['Not every file arrived. Save them first, then drag them from the Finder.'] : []);
+      await dropped(coming ? [] : [['Torn.mov', 1000, 'video']], coming ? ['files-missing'] : []);
       if (coming) await page.locator('#files [role=status]').waitFor(); else await settled('Torn.mov …');
       await page.fill('#reply', 'For you');
       await page.keyboard.press('Enter');
@@ -327,7 +327,7 @@ export async function filing({ page, check, out, sent, open }) {
       if (elsewhere) {
         await page.locator('#notice .notice').waitFor({ timeout: 3000 }).catch(() => {});
         const says = await page.locator('#notice').innerText();
-        check(says.includes('Lea Krause: ') && says.includes(coming ? 'Not every file arrived' : 'Not sent. “Torn.mov” can’t be read as a video'), `${coming ? 'a photo that never comes' : 'a video that can’t be converted'}, while you are elsewhere: a notice says which chat and why ${says}`);
+        check(says.includes('Lea Krause: ') && says.includes(coming ? 'Not every file arrived' : 'Not sent. “Torn.mov” can’t be opened as a video'), `${coming ? 'a photo that never comes' : 'a video that can’t be converted'}, while you are elsewhere: a notice says which chat and why ${says}`);
         await page.locator('#notice .act').click({ timeout: 1000 }).catch(() => {});
         await open('Lea');
       }
@@ -337,7 +337,7 @@ export async function filing({ page, check, out, sent, open }) {
         await page.locator('#unsent .act').click();
       } else {
         await page.locator('.unsent.bad').waitFor();
-        check((await last()).startsWith('For you') && (await below()).startsWith('Not sent. “Torn.mov” can’t be read as a video') && (await empty()), 'the words stand in the chat with the video, as not sent, with the reason');
+        check((await last()).startsWith('For you') && (await below()).startsWith('Not sent. “Torn.mov” can’t be opened as a video') && (await empty()), 'the words stand in the chat with the video, as not sent, with the reason');
         await page.locator('.unsent').getByText('Delete').click();
         check(!(await page.locator('.unsent').count()) && !(await last()).startsWith('For you'), 'and can be deleted');
       }
@@ -347,7 +347,7 @@ export async function filing({ page, check, out, sent, open }) {
   // One that can't be made ready before you send it.
   desk.broken['Torn.jpg'] = '“Torn.jpg” can’t be read as a picture. To send it as it is, compress it first.';
   await dropped([['Torn.jpg', 1000, 'picture'], ['Two.pdf', 1000, 'file']]);
-  check(await settled('Two.pdf') && (await wrong()) === desk.broken['Torn.jpg'] && asked('detach').at(-1).id !== undefined, 'one that can’t be made ready goes away and says why');
+  check(await settled('Two.pdf') && (await wrong()) === '“Torn.jpg” can’t be opened as a picture. To send it anyway, right-click it in Finder and choose Compress.' && asked('detach').at(-1).id !== undefined, 'one that can’t be made ready goes away and says why');
   await page.getByLabel('Remove Two.pdf').click();
   check(!(await page.locator('#unsent').count()) && (await names()) === '', 'without the others there is nothing to say either');
 
@@ -375,7 +375,7 @@ export async function filing({ page, check, out, sent, open }) {
   await page.locator('#reply').waitFor();
   check((await page.locator('#msgs .msg').last().innerText()).startsWith('Plan.pdf') && (await below()).startsWith('Not sent. Signal is logged out.'), 'and back in the chat it stands there, with the reason');
   server.mood = 'takes';
-  await page.locator('.unsent').getByText('Try again').click();
+  await page.locator('.unsent').getByRole('button', { name: 'Try again' }).click();
   check(await comes(async () => !(await page.locator('.unsent').count())), 'and goes with another try');
 
   // Pasted.

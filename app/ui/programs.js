@@ -17,6 +17,10 @@ const programs = (() => {
     const list = await invoke('programs').catch(() => null);
     if (!list || mine !== now.asked) return; // what was last known stays
     now.list = list;
+    drawAnew();
+  }
+  // Nobody clicked: if that moves the rows of the settings, a click in this moment doesn't count.
+  function drawAnew() {
     const before = standing();
     draw();
     const after = standing();
@@ -34,20 +38,16 @@ const programs = (() => {
   async function answer(p, may, how, failed) {
     now.chosen.set(p.key, { may, until: null, at: Date.now() });
     draw();
-    let done, why;
-    try { done = await how(); } catch (e) { why = String(e); }
+    let done;
+    try { done = await how(); } catch (e) { notice(words(failed, { name: p.name, why: why(e, 'again') }), true); }
     now.chosen.delete(p.key);
-    if (why) notice(`${failed} ${why}`, true);
     await load();
-    if (!why && !done && now.list.some((other) => other.name === p.name && other.may === 'asks')) notice(`Your answer came too late. “${p.name}” has asked again.`);
+    if (done === false && now.list.some((other) => other.name === p.name && other.may === 'asks')) notice(words('asked-again', { name: p.name }));
   }
-  const decide = (p, yes) => answer(p, yes ? 'yes' : 'no', () => invoke('decide', { key: p.key, yes }), 'Your answer wasn’t saved, so this program still can’t send anything.');
-  const stop = (p) => answer(p, 'ended', () => invoke('stop_program', { key: p.key }), `“${p.name}” wasn’t stopped and can still send messages as you.`);
+  const decide = (p, yes) => answer(p, yes ? 'yes' : 'no', () => invoke('decide', { key: p.key, yes }), 'answer-not-saved');
+  const stop = (p) => answer(p, 'ended', () => invoke('stop_program', { key: p.key }), 'not-stopped');
 
   // --- the question -----------------------------------------------------------------
-
-  // All that one who is allowed can do (crates/inbox/src/door): nothing may be missing here.
-  const MAY = 'mark chats as read, mute them or take them off your list, open pictures and files, and change settings';
 
   let over;
   function drawQuestion() {
@@ -58,8 +58,8 @@ const programs = (() => {
     if (key === now.card) return;
     now.card = key;
     const does = (text, yes) => el('button', { type: 'button', class: 'btn', onclick: (e) => { if (card.by(e)) decide(p, yes); } }, text);
-    $('asks').replaceChildren(...(p ? [el('div', { class: 'told' }, el('b', { text: `Let “${p.name}” send messages as you?` }),
-      el('span', { text: `${p.instead ? `You already allowed a “${p.name}”. This one would replace it. ` : ''}Without asking again, it could send in every chat, ${MAY}. Only allow it if you just set it up yourself.` }),
+    $('asks').replaceChildren(...(p ? [el('div', { class: 'told' }, el('b', { text: words('may-it', { name: p.name }) }),
+      el('span', { text: words(p.instead ? 'may-write-instead' : 'may-write', { name: p.name }) }),
       el('div', {}, does('Allow', true), does('Don’t allow', false)))] : []));
     card.drawn();
   }
@@ -67,11 +67,11 @@ const programs = (() => {
   // --- in the settings ----------------------------------------------------------------
 
   const ABOUT = {
-    asks: (p) => `Wants to be allowed. Asked ${dayAndTime(p.at)}.`,
-    yes: (p) => `Allowed ${dayAndTime(p.at)}.`,
-    no: (p) => `You said no ${dayAndTime(p.at)}.`,
-    ended: (p) => `Stopped ${dayAndTime(p.at)}. What it hadn’t sent yet waits in the chats for you.`,
+    asks: 'program-asks', yes: 'program-yes', no: 'program-no', ended: 'program-ended',
   };
+  // What a stopped one hadn't sent yet only you can send now (outbox.js). Most leave nothing.
+  const leftBy = (p) => [...going.values()].flat().some((o) => o.asks && o.failed && o.by?.toLowerCase() === p.name.toLowerCase());
+  const about = (p) => (p.may === 'ended' && leftBy(p) ? 'program-ended-left' : ABOUT[p.may]);
 
   // `row` and `button` as the settings make them.
   function rows(row, button) {
@@ -85,10 +85,10 @@ const programs = (() => {
     };
     const looks = now.sent !== null;
     return [
-      now.lines.get('fine', '', () => el('p', { class: 'fine', text: `A program you allow can send in every chat as you, ${MAY}. Only you decide this: your agents can’t.` })),
-      ...all.map((p) => row(`program.${p.key}`, { title: p.name, about: ABOUT[p.may](p), controls: can[p.may] && { key: p.may, make: () => can[p.may](p) } })),
+      now.lines.get('fine', '', () => el('p', { class: 'fine', text: words('programs-may') })),
+      ...all.map((p) => row(`program.${p.key}`, { title: p.name, about: words(about(p), { when: dayAndTime(p.at) }).text, controls: can[p.may] && { key: p.may, make: () => can[p.may](p) } })),
       row('sent-by-others', {
-        title: 'What they sent', about: 'Every message that another program sent as you.',
+        title: 'What they sent', about: words('what-they-sent').text,
         bad: false, more: now.wrong, controls: { key: String(looks), make: () => button(looks ? 'Hide' : 'Show', look, { 'aria-expanded': String(looks) }) },
       }),
       ...(looks ? sentRows(button) : []),
@@ -109,7 +109,7 @@ const programs = (() => {
   async function refresh(last) {
     if (!now.sent) return;
     let got;
-    try { got = await invoke('sent_by_others', { at: last?.at ?? null, id: last?.id ?? null }); } catch (e) { got = null; now.wrong = String(e); }
+    try { got = await invoke('sent_by_others', { at: last?.at ?? null, id: last?.id ?? null }); } catch (e) { got = null; now.wrong = why(e).text; }
     if (!now.sent) return;
     if (got) {
       const ids = new Set(got.list.map((one) => one.id)), end = got.list.at(-1);
@@ -126,20 +126,20 @@ const programs = (() => {
   const BECAME = {
     waits: () => ['On its way'],
     asks: () => ['Waits for you'],
-    failed: (is) => [`${is.unsure ? 'Maybe not sent' : 'Not sent'}: ${is.why}`, true],
+    failed: (is) => [[is.unsure ? 'Maybe not sent' : 'Not sent', why(is.why, '').text].filter(Boolean).join(': '), true, is.why],
     gone: (is) => [is.unsure ? 'Taken back, may have arrived' : 'Taken back'],
   };
   function sentRow(one) {
-    const [became, bad] = BECAME[one.is.state]?.(one.is) || [];
+    const [became, bad, title] = BECAME[one.is.state]?.(one.is) || [];
     const what = one.emoji ? `${one.on ? one.emoji : `Took ${one.emoji} back`}${one.text ? ` ${one.on ? 'to' : 'from'} “${one.text}”` : ''}` : one.text || (one.is.state === 'sent' ? 'Not here any more' : '');
     return el('button', { type: 'button', class: 'went', disabled: !one.chat, onclick: () => openChat(one.chat_id, one.message_id || undefined) },
       face('went ' + one.id, one.chat || '?', one.picture),
       el('div', { class: 'body' },
         el('div', {}, el('b', { text: one.chat || 'A chat that is gone' }), el('span', { class: 'by', text: `from ${one.by}` }), el('span', { class: 'time', text: when(one.at) })),
-        el('div', {}, el('span', { class: 'text', text: what }), became && el('span', { class: bad ? 'became bad' : 'became', text: became }))));
+        el('div', {}, el('span', { class: 'text', text: what }), became && el('span', { class: bad ? 'became bad' : 'became', text: became, title }))));
   }
   function sentRows(button) {
-    if (!now.sent.length) return now.read ? [now.lines.get('none', '', () => el('p', { class: 'fine', text: 'Nothing yet.' }))] : [];
+    if (!now.sent.length) return now.read ? [now.lines.get('none', '', () => el('p', { class: 'fine', text: words('nothing-yet') }))] : [];
     const list = now.sent.map((one) => now.lines.get(one.id, JSON.stringify(one) + when(one.at), () => sentRow(one)));
     if (now.more) list.push(now.lines.get('more', now.sent.at(-1).id, () => el('div', { class: 'older' }, button('Older ones', (e) => { e.currentTarget.disabled = true; refresh(now.sent.at(-1)); }))));
     return list;
@@ -154,5 +154,5 @@ const programs = (() => {
     Object.assign(now, { sent: null, more: false, wrong: '', read: false, lines: new Drawn(), page: where });
   }
 
-  return { load, rows, any: () => now.list.length > 0, refresh: () => refresh(), opened };
+  return { load, rows, any: () => now.list.length > 0, refresh: () => refresh(), opened, drawAnew };
 })();

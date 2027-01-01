@@ -5,6 +5,7 @@ use inbox::config::{self, Owner};
 use inbox::files::Packing;
 use inbox::matrix::Client;
 use inbox::outbox::{Field, Out, Outbox, Packed, Way, PACE, RECENT};
+use inbox::says::because;
 use inbox::sender;
 use inbox::shelf::{Known, Shelf};
 use inbox::store::Store;
@@ -77,7 +78,7 @@ pub fn start(app: &tauri::AppHandle) {
         let shelf = Shelf::new(Shelf::path());
         if let Err(e) = inbox::drafts::moves(&inbox::drafts::path(), &shelf) {
             eprintln!("drafts.json can't be taken over: {e:#}");
-            shelf.say("Corvy can’t read what you had written and not sent before the update. It isn’t lost: Corvy tries again when it starts.".into());
+            shelf.say(because("drafts-old", format!("drafts.json: {e:#}")));
         }
         let outbox = Outbox::open(shelf, Box::new(ToServer(app.clone())), PACE);
         // A recording may have gone while no window was there. If it goes in this very
@@ -103,7 +104,7 @@ pub fn arrived(chat: &str, messages: &Value) {
 }
 
 fn outbox_or() -> Result<&'static Arc<Outbox>, String> {
-    OUTBOX.get().ok_or_else(|| "Corvy is still starting.".into())
+    OUTBOX.get().ok_or_else(|| "starting".into())
 }
 
 /// Takes over what was in the reply field, as the messages it becomes. `stays`: it comes

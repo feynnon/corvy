@@ -7,7 +7,7 @@
 const CONNECTABLE = ['whatsapp', 'signal', 'slack', 'facebook', 'instagram'];
 const BY_CODE = { whatsapp: 'Link a device', signal: 'Link a new device' };
 const HINTS = (n) => (BY_CODE[n] ? 'Scan a code with your phone' : 'Log in with your account');
-const STEPS = { settings: 'Getting this Mac ready…', server: 'Starting the store for your chats…', account: 'Starting the store for your chats…', index: 'Starting the search…' };
+const STEPS = ['settings', 'server', 'account', 'index'];
 
 const start = { box: null, rows: {}, ready: false, settingUp: null, step: null };
 
@@ -30,22 +30,22 @@ async function firstScreen() {
 }
 
 const page = (title, text, ...more) => start.box.replaceChildren(el('div', { class: 'grip', 'data-tauri-drag-region': true }), el('div', { class: 'page' },
-  el('h1', { id: 'start-title', text: title }), el('p', { text }), ...more));
+  el('h1', { id: 'start-title', text: title }), text && el('p', { text }), ...more));
 
 function drawMove() {
   const trouble = el('p', { class: 'trouble', role: 'alert' });
   page('Move the app to your Applications folder',
-    'It works in the background and has to stay where it is. Right now it is open from the disk image or from Downloads.',
+    words('move'),
     trouble,
     el('div', { class: 'last' }, el('button', { class: 'btn fill', autofocus: true, onclick: async (e) => {
       e.target.disabled = true;
       trouble.textContent = '';
-      try { await invoke('move_app'); } catch (err) { trouble.textContent = String(err); e.target.disabled = false; }
+      try { await invoke('move_app'); } catch (err) { trouble.textContent = why(err, 'move-failed'); e.target.disabled = false; }
     } }, 'Move and open again', kbd('↩', 'fill'))));
 }
 
 function drawNoPrograms() {
-  page('The programs are missing', 'This window was built without the server and the bridges. scripts/install.sh in the source code builds and starts them.');
+  page('The programs are missing', words('no-programs'));
 }
 
 function drawNetworks() {
@@ -53,9 +53,9 @@ function drawNetworks() {
   start.trouble = el('div', { role: 'alert' });
   start.last = el('div', { class: 'last' });
   page('Your chats, on this Mac',
-    'Connect an app. Its chats are copied here and kept up to date in the background, also while this window is closed. They stay on this Mac.',
+    words('begin'),
     start.trouble, list, start.last,
-    el('p', { class: 'fine', text: 'Most networks don’t allow apps like this one and may restrict an account that uses one.' }));
+    el('p', { class: 'fine', text: words('risk') }));
   CONNECTABLE.forEach((n) => drawRow(n, 'idle'));
 }
 
@@ -68,15 +68,14 @@ function drawRow(n, what, text) {
   const button = what === 'idle' || what === 'failed'
     ? el('button', { class: first ? 'btn fill' : 'btn', autofocus: first, onclick: () => connectFirst(n), 'aria-label': `Connect ${netName(n)}` }, what === 'failed' ? 'Try again' : 'Connect', first ? kbd('↩', 'fill') : null)
     : what === 'connected' ? el('span', { class: 'done' }, drawing('settle'), 'Connected') : null;
-  row.replaceChildren(logo(n, true), el('div', { class: 'what' }, el('div', { class: 'name', text: netName(n) }), el('div', { class: 'hint', role: 'status', text: text || HINTS(n) }),
-    what === 'working' && start.settingUp ? el('progress', { max: 5, value: 1 + Object.keys(STEPS).indexOf(start.step), 'aria-label': 'Setting up' }) : null), ...(button ? [button] : []));
+  row.replaceChildren(logo(n, true), el('div', { class: 'what' }, el('div', { class: 'name', text: netName(n) }), el('div', { class: 'hint', role: 'status', text: text ?? HINTS(n) }),
+    what === 'working' && start.settingUp ? el('progress', { max: 5, value: 1 + STEPS.indexOf(start.step), 'aria-label': 'Setting up' }) : null), ...(button ? [button] : []));
 }
 
 function drawLast() {
   const any = CONNECTABLE.some((n) => start.rows[n].dataset.state === 'connected');
   if (!any || start.last.firstChild) return;
-  start.last.append(el('span', { class: 'hint', text: 'The first chats arrive within minutes.' }),
-    el('button', { class: 'btn fill', onclick: leave }, 'Show my chats', kbd('↩', 'fill')));
+  start.last.append(el('button', { class: 'btn fill', onclick: leave }, 'Show my chats', kbd('↩', 'fill')));
   start.last.lastChild.focus();
 }
 
@@ -91,14 +90,16 @@ function leave() {
 async function setUp() {
   start.trouble.replaceChildren();
   start.step = 'settings';
-  const say = (text) => CONNECTABLE.filter((x) => start.rows[x].dataset.state === 'working').forEach((x) => drawRow(x, 'working', text));
-  const slow = setTimeout(() => say('macOS is checking the programs. The first time, that can take a minute.'), 8000);
-  const unlisten = await listen('setup-step', (e) => { start.step = e.payload; say(STEPS[e.payload]); });
+  let text = words('getting-ready');
+  const say = () => CONNECTABLE.filter((x) => start.rows[x].dataset.state === 'working').forEach((x) => drawRow(x, 'working', text));
+  const slow = setTimeout(() => { text = words('getting-ready-long'); say(); }, 8000); // macOS looks at each program first
+  const unlisten = await listen('setup-step', (e) => { start.step = e.payload; say(); });
   const r = await invoke('set_up').catch((e) => ({ ok: false, message: String(e) }));
   clearTimeout(slow);
   unlisten();
   if (!r.ok) {
-    start.trouble.replaceChildren(el('div', { class: 'trouble' }, el('span', { text: r.message }),
+    const says = why(r.message, 'set-up-failed');
+    start.trouble.replaceChildren(el('div', { class: 'trouble' }, el('span', { text: says, title: says.title }),
       r.not_allowed ? el('button', { class: 'btn', text: 'Open System Settings', onclick: () => invoke('open_login_items') }) : null));
   }
   return r.ok;
@@ -108,18 +109,18 @@ async function connectFirst(n) {
   if (!start.ready) {
     // A second network waits for the setup the first one started.
     start.settingUp ??= setUp();
-    drawRow(n, 'working', STEPS.settings);
+    drawRow(n, 'working', words('getting-ready'));
     CONNECTABLE.filter((x) => x !== n && start.rows[x].dataset.state === 'idle').forEach((x) => drawRow(x, 'idle'));
     start.ready = await start.settingUp;
     start.settingUp = null;
-    if (!start.ready) { CONNECTABLE.forEach((x) => (start.rows[x].dataset.state === 'working' ? drawRow(x, 'failed', 'Not connected.') : drawRow(x, 'idle'))); return; }
+    if (!start.ready) { CONNECTABLE.forEach((x) => (start.rows[x].dataset.state === 'working' ? drawRow(x, 'failed', words('not-connected')) : drawRow(x, 'idle'))); return; }
   }
   drawRow(n, 'working', BY_CODE[n]
-    ? `A window opens with a code. On your phone: ${netName(n)} → Settings → Linked devices → ${BY_CODE[n]}.`
-    : `A window opens. Log in to ${netName(n)} there.`);
+    ? words('scan', { net: netName(n), link: BY_CODE[n] })
+    : words('log-in', { net: netName(n) }));
   const r = await invoke('connect', { bridge: n }).catch((e) => ({ ok: false, message: String(e) }));
-  if (r.ok) drawRow(n, 'connected', 'Its chats are being copied.');
-  else drawRow(n, 'failed', /window closed/.test(r.message) ? 'The window was closed before you were logged in.' : r.message);
+  if (r.ok) drawRow(n, 'connected', words('first-chats'));
+  else drawRow(n, 'failed', r.closed ? words('not-connected') : why(r.message, 'log-in-failed', { net: netName(n) }));
   drawLast();
 }
 

@@ -263,7 +263,7 @@ mod tests {
         // What was broken is said.
         std::fs::write(&at, "{").unwrap();
         moves(&at, &shelf).unwrap();
-        assert!(shelf.trouble().unwrap().contains("“drafts-broken.json”"));
+        assert!(shelf.trouble().unwrap().contains(" drafts-broken.json"));
         assert_eq!(std::fs::read_dir(&dir).unwrap().flatten().filter(|f| f.path().extension().is_some_and(|e| e == "tmp")).count(), 0);
     }
 

@@ -97,11 +97,11 @@ export async function settingUp({ page, check, out, calls, latest, accounts, kep
   it.broken = 'the disk is full';
   await knob('sort-chats').click();
   await row('sort-chats').getByRole('alert').waitFor();
-  check((await on('sort-chats')) && (await row('sort-chats').innerText()).includes('Not saved, so it is still on: the disk is full'), 'what could not be saved goes back and says why');
+  check((await on('sort-chats')) && (await row('sort-chats').innerText()).includes('Not saved. It is still on. Your disk is full.'), 'what could not be saved goes back and says so');
   it.broken = null;
-  it.halfway = 'the maps on this Mac could not be deleted';
+  it.halfway = 'the maps on this Mac could not be deleted: Permission denied';
   await knob('sort-chats').click();
-  await page.waitForFunction(() => document.querySelector('[data-id="sort-chats"] [role=alert]')?.textContent.startsWith('It is off, but: the maps'));
+  await page.waitForFunction(() => document.querySelector('[data-id="sort-chats"] [role=alert]')?.textContent.startsWith('It is off, but the maps'));
   check(!(await on('sort-chats')), 'what was saved isn’t said not to be, even if something after it failed');
   it.halfway = null;
   await knob('sort-chats').click();
@@ -139,19 +139,19 @@ export async function settingUp({ page, check, out, calls, latest, accounts, kep
   // Accounts, and whether agents may read them.
   await page.waitForFunction(() => document.querySelector('[data-id="agents.telegram"]'));
   const says = async (n) => (await row(`agents.${n}`).innerText()).split('\n').filter(Boolean);
-  check((await says('whatsapp'))[1] === 'Connected' && (await says('signal'))[1] === 'Not answering yet. It starts again by itself.' && (await says('telegram')).join('|').includes('Not connected|Connect'), 'the accounts say how they are, and one that does not answer is not offered as "Connect"');
+  check((await says('whatsapp'))[1] === 'Connected' && (await says('signal'))[1] === 'Not connected right now. It tries again by itself.' && (await says('telegram')).join('|').includes('Not connected|Connect'), 'the accounts say how they are, and one that does not answer is not offered as "Connect"');
   check((await knob('agents.telegram').count()) === 0 && (await knob('agents.whatsapp').getAttribute('aria-label')) === 'WhatsApp' && (await box.getByText('Agents may read', { exact: true }).count()) === 1, 'one without chats has no switch for agents');
   await knob('agents.whatsapp').click();
-  await row('agents.whatsapp').getByText('Agents see nothing of it.').waitFor();
+  await row('agents.whatsapp').getByText('Connected. Agents can’t see it.').waitFor();
   check(agentAccess().join() === 'whatsapp', 'a network is kept from agents with its switch');
   await knob('agents.whatsapp').click();
   await row('agents.whatsapp').getByText('Connected', { exact: true }).waitFor();
   kept.add('!lea:x').add('!jonas:x');
   await byCommand(() => {});
-  await box.getByText('2 chats are kept from agents one by one. They stay hidden, whatever is switched here.').waitFor();
+  await box.getByText('2 more chats are kept from agents on their own, whatever is set here.').waitFor();
   kept.clear();
   await byCommand(() => {});
-  check((await box.getByText('one by one').count()) === 0, 'and it says how many chats are kept from them on their own');
+  check((await box.getByText('on their own').count()) === 0, 'and it says how many chats are kept from them on their own');
   accounts.whatsapp = { connected: false, login_ended: true };
   await page.evaluate(() => refreshAccounts());
   await row('agents.whatsapp').getByText('Logged out. New messages don’t arrive.').waitFor();
@@ -167,12 +167,12 @@ export async function settingUp({ page, check, out, calls, latest, accounts, kep
 
   // The user should know that agents can do this too.
   const line = box.locator('.say');
-  check(/Your agents can change all of this too.*isn’t set up/.test(await line.innerText()), 'it says that agents can change all of this, and that the command is missing');
+  check(/Your agents can change this too, once the command corvy is set up/.test(await line.innerText()), 'it says that agents can change all of this, and that the command is missing');
   await line.getByRole('button', { name: 'Set up' }).click();
   await line.getByRole('button', { name: 'Add it to the PATH' }).click();
   await line.getByText('corvy settings', { exact: true }).waitFor();
   check(/Ask them, or type it yourself/.test(await line.innerText()) && (await line.getByRole('button', { name: 'Copy the command' }).count()) === 1, 'once it works, the command is there to copy');
-  for (const [is, text] of [[{ is: 'taken', by: '/usr/local/bin/corvy' }, 'Another program called corvy'], [{ is: 'unfound', can_add: false }, 'Add ~/.local/bin to your PATH.'], [{ is: 'ready' }, 'Ask them']]) {
+  for (const [is, text] of [[{ is: 'taken', by: '/usr/local/bin/corvy' }, 'Another program is called corvy too'], [{ is: 'unfound', can_add: false }, 'Add ~/.local/bin to your PATH.'], [{ is: 'ready' }, 'Ask them']]) {
     it.terminal = is;
     await page.keyboard.press('Meta+,');
     await page.keyboard.press('Meta+,');
@@ -183,7 +183,7 @@ export async function settingUp({ page, check, out, calls, latest, accounts, kep
   // What a command changes shows at once, and goes when the page is closed.
   const changed = (note) => ({ changed: new Date().toISOString(), note });
   await byCommand(() => Object.assign(find('picture-text'), { on: false, ...changed('1') }));
-  await row('picture-text').getByText(/^Changed at .+ on the command line$/).waitFor();
+  await row('picture-text').getByText(/^You or an agent changed this .+\.$/).waitFor();
   check(!(await on('picture-text')) && (await told.count()) === 0, 'what a command changed shows in the open window, with when');
   await page.screenshot({ path: join(out, '4-settings-changed.png') });
   await row('picture-text').getByRole('button', { name: 'Undo' }).click();
@@ -200,7 +200,7 @@ export async function settingUp({ page, check, out, calls, latest, accounts, kep
   await bar.click();
   await byCommand(() => Object.assign(find('maps'), { on: false, by: '<b>Phone</b>', ...changed('p') }));
   await row('maps').locator('.changed').waitFor();
-  check(/^Changed .+ by “<b>Phone<\/b>”\s*Undo$/.test((await row('maps').locator('.changed').innerText()).trim()), 'what another program changed says which one it was');
+  check(/^“<b>Phone<\/b>” changed this .+\.\s*Undo$/.test((await row('maps').locator('.changed').innerText()).trim()), 'what another program changed says which one it was');
   await row('maps').getByText('Undo').click();
   await page.waitForFunction(() => !document.querySelector('[data-id="maps"] .changed'));
   check(await on('maps'), 'and can be taken back in the same way');
@@ -215,7 +215,7 @@ export async function settingUp({ page, check, out, calls, latest, accounts, kep
       { key: 'agents.signal', title: 'Agents could read Signal', means: '', at, until: at, by: 'Phone', note: '5' }];
   });
   await told.first().waitFor();
-  check(/Their text leaves this Mac\. Changed at .+ on the command line, by an agent or by you\./.test(await told.first().innerText()) && /From .+ to .+\. Changed by “Phone”\./.test(await told.nth(1).innerText()), 'what a command let others see is said in the column, also when it is over');
+  check(/Their text leaves this Mac\. You or an agent changed this .+\./.test(await told.first().innerText()) && /From .+ to .+\. “Phone” changed this .+\./.test(await told.nth(1).innerText()), 'what a command let others see is said in the column, also when it is over');
   await page.screenshot({ path: join(out, '4-told.png') });
   await page.keyboard.press('Meta+b');
   check(await told.first().isVisible(), 'also without the column');
@@ -260,7 +260,7 @@ export async function settingUp({ page, check, out, calls, latest, accounts, kep
   await byCommand(() => { it.told = []; });
   await byCommand(() => { it.told = [{ key: 'space:climbing', title: '“Climbing” was deleted', means: 'Its chats are in Private now.', at, until: null, note: '8' }]; });
   await told.getByText('“Climbing” was deleted').waitFor();
-  check((await told.getByRole('button').allInnerTexts()).join() === 'Undo,OK' && /Its chats are in Private now\. Changed at/.test(await told.innerText()), 'so is a space that a command deleted');
+  check((await told.getByRole('button').allInnerTexts()).join() === 'Undo,OK' && /Its chats are in Private now\. You or an agent changed this /.test(await told.innerText()), 'so is a space that a command deleted');
   await page.screenshot({ path: join(out, '4-told-space.png') });
   await calmDown(page);
   await told.getByRole('button', { name: 'Undo' }).click();
@@ -269,22 +269,22 @@ export async function settingUp({ page, check, out, calls, latest, accounts, kep
   check(key === 'space:climbing' && note === '8' && undo === true, 'and its Undo asks for it back');
 
   // What it takes to understand speech is on its way: the page counts along.
-  find('voice-text').waits = 'Loads what it takes to understand speech, once: 120 of 550 MB are here.';
+  find('voice-text').waits = 'Downloading what it needs: 120 of 550 MB.';
   await bar.click();
   await row('voice-text').getByText('120 of 550 MB').waitFor();
   check((await on('voice-text')) && !(await knob('voice-text').isDisabled()) && !(await row('voice-text').innerText()).includes('Sokki'), 'the speech model that is being loaded can be turned off, and nobody needs Sokki');
   await page.screenshot({ path: join(out, '4-settings-speech.png') });
-  find('voice-text').waits = 'Loads what it takes to understand speech, once: 310 of 550 MB are here.';
+  find('voice-text').waits = 'Downloading what it needs: 310 of 550 MB.';
   await row('voice-text').getByText('310 of 550 MB').waitFor({ timeout: 5000 });
   find('voice-text').waits = null;
-  await row('voice-text').getByText('The words stand below the sound').waitFor({ timeout: 5000 });
+  await row('voice-text').getByText('The words show below the sound').waitFor({ timeout: 5000 });
   const asked = count('settings');
   await page.waitForTimeout(2500);
   check(count('settings') === asked, 'and once it is there, the page asks no more');
   await bar.click();
 
   // What is on but can't happen says so, and what helps.
-  Object.assign(find('sort-chats'), { waits: 'Needs the language model that Sokki loads for meetings.', helps: 'open-sokki' });
+  Object.assign(find('sort-chats'), { waits: 'Needs the language model Sokki uses for meetings. Load it there.', helps: 'open-sokki' });
   await bar.click();
   const sokki = box.getByRole('region', { name: 'More with Sokki' });
   await row('sort-chats').getByRole('button', { name: 'Open Sokki' }).click();
@@ -300,7 +300,7 @@ export async function settingUp({ page, check, out, calls, latest, accounts, kep
   await back();
   await sokki.waitFor();
   check((await box.locator('h2').allInnerTexts()).at(-1) === 'More with Sokki' && (await box.getByRole('button', { name: 'Get Sokki' }).count()) === 1, 'without Sokki the last section says what it adds, with the only button for it');
-  check((await sokki.locator('li').count()) === 3 && /from the makers of this app\. You don’t need it/.test(await sokki.innerText()) && /sokki\.org.*5\sGB/.test(await sokki.innerText()), 'whose app it is, that nobody needs it, where the button leads and how much it loads');
+  check((await sokki.locator('li').count()) === 3 && /from the makers of this one/.test(await sokki.innerText()) && /sokki\.org.*6\sGB/.test(await sokki.innerText()), 'whose app it is, where the button leads and how much it loads');
   check((await row('sort-chats').innerText()).includes('With Sokki') && (await knob('sort-chats').count()) === 0 && !(await row('sort-chats').getByRole('button').count()) && !(await row('sort-chats').innerText()).includes('Needs'), 'what takes Sokki says only that');
   check((await knob('voice-check').isDisabled()) && (await row('voice-check').innerText()).includes('Anthropic'), 'and the check still says what it would send');
   const shown = calls.length;
@@ -320,15 +320,15 @@ export async function settingUp({ page, check, out, calls, latest, accounts, kep
   await bar.click();
   await bar.click();
   await sokki.waitFor();
-  check((await sokki.locator('li').allInnerTexts()).join() === 'Dictating in every other app, too.' && !/5\sGB/.test(await sokki.innerText()), 'where its language model can’t run, nothing is said of what takes it');
+  check((await sokki.locator('li').allInnerTexts()).join() === 'Dictating in every other app.' && !/6\sGB/.test(await sokki.innerText()), 'where its language model can’t run, nothing is said of what takes it');
   await byCommand(() => { find('voice-check').on = true; });
   await page.waitForFunction(() => !document.querySelector('[data-id="voice-check"] .switch').disabled);
   check(true, 'what protects the user can always be turned off');
   await byCommand(() => { it.offer = null; Object.assign(find('voice-check'), { on: false, waits: null }); });
 
   // A file that can't be read takes only its own settings away, and says so.
-  await byCommand(() => { it.trouble = ['/data/settings.json can’t be read.']; });
-  await box.getByRole('alert').getByText('settings.json can’t be read').waitFor();
+  await byCommand(() => { it.trouble = ['/data/settings.json can\'t be read. Move it away to go back to the usual settings: expected value at line 1 column 1. Until then voice messages and pictures aren’t read, new chats aren’t sorted, and places have no map.']; });
+  await box.getByRole('alert').getByText('Your settings can’t be read, so most of them are off. Delete this file to start again: /data/settings.json').waitFor();
   check((await row('voice-text').count()) === 0 && (await knob('agents.whatsapp').isEnabled()), 'a broken file is named, and the other settings still work');
   await page.screenshot({ path: join(out, '4-settings-trouble.png') });
   await byCommand(() => { it.trouble = []; });

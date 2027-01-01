@@ -150,7 +150,7 @@ export async function dictating({ page, check, out, open }) {
   await page.fill('#reply', 'So:');
   await say();
   await open('Family');
-  check((await until(async () => (await page.locator('#notice').innerText()).startsWith('Lea Krause: what you dictated waits there. It isn’t sent.'))) && !(await field()) && !(await lines()) && await until(() => gone(last())), 'going to another chat ends it, and says where the words are');
+  check((await until(async () => (await page.locator('#notice').innerText()).startsWith('Lea Krause: The text you dictated is ready to send.'))) && !(await field()) && !(await lines()) && await until(() => gone(last())), 'going to another chat ends it, and says where the words are');
   await page.locator('#notice .act').click();
   await open('Lea');
   check((await field()) === 'So: For Lea alone', 'there they are: ' + (await field()));
@@ -183,11 +183,11 @@ export async function dictating({ page, check, out, open }) {
   check(gone(last()), 'after a moment its sound is gone, too');
 
   // It can't be written down now: nothing is lost, and you can try again.
-  mic.words = () => { throw 'Sokki couldn’t write it down. Open Sokki to see whether it needs an update or is still loading something.'; };
+  mic.words = () => { throw '{"no":"sokki-failed","because":"no ffmpeg"}'; };
   await say(7);
   await press();
   await page.getByRole('button', { name: 'Try again' }).waitFor();
-  check((await lines()).startsWith('What you said, 0:06 Try again') && (await wrong()).startsWith('Sokki couldn’t write it down.') && !gone(last()), 'if it can’t be written down it waits, with the reason: ' + (await lines()));
+  check((await lines()).startsWith('What you said, 0:06 Try again') && (await wrong()).startsWith('Sokki couldn’t turn that into text.') && !gone(last()), 'if it can’t be written down it waits, with the reason: ' + (await lines()));
   await page.locator('.compose').screenshot({ path: join(out, 'd5-failed.png') });
   await page.screenshot({ path: join(out, 'd5-failed-window.png') });
   await page.fill('#reply', 'Later');
@@ -203,12 +203,12 @@ export async function dictating({ page, check, out, open }) {
   mic.words = () => { throw 'no-model'; };
   await say();
   await press();
-  check(await until(async () => (await wrong()).startsWith('Dictating needs a speech model, 550 MB')) && await page.getByRole('button', { name: 'Open the Setting' }).isVisible(), 'if what it takes went away in between, it says how to get it back');
+  check(await until(async () => (await wrong()).startsWith('To dictate, turn on “Write down voice messages”.')) && await page.getByRole('button', { name: 'Open the Setting' }).isVisible(), 'if what it takes went away in between, it says how to get it back');
   await page.getByRole('button', { name: 'Discard what you said' }).click();
-  mic.words = () => { throw 'It couldn’t be written down.'; };
+  mic.words = () => { throw '{"no":"not-written-down","because":"exit status: 1"}'; };
   await say();
   await open('Family');
-  check(await until(async () => (await page.locator('#notice').innerText()).startsWith('Lea Krause: what you dictated isn’t written down yet. It couldn’t be')), 'if you are elsewhere by then, it says where it waits');
+  check(await until(async () => (await page.locator('#notice').innerText()).startsWith('Lea Krause: Your dictation couldn’t be turned into text.')), 'if you are elsewhere by then, it says where it waits');
   await page.locator('#notice .act').click();
   await open('Lea');
   await page.getByRole('button', { name: 'Discard what you said' }).click();
@@ -216,17 +216,17 @@ export async function dictating({ page, check, out, open }) {
   await page.evaluate(() => { document.getElementById('toast').replaceChildren(); });
 
   // Nobody could write it down: then nobody listens.
-  mic.fails = 'Corvy is still loading what it takes to understand speech: 120 of 550 MB are here. Dictate once it is.';
+  mic.fails = '{"no":"model-loading","have":120,"all":550}';
   await press();
-  check((await until(async () => (await wrong()) === mic.fails)) && !(await lines()) && (await button()) === 'Dictate ⌘D', 'while the speech model isn’t there yet it says so, and doesn’t listen');
+  check((await until(async () => (await wrong()) === 'You can dictate in a moment: 120 of 550 MB are loaded.')) && !(await lines()) && (await button()) === 'Dictate ⌘D', 'while the speech model isn’t there yet it says so, and doesn’t listen');
   await page.screenshot({ path: join(out, 'd6-loading-window.png') });
-  mic.fails = 'You can’t dictate yet: it takes a speech model of 550 MB, too much for a phone’s hotspot or Low Data Mode. Corvy loads it by itself on the next Wi-Fi.';
+  mic.fails = 'model-wifi';
   await press();
-  check((await until(async () => (await wrong()) === mic.fails)) && !(await lines()), 'over a phone’s hotspot it says when it will work');
+  check((await until(async () => (await wrong()) === 'Dictating needs a 550 MB download. It waits for a connection without a data limit.')) && !(await lines()), 'over a phone’s hotspot it says when it will work');
   await page.screenshot({ path: join(out, 'd6-hotspot-window.png') });
   mic.fails = 'no-model';
   await press();
-  await until(async () => (await wrong()).startsWith('Dictating needs a speech model, 550 MB'));
+  await until(async () => (await wrong()).startsWith('To dictate, turn on “Write down voice messages”.'));
   await page.getByRole('button', { name: 'Open the Setting' }).click();
   check(await until(() => page.evaluate(() => document.activeElement.closest('[data-id="voice-text"]') !== null)), 'if it isn’t to be loaded, it leads to the setting');
   mic.fails = null;
@@ -237,13 +237,13 @@ export async function dictating({ page, check, out, open }) {
   says('As far as I got');
   await say();
   await tell({ id: last(), ended: true, why: 'long' });
-  check((await until(async () => (await field()) === 'As far as I got')) && (await wrong()).endsWith('ten minutes is the longest you can dictate at once.'), 'one that ends by itself is written down as far as it got, and says why');
+  check((await until(async () => (await field()) === 'As far as I got')) && (await wrong()).endsWith('You can dictate for ten minutes at once.'), 'one that ends by itself is written down as far as it got, and says why');
   await page.fill('#reply', '');
   mic.short = true;
   await press();
   await listens();
   await press();
-  check(await until(async () => (await wrong()).startsWith('That was too short')) && !(await lines()), 'a slip of the finger is nothing, and says so');
+  check(await until(async () => (await wrong()).startsWith('Too short.')) && !(await lines()), 'a slip of the finger is nothing, and says so');
   mic.short = false;
 
   // After a restart: what wasn't written down yet is now.
@@ -251,7 +251,7 @@ export async function dictating({ page, check, out, open }) {
   await open('Family');
   mic.left = [{ chat_id: '!lea:x', to_text: true, card: { id: 'v1980', name: 'Voice message', looks: 'voice', type: 'audio/wav', words: 0, duration: 4000 } }];
   await page.evaluate(() => startVoice(Promise.resolve()));
-  check(await until(async () => plain(await page.locator('#notice').innerText()).startsWith('Lea Krause: what you dictated waits there. It isn’t sent.')) && await until(() => gone('v1980')), 'what was left from before a restart is written down');
+  check(await until(async () => plain(await page.locator('#notice').innerText()).startsWith('Lea Krause: The text you dictated is ready to send.')) && await until(() => gone('v1980')), 'what was left from before a restart is written down');
   mic.left = [];
   await page.locator('#notice .act').click();
   await open('Lea');

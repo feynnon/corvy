@@ -29,7 +29,10 @@
 #start .last .hint { margin-right: auto; }
 #start .fine { margin: 16px 0 0; }
 
-.toast .two { display: flex; gap: 16px; flex-shrink: 0; }
+/* Buttons that leave the sentence too little room go below it. */
+.toast:has(.two) { flex-wrap: wrap; }
+.toast:has(.two) > span:first-child { flex: 1 1 140px; }
+.toast .two { display: flex; gap: 16px; flex-shrink: 0; margin-left: auto; }
 .sure { width: 420px; padding: 24px; border: 1px solid var(--line); border-radius: var(--r-float); background: var(--bg); color: var(--text); box-shadow: var(--shadow); }
 .sure h1 { margin: 0 0 8px; font-size: var(--size-title); font-weight: 600; }
 .sure p { margin: 0 0 24px; color: var(--soft); text-wrap: pretty; }

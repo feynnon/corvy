@@ -92,7 +92,9 @@ Corvy.app/Contents
     The app doesn't hold it while it waits for a login to end, so it looks again
     afterwards whether there still is something to move.
   - If one doesn't run, everything goes back at once, through all services whatever
-    fails, and the window says so. Only another build of the app tries again by itself.
+    fails. The window only says so if the disk is too full for it or a network doesn't
+    run afterwards; else nothing has changed for the user, and the reason is in
+    `window.log`. Only another build of the app tries again by itself.
   - A network's data never gets the copy. If its bridge hasn't run since, the data is
     unchanged; if it has, an old state costs the login, and nobody can say for sure that
     a bridge which ended after a second was never connected. The server's data gets it if
@@ -153,7 +155,7 @@ installation next to the real one (`tests/setup.sh`): all five or none.
 | `~/Library/Application Support/local-inbox/speech/` (700) | the speech model, 550 MB, named after its checksum; `.part` while it is loaded, gone when `voice-text` is turned off. Not there if Sokki writes voice messages down |
 | `~/Library/Application Support/local-inbox/maps/` (700) | only with `maps` on: the squares of the map that were loaded, 300 MB at most; deleted when it is turned off |
 | `~/.config/local-inbox/` (700) | owner password and access token, registration token, double-puppet token; `work.md`: what counts as work for you |
-| `~/Library/Logs/local-inbox/` | logs |
+| `~/Library/Logs/local-inbox/` | logs; in `window.log` is what was behind something the window said (`says.rs`) |
 
 ## Matrix setup
 

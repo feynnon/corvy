@@ -2,14 +2,13 @@
 //! window asks, and only a click in it answers: nothing else calls these commands.
 
 use inbox::programs::Program;
-use inbox::shelf::not_written;
 use serde_json::{json, Value};
 use std::time::Duration;
 use tauri::Emitter;
 
 use crate::{err, outbox, with_reader, Res};
 
-const NONE: &str = "Corvy is still starting.";
+const NONE: &str = "starting";
 
 /// Those that ask, may write, may not or did once. None in a test.
 #[tauri::command(async)]
@@ -22,13 +21,13 @@ pub fn programs() -> Res {
 /// by now: then the question is a new one.
 #[tauri::command(async)]
 pub fn decide(key: String, yes: bool) -> Res {
-    Ok(json!(outbox::shelf().ok_or(NONE)?.decides(&key, yes).map_err(|e| not_written(&e))?))
+    Ok(json!(outbox::shelf().ok_or(NONE)?.decides(&key, yes).map_err(err)?))
 }
 
 /// It may not write any more, from this moment on.
 #[tauri::command(async)]
 pub fn stop_program(key: String) -> Res {
-    Ok(json!(outbox::shelf().ok_or(NONE)?.ends(&key).map_err(|e| not_written(&e))?))
+    Ok(json!(outbox::shelf().ok_or(NONE)?.ends(&key).map_err(err)?))
 }
 
 /// What other programs have sent, the newest first. `at` and `id`: of the last one that

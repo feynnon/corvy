@@ -11,11 +11,11 @@ const locations = (() => {
   const time = (m) => m.place.moved || m.at;
   const was = (m) => (m.from === 'me' ? 'You were' : `${firstName(m.from)} was`);
   // Who still shares can be followed on the phone.
-  const follow = (m) => (m.from !== 'me' && Date.now() - new Date(m.at) < LONGEST ? ` Follow it in ${netName(state.info?.network)} on your phone.` : '');
+  const follow = (m) => (m.from !== 'me' && Date.now() - new Date(m.at) < LONGEST ? words('follow', { net: netName(state.info?.network) }).text : '');
   const title = (m) => (m.place.live ? 'Live location' : m.place.name || 'Location');
-  const line = (m) => (m.place.live ? `${was(m)} here at ${dated(new Date(time(m)), CLOCK)}.${follow(m)}` : m.place.address);
+  const line = (m) => (m.place.live ? words('place-was', { who: was(m), when: `at ${dated(new Date(time(m)), CLOCK)}`, follow: follow(m) }).text : m.place.address);
 
-  const openInMaps = (m) => invoke('open_place', { messageId: m.id }).catch((e) => notice(String(e), true));
+  const openInMaps = (m) => invoke('open_place', { messageId: m.id }).catch((e) => notice(e, true));
 
   // Someone's face where they were, a sign for a place and for yourself.
   const pin = (m, where, label) => ({ at: m.place.at, label, quiet: m.place.live,
@@ -100,7 +100,7 @@ const locations = (() => {
     // `m`: whose place this is about, and what Maps would show.
     function choose(x) {
       m = x;
-      const said = m.place.live ? `${m.from === 'me' ? 'were' : 'was'} here ${dayAndTime(time(m))}.${follow(m)}` : m.place.address || '';
+      const said = m.place.live ? words('place-was', { who: m.from === 'me' ? 'were' : 'was', when: dayAndTime(time(m)), follow: follow(m) }).text : m.place.address || '';
       about.replaceChildren(el('b', { text: m.place.live ? (m.from === 'me' ? 'You' : m.from) : title(m) }), ` ${said}`);
       for (const b of stage.querySelectorAll('.folk button')) b.ariaCurrent = String(b.dataset.id === m.id);
     }

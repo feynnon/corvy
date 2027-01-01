@@ -157,7 +157,7 @@ const links = (() => {
 
   const linkAt = (e) => e.target.closest?.('a[data-opens]');
   // The app looks at it again before it opens it (open_link in main.rs).
-  const go = (a) => invoke('open_link', { address: a.dataset.opens }).catch((e) => notice(String(e), true));
+  const go = (a) => invoke('open_link', { address: a.dataset.opens }).catch((e) => notice(e, true));
   // Whoever selects text over a link, or a word in it with two clicks, doesn't want to go there.
   document.addEventListener('click', (e) => {
     const a = linkAt(e);
@@ -180,7 +180,7 @@ const links = (() => {
   });
   function row(a) {
     const mails = a.dataset.opens.startsWith('mailto:'), text = mails ? a.textContent.replace(/^mailto:/i, '') : a.textContent;
-    return { text: mails ? 'Copy address' : 'Copy link', sign: 'link', run: () => navigator.clipboard.writeText(text).catch((x) => notice(String(x), true)) };
+    return { text: mails ? 'Copy address' : 'Copy link', sign: 'link', run: () => navigator.clipboard.writeText(text).catch((x) => notice(x, true)) };
   }
 
   return { into, find, row };

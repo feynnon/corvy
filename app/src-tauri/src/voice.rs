@@ -19,6 +19,7 @@
 use anyhow::{anyhow, ensure, Context, Result};
 use inbox::config::{self, Settings};
 use inbox::files::Ready;
+use inbox::says::because;
 use inbox::sound;
 use inbox::store::Store;
 use inbox::voice::{Way, SHORTEST};
@@ -267,7 +268,7 @@ fn recordings() -> Vec<Recording> {
 }
 
 /// What the window says in its own words.
-const NO_PERMISSION: &str = "no-permission";
+const NO_MICROPHONE: &str = "no-microphone";
 const NO_MODEL: &str = "no-model";
 
 /// The longest that can be dictated, in seconds. It is written down as a whole.
@@ -286,7 +287,7 @@ fn longest(store: &Store, chat: &str, to_text: bool) -> Result<u32, String> {
         return inbox::can_dictate(store).map(|()| DICTATED).map_err(why_not);
     }
     if !Settings::load().record_voice {
-        return Err("Recording voice messages is turned off in the settings.".into());
+        return Err(because("recording-failed", "it is turned off in the settings"));
     }
     way(store, chat).map(|way| way.longest).map_err(err)
 }
@@ -336,13 +337,13 @@ pub async fn record(app: tauri::AppHandle, chat_id: String, press: String, to_te
         let longest = longest(&store, &chat_id, to_text)?;
         let source = recorder::Source::now()?;
         if !source.allowed() {
-            return Err(NO_PERMISSION.into());
+            return Err(NO_MICROPHONE.into());
         }
         // Closed while macOS asked: nothing listens behind the user's back.
         if !wanted() || !app.get_webview_window("main").is_some_and(|w| w.is_visible().unwrap_or(false)) {
             return Err(recorder::NOT_WANTED.into());
         }
-        let recording = Recording::begin(&chat_id, to_text).map_err(|e| format!("The recording can’t be kept: {e:#}."))?;
+        let recording = Recording::begin(&chat_id, to_text).map_err(|e| because("recording-failed", format!("{e:#}")))?;
         let tell = move |what| { let _ = app.emit("recording", what); };
         if let Err(e) = recorder::start(source, &recording.id, &recording.sound(), longest, wanted, tell) {
             clear(&recording.folder());
@@ -363,7 +364,7 @@ pub async fn record(app: tauri::AppHandle, chat_id: String, press: String, to_te
 pub async fn recorded(app: tauri::AppHandle, id: String) -> Res {
     tauri::async_runtime::spawn_blocking(move || {
         recorder::stop_only(&id); // whatever else is wrong with it
-        let mut found = recordings().into_iter().find(|r| r.id == id).context("The recording is gone.").map_err(err)?;
+        let mut found = recordings().into_iter().find(|r| r.id == id).context("recording-gone").map_err(err)?;
         let _ = found.finish(); // if it can't be read, it can't be made ready either, and that is said
         if !found.meant() {
             attach::remove(&id, Duration::ZERO);
@@ -389,13 +390,13 @@ pub async fn write_down(id: String) -> Res {
 }
 
 fn words(id: &str, listen: impl FnOnce(&Path) -> Result<String, NoDictation>) -> Res {
-    let mut found = recordings().into_iter().find(|r| r.id == id).context("It is gone.").map_err(err)?;
+    let mut found = recordings().into_iter().find(|r| r.id == id).context("recording-gone").map_err(err)?;
     let whole = found.finish();
     if !found.meant() {
         attach::remove(id, Duration::ZERO);
         return Ok(Value::Null);
     }
-    whole.map_err(|e| format!("It can’t be read: {e:#}."))?;
+    whole.map_err(|e| because("not-written-down", format!("{e:#}")))?;
     listen(&found.sound()).map(Value::from).map_err(why_not)
 }
 
@@ -595,14 +596,14 @@ mod tests {
         let (one, slip) = (dictate(2.0), dictate(0.3));
         assert_eq!(words(&slip.id, |_| panic!("nobody has to listen to that")), Ok(Value::Null));
         assert!(!slip.folder().exists());
-        assert_eq!(words(&one.id, |_| Err(NoDictation::Because("Open Sokki.".into()))), Err("Open Sokki.".into()));
+        assert_eq!(words(&one.id, |_| Err(NoDictation::Because("sokki-failed".into()))), Err("sokki-failed".into()));
         assert_eq!(words(&one.id, |sound| Ok(format!("{:.0} seconds", sound::measure(sound).unwrap().0))), Ok(json!("2 seconds")));
         assert!(ready("!a:x", &one.folder()).unwrap_err().to_string().contains("isn’t sent"));
         restore(|_| false);
         assert!(left().iter().any(|r| r.id == one.id && r.about.to_text), "until then it isn't gone");
         attach::detach(one.id.clone());
         assert!(!one.folder().exists());
-        assert_eq!(words(&one.id, |_| Ok(String::new())), Err("It is gone.".into()));
+        assert_eq!(words(&one.id, |_| Ok(String::new())), Err("recording-gone".into()));
         // One from before there was dictating.
         assert!(!serde_json::from_str::<About>(r#"{"chat_id":"!a:x","seconds":2.0}"#).unwrap().to_text);
     }

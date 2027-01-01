@@ -154,7 +154,7 @@ decision, 2026-12-29). Colours, gold, signs, icon and logos stay Corvy's.
 | settings | the bar below the list: 32 high, with a cogwheel, word and key, `--active` while they are open. On the page a heading of 13 in 600 over each card; in the card a row for each setting, its name in 500, below it in `--muted` what it does and what leaves this Mac |
 | more with Sokki | the last section of the settings, only for those who don't have Sokki, and the only place that offers it: its icon of 32, whose app it is, that nobody needs it, a line with a sign for each thing it adds on this very Mac, what it loads, and Get Sokki, which opens its page. Nothing about it comes by itself (the owner's pick from four, 2026-12-31; [why there](research/2026-12-30-sister-app.md)) |
 | switch | 28 × 16, white on `--edge` when off and on `--me` when on, with a thin edge in `--accent`. It works at once, there is no Save. A setting that is on but can't work has a button in its place that helps ("Open Sokki"). One that takes Sokki, where there is none, has the tag "With Sokki" and nothing to click |
-| changed by a command | in the settings, "Changed … on the command line" and Undo below that row; "by “Phone”" if another program did it. If it lets others see more, also a card with a line in `--accent` below the list, with Undo and Keep it, until the user has answered. The same for a space it deleted, with Undo and OK |
+| changed by a command | in the settings, "You or an agent changed this at 14:02." and Undo below that row; "“Phone” changed this" if another program did it. If it lets others see more, also a card with a line in `--accent` below the list, with Undo and Keep it, until the user has answered. The same for a space it deleted, with Undo and OK |
 | another program asks | the same card below the list: "Let “Phone” send messages as you?", all that it could do then, Allow and Don't allow. No key and no fill, and what you write goes on. It comes by itself, so a click in its first 0.7 seconds doesn't count, nor one in the 0.7 seconds after something else has moved it, nor the second one of a double click. When a question comes into the open settings, the same holds for the whole page. After ten minutes it stands only in the settings |
 | other programs | a card in the settings, once one has asked: on top, once, what one that is allowed can do, and that agents can't decide this; then each with since when, and Allow, Don't allow or Stop. Stop works at once and has no Undo, as the program has to ask anew. "What they sent" shows below it, on Show, two lines for each message: chat, program and time, then its words and, if it wasn't simply sent, what became of it, in `--alert` if it didn't go |
 | button | 28 high, corners of 8, 12 in 500, a `--line` around it, its key at the right |
@@ -343,11 +343,35 @@ The app speaks English: short sentences, no exclamation marks, no "please" or
 it does, and the message after it uses the same word. Words from the inside
 (bridge, Matrix, sync token) stay inside.
 
+**What shows by itself needs a reason, and then few words** (the owner's decision,
+2027-01-01: "as short and as clear as possible, else they mean nothing at all"). That
+goes for bars, notices, cards, dialogs, errors, hints and what a list says when it is empty:
+
+1. Try to leave it out. It may stay if you have to do or decide something, or if something
+   you did failed. What Corvy has just done for itself, or will do, is no message. If it did
+   what you asked, you see that it did.
+2. One short sentence: what it means for you. What you can do is in it or on the button.
+   "Try again" only where that helps and harms nobody.
+3. Never leave out what would do harm unsaid: not sent, maybe not sent, logged out,
+   messages missing, the disk full, another program that wants to send messages as you. For
+   the last one, all that it could do stands there.
+4. The reason a computer gives ("os error 61") goes into the hint and into
+   `~/Library/Logs/local-inbox/window.log`, for whoever looks for it.
+5. Show a picture of it to somebody who knows nothing about it and ask: "What does this tell
+   you, and what would you do?" If the answer is off, write it anew or delete it.
+
+Every sentence of the window stands in [`app/ui/words.js`](../app/ui/words.js), with when it
+shows and what you can do then. Rust gives the window a word (`says.rs`), not a sentence.
+`app/tests/words.mjs` fails if one stands anywhere else, if it is longer than 90 characters
+(a question 270), or if nobody uses it.
+
 | ✓ | ✗ |
 |---|---|
 | Nothing found. | Oops! No results 😕 |
 | Settle, then "Settled" | Settle, then "Chat archived successfully!" |
 | No chats yet. [Connect an account] | Welcome to Corvy! Let's get you started |
+| nothing: it works | The app has taken over. A copy of your chats stays until 15 January. |
+| Not sent. [Try again] [Delete] | Not sent. Corvy's server refused it (os error 61). |
 | Snoozed until tomorrow 09:00 | Snoozed until 2026-12-29T09:00+01:00 |
 
 ## Trying something out

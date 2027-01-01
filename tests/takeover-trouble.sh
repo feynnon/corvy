@@ -135,7 +135,7 @@ not_opened() {
   printf '#!/bin/sh\nexit 1\n' > "$programs/mautrix-signal"
   open_app 45
   is "nothing is stopped" "$before" "$(pids)"
-  is "… and the window says so" yes "$([[ "$(said)" == *"Signal can't be opened here. Everything goes on as before."* ]] && echo yes || said)"
+  is "… and the window says nothing, but notes why" " yes" "$(said) $(noted "Signal can't be opened here. Everything goes on as before.")"
 }
 
 # Signal's port is taken as soon as the old one lets go of it.
@@ -148,7 +148,7 @@ sleep 1
 END
   open_app 330
   as_before "it goes back"
-  is "… and the window says so" yes "$([[ "$(said)" == *"Signal did not start. Everything goes on as before."* ]] && echo yes || said)"
+  is "… and the window says nothing, but notes why" " yes" "$(said) $(noted "Signal did not start. Everything goes on as before.")"
   nothing_lost
   before="$(pids)"
   open_app 15
@@ -193,7 +193,7 @@ another_copy() {
   chflags uchg "$agents/$labels.mautrix-whatsapp.plist"
   open_app 30
   is "one that can't be taken back doesn't keep the others" "6 1" "$(from "$mine/") $(from "$other_app/")"
-  is "… and the window says so" yes "$([[ "$(said)" == *"mautrix-whatsapp.plist can't be written"* ]] && echo yes || said)"
+  is "… and the window says so, and notes why" "yes yes" "$([[ "$(said)" == *"New messages may not be arriving"* ]] && echo yes || said) $(noted "mautrix-whatsapp.plist can't be written")"
   chflags nouchg "$agents/$labels.mautrix-whatsapp.plist"
   open_app 60
   is "the installed app takes them back" "$all 7" "$(services) $(from "$mine/")"
@@ -724,16 +724,16 @@ updated_to_a_broken_one() {
   is "all run from the app, and the window has nothing to say about that" "$all 7 " "$(services) $(from "$mine/") $(said)"
   instead_of mautrix-signal "$now" <<<'exit 1'; touch "$programs/inbox"
   open_app 190
-  is "the window says what is missing since the update" yes "$([[ "$(said)" == *"Signal did not start after Corvy was updated."* ]] && echo yes || said)"
+  is "the window says what is missing since the update" yes "$([[ "$(said)" == *"No new messages are arriving from Signal."* ]] && echo yes || said)"
   refused "Signal did not start after Corvy was updated" inbox setup
   mv "$agents/$labels.mautrix-signal.plist" "$home/"; launchctl bootout "gui/$uid/$labels.mautrix-signal"; sleep 3
   open_app 15
-  is "… but not once Signal is removed" yes "$([[ "$(said)" != *"did not start"* ]] && echo yes || said)"
+  is "… but not once Signal is removed" "" "$(said)"
   mv "$home/$labels.mautrix-signal.plist" "$agents/"; launchctl bootstrap "gui/$uid" "$agents/$labels.mautrix-signal.plist"
   repaired mautrix-signal; touch "$programs/inbox"
   open_app 90
   within 5 "the next version puts it right" all_up
-  is "… and the window no longer says so" yes "$([[ "$(said)" != *"did not start"* ]] && echo yes || said)"
+  is "… and the window no longer says so" "" "$(said)"
   nothing_lost
 }
 
@@ -791,7 +791,7 @@ without_programs() {
   sleep 150  # longer than it takes to believe that an app is gone
   is "what runs goes on" "7 $before" "$(from "$mine/") $(pids)"
   open_app 15
-  is "… and the window says what is wrong" yes "$([[ "$(said)" == *"This copy of Corvy isn't complete"* ]] && echo yes || said)"
+  is "… and the window says what is wrong" yes "$([[ "$(said)" == *"Corvy is damaged. Install it again."* ]] && echo yes || said)"
   is "… and leaves them alone" "7 $before" "$(from "$mine/") $(pids)"
   mv "$home/programs" "$programs"
   mv "$mine" "$home/away"

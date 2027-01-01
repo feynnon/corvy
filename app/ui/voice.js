@@ -19,16 +19,9 @@ let over = null; // the last one that ended by itself: that may be said before i
 
 const recordsVoice = () => !!state.status?.records_voice; // the setting
 const takesVoice = () => !!here() && !!chat()?.voice && recordsVoice();
-const NO_MICROPHONE = 'Corvy may not use the microphone. Allow it in System Settings under Privacy & Security, Microphone, then try again.';
-const TOO_SHORT = 'That was too short to keep. Press once to start and once to stop.';
-const ENDED = {
-  gone: 'The microphone was gone, so the recording ended there.',
-  silent: 'The microphone gave no sound. Choose another one in System Settings under Sound, then try again.',
-  locked: 'The screen was locked, so the recording ended there.',
-  slept: 'The Mac went to sleep, so the recording ended there.',
-  long: 'The recording ended there: a voice message can’t be longer in this chat.',
-};
-const TEN_MINUTES = 'The recording ended there: ten minutes is the longest you can dictate at once.';
+// It ended by itself: why, if Rust says so (recorder.rs).
+const ENDED = { gone: 'ended-gone', silent: 'ended-silent', locked: 'ended-locked', slept: 'ended-slept', long: 'ended-long' };
+const endedBy = (toText, why) => (why ? words(toText && why === 'long' ? 'ended-ten' : ENDED[why]) : undefined);
 
 // A button and its key: starts, and ends what is running. You see it at once,
 // though it takes a moment until the app listens.
@@ -49,7 +42,7 @@ async function record(toText) {
     if (live !== it) return;
     live = null;
     drawVoice();
-    trouble(chat, { 'no-permission': NO_MICROPHONE, 'no-model': NO_MODEL }[e] || String(e));
+    if (e !== 'not-wanted') trouble(chat, why(e, 'microphone-failed')); // the window was closed: you know
     return;
   }
   // You thought better of it, and it began in the same moment.
@@ -62,8 +55,8 @@ record.ready = Promise.resolve(); // what is left from before is read first
 
 // It is a card in the field at once, and can be sent; the app makes the message out
 // of it meanwhile, or words if it is dictated. Before the app listens there is nothing to keep. `away`: you don't
-// want it; `why`: it ended by itself.
-function stopRecording(away, why) {
+// want it; `because`: it ended by itself.
+function stopRecording(away, because) {
   const it = live;
   if (!it) return;
   live = null;
@@ -72,17 +65,17 @@ function stopRecording(away, why) {
   if (!id) { invoke('never_mind', { press }).catch(() => {}); return; }
   const card = toText ? { id, toText, duration: seconds * 1000 } : { id, name: 'Voice message', looks: 'voice', type: 'audio/wav', words: 0, duration: seconds * 1000, bars: inBars(levels) };
   if (away) { throwAway(chat, card); return; }
-  if (toText) { writeDown(chat, card, why); return; }
-  make(chat, card, why);
+  if (toText) { writeDown(chat, card, because); return; }
+  make(chat, card, because);
   addRecording(chat, card);
-  if (why) trouble(chat, why);
+  if (because) trouble(chat, because);
 }
 
 // The app makes the message out of it. If you threw it away meanwhile, what it says
 // about that no longer counts.
-function make(chat, card, short = TOO_SHORT) {
+function make(chat, card, short = words('too-short')) {
   const mine = card.making = {}, does = (what) => (now) => { if (card.making === mine) what(now); };
-  invoke('recorded', { id: card.id }).then(does((now) => { if (now) made(chat, card, now); else spoiled(chat, card, short); }), does((e) => spoiled(chat, card, String(e))));
+  invoke('recorded', { id: card.id }).then(does((now) => { if (now) made(chat, card, now); else spoiled(chat, card, short); }), does((e) => spoiled(chat, card, why(e, 'recording-failed'))));
 }
 function made(chat, card, now) {
   Object.assign(card, now, { ready: true });
@@ -90,21 +83,21 @@ function made(chat, card, now) {
   if (!audio.hasAttribute('src')) audio.setAttribute('src', recordingAt(card));
   if (wanted) audio.play().catch(() => {});
   if (!cardsOf(chat).includes(card)) { redrawSent(chat); return; }
-  if (card.trouble) trouble(chat, card.trouble);
+  if (card.trouble) trouble(chat, why(card.trouble, 'recording-failed'));
 }
 // Nothing came of it. If you pressed ↩ already, it leaves the chat again.
-function spoiled(chat, card, why) {
+function spoiled(chat, card, because) {
   const sent = goingIn(chat).filter((o) => o.file === card);
   card.broken = true;
   drop(chat, [card.id]);
   sent.forEach((o) => arrived.add(o.id)); // whatever Rust still says about it
   if (sent.length) takeBack(chat, sent);
-  trouble(chat, why);
+  trouble(chat, because);
 }
 
 function addRecording(chat, card) {
   attached.set(chat, [...cardsOf(chat), card]);
-  if (card.trouble) trouble(chat, card.trouble);
+  if (card.trouble) trouble(chat, why(card.trouble, 'recording-failed'));
   drawFiles();
 }
 
@@ -121,7 +114,7 @@ function throwAway(chat, card) {
   discard(false);
   if (card.duration < SLIP) { card.told.then(() => detach(card)); return; }
   const timer = setTimeout(() => detach(card), 6000);
-  toast(card.toText ? 'Dictation discarded' : 'Recording discarded', () => {
+  toast(words(card.toText ? 'did-discard-words' : 'did-discard'), () => {
     clearTimeout(timer);
     discard(true);
     if (card.toText) { writeDown(chat, card); return; }
@@ -135,7 +128,7 @@ const inSight = (it) => !!it.line?.getClientRects().length;
 function listened({ id, seconds, level, ended, why }) {
   if (ended) over = id;
   if (!live?.id || id !== live.id) return;
-  if (ended || !inSight(live)) { stopRecording(false, live.toText && why === 'long' ? TEN_MINUTES : ENDED[why]); return; }
+  if (ended || !inSight(live)) { stopRecording(false, endedBy(live.toText, why)); return; }
   live.seconds = seconds;
   live.levels.push(level);
   drawLevels(live);
@@ -175,7 +168,7 @@ function showButtons() {
 function recordingLine(chat) {
   const it = live?.chat === chat ? live : null;
   if (!it) return null;
-  if (it.asks) return el('div', { class: 'line', role: 'listitem' }, el('span', { class: 'how', role: 'status', text: 'Waiting for the microphone…' }));
+  if (it.asks) return el('div', { class: 'line', role: 'listitem' }, el('span', { class: 'how', role: 'status', text: words('waiting-for-microphone') }));
   it.line ??= el('div', { class: 'line recording', role: 'listitem' }, el('span', { class: 'on', role: 'status', text: it.toText ? 'Dictating' : 'Recording' }), el('span', { class: 'time', role: 'timer', text: clock(0) }), levels(),
     el('button', { type: 'button', class: 'act', 'aria-label': it.toText ? 'Discard what you said' : 'Discard the recording', title: 'Discard (esc)', 'aria-keyshortcuts': 'Escape', onclick: () => stopRecording(true) }, drawing('close'), kbd('esc')));
   return it.line;
@@ -239,7 +232,7 @@ function startVoice(kept) {
 async function stillThere(chats, lost) {
   if (!chats.length && !lost) return;
   const names = await Promise.all(chats.map((chatId) => invoke('chat', { chatId }).then((c) => c.title, () => 'another chat')));
-  const says = [names.length && `${new Intl.ListFormat('en').format(names)}: a voice message you recorded waits there. It isn’t sent.`,
-    lost && (lost > 1 ? `${lost} recordings of yours are still here, but Corvy can’t say any more which chats they were for.` : 'A recording of yours is still here, but Corvy can’t say any more which chat it was for.')];
-  notice(says.filter(Boolean).join(' '), false, lost && el('button', { type: 'button', class: 'btn', text: 'Show in Finder', onclick: () => invoke('show_lost').catch((e) => notice(String(e), true)) }));
+  // What nobody knows the chat of is said first: the others can be found.
+  if (!lost) { notice(words('voice-waits', { chats: new Intl.ListFormat('en').format(names) })); return; }
+  notice(words(lost > 1 ? 'recordings-left' : 'recording-left', { n: lost }), false, el('button', { type: 'button', class: 'btn', text: 'Show in Finder', onclick: () => invoke('show_lost').catch((e) => notice(e, true)) }));
 }

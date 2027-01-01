@@ -35,6 +35,7 @@ printf '%-34s' "no known holes"
 if out=$(scripts/holes.sh 2>&1); then echo ok; elif [[ $? == 3 ]]; then echo "NOT CHECKED"; echo "$out" | sed 's/^/  /'; unchecked=1
 else echo FAIL; echo "$out" | tail -40 | sed 's/^/  /'; failed+=("no known holes"); fi
 run "colours have enough contrast" python3 design/contrast.py
+run "what the window says" node app/tests/words.mjs
 if [[ -d app/node_modules ]]; then
   run "window, by day" ui light
   run "window, by night" ui dark

@@ -246,7 +246,7 @@ fn the_window_says_that_another_one_hangs_or_found_something_broken() {
     sends.lock().unwrap();
     let mut window = corvy.window_with(Duration::from_millis(500));
     presses(&mut window, "1");
-    until("it says why nothing goes", || told("What you sent still waits"));
+    until("it says why nothing goes", || told("stuck"));
     assert!(corvy.server.got().is_empty() && !told("true"));
     drop(sends);
     until("it goes on by itself", || corvy.went("1"));

@@ -38,11 +38,11 @@ fn whoever_can_do_it_at_once_writes_it_down_and_else_it_says_why_not() {
 
     // Nobody is there yet: Corvy loads what it takes, can't, or isn't to.
     std::fs::write(speech("part"), &model[..3_000_000]).unwrap();
-    because("still loading what it takes to understand speech: 3 of 7 MB are here");
+    because(r#"{"all":7,"have":3,"no":"model-loading"}"#);
     store.set_state("speech_model_failed", "1 404").unwrap();
-    because("couldn’t be loaded from GitHub");
+    because("model-failed");
     store.set_state("speech_model_failed", "metered").unwrap();
-    because("550 MB, too much for a phone’s hotspot or Low Data Mode. Corvy loads it by itself on the next Wi-Fi.");
+    because("model-wifi");
     std::fs::write(config::data_dir().join("settings.json"), r#"{"voice_text":false}"#).unwrap();
     assert_eq!(can_dictate(&store), Err(NoDictation::Off));
     let sound = at("sound.wav");
@@ -65,7 +65,7 @@ fn whoever_can_do_it_at_once_writes_it_down_and_else_it_says_why_not() {
     let tried = at("tried");
     let sokki_is = |with_a_tone: &str| script(&sokki, &format!("#!/bin/sh\ncmp -s \"$2\" '{}' && {{ touch '{}'; {with_a_tone}; }}\necho no ffmpeg >&2\nexit 1\n", tone.display(), tried.display()));
     sokki_is("exit 0");
-    says(heard(), "Sokki couldn’t write it down. Open Sokki");
+    says(heard(), "sokki-failed");
     assert!(within(60, &|| tried.exists()));
     std::thread::sleep(std::time::Duration::from_millis(500));
     assert!(!failed(), "it isn't to blame for that");
@@ -73,8 +73,8 @@ fn whoever_can_do_it_at_once_writes_it_down_and_else_it_says_why_not() {
     // long it takes to find out, who dictated hears at once that it went wrong.
     let go = at("go");
     sokki_is(&format!("while [ ! -e '{}' ]; do sleep 0.05; done; exit 1", go.display()));
-    says(heard(), "Sokki couldn’t write it down. Open Sokki");
-    says(heard(), "Sokki couldn’t write it down. Open Sokki");
+    says(heard(), "sokki-failed");
+    says(heard(), "sokki-failed");
     assert!(!failed());
     std::fs::write(&go, "").unwrap();
     // Said again, in case the look into the one before wasn't over; so below.
@@ -87,17 +87,17 @@ fn whoever_can_do_it_at_once_writes_it_down_and_else_it_says_why_not() {
     let meetings = at("Library/Application Support/org.sokki.app/meetings");
     std::fs::create_dir_all(&meetings).unwrap();
     std::fs::write(meetings.join("index.json"), r#"[{"status":{"kind":"recording"}}]"#).unwrap();
-    because("Sokki is busy with a meeting");
-    says(heard(), "Sokki is busy with a meeting");
+    because("sokki-busy");
+    says(heard(), "sokki-busy");
     // Corvy can meanwhile, if it has what it takes. (This stand-in only says that it was asked.)
     std::fs::write(speech("gguf"), &model).unwrap();
     assert_eq!(can_dictate(&store), Ok(()));
     if cfg!(target_os = "macos") {
-        says(heard(), "It couldn’t be written down.");
+        says(heard(), "not-written-down");
         assert!(speech("gguf").exists());
         // Its file broke on the disk: it is loaded again.
         std::fs::write(speech("gguf"), [&model[1..], b"x"].concat()).unwrap();
-        says(heard(), "It couldn’t be written down.");
+        says(heard(), "not-written-down");
         assert!(within(60, &|| !speech("gguf").exists() || heard().is_ok()));
     }
     // The meeting of a Sokki that was taken off this Mac never ends.
@@ -105,7 +105,7 @@ fn whoever_can_do_it_at_once_writes_it_down_and_else_it_says_why_not() {
     std::fs::rename(at("Sokki.app"), &away).unwrap();
     assert_eq!(can_dictate(&store), Err(NoDictation::Off));
     std::fs::rename(&away, at("Sokki.app")).unwrap();
-    because("Sokki is busy with a meeting");
+    because("sokki-busy");
     std::fs::write(meetings.join("index.json"), "[]").unwrap();
     assert_eq!(write_down_dictated(&sound).unwrap(), "asked", "Sokki comes first again");
 }

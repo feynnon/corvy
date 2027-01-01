@@ -225,14 +225,13 @@ function renderSide() {
     el('span', { text: 'Check sorting' }), el('span', { class: 'count', text: toReview }))] : []));
   // A login that has ended means messages are missing, so it says so itself.
   const ended = Object.keys(state.accounts).filter((n) => state.accounts[n].connected === false && state.accounts[n].login_ended);
-  $('ended').replaceChildren(...ended.map((n) => el('div', { class: 'notice' }, logo(n, true), el('span', { text: `${netName(n)} is logged out` }), el('button', { type: 'button', class: 'btn', text: 'Connect', onclick: () => connect(n) }))));
+  $('ended').replaceChildren(...ended.map((n) => el('div', { class: 'notice' }, logo(n, true), el('span', { text: words('logged-out', { net: netName(n) }) }), el('button', { type: 'button', class: 'btn', text: 'Connect', disabled: connecting.has(n), onclick: () => connect(n) }))));
   // While all is well, there is nothing to say about how messages get here.
-  const last = stoppedAt(s.last_sync), stopped = last ? `Messages stopped arriving ${dayAndTime(last)}. If this stays, restart your Mac.` : '';
+  const last = stoppedAt(s.last_sync), stopped = last ? words('stopped', { when: dayAndTime(last) }).text : '';
   settingsPage.drawNotices(s.notices || []);
   // Only when it changes, so VoiceOver reads it once.
   if ($('stopped').textContent !== stopped) $('stopped').replaceChildren(...(stopped ? [el('div', { class: 'notice bad', text: stopped })] : []));
-  const loading = s.networks.reduce((a, n) => a + n.chats_still_loading_history, 0);
-  $('loading').textContent = loading ? `Older messages of ${loading === 1 ? 'one chat' : `${loading} chats`} are still loading.` : '';
+  $('loading').textContent = s.networks.some((n) => n.chats_still_loading_history) ? words('loading-older') : '';
 }
 
 // "at 11:23", "on 28 December at 11:23"
@@ -311,7 +310,7 @@ function askName(at, title, value, word, done) {
 const newSpace = (at, c) => askName(at, 'New space', '', 'Create', async (name) => {
   let space = spaces().find((s) => s.name.toLowerCase() === name.toLowerCase());
   if (!space) {
-    try { space = await invoke('add_space', { name }); } catch (e) { notice(String(e), true); return; }
+    try { space = await invoke('add_space', { name }); } catch (e) { notice(e, true); return; }
     state.status?.workspaces.push(space);
   }
   if (c) moveTo(c, space.id); else setFilter({ space: space.id });
@@ -326,7 +325,7 @@ function spaceMenu(id, e) {
     { text: 'Rename…', run: () => askName(at, `Rename ${name}`, name, 'Rename', async (to) => {
       const shown = state.space === id;
       let now;
-      try { now = await invoke('rename_space', { id, name: to }); } catch (err) { notice(String(err), true); return; }
+      try { now = await invoke('rename_space', { id, name: to }); } catch (err) { notice(err, true); return; }
       // The window may have heard of it before this answer came: then it has
       // the new name, and no filter for the old one.
       const before = spaces().find((s) => s.id === id);
@@ -337,26 +336,33 @@ function spaceMenu(id, e) {
     }) },
     ...(id === 'private' ? [] : [{ text: 'Delete space', hint: `Chats go to ${spaceName('private')}`, run: async () => {
       const gone = (on) => invoke('delete_space', { id, on });
-      try { await gone(true); } catch (err) { notice(String(err), true); return; }
-      toast(`${name} deleted`, () => gone(false));
+      try { await gone(true); } catch (err) { notice(err, true); return; }
+      toast(words('did-delete-space', { space: name }), () => gone(false));
       state.review.clear();
       refresh();
     } }]),
   ]);
 }
 
+// A window opens, where you see all there is to do. That it was closed, or worked, needs no word.
+const connecting = new Set();
 async function connect(n) {
-  notice(`Log in to ${netName(n)} in the window that just opened.`);
-  try {
-    const r = await invoke('connect', { bridge: n });
-    notice(r.ok ? `${netName(n)} is connected. Chats arrive over the next minutes.` : `${netName(n)}: ${r.message}`, !r.ok);
-  } catch (e) { notice(String(e), true); }
+  connecting.add(n);
+  renderSide();
+  const failed = await loggedIn(n);
+  connecting.delete(n);
+  if (failed) notice(why(failed, 'connect-failed', { net: netName(n) }), true);
   refreshAccounts();
   refresh();
 }
+// Null if it worked or was called off; else why not.
+const loggedIn = (n) => invoke('connect', { bridge: n }).then((r) => (r.ok || r.closed ? null : r.message || 'no reason given'), String);
 
-function notice(text, bad, more) {
-  $('notice').replaceChildren(el('div', { class: bad ? 'notice bad' : 'notice', role: 'status' }, el('span', { text }), more || null,
+// What failed, or one of words.js (or several); no other text shows. Nothing at all if nobody has to know.
+function notice(what, bad, more) {
+  const all = [what].flat().map((w) => why(w)).filter((w) => w.text);
+  if (!all.length) return;
+  $('notice').replaceChildren(el('div', { class: bad ? 'notice bad' : 'notice', role: 'status' }, el('span', { text: all.join(' '), title: all.find((w) => w.title)?.title }), more || null,
     el('button', { class: 'act', type: 'button', 'aria-label': 'Dismiss', title: 'Dismiss', onclick: () => $('notice').replaceChildren() }, drawing('close'))));
 }
 
@@ -365,7 +371,7 @@ function notice(text, bad, more) {
 // `anywhere`: outside the groups (a search), a row says where its chat is.
 function chatRow(c, anywhere) {
   const last = c.last_message || {};
-  const text = last.deleted ? 'Message deleted' : last.text || '';
+  const text = last.deleted ? 'Message deleted' : String((last.kind === 'notice' && fromBridge(last.text)) || last.text || '');
   // In a group, who wrote it; the notices of a bridge have no author.
   const from = c.unsent ? c.unsent : last.kind === 'notice' || !text ? '' : last.from === 'me' ? 'You: ' : c.kind === 'group' && last.from ? firstName(last.from) + ': ' : '';
   const away = anywhere && { snoozed: 'snooze', muted: 'mute', settled: 'settle' }[c.state];
@@ -411,9 +417,9 @@ function renderReview() {
   const open = rows.filter((c) => !c.decided);
   chatRows.put($('chats'), [
     el('div', { class: 'checkhead' },
-      el('div', { text: open.length ? `Sorted automatically, on this Mac. Move what is wrong; chats not listed here are in ${spaceName('private')}.` : 'Nothing left to check.' }),
+      el('div', { text: words(open.length ? 'check-these' : 'all-checked') }),
       open.length ? el('button', { class: 'btn', 'aria-keyshortcuts': 'Meta+Enter', onclick: async () => {
-        try { await invoke('confirm_workspaces', { chatIds: open.map((c) => c.chat_id) }); } catch (e) { notice(String(e), true); return; }
+        try { await invoke('confirm_workspaces', { chatIds: open.map((c) => c.chat_id) }); } catch (e) { notice(e, true); return; }
         state.review.clear();
         refresh();
       } }, open.length === 1 ? 'This one is right' : `All ${open.length} are right`, kbd('⌘↩')) : null),
@@ -452,7 +458,7 @@ async function renderList() {
       if (late()) return;
       const part = (title, rows) => rows.length ? [el('div', { class: 'part', text: title }), ...rows] : [];
       const all = [...part('Chats', chats.map((c) => chatRow(c, true))), ...part('Messages', hits.map(hitRow))];
-      chatRows.put($('chats'), (all.length ? all : [filters().length ? el('div', { class: 'empty' }, 'Nothing found here.', showsAll('Search all chats')) : el('div', { class: 'empty', text: 'Nothing found.' })]));
+      chatRows.put($('chats'), (all.length ? all : [filters().length ? el('div', { class: 'empty' }, words('nothing-found-here'), showsAll('Search all chats')) : el('div', { class: 'empty', text: words('nothing-found') })]));
     } else if (view === 'review') {
       const chats = await invoke('list_chats', { view: 'review', network: null, query: null, workspace: null });
       if (late()) return;
@@ -469,17 +475,19 @@ async function renderList() {
     }
   } catch (e) {
     state.chats = null;
-    chatRows.put($('chats'), [el('div', { class: 'error', text: String(e) })]);
+    chatRows.put($('chats'), [failedHere(e, 'list-failed')]);
   }
 }
+// In place of what can't be read.
+const failedHere = (e, id) => { const text = why(e, id); return el('div', { class: 'error', text, title: text.title }); };
 const showsAll = (text) => el('button', { type: 'button', class: 'btn', onclick: showAll }, text, kbd(COMMANDS.all.key));
 
 // The chats as they were read last, with what you sent since.
 function drawList() {
   const { chats, query, view, network, space } = state;
   if (!chats || query || view === 'review' || state.dragging) return;
-  const none = () => (filters().length ? el('div', { class: 'empty' }, space && !network && view === 'all' ? 'No chats here yet. To put one here, right click on it and choose “Move to…”.' : 'No chats here.', showsAll('Show all chats'))
-    : el('div', { class: 'empty' }, 'No chats yet.', el('button', { type: 'button', class: 'btn', text: 'Connect an account', onclick: () => settingsPage.open() })));
+  const none = () => (filters().length ? el('div', { class: 'empty' }, words(space && !network && view === 'all' ? 'empty-space' : 'no-chats-here'), showsAll('Show all chats'))
+    : el('div', { class: 'empty' }, words('no-chats'), el('button', { type: 'button', class: 'btn', text: 'Connect an account', onclick: () => settingsPage.open() })));
   aimed.keep(() => chatRows.put($('chats'), chats.length ? grouped(listWithSent(chats)) : [none()]));
 }
 
@@ -491,7 +499,7 @@ function saveButton(m, cls, label, key) {
   return el('button', { class: cls, 'data-key': key, 'aria-keyshortcuts': key && spoken(key), title: 'Save to Downloads and show in the Finder', onclick: async (e) => {
     const b = e.currentTarget;
     b.disabled = true;
-    try { await invoke('save_attachment', { messageId: m.id }); } catch (err) { b.after(el('div', { class: 'att', text: String(err) })); }
+    try { await invoke('save_attachment', { messageId: m.id }); } catch (err) { b.after(el('div', { class: 'att', text: why(err) })); }
     b.disabled = false;
   } }, label, key && kbd(key));
 }
@@ -575,6 +583,7 @@ function timeOf(m) {
 // `all`: things that aren't here and take one line together.
 function bubble(m, goesOn, named, all = [m]) {
   const b = frame(m, goesOn, named, m.reply_to), [on, text] = saidOf(m);
+  if (m.kind === 'notice' && fromBridge(m.text)) b.title = fromBridge(m.text).title;
   if (on) b.append(passedOnLine());
   if (isPicture(m)) {
     b.append(withSign(m, attachment(m)));
@@ -673,7 +682,7 @@ async function openChat(id, focus, words) {
   } catch (e) {
     if (state.chat !== id) return;
     state.shown = null;
-    $('chat').replaceChildren(grip(), el('div', { class: 'error', text: String(e) }));
+    $('chat').replaceChildren(grip(), failedHere(e, 'chat-failed'));
     stopRecording();
     return;
   }

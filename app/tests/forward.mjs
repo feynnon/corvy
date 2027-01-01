@@ -243,7 +243,7 @@ const quiet = (chat_id, title, network, kind, ago, last_message) => ({ chat_id, 
   check(without.join() === '4,0,1,4,0,1,4,0,1,4,0,1', 'and has no button beside it for that, only the one for the rest: ' + without);
   await page.locator('#m-\\$n2').hover();
   await page.keyboard.press('Meta+l');
-  check(plain(await page.locator('#notice').innerText()) === 'That was meant to be seen once, so it can’t be forwarded.' && !(await box.isVisible()), 'and with the key');
+  check(plain(await page.locator('#notice').innerText()) === 'This can only be seen once, so it can’t be forwarded.' && !(await box.isVisible()), 'and with the key');
   await page.locator('#notice .act').click();
 
   // --- a chat that doesn't take it ---
@@ -306,7 +306,7 @@ const quiet = (chat_id, title, network, kind, ago, last_message) => ({ chat_id, 
   await page.keyboard.press('Meta+Enter');
   await page.keyboard.press('Meta+Enter');
   const list = () => page.evaluate(() => [...document.querySelectorAll('#chats .row')].map((r) => `${r.dataset.id} ${r.querySelector('.prev').textContent}`).slice(0, 2).sort().join());
-  check(!(await box.isVisible()) && await list() === '!lea:x You: Photo,!mira:x You: Photo' && sent.length === was && (await page.locator('.toast').innerText()) === 'On its way to 2 chats' && !(await page.locator('.toast button').count()), 'the button sends it: the list shows it at once, before Corvy has the file: ' + await list());
+  check(!(await box.isVisible()) && await list() === '!lea:x You: Photo,!mira:x You: Photo' && sent.length === was && !(await page.locator('.toast').count()), 'the button sends it: the list shows it at once, before Corvy has the file: ' + await list());
   await open('Lea');
   check((await page.inputValue('#reply')) === 'A draft' && await files() === '' && (await page.locator('.msg.me').last().locator('img').count()) === 1, 'it stands in that chat already, and the draft there stays');
   let_go();
@@ -390,7 +390,7 @@ const quiet = (chat_id, title, network, kind, ago, last_message) => ({ chat_id, 
     server.outs.set(LEA, server.outs.get(LEA).filter((o) => o.id === id));
     await tell(LEA);
     await page.getByRole('menuitem', { name: 'Don’t send' }).click();
-    check(await comes(async () => (await page.locator('#notice').innerText()).startsWith('It has been sent already.')) && await field() === '' && server.outs.get(LEA).length === 1, 'words that have gone by then can’t be taken back, and it says so');
+    check(await comes(async () => (await page.locator('#notice').innerText()).startsWith('That message is already on its way, so it can’t be taken back.')) && await field() === '' && server.outs.get(LEA).length === 1, 'words that have gone by then can’t be taken back, and it says so');
     await page.locator('#notice .act').click();
     ready();
     await forget(page);
@@ -408,7 +408,7 @@ const quiet = (chat_id, title, network, kind, ago, last_message) => ({ chat_id, 
     check(await comes(() => server.posts.length === posts + 2) && [LEA, MIRA].every((c) => server.outs.get(c).map((o) => `${o.waits} ${o.text}`).join() === 'true Look'), 'Corvy writes down at once that something is to go');
     await page.reload();
     await page.waitForSelector('.row');
-    check(await comes(async () => plain(await page.locator('#notice').innerText()).startsWith('Lea Krause, Mira Sömmer: Nothing was sent. The files weren’t here yet.')) && sent.length === went && ![LEA, MIRA].some((c) => server.outs.get(c).length), 'if its window is loaded anew before it has the file, it says that nothing was sent, and where');
+    check(await comes(async () => plain(await page.locator('#notice').innerText()).startsWith('Lea Krause, Mira Sömmer: Not sent, the files weren’t ready. Send it again.')) && sent.length === went && ![LEA, MIRA].some((c) => server.outs.get(c).length), 'if its window is loaded anew before it has the file, it says that nothing was sent, and where');
     await open('Lea');
     check(await field() === 'Look', 'and the words are in the field');
     await page.fill('#reply', '');
@@ -430,13 +430,13 @@ const quiet = (chat_id, title, network, kind, ago, last_message) => ({ chat_id, 
   await box.locator('.btn.fill').click();
   await page.waitForFunction(() => document.querySelector('#notice .bad'));
   check(!(await page.locator('.toast').count()), 'if it doesn’t go, nothing says that it is on its way');
-  check(plain(await page.locator('#notice').innerText()) === 'Mira Sömmer: Nothing was sent. That isn’t on this Mac, so it can’t be forwarded.' && (await page.evaluate(() => goingIn('!mira:x').length)) === waiting && !(server.outs.get(MIRA) || []).some((o) => o.waits), 'what fails says where and why, and leaves nothing');
+  check(plain(await page.locator('#notice').innerText()) === 'Mira Sömmer: Not sent. This file isn’t on this Mac. Forward it on your phone.' && (await page.evaluate(() => goingIn('!mira:x').length)) === waiting && !(server.outs.get(MIRA) || []).some((o) => o.waits), 'what fails says where and why, and leaves nothing');
   await page.locator('#notice .act').click();
   await page.locator('#m-\\$s2').hover();
   await page.keyboard.press('Meta+l');
   for (const name of ['Mira', 'Book']) { await box.locator('.goal', { hasText: name }).hover(); await box.locator('.goal', { hasText: name }).locator('.tick').click(); }
   await page.keyboard.press('Meta+Enter');
-  check(await comes(async () => plain((await page.locator('#notice').innerText())) === 'Mira Sömmer, Book club: Nothing was sent. That isn’t on this Mac, so it can’t be forwarded.'), 'each of several that don’t get it is named, in the order you chose them');
+  check(await comes(async () => plain((await page.locator('#notice').innerText())) === 'Mira Sömmer, Book club: Not sent. This file isn’t on this Mac. Forward it on your phone.'), 'each of several that don’t get it is named, in the order you chose them');
   await page.locator('#notice .act').click();
   passes.no = null;
 

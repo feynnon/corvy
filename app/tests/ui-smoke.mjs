@@ -71,7 +71,7 @@ let loading = 0, lastLook = null;
 let found = null; // what the search finds instead of the words below
 const accounts = { linkedin: { connected: true }, whatsapp: { connected: true }, signal: { connected: null }, instagram: { connected: null }, telegram: { connected: false } };
 // What the first screen gets to hear; the test changes it.
-const first = { state: 'ready', setUp: async () => ({ ok: true }), connect: () => ({ ok: false, message: 'login window closed before the login finished' }), moved: false, newest: undefined };
+const first = { state: 'ready', setUp: async () => ({ ok: true }), connect: () => ({ ok: false, message: 'signal: 502 bad gateway', closed: false }), moved: false, newest: undefined };
 const MESSAGES = [
   { id: '$1', from: 'Jonas Weber', at: ago(60), text: 'Do you have 20 minutes next week? Tuesday or Thursday? <b>not bold</b>' },
   { id: '$2', from: 'me', at: ago(40), text: 'Sounds good. Thursday 15:00?', reply_to: { id: '$1', from: 'Jonas Weber', text: 'Do you have 20 minutes…' } },
@@ -437,14 +437,14 @@ if (!REAL) {
   const minuteLater = () => page.evaluate(() => { stale.since -= 61e3; });
   check((await looked()).join('') === '' && !(await page.locator('#stopped *').count()), 'while all is well, nothing is said below the list');
   loading = 1;
-  check((await looked())[1] === 'Older messages of 3 chats are still loading.', 'while older messages are loading, it says so');
+  check((await looked())[1] === 'Older messages are still loading.', 'while older messages are loading, it says so');
   await page.screenshot({ path: join(out, '2-loading.png') });
   loading = 0;
   lastLook = new Date(Date.now() - 2 * 3600e3).toISOString();
   check((await looked())[0] === '', 'right after sleep, an old look for news is not an alarm yet');
   await minuteLater();
   const stopped = (await looked())[0];
-  check(/^Messages stopped arriving (on .+ )?at \d.+\. If this stays, restart your Mac\.$/.test(stopped), 'when nothing arrives any more, it says since when and what to do: ' + stopped);
+  check(/^Messages stopped arriving (on .+ )?at \d.+\. If this lasts, restart your Mac\.$/.test(stopped), 'when nothing arrives any more, it says since when and what to do: ' + stopped);
   await page.screenshot({ path: join(out, '2-stopped.png') });
   await page.keyboard.press('Meta+b');
   check(await page.locator('#stopped').isVisible(), 'also without the column');
@@ -468,14 +468,19 @@ if (!REAL) {
   await page.screenshot({ path: join(out, '4-logged-out.png') });
   const logins = calls.filter((c) => c === 'connect').length;
   await page.locator('#ended').getByRole('button', { name: 'Connect' }).click();
-  await page.waitForSelector('.notice.bad');
+  await page.locator('.notice.bad', { hasText: 'Logging in to WhatsApp' }).waitFor();
   check(calls.filter((c) => c === 'connect').length === logins + 1, 'a login that has ended says so by itself, with the way back in');
-  check((await page.locator('.notice.bad').innerText()).includes('closed before'), 'a failed login says why');
+  check((await page.locator('.notice.bad').innerText()).includes('Logging in to WhatsApp didn’t work. Try again.') && !(await page.locator('.notice.bad').innerText()).includes('502'), 'a failed login says so, without words from the inside');
   await page.screenshot({ path: join(out, '4-login-failed.png') });
   accounts.whatsapp = { connected: true };
   await page.evaluate(() => refreshAccounts());
   await page.waitForFunction(() => !document.querySelector('#ended').textContent);
   await page.locator('#notice button').click();
+  const { connect } = first;
+  first.connect = () => ({ ok: false, message: 'login window closed before the login finished', closed: true });
+  await page.evaluate(() => connect('whatsapp'));
+  check(!(await page.locator('#notice .notice').count()), 'who closes the window to log in knows that, so nothing is said');
+  first.connect = connect;
 }
 
 if (!REAL) await settingUp({ page, check, out, calls, latest, accounts, kept });
@@ -528,7 +533,7 @@ if (!REAL) {
   await page.keyboard.press('Enter');
   check(await says('Work,Kept from agents') && kept.has('!lea:x'), 'the keyboard opens it too; a chat kept from agents says so beside its name');
   await page.screenshot({ path: join(out, '6-kept.png') });
-  await page.locator('.toast', { hasText: 'Kept from agents' }).getByRole('button', { name: 'Undo' }).click();
+  await page.locator('.toast', { hasText: 'Chat kept from agents' }).getByRole('button', { name: 'Undo' }).click();
   check(await says('Work') && !kept.size, 'and that can be taken back');
   await more.click();
   await item('Move to…');
@@ -923,15 +928,18 @@ if (!REAL) {
   await page.keyboard.press('Enter');
   await line('WhatsApp').locator('progress').waitFor();
   await page.evaluate(() => window.__heard['setup-step']({ payload: 'server' }));
-  check((await line('WhatsApp').innerText()).includes('Starting the store for your chats…'), '↩ sets this Mac up and says what it is doing');
+  check((await line('WhatsApp').innerText()).includes('Getting ready…'), '↩ sets this Mac up and says that it takes a moment');
   await page.screenshot({ path: join(out, '9b-start-setup.png') });
-  done({ ok: false, message: 'Turn on Corvy under Login Items.', not_allowed: true });
+  done({ ok: false, message: 'macOS doesn\'t let Corvy work in the background. Turn Corvy on in System Settings → General → Login Items & Extensions, then try again.', not_allowed: true });
   await start.locator('.trouble').getByRole('button', { name: 'Open System Settings' }).waitFor();
   check((await line('WhatsApp').innerText()).includes('Try again'), 'when macOS does not allow it, it says where to turn it on');
   await page.screenshot({ path: join(out, '9c-start-not-allowed.png') });
   first.setUp = () => ({ ok: true });
   await line('Signal').getByRole('button').click();
-  await line('Signal').getByText('The window was closed before you were logged in.').waitFor();
+  await line('Signal').getByText('Logging in didn’t work.').waitFor();
+  first.connect = () => ({ ok: false, message: 'Broken pipe (os error 32)', closed: true });
+  await line('Signal').getByRole('button').click();
+  await line('Signal').getByText('Not connected.').waitFor();
   check((await start.locator('.trouble').count()) === 0, 'a closed login window can be tried again, and the old trouble is gone');
   let login;
   first.connect = () => new Promise((r) => { login = r; });
@@ -960,27 +968,32 @@ if (!REAL) {
   check(asks() === 1, 'it asks once a day, not at every start');
   first.newest = null;
   await page.evaluate(() => run('updates'));
-  await bar.getByText('0.1.0 is the newest version.').waitFor();
+  await bar.getByText('You have the newest version.').waitFor();
   check(asks() === 2, 'the menu asks at once and always answers');
 
   // The app could not take over the services that ran before it.
   first.trouble = 'The app could not take over what runs on this Mac: Signal did not start. Everything goes on as before.';
-  first.setUp = () => ({ ok: false, message: 'Again: Signal did not start.' });
   await page.evaluate(() => window.__heard['services-trouble']({}));
-  await bar.getByText('Signal did not start').waitFor();
+  for (let i = 0; i < 100 && !latest.note_down?.what.includes('take over'); i++) await page.waitForTimeout(20);
+  check(latest.note_down?.what === 'The app could not take over what runs on this Mac: Signal did not start. Everything goes on as before.' && !(await bar.innerText()), 'what failed and changes nothing is only written down for who looks for it later');
+  const late = (who) => `${who} did not start after Corvy was updated. Nothing is lost, but nothing new arrives there. A newer version may put that right.`;
+  first.trouble = late('Signal');
+  first.setUp = () => ({ ok: false, message: late('the search') });
+  await page.evaluate(() => window.__heard['services-trouble']({}));
+  await bar.getByText('No new messages are arriving from Signal.').waitFor();
   await page.screenshot({ path: join(out, '10b-trouble.png') });
   await bar.getByRole('button', { name: 'Try again' }).click();
-  await bar.getByText('Again: Signal did not start.').waitFor();
+  await bar.getByText('No new messages are arriving. Try again, or restart your Mac.').waitFor();
   first.setUp = () => ({ ok: true });
   await bar.getByRole('button', { name: 'Try again' }).click();
   await page.waitForFunction(() => !document.getElementById('update').innerText);
-  check(true, 'when the app could not take over what ran before, it says so and can try again; once it did, it is quiet');
+  check(true, 'when no messages arrive, it says so and can try again; once they do, it is quiet');
 
   // Deleting everything: only after a question, and Cancel has the keyboard.
   const ask = page.locator('dialog.sure'), gone = () => calls.filter((c) => c === 'uninstall').length;
   await page.evaluate(() => run('uninstall'));
   await ask.waitFor();
-  check(/logged out[^]*whole history on this Mac/.test(await ask.innerText()), 'deleting everything says what is lost');
+  check(/go to the Trash[^]*logged out[^]*may not come back/.test(await ask.innerText()), 'deleting everything says what is lost');
   await page.screenshot({ path: join(out, '11-uninstall.png') });
   await page.keyboard.press('Enter');
   check((await ask.count()) === 0 && gone() === 0, 'deleting everything asks first, and ↩ is Cancel');
@@ -988,7 +1001,7 @@ if (!REAL) {
   await ask.getByRole('button', { name: 'Delete everything' }).click();
   await ask.getByRole('button', { name: 'Show the app' }).waitFor();
   check(gone() === 1, 'then it does, and says what is left to do');
-  check(/WhatsApp and Signal could not be reached to log out/.test(await ask.innerText()), 'and which networks still list this Mac');
+  check(/WhatsApp and Signal may still list this Mac/.test(await ask.innerText()), 'and which networks still list this Mac');
 
   first.state = 'move_app';
   await page.reload();

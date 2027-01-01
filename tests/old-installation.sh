@@ -80,6 +80,8 @@ open_app() {  # SECONDS: opens it that long, and notes what the window shows
   rm -f "$top/window.json"
   open -n -g -W --stderr "$top/app.log" "${e[@]}" --env "LOCAL_INBOX_WINDOW_AT=$WINDOW_AT" --env "LOCAL_INBOX_SELFTEST=$top/window.json" --env "LOCAL_INBOX_SELFTEST_FOR=$1" "$mine"
 }
+# What it says it keeps short. Why, and what changes nothing for the user, is in the log.
+noted() { if grep -qF -- "$1" "$logs/window.log"; then echo yes; else cat "$logs/window.log"; fi; }
 said() { jq -r '.page.update // "(no word)"' "$top/window.json" 2>/dev/null || echo "(it wrote nothing down)"; }
 as_before() {  # WHAT
   is "$1: the same seven services, from the data folder" "$all 7" "$(services) $(from "$data/bin/")"

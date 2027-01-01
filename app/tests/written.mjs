@@ -177,8 +177,8 @@ export async function hearing({ page, check, out, voice }) {
   await page.evaluate(() => stuck.shift().go());
   await page.waitForFunction(() => stuck.length === 1);
   check((await words()) === 'Thursday,agenda' && (await buttons()) === 'Undo,Redo', 'whose answer doesn’t take it back');
-  await page.evaluate(() => stuck.shift().not('The index is busy.'));
-  check((await marks('Thirsty,agenda')) && (await buttons()) === 'Redo,Redo' && (await page.locator('body').innerText()).includes('The index is busy.'), 'if one fails, it is as it was and says why');
+  await page.evaluate(() => stuck.shift().not('database is locked'));
+  check((await marks('Thirsty,agenda')) && (await buttons()) === 'Redo,Redo' && (await page.locator('body').innerText()).includes('That didn’t work. Try again.') && (await page.locator('[title="database is locked"]').count()) === 1, 'if one fails, it is as it was and says so, with the reason in the hint');
   await page.evaluate(() => noMore());
   await page.keyboard.press('Escape');
 }

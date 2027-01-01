@@ -7,13 +7,13 @@
 const GROUPS = [['snoozed', 'Snoozed'], ['muted', 'Muted'], ['settled', 'Settled']];
 const FOREVER = Date.UTC(9999, 11, 31);
 const PUTS = {
-  pin: { label: 'Pin', done: 'Pinned', key: '⇧⌘P' },
-  unpin: { label: 'Unpin', done: 'Unpinned', key: '⇧⌘P' },
-  settle: { label: 'Settle', done: 'Settled', key: '⌘E', about: 'Done for now. The next message brings it back.' },
-  front: { label: 'Bring back', done: 'Back among the active chats', key: '⌘E' },
-  snooze: { label: 'Snooze…', done: 'Snoozed', key: '⌘S', about: 'Away until a time, or until the next message.' },
-  mute: { label: 'Mute', done: 'Muted', key: '⇧⌘M', about: 'New messages arrive, but the chat stays out of the way.' },
-  unmute: { label: 'Unmute', done: 'Unmuted', key: '⇧⌘M' },
+  pin: { label: 'Pin', key: '⇧⌘P' },
+  unpin: { label: 'Unpin', key: '⇧⌘P' },
+  settle: { label: 'Settle', key: '⌘E', about: words('about-settle').text },
+  front: { label: 'Bring back', key: '⌘E' },
+  snooze: { label: 'Snooze…', key: '⌘S', about: words('about-snooze').text },
+  mute: { label: 'Mute', key: '⇧⌘M', about: words('about-mute').text },
+  unmute: { label: 'Unmute', key: '⇧⌘M' },
 };
 // The buttons on a row, and everything for the menu.
 const ON_ROW = { pinned: ['snooze', 'settle'], active: ['snooze', 'settle'], snoozed: ['settle', 'front'], muted: ['unmute'], settled: ['front'] };
@@ -42,9 +42,9 @@ function until(iso, short) {
 
 async function put(ids, how) {
   let before;
-  try { before = await invoke('put', { chatIds: ids, how }); } catch (e) { notice(String(e), true); return; }
-  const what = PUTS[how.do].done + (how.until ? ' ' + until(how.until) : '');
-  toast(ids.length > 1 ? `${ids.length} chats: ${what.toLowerCase()}` : what, () => invoke('put_back', { before }));
+  try { before = await invoke('put', { chatIds: ids, how }); } catch (e) { notice(e, true); return; }
+  const what = words(`did-${how.do}`, { until: how.until && until(how.until) });
+  toast(ids.length > 1 ? words('did-many', { n: ids.length, what: what.text.toLowerCase() }) : what, () => invoke('put_back', { before }));
   await leave(ids);
   refresh();
   refreshHead();
@@ -64,26 +64,23 @@ async function leave(ids) {
   await new Promise((done) => setTimeout(done, duration));
 }
 
-// Five seconds to take it back, with the button or ⌘Z. `back` does that; without it the
-// line only says something. They stand still while the pointer is on it: who is on the
-// way to the button has it.
+// Five seconds to take it back, with the button or ⌘Z: `back` does that. They stand still
+// while the pointer is on it: who is on the way to the button has it. `text`: of words.js.
 const TO_UNDO = 5000;
 let undo = null;
 function toast(text, back) {
   clearTimeout(undo?.timer);
-  const box = el('div', { class: 'toast', role: 'status', onpointerenter: () => clearTimeout(undo?.timer), onpointerleave: () => undo?.wait() }, el('span', { text }), back && el('button', { type: 'button', 'aria-keyshortcuts': 'Meta+Z', onclick: () => undo?.run() }, el('span', { text: 'Undo' }), kbd('⌘Z')));
+  const box = el('div', { class: 'toast', role: 'status', onpointerenter: () => clearTimeout(undo?.timer), onpointerleave: () => undo?.wait() }, el('span', { text: why(text) }), el('button', { type: 'button', 'aria-keyshortcuts': 'Meta+Z', onclick: () => undo?.run() }, el('span', { text: 'Undo' }), kbd('⌘Z')));
   const gone = () => { if (!box.isConnected) return; $('toast').replaceChildren(); undo = null; };
   undo = { wait() { clearTimeout(this.timer); this.timer = setTimeout(gone, TO_UNDO); }, run: async () => {
     clearTimeout(undo.timer);
     gone();
-    if (!back) return;
-    try { await back(); } catch (e) { notice(String(e), true); }
+    try { await back(); } catch (e) { notice(e, true); }
     await refresh();
     refreshHead();
   } };
   undo.wait();
   $('toast').replaceChildren(box);
-  return gone;
 }
 
 function act(what, c, at) {
@@ -259,8 +256,8 @@ const access = () => state.status?.agent_access || { chats: [], networks: [] };
 const kept = (c) => access().chats.includes(c.chat_id) || access().networks.includes(c.network);
 async function setKept(c, on) {
   const set = (keep) => invoke('set_agent_access', { chatId: c.chat_id, network: null, allowed: !keep });
-  try { await set(on); } catch (e) { notice(String(e), true); return; }
-  toast(on ? 'Kept from agents' : 'Agents may read it', () => set(!on));
+  try { await set(on); } catch (e) { notice(e, true); return; }
+  toast(words(on ? 'did-keep' : 'did-let'), () => set(!on));
   await refreshStatus();
   refreshHead();
 }
@@ -281,8 +278,8 @@ async function moveTo(c, to) {
     const checked = state.review.get(c.chat_id);
     if (checked) state.review.set(c.chat_id, { ...checked, workspace, decided: true });
   };
-  try { await move(to); } catch (e) { notice(String(e), true); return; }
-  if (to !== c.workspace) toast(`Moved to ${spaceName(to)}`, () => move(c.workspace));
+  try { await move(to); } catch (e) { notice(e, true); return; }
+  if (to !== c.workspace) toast(words('did-move', { space: spaceName(to) }), () => move(c.workspace));
   refresh();
   refreshHead();
 }

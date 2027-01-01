@@ -157,7 +157,7 @@ export async function filtering({ page, check, out, chats, calls, latest }) {
   await item('Rename…').click();
   await page.keyboard.type('work');
   await page.keyboard.press('Enter');
-  check((await page.locator('.notice.bad').innerText()).includes('there is a space “Work” already'), 'no two have the same name');
+  check((await page.locator('.notice.bad').innerText()).includes('There is already a space called “Work”.'), 'no two have the same name');
   await page.locator('#notice button').click();
   await spaceMenu('Climbing');
   await item('Rename…').click();

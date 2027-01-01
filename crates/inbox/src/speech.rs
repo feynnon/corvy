@@ -324,7 +324,7 @@ mod tests {
     fn everywhere_it_is_said_how_large_the_model_is_it_is_that_large() {
         let size = format!("{} MB", megabytes(MODEL.1));
         let here = |file| std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(file)).unwrap();
-        for file in ["crates/inbox/src/settings.rs", "app/ui/dictate.js", "README.md", "docs/architecture.md"] {
+        for file in ["crates/inbox/src/settings.rs", "app/ui/words.js", "README.md", "docs/architecture.md"] {
             assert!(here(file).contains(&size), "{file} doesn't say {size}");
         }
     }

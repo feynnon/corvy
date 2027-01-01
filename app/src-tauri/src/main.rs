@@ -281,7 +281,7 @@ fn open_place(message_id: String) -> Res {
 /// has looked at it (links.js), but a stranger wrote it, so it is looked at again here.
 #[tauri::command(async)]
 fn open_link(address: String) -> Res {
-    let trouble = "Your Mac couldn’t open this link. Right-click the link to copy it.";
+    let trouble = "link-not-opened";
     // `-u`: as an address, also if there is a file of that name.
     open(&["-u", &link(&address).ok_or(trouble)?], trouble)
 }
@@ -342,7 +342,7 @@ fn log_in(app: tauri::AppHandle, bridge: String) -> Res {
         return Err(format!("unknown network {bridge}"));
     }
     if !OPEN.lock().map_err(err)?.insert(bridge.clone()) {
-        return Err("the login window is already open".into());
+        return Err("connect-open".into());
     }
     let run = || -> anyhow::Result<std::process::Output> {
         Ok(Command::new(config::programs_dir().join("inbox"))
@@ -363,7 +363,9 @@ fn log_in(app: tauri::AppHandle, bridge: String) -> Res {
         }
         Err(e) => (false, e.to_string()),
     };
-    let out = json!({ "network": bridge, "ok": ok, "message": message });
+    // The user closed the window, or the one with the code: they know.
+    let closed = !ok && (message.contains("login window closed") || message.contains("Broken pipe"));
+    let out = json!({ "network": bridge, "ok": ok, "message": message, "closed": closed });
     let _ = app.emit("login-finished", &out);
     Ok(out)
 }
@@ -398,6 +400,13 @@ struct Trouble(Mutex<Option<String>>);
 #[tauri::command(async)]
 fn services_trouble(app: tauri::AppHandle) -> Res {
     Ok(json!(app.state::<Trouble>().0.lock().map_err(err)?.take()))
+}
+
+/// What was behind something the window has said.
+#[tauri::command(async)]
+fn note_down(what: String) -> Res {
+    inbox::says::note_down(&config::logs_dir().join("window.log"), &what).map_err(err)?;
+    Ok(Value::Null)
 }
 
 #[tauri::command(async)]
@@ -940,6 +949,7 @@ fn main() {
             setup_state,
             set_up,
             services_trouble,
+            note_down,
             open_login_items,
             move_app,
             uninstall,

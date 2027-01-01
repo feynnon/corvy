@@ -72,7 +72,7 @@ async function give(m, emoji) {
   const sent = lastGiven.then(() => invoke('react', { chatId, messageId: id, emoji, on }));
   lastGiven = sent.catch(() => {});
   let known = null;
-  try { known = await sent; } catch (e) { if (here() === chatId) trouble(chatId, String(e)); else notice(`${title}: ${e}`, true); }
+  try { known = await sent; } catch (e) { if (here() === chatId) trouble(chatId, e); else notice(words('reaction-failed-in', { chat: title, why: why(e, '') }), true); }
   if (known && here() === chatId) latest(m).reactions = known;
   if (waiting.get(id) === now) waiting.delete(id); // else another click is on its way
   drawReactions(id);
@@ -108,8 +108,8 @@ async function refreshReactions() {
 // The end of the chat was read: there the line stands itself, or it is gone. What else
 // stands above the field is about something else.
 function notAbove(chat) {
-  const text = saidAbove.get(chat), now = troubles.get(chat);
-  if (text && now?.includes(text)) trouble(chat, ...now.filter((t) => t !== text));
+  const text = saidAbove.has(chat) && why(saidAbove.get(chat)).text, now = troubles.get(chat);
+  if (text && now?.some((t) => t.text === text)) trouble(chat, ...now.filter((t) => t.text !== text));
   saidAbove.delete(chat);
 }
 

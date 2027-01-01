@@ -49,6 +49,7 @@ const settingsPage = (() => {
   // `sign`: before the words. `controls`: { key, make }, at the right. `on`: a
   // switch there, null for none. `changed`: when a command did it, or the program
   // `by`; `note`: the app's word for that change, which goes back with the answer.
+  const changedBy = (by, at) => words(by ? 'by-program' : 'by-command', { by, when: dayAndTime(at) });
   function row(id, { sign, title, tag, about, bad, more, controls, on = null, off, changed, by, note }) {
     let r = now.rows.get(id);
     if (!r) {
@@ -60,11 +61,11 @@ const settingsPage = (() => {
     if (r.text.textContent !== about) r.text.textContent = about;
     r.text.classList.toggle('bad', !!bad);
     // Turned off, but its maps couldn't be deleted: then it is saved all the same.
-    const failed = now.wrong.get(id), wrong = failed && (failed.on === on ? `It is ${on ? 'on' : 'off'}, but: ${failed.err}` : `Not saved, so it is still ${on ? 'on' : 'off'}: ${failed.err}`);
+    const failed = now.wrong.get(id), is = on ? 'on' : 'off', wrong = failed && (failed.on === on ? why(failed.err, 'saved-but', { is }) : words('not-saved', { is, why: why(failed.err, '') }));
     fill(r.extra, [more || '', wrong, note].join('|'), () => [
       more && el('p', { text: more }),
-      wrong && el('p', { class: 'bad', role: 'alert', text: wrong }),
-      changed && el('div', { class: 'changed' }, el('span', { text: `Changed ${dayAndTime(changed)} ${by ? `by “${by}”` : 'on the command line'}` }), link('Undo', () => answer(id, note, true))),
+      wrong && el('p', { class: 'bad', role: 'alert', text: wrong, title: wrong.title }),
+      changed && el('div', { class: 'changed' }, el('span', { text: changedBy(by, changed) }), link('Undo', () => answer(id, note, true))),
     ]);
     fill(r.right, `${controls ? controls.key : ''}|${on !== null}`, () => [controls && controls.make(), on !== null && toggle(title, id)]);
     const s = r.right.querySelector('.switch');
@@ -73,7 +74,7 @@ const settingsPage = (() => {
     return r.box;
   }
 
-  const showSokki = (text, page) => button(text, () => invoke('show_sokki', { page }).catch((e) => notice(String(e), true)));
+  const showSokki = (text, page) => button(text, () => invoke('show_sokki', { page }).catch((e) => notice(e, true)));
   function settingRow(s) {
     // Something that is on but can't happen has what helps in place of its
     // switch. What protects the user can always be turned off. If Sokki isn't
@@ -94,12 +95,12 @@ const settingsPage = (() => {
     const line = (sign, text) => el('li', {}, drawing(sign), el('span', { text }));
     return el('div', { class: 'srow sokki', 'data-id': 'sokki' }, el('img', { src: 'sokki.svg', alt: '' }),
       el('div', { class: 'words' }, el('div', { class: 'title' }, el('span', { text: 'Sokki' })),
-        el('p', { text: 'Writes down what is said, on this Mac. Free, open source and from the makers of this app. You don’t need it. It adds:' }),
+        el('p', { text: words('sokki') }),
         el('ul', {},
-          model && line('move', 'New chats sorted into Work and Private.'),
-          model && line('text', 'The text of long voice messages without the ums, in paragraphs.'),
-          line('dictate', 'Dictating in every other app, too.')),
-        el('p', { text: 'Opens sokki.org. Sokki loads about 1\u00a0GB for speech.' + (model ? ' The first two also need its language model: 5\u00a0GB more, in Sokki under Models.' : '') })),
+          model && line('move', words('sokki-sorts')),
+          model && line('text', words('sokki-tidies')),
+          line('dictate', words('sokki-dictates'))),
+        el('p', { text: words(model ? 'sokki-size' : 'sokki-size-small') })),
       el('div', { class: 'controls' }, showSokki('Get Sokki', true)));
   }
 
@@ -119,11 +120,11 @@ const settingsPage = (() => {
     const known = Object.keys(state.accounts).length;
     return all.map((n) => {
       const s = may.get(n), a = state.accounts[n];
-      const about = now.connecting.has(n) ? 'Log in in the window that just opened.'
-        : !a ? (known ? 'Not connected any more. Its chats stay.' : '')
-        : a.connected === null ? 'Not answering yet. It starts again by itself.'
-        : a.connected ? (s && !s.on ? 'Connected. Agents see nothing of it.' : 'Connected')
-        : a.login_ended ? 'Logged out. New messages don’t arrive.' : 'Not connected';
+      const about = String(now.connecting.has(n) ? words('go-on-there')
+        : !a ? (known ? words('was-connected') : '')
+        : a.connected === null ? words('not-answering')
+        : a.connected ? (s && !s.on ? words('no-agents-here') : 'Connected')
+        : a.login_ended ? words('no-new-messages') : 'Not connected');
       const out = a?.connected === false;
       return row(`agents.${n}`, {
         sign: logo(n, true), title: netName(n), about, bad: out && a.login_ended && !now.connecting.has(n), changed: s?.changed, by: s?.by, note: s?.note,
@@ -135,7 +136,7 @@ const settingsPage = (() => {
 
   function keptChats() {
     const n = (state.status?.agent_access?.chats || []).length;
-    return n && `${n === 1 ? 'One chat is' : `${n} chats are`} kept from agents one by one. ${n === 1 ? 'It stays' : 'They stay'} hidden, whatever is switched here.`;
+    return n && words(n === 1 ? 'kept-one' : 'kept-many', { n }).text;
   }
 
   // --- the command line ------------------------------------------------------------
@@ -148,29 +149,28 @@ const settingsPage = (() => {
       show('copied', 'Copied');
       clearTimeout(copied);
       copied = setTimeout(show, 1500, 'copy', 'Copy the command');
-    }, (x) => notice(String(x), true));
+    }, (x) => notice(x, true));
   }
   const code = () => el('code', { class: 'cmd' }, el('span', { text: COMMAND }), el('button', { type: 'button', class: 'act', 'aria-label': 'Copy the command', title: 'Copy the command', onclick: copyCommand }, drawing('copy')));
 
   async function askTerminal(setUp) {
-    try { now.command = await invoke('terminal_command', { setUp }); } catch (e) { now.command = { is: setUp ? 'failed' : 'unknown', why: String(e) }; }
+    try { now.command = await invoke('terminal_command', { setUp }); } catch (e) { now.command = { is: setUp ? 'failed' : 'unknown', why: e }; }
     draw();
   }
 
   function commandLine() {
     if (!now.open) return;
     const c = now.command || { is: 'asking' };
-    const all = `Your agents can change ${programs.any() ? 'almost ' : ''}all of this too`;
+    const what = programs.any() ? 'almost all of this' : 'this';
     const does = (text) => button(text, (e) => { e.currentTarget.disabled = true; askTerminal(true); });
     const [text, make] = {
-      ready: [`${all}. Ask them, or type it yourself.`, code],
-      missing: [`${all}, with the command corvy. It isn’t set up on this Mac yet.`, () => does('Set up')],
-      unfound: c.can_add ? ['The command corvy is set up, but new Terminal windows don’t find it yet.', () => does('Add it to the PATH')]
-        : ['The command corvy is set up, but new Terminal windows don’t find it yet. Add ~/.local/bin to your PATH.'],
-      taken: [`Another program called corvy comes first in Terminal: ${c.by}. Remove it to use this one.`],
-      failed: [`The command corvy could not be set up: ${c.why}`, () => does('Try again')],
-    }[c.is] || [`${all}, with the command corvy.`];
-    fill(now.say, c.is + text, () => [drawing('agents'), el('span', { text }), make?.()]);
+      ready: [words('command-ready', { what }), code],
+      missing: [words('command-missing', { what }), () => does('Set up')],
+      unfound: c.can_add ? [words('command-unfound'), () => does('Add it to the PATH')] : [words('command-unfound-by-hand')],
+      taken: [words('command-taken', { by: c.by })],
+      failed: [c.is === 'failed' && why(c.why, 'command-failed'), () => does('Try again')],
+    }[c.is] || [words('command-there', { what })];
+    fill(now.say, c.is + text, () => [drawing('agents'), el('span', { text, title: text.title }), make?.()]);
   }
 
   // --- the page ------------------------------------------------------------------
@@ -209,7 +209,7 @@ const settingsPage = (() => {
 
   async function load() {
     const mine = ++now.asked;
-    const got = await invoke('settings').catch((e) => ({ list: now.list, trouble: [String(e)], offer: now.offer }));
+    const got = await invoke('settings').catch((e) => ({ list: now.list, trouble: [why(e, 'settings-failed')], offer: now.offer }));
     // Only the newest answer counts, and none from before a switch was moved:
     // it would jump back. When it is saved, the list is asked for again.
     if (!now.open || mine !== now.asked || now.saving) return;
@@ -217,7 +217,7 @@ const settingsPage = (() => {
     now.offer = got.offer;
     now.loaded = true;
     programs.refresh();
-    now.trouble.replaceChildren(...got.trouble.map((text) => el('p', { text })));
+    now.trouble.replaceChildren(...got.trouble.map((t) => why(t, 'settings-failed')).map((w) => el('p', { text: w, title: w.title })));
     draw();
     // What it waits for may be on its way (the speech model): the page counts along.
     clearTimeout(now.soon);
@@ -263,7 +263,7 @@ const settingsPage = (() => {
     if (notes.length) invoke('settings_seen', { notes }).catch(() => {});
     if (chat) return;
     if (now.back) openChat(now.back);
-    else $('chat').replaceChildren(grip(), el('div', { class: 'empty', text: 'Pick a chat.' }));
+    else $('chat').replaceChildren(grip(), el('div', { class: 'empty', text: words('pick') }));
   }
 
   // Back from somewhere else, maybe with Sokki.
@@ -274,7 +274,7 @@ const settingsPage = (() => {
   // --- what a command or another program let others see, or deleted ----------------------------------------
 
   async function answer(key, note, undo) {
-    try { await invoke('answer_change', { key, note, undo }); } catch (e) { notice(String(e), true); }
+    try { await invoke('answer_change', { key, note, undo }); } catch (e) { notice(e, true); }
     await refreshStatus(); // first: the page says how many chats are kept
     if (now.open) await load();
     refreshHead();
@@ -285,9 +285,8 @@ const settingsPage = (() => {
   const notices = meant.cards('told');
   function drawNotices(all) {
     const does = (text, n, undo) => button(text, (e) => { if (notices.by(e)) answer(n.key, n.note, undo); });
-    const by = (n) => (n.by ? `by “${n.by}”.` : 'on the command line, by an agent or by you.');
     const anew = fill($('told'), JSON.stringify(all), () => all.map((n) => el('div', { class: 'told' }, el('b', { text: n.title }),
-      el('span', { text: [n.means, n.until ? `From ${clock(n.at)} to ${clock(n.until)}. Changed ${by(n)}` : `Changed ${dayAndTime(n.at)} ${by(n)}`].filter(Boolean).join(' ') }),
+      el('span', { text: [n.means, n.until && words('for-a-while', { from: clock(n.at), to: clock(n.until) }), changedBy(n.by, n.at)].filter(Boolean).join(' ') }),
       el('div', {}, ...(n.until ? [does('OK', n, false)] : [does('Undo', n, true), does(n.key.startsWith('space:') ? 'OK' : 'Keep it', n, false)])))));
     if (anew) notices.drawn();
   }

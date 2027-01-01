@@ -52,7 +52,7 @@ const foundBroken = () => invoke('drafts_trouble').then(lostSome, () => {});
 async function startDrafts() {
   addEventListener('blur', () => { keep(); hurry(); });
   const kept = await invoke('drafts').catch(() => {
-    notice('Corvy can’t read what you had written and not sent. It isn’t lost, but what you write now is kept only until you quit.', true);
+    notice(words('drafts-closed'), true);
     return {};
   });
   for (const [chat, { text, reply_to }] of Object.entries(kept)) {
@@ -222,18 +222,18 @@ function asks(b, m) {
 const copyable = (m) => PICTURES.includes(typeOf(m)) && !m.attachment.once;
 // `all`: an album as a whole. A right click is about the one picture below it.
 function messageMenu(m, at, all = [m]) {
-  const one = all.length === 1, words = all.map(wordsIn).filter(Boolean).join('\n'), files = all.filter((x) => x.attachment && !x.deleted);
-  const copy = (text) => () => navigator.clipboard.writeText(text).catch((x) => notice(String(x), true));
+  const one = all.length === 1, text = all.map(wordsIn).filter(Boolean).join('\n'), files = all.filter((x) => x.attachment && !x.deleted);
+  const copy = (what) => () => navigator.clipboard.writeText(what).catch((x) => notice(x, true));
   menu(at, 'Message', [
     reactable(m) && emojiBar(m, at),
     { text: 'Reply', key: COMMANDS.reply.key, sign: 'reply', run: () => answerTo(m) },
     ...(one ? forward.rows(m) : forward.rows(m).slice(0, 1)),
     at.link && links.row(at.link),
-    words && { text: 'Copy text', key: '⌘C', sign: 'copy', run: copy(words) },
-    one && m.picture_text && { text: 'Copy text in picture', key: words ? null : '⌘C', sign: 'text', run: copy(m.picture_text) },
-    one && copyable(m) && { text: 'Copy picture', key: '⇧⌘C', sign: 'image', run: () => invoke('copy_picture', { messageId: m.id }).catch((x) => notice(String(x), true)) },
+    text && { text: 'Copy text', key: '⌘C', sign: 'copy', run: copy(text) },
+    one && m.picture_text && { text: 'Copy text in picture', key: text ? null : '⌘C', sign: 'text', run: copy(m.picture_text) },
+    one && copyable(m) && { text: 'Copy picture', key: '⇧⌘C', sign: 'image', run: () => invoke('copy_picture', { messageId: m.id }).catch((x) => notice(x, true)) },
     files.length && { text: one ? 'Save' : `Save all ${files.length}`, key: '⌘S', sign: 'save', run: async () => {
-      for (const { id } of files) try { await invoke('save_attachment', { messageId: id }); } catch (x) { notice(String(x), true); }
+      for (const { id } of files) try { await invoke('save_attachment', { messageId: id }); } catch (x) { notice(x, true); }
     } },
   ].filter(Boolean));
 }
@@ -244,7 +244,7 @@ async function goTo(id) {
   for (let i = 0; !$('m-' + id) && state.more && i < 12; i++) await loadOlder();
   for (const b of document.querySelectorAll('#msgs .found')) b.classList.remove('found');
   const b = standsAt(id);
-  if (!b) { notice('That message is too far back to show it here.'); return; }
+  if (!b) { notice(words('too-far-back')); return; }
   b.scrollIntoView({ block: 'center' });
   b.classList.add('found');
 }

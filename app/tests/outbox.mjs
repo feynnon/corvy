@@ -79,7 +79,7 @@ export function posting(cmd, args, sent) {
       if (!it || it.event_id) throw 'It has been sent already.';
       server.taken.push(args.id);
       server.takenText = args.text;
-      if (server.full) server.page.evaluate(() => window.__heard.outbox({ payload: { back: true, trouble: 'Corvy can’t write down that you took this back.' } }));
+      if (server.full) server.page.evaluate(() => window.__heard.outbox({ payload: { back: true, trouble: '{"no":"cant-take-back","because":"disk I/O error"}' } }));
       // A recording has one number for good, and may go again.
       if (it?.file?.id === args.id && server.known.delete(args.id)) sent.splice(sent.findLastIndex((s) => s.id === args.id), 1);
       server.outs.set(chat, outsOf(chat).filter((o) => o !== it && !(args.text && !it.text && o.id === it.id + '-text')));
@@ -167,14 +167,14 @@ export async function sending({ page, check, out, sent, chats, open, calls }) {
   await page.locator('.unsent.bad').waitFor();
   server.mood = 'takes';
   await press('This one is fine');
-  check(await comes(async () => (await page.evaluate(() => goingIn('!lea:x').some((o) => o.event_id)))) && (await below()) === 'Not sent. Corvy’s server refused it (too large). Try again Delete' && (await page.locator('.unsent').getAttribute('role')) === 'alert', 'what is refused stays, says why, and offers to try again or to delete it');
+  check(await comes(async () => (await page.evaluate(() => goingIn('!lea:x').some((o) => o.event_id)))) && (await below()) === 'Not sent. Try again Delete' && (await page.locator('.unsent span').getAttribute('title')) === 'Corvy’s server refused it (too large).' && (await page.locator('.unsent').getAttribute('role')) === 'alert', 'what is refused stays, has the reason in its hint, and offers to try again or to delete it');
   await news();
   check((await last(2)) === 'This one is fine|Too much for them' && (await top()).includes('Not sent: Too much for them'), 'the ones after it go; it waits at the end, and the list says so ' + (await last(2)));
   await shot('13-not-sent.png');
   await page.locator('#msgs .msg').last().click({ button: 'right' });
   check(plain(await page.locator('.menu').innerText()) === 'Try again Copy text ⌘C Delete', 'its menu offers the same');
   await page.keyboard.press('Escape');
-  await page.locator('.unsent').getByText('Try again').click();
+  await page.locator('.unsent').getByRole('button', { name: 'Try again' }).click();
   check(await comes(async () => !(await below())) && sent.filter((s) => s.text === 'Too much for them').length === 1, 'another try sends the same one, not a second');
   await news();
   check((await last()) === 'Too much for them' && !(await top()).includes('Not sent'), 'and then it is a message like any other');
@@ -187,7 +187,7 @@ export async function sending({ page, check, out, sent, chats, open, calls }) {
   server.hold = new Promise((r) => { server.let_go = r; });
   server.asked = [];
   await press('Before that');
-  await page.locator('.unsent').getByText('Try again').click();
+  await page.locator('.unsent').getByRole('button', { name: 'Try again' }).click();
   await page.waitForTimeout(100);
   const early = server.asked.join();
   server.let_go();
@@ -199,9 +199,9 @@ export async function sending({ page, check, out, sent, chats, open, calls }) {
   // Nobody is there: all wait, in their order, and one try is for all.
   server.mood = 'away';
   for (const t of ['First', 'Second']) await press(t);
-  check(await comes(async () => (await page.locator('.unsent.bad').count()) === 2) && (await below()).startsWith('Not sent. Corvy’s server isn’t running right now. Try again Delete|'), 'while nobody is there, each says so');
+  check(await comes(async () => (await page.locator('.unsent.bad').count()) === 2) && (await below()).startsWith('Not sent. Corvy isn’t working right now. If this lasts, restart your Mac. Try again Delete|'), 'while nobody is there, each says so');
   server.mood = 'takes';
-  await page.locator('.unsent').first().getByText('Try again').click();
+  await page.locator('.unsent').first().getByRole('button', { name: 'Try again' }).click();
   check(await comes(async () => !(await below())), 'one try is for all of them');
   await news();
   check((await last(2)) === 'First|Second', 'and they stay in their order');
@@ -211,9 +211,9 @@ export async function sending({ page, check, out, sent, chats, open, calls }) {
   await press('Did you get this?');
   await comes(() => outsOf(LEA).some((o) => o.text.startsWith('Did')));
   await tell(LEA, { failed: 'Corvy’s server gave no answer.', unsure: true });
-  check(await comes(async () => (await below()).startsWith('This may not have been sent. Corvy’s server gave no answer.')) && (await top()).includes('Maybe not sent: Did you get this?'), 'what may have arrived isn’t called not sent, in the list neither');
+  check(await comes(async () => (await below()).startsWith('This may not have been sent. Look in Signal before you try again.')) && (await top()).includes('Maybe not sent: Did you get this?'), 'what may have arrived isn’t called not sent, in the list neither');
   await page.locator('.unsent').getByText('Delete').click();
-  check(!(await below()) && !(await last()).startsWith('Did you') && (await page.locator('#notice').innerText()).startsWith('Deleted here. It may have been sent all the same.') && await comes(() => !outsOf(LEA).some((o) => o.text.startsWith('Did'))), 'and when you delete it, that it may be there all the same');
+  check(!(await below()) && !(await last()).startsWith('Did you') && (await page.locator('#notice').innerText()).startsWith('Your message may have been sent anyway.') && await comes(() => !outsOf(LEA).some((o) => o.text.startsWith('Did'))), 'and when you delete it, that it may be there all the same');
   await page.locator('#notice .act').click();
   // The answer was lost, and it is about to be tried again: the same goes for that.
   await press('See you at 7');
@@ -221,7 +221,7 @@ export async function sending({ page, check, out, sent, chats, open, calls }) {
   outsOf(LEA).at(-1).tried = true;
   await page.locator('#msgs .msg').last().click({ button: 'right' });
   await page.getByRole('menuitem', { name: 'Don’t send' }).click();
-  check(await comes(async () => (await page.locator('#notice').innerText()).startsWith('Back in the field. It may have been sent all the same.')) && (await page.inputValue('#reply')) === 'See you at 7', 'what comes back into the field says so too, if it may have arrived');
+  check(await comes(async () => (await page.locator('#notice').innerText()).startsWith('Your message may have been sent anyway.')) && (await page.inputValue('#reply')) === 'See you at 7', 'what comes back into the field says so too, if it may have arrived');
   await page.locator('#notice .act').click();
   // Rust looks whether that is still all of it: the words may be parted from their file.
   check(server.takenText === 'See you at 7', 'Rust hears which words you saw when you took it back');
@@ -233,7 +233,7 @@ export async function sending({ page, check, out, sent, chats, open, calls }) {
   await page.getByRole('menuitem', { name: 'Don’t send' }).click();
   await comes(async () => (await page.inputValue('#reply')) === 'See you at 8');
   await page.waitForTimeout(100);
-  check((await page.locator('#notice').innerText()).startsWith('Corvy can’t write down that you took this back.'), 'if that can’t be written down, it says so, whatever else there is to say');
+  check((await page.locator('#notice').innerText()).startsWith('Don’t quit Corvy yet, or the message you took back may still be sent.'), 'if that can’t be written down, it says so, whatever else there is to say');
   server.full = false;
   await page.locator('#notice .act').click();
   await page.fill('#reply', '');
@@ -264,7 +264,7 @@ export async function sending({ page, check, out, sent, chats, open, calls }) {
   await page.locator('#msgs .msg').last().click({ button: 'right' });
   outsOf(LEA).at(-1).event_id = '$gone';
   await page.getByRole('menuitem', { name: 'Don’t send' }).click();
-  check(await comes(async () => (await page.locator('#notice').innerText()).startsWith('It has been sent already.')) && !(await page.inputValue('#reply')) && (await last()) === 'Just gone', 'what has gone meanwhile can’t be taken back: it stays, and the field stays empty');
+  check(await comes(async () => (await page.locator('#notice').innerText()).startsWith('That message is already on its way, so it can’t be taken back.')) && !(await page.inputValue('#reply')) && (await last()) === 'Just gone', 'what has gone meanwhile can’t be taken back: it stays, and the field stays empty');
   await page.locator('#notice .act').click();
   server.outs.clear();
   await page.evaluate(() => { going.clear(); lastSent.clear(); return refreshMessages(); });
@@ -296,25 +296,25 @@ export async function sending({ page, check, out, sent, chats, open, calls }) {
   await tell(LEA);
   server.keeps = 'Corvy can’t write anything down right now. Try again in a moment.';
   const gone = await page.evaluate(async () => { const el = [...document.querySelectorAll('.unsent button')].find((b) => b.textContent === 'Delete'); el.click(); return [...document.querySelectorAll('#msgs .msg')].at(-1).textContent.includes('And another') && !document.getElementById('msgs').textContent.includes('From another chat'); });
-  check(gone && await comes(async () => (await page.locator('#notice').innerText()).startsWith(server.keeps)) && await comes(async () => (await last(2)) === 'From another chat|And another') && (await below()).startsWith('Not sent. Signal is logged out.'), 'what can’t be deleted says why, and stands there again in its place ' + (await last(2)));
+  check(gone && await comes(async () => (await page.locator('#notice').innerText()).startsWith('Corvy can’t save anything right now.')) && await comes(async () => (await last(2)) === 'From another chat|And another') && (await below()).startsWith('Not sent. Signal is logged out.'), 'what can’t be deleted says why, and stands there again in its place ' + (await last(2)));
   server.keeps = null;
   await page.locator('#notice .act').click();
   // Meanwhile it was sent all the same, and the index is past it.
   await page.evaluate(() => { window.was = going.get('!lea:x')[1]; });
   server.outs.set(LEA, outsOf(LEA).slice(0, 1));
   await page.locator('.unsent').last().getByText('Delete').click();
-  check(await comes(async () => (await page.locator('#notice').innerText()).startsWith('It has been sent already.')) && await comes(async () => (await last()) === 'From another chat') && (await page.evaluate(() => going.get('!lea:x').length)) === 1, 'and if it is long gone, it doesn’t come back');
+  check(await comes(async () => (await page.locator('#notice').innerText()).startsWith('That message is already on its way, so it can’t be taken back.')) && await comes(async () => (await last()) === 'From another chat') && (await page.evaluate(() => going.get('!lea:x').length)) === 1, 'and if it is long gone, it doesn’t come back');
   await page.locator('#notice .act').click();
   // From a program that may no longer send messages as you: it waits for you.
   await tell(LEA, { asks: true, failed: '“Phone” may no longer send messages as you.' });
-  check((await below()) === 'Not sent. “Phone” may no longer send messages as you. Send Delete', 'what a program without a key has left there only you can send ' + (await below()));
+  check((await below()) === 'Not sent. “Phone” isn’t allowed to send messages as you any more. Send Delete', 'what a program without a key has left there only you can send ' + (await below()));
   await page.fill('#reply', 'Half a thought');
   await comes(() => keptIn(LEA) === 'Half a thought');
   await page.locator('.unsent').getByText('Send', { exact: true }).click();
   check(await comes(() => server.asked.at(-1) === 'again') && !(await below()) && keptIn(LEA) === 'Half a thought', 'and what stands in the field stays');
   // Corvy never got this one: trying it again leaves the field alone, too.
   await page.evaluate(() => { const o = { id: 'never', at: Date.now(), text: 'Never got there', to: null, failed: 'No.' }; setGoing('!lea:x', [o]); redrawSent('!lea:x'); });
-  await page.locator('.unsent').getByText('Try again').click();
+  await page.locator('.unsent').getByRole('button', { name: 'Try again' }).click();
   check(await comes(() => server.posts.at(-1).parts[0].id === 'never') && server.posts.at(-1).stays && keptIn(LEA) === 'Half a thought', 'nor does what is tried again take the draft with it');
   // Files that another program handed in are with Corvy's server already, and there is no copy
   // here: they show what they are, as soon as they are heard of.
@@ -331,17 +331,17 @@ export async function sending({ page, check, out, sent, chats, open, calls }) {
   await page.evaluate(() => going.clear());
   server.outs.delete(LEA);
   // The program that always runs has found that what was written down is broken.
-  server.lost = 'Corvy couldn’t read all of what you had written and not sent.';
+  server.lost = '{"no":"drafts-lost","because":"as it was, it is in outbox.sqlite"}';
   breaks();
   await page.evaluate(() => window.__heard.outbox({ payload: { trouble: true } }));
-  check(await comes(async () => (await page.locator('#notice').innerText()).startsWith(server.lost)) && await comes(() => keptIn(LEA) === 'Half a thought'), 'what another program finds broken the window says, and writes down again what stands in the field');
+  check(await comes(async () => (await page.locator('#notice').innerText()).startsWith('Some drafts are lost, and your last messages may not have been sent.')) && await comes(() => keptIn(LEA) === 'Half a thought'), 'what another program finds broken the window says, and writes down again what stands in the field');
   server.lost = null;
   await page.locator('#notice .act').click();
   // Here the window finds it out itself, by what is written in another chat.
   await open('Jonas');
-  breaks('Corvy couldn’t read all of it.');
+  breaks('{"no":"drafts-lost","because":"as it was, it is in outbox-2.sqlite"}');
   await page.fill('#reply', 'The other half');
-  check(await comes(async () => (await page.locator('#notice').innerText()).startsWith('Corvy couldn’t read all of it.')) && await comes(() => keptIn('!jonas:x') === 'The other half' && keptIn(LEA) === 'Half a thought'), 'and so does what stands in the fields of all other chats ' + keptIn(LEA));
+  check(await comes(async () => (await page.locator('#notice').innerText()).startsWith('Some drafts are lost, and your last messages may not have been sent.')) && await comes(() => keptIn('!jonas:x') === 'The other half' && keptIn(LEA) === 'Half a thought'), 'and so does what stands in the fields of all other chats ' + keptIn(LEA));
   await page.fill('#reply', '');
   await comes(() => !keptIn('!jonas:x'));
   await page.locator('#notice .act').click();
@@ -361,36 +361,36 @@ export async function sending({ page, check, out, sent, chats, open, calls }) {
   // After a restart the files are gone. What is left says so, and what it would send.
   const closed = { posted: true, failed: 'Corvy was closed before its files were here.', unsure: false, event_id: null };
   server.outs.set(LEA, [{ ...closed, id: 'a', at: Date.now(), text: 'From the lake', cut: true }, { ...closed, id: 'b', at: Date.now(), text: '', lost: true }]);
-  server.lost = 'Corvy couldn’t read all of what you had written and not sent.';
+  server.lost = '{"no":"drafts-lost","because":"as it was, it is in outbox.sqlite"}';
   await page.reload();
   await page.waitForSelector('.row');
-  check(await comes(async () => (await page.locator('#notice').innerText()).startsWith(server.lost)), 'if some of what was written can’t be read, it says so');
+  check(await comes(async () => (await page.locator('#notice').innerText()).startsWith('Some drafts are lost, and your last messages may not have been sent.')), 'if some of what was written can’t be read, it says so');
   server.lost = null;
   await page.locator('#notice .act').click();
   await open('Lea');
-  check((await below()) === 'Not sent. Corvy was closed before its files were here. Send only the words Delete|Not sent. Corvy was closed before its files were here. Delete' && (await last(2)) === 'From the lake|Files', 'files that a restart took are said to be gone, and that only the words would go ' + (await last(2)));
+  check((await below()) === 'Not sent. The files weren’t ready when Corvy was closed. Send only the words Delete|Not sent. The files weren’t ready when Corvy was closed. Delete' && (await last(2)) === 'From the lake|Files', 'files that a restart took are said to be gone, and that only the words would go ' + (await last(2)));
   await shot('13-files-gone.png');
   // Pressed as it still said "Try again": the words don't go without the file unasked.
   await page.evaluate((chat) => { going.get(chat)[0].cut = false; redrawSent(chat); }, LEA);
-  await page.locator('.unsent').getByText('Try again').click();
+  await page.locator('.unsent').getByRole('button', { name: 'Try again' }).click();
   check(await comes(async () => (await below()).includes('Send only the words')) && !outsOf(LEA)[0].event_id, 'if its file is gone since, it says so before anything goes ' + (await below()));
   await page.locator('.unsent').getByText('Send only the words').click();
-  check(await comes(async () => (await below()) === 'Not sent. Corvy was closed before its files were here. Delete') && outsOf(LEA)[0].failed === null, 'and then the words go');
+  check(await comes(async () => (await below()) === 'Not sent. The files weren’t ready when Corvy was closed. Delete') && outsOf(LEA)[0].failed === null, 'and then the words go');
   await page.evaluate(() => { going.clear(); });
   // Only the window was loaded anew: nobody fetches the files any more.
   server.outs.set(LEA, ['And these', 'And those'].map((text, i) => ({ id: 'c' + i, at: Date.now() + i, text, waits: true, failed: null, event_id: null })));
   const went = sent.length;
   await page.reload();
   await page.waitForSelector('.row');
-  const told = await comes(async () => (await page.locator('#notice').innerText()).includes('Nothing was sent. The files weren’t here yet.'));
+  const told = await comes(async () => (await page.locator('#notice').innerText()).includes('Lea Krause: Not sent, the files weren’t ready. Send it again.'));
   await open('Lea');
   check(told && (await page.inputValue('#reply')) === 'And these\nAnd those' && !outsOf(LEA).length && sent.length === went, 'what waited for files when the window was loaded anew is back in the field, in its order');
   await page.locator('#notice .act').click();
   await page.fill('#reply', '');
 
   // Rust can't write down what waits: it would be lost with Corvy.
-  await page.evaluate(() => window.__heard.outbox({ payload: { trouble: 'Corvy can’t write down what you send.' } }));
-  check((await page.locator('#notice').innerText()).startsWith('Corvy can’t write down what you send.'), 'if nothing can be written down, it says so');
+  await page.evaluate(() => window.__heard.outbox({ payload: { trouble: '{"no":"cant-save","because":"disk I/O error"}' } }));
+  check((await page.locator('#notice').innerText()).startsWith('Corvy can’t save what you send. Don’t quit until it is sent.'), 'if nothing can be written down, it says so');
   await page.locator('#notice .act').click();
 
   // Someone reads further up when a message comes: it is there once they are back.

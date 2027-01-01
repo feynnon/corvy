@@ -8,7 +8,7 @@
 
 const attached = new Map(); // chat → its cards, in the order they came
 const coming = new Map(); // chat → files that were let go or pasted and aren't cards yet
-const troubles = new Map(); // chat → what went wrong there, as sentences
+const troubles = new Map(); // chat → what went wrong there, each of words.js
 
 // The chat whose field is drawn: while another one loads still the one you see,
 // and none while the settings are there in its place.
@@ -23,7 +23,8 @@ const inOrder = (cards) => [...cards.filter(flat), ...cards.filter((f) => !flat(
 const size = (n) => (n < 1e6 ? `${Math.max(1, Math.round(n / 1e3))} KB` : n < 1e9 ? `${(n / 1e6).toFixed(1)} MB` : `${(n / 1e9).toFixed(1)} GB`);
 
 function trouble(chat, ...what) {
-  if (what.length) troubles.set(chat, what); else troubles.delete(chat);
+  const all = what.map((w) => why(w)).filter((w, i, all) => w.text && all.findIndex((x) => x.text === w.text) === i);
+  if (all.length) troubles.set(chat, all); else troubles.delete(chat);
   drawTrouble();
 }
 
@@ -52,7 +53,7 @@ async function bring(chat, from, one) {
   let came;
   try { came = await (one.soon ? ofMessages(chat, one.soon) : invoke('attach', { chatId: chat, from })); } catch (e) {
     if (from === 'drop') forgetDrop();
-    if (!one.off) trouble(chat, String(e));
+    if (!one.off) trouble(chat, e);
     return null;
   }
   if (one.off) { came.files.forEach(detach); return null; }
@@ -77,7 +78,7 @@ async function ofMessages(chat, soon) {
 // Past the field, for a message that goes by itself: all of them, or an error that says why not.
 async function passOn(chat, soon) {
   const came = await ofMessages(chat, soon);
-  if (came.errors.length) { came.files.forEach(detach); throw came.errors.join(' '); }
+  if (came.errors.length) { came.files.forEach(detach); throw why(came.errors[0]); }
   for (const f of came.files) makeReady(chat, f);
   return inOrder(came.files);
 }
@@ -95,7 +96,7 @@ async function makeReady(chat, f) {
     if (!cardsOf(chat).includes(f)) return false;
     drop(chat, [f.id]);
     detach(f);
-    trouble(chat, ...(troubles.get(chat) || []), String(e));
+    trouble(chat, ...(troubles.get(chat) || []), e);
     return false;
   }
   if (cardsOf(chat).includes(f)) drawFiles(); else redrawSent(chat);
@@ -135,7 +136,7 @@ function drawFiles() {
   if (box.sign === sign) return;
   box.sign = sign;
   const away = (f) => el('button', { type: 'button', class: 'away', 'aria-label': `Remove ${f.name}`, title: 'Remove', onclick: () => takeAway(chat, f) }, drawing('close'));
-  const how = (f) => (f.ready ? '' : f.percent > 0 ? `${f.percent} %` : 'Preparing…');
+  const how = (f) => (f.ready ? '' : f.percent > 0 ? `${f.percent} %` : words('preparing').text);
   const tile = (f) => {
     const src = 'media://localhost/' + encodeURIComponent('attached/' + f.id);
     const img = f.shows && !(f.picture && f.shows.naturalWidth === 0) ? f.shows : f.picture ? el('img', { alt: '', draggable: 'false', src }) : drawing(f.looks === 'video' ? 'video' : 'image');
@@ -149,7 +150,7 @@ function drawFiles() {
     drawing(f.looks === 'sound' ? 'audio' : 'file'), el('span', { class: 'name', text: f.name }), el('span', { class: 'how', text: how(f) || size(f.size) }), away(f));
   const tiles = all.filter(flat), lines = all.filter((f) => !flat(f));
   box.replaceChildren(...[tiles.length && el('div', { class: 'tiles' }, tiles.map(tile)), ...lines.map((f) => (f.looks === 'voice' ? recordingCard(f, away(f)) : line(f))), ...dictatedLines(chat), recordingLine(chat),
-    waits && el('div', { class: 'line', role: 'listitem' }, el('span', { class: 'how', role: 'status', text: 'Getting the files…' }),
+    waits && el('div', { class: 'line', role: 'listitem' }, el('span', { class: 'how', role: 'status', text: words('getting-files') }),
       el('button', { type: 'button', class: 'away', 'aria-label': 'Stop getting the files', title: 'Stop', onclick: () => callOff(chat) }, drawing('close')))].filter(Boolean));
   fit();
 }
@@ -160,9 +161,9 @@ function drawTrouble() {
   $('unsent')?.remove();
   if (!what || !$('reply')) return;
   $('reply').form.before(el('div', { class: 'error', id: 'unsent', role: 'alert' },
-    el('div', {}, what.map((w) => el('div', { text: w }))),
-    what.includes(NO_MICROPHONE) && el('button', { type: 'button', class: 'btn', text: 'Open System Settings', onclick: () => invoke('microphone_settings').catch((e) => notice(String(e), true)) }),
-    what.includes(NO_MODEL) && el('button', { type: 'button', class: 'btn', text: 'Open the Setting', onclick: () => settingsPage.open('voice-text') }),
+    el('div', {}, what.map((w) => el('div', { text: w, title: w.title }))),
+    what.some((w) => w.id === 'no-microphone') && el('button', { type: 'button', class: 'btn', text: 'Open System Settings', onclick: () => invoke('microphone_settings').catch((e) => notice(e, true)) }),
+    what.some((w) => w.id === 'no-model') && el('button', { type: 'button', class: 'btn', text: 'Open the Setting', onclick: () => settingsPage.open('voice-text') }),
     el('button', { type: 'button', class: 'act', 'aria-label': 'Dismiss', title: 'Dismiss', onclick: () => trouble(chat) }, drawing('close'))));
   fit();
 }
@@ -209,7 +210,7 @@ function startFiles() {
     if (!f || f.ready) return;
     f.percent = percent;
     const how = document.querySelector(sent ? `.unsent .how[data-id="${id}"]` : `#files [data-id="${id}"] .how`);
-    if (how) how.textContent = sent ? `Preparing… ${percent} %` : `${percent} %`;
+    if (how) how.textContent = sent ? words('preparing', { percent: `${percent} %` }) : `${percent} %`;
   });
   addEventListener('paste', onPasteFiles);
 }

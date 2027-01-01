@@ -7,6 +7,7 @@
 //! LOCAL_INBOX_MICROPHONE: a sound file that is "heard" instead, for tests;
 //! `denied` is a microphone Corvy may not use.
 
+use inbox::says::because;
 use inbox::sound;
 use serde_json::{json, Value};
 use std::ffi::OsString;
@@ -86,7 +87,7 @@ pub fn start(source: Source, id: &str, file: &Path, longest: u32, wanted: impl F
             let mic = match source.listen(&file) {
                 Ok(m) => m,
                 Err(e) => {
-                    let _ = started.send(Err(format!("The microphone could not be used: {e:#}.")));
+                    let _ = started.send(Err(because("microphone-failed", format!("{e:#}"))));
                     return;
                 }
             };
@@ -101,7 +102,7 @@ pub fn start(source: Source, id: &str, file: &Path, longest: u32, wanted: impl F
             }
         }
     });
-    start.recv().unwrap_or_else(|_| Err("The microphone could not be used.".into()))?;
+    start.recv().unwrap_or_else(|_| Err("microphone-failed".into()))?;
     *live = Some(Live { id: id.into(), stop, thread });
     Ok(())
 }
@@ -111,7 +112,7 @@ pub fn start(source: Source, id: &str, file: &Path, longest: u32, wanted: impl F
 const AWAKE_FOR: Duration = Duration::from_secs(600);
 const AWAKE: &str = "Corvy is recording what you say";
 
-pub const NOT_WANTED: &str = "The window was closed, so nothing was recorded.";
+pub const NOT_WANTED: &str = "not-wanted";
 
 /// Until it isn't to go on, or can't. Says why if nobody wanted it to end: `long`,
 /// `slept`, `locked`, `gone` if the microphone gives nothing any more, `silent` if

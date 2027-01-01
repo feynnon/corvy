@@ -19,6 +19,7 @@
 //   failed    why it wasn't sent; unsure: it may have been; lost: there is nothing to try
 //             again; cut: its files are gone, only the words could go; asks: it is from a
 //             program that may no longer send messages as you, so only you can send it
+//   by        the name of the program it is from, if it isn't from you
 const going = new Map();
 const lastHeard = new Map(); // chat → the number of the last thing Rust said about it
 const lastSent = new Map(); // chat → what you sent last, for the list, until the index has it
@@ -87,8 +88,8 @@ function drawAtEnd() {
 
 // Into several chats at once, past their fields (forward.js): what is written or waits
 // there stays. `soon`: makes the cards of the files that go; Rust gets those after this,
-// and holds a place for them until then. `unsay`: takes back that it is on its way.
-function sendPast(chats, text, soon, unsay) {
+// and holds a place for them until then.
+function sendPast(chats, text, soon) {
   const at = Date.now(), failed = new Map(); // chat → why
   const all = chats.map((chat) => {
     const press = pressNumber(at), cards = inOrder(soon()), place = { id: press, at, text, to: null, cards: [], waits: true };
@@ -118,10 +119,10 @@ function sendPast(chats, text, soon, unsay) {
       if (!goingIn(chat).includes(place)) return;
       giveUp(chat, place);
       redrawSent(chat);
-      failed.set(chat, String(e));
-      unsay();
-      const where = (why) => chats.filter((c) => failed.get(c) === why).map(titleOf).join(', ');
-      notice([...new Set(failed.values())].map((why) => `${where(why)}: Nothing was sent. ${why}`).join(' '), true);
+      failed.set(chat, why(e));
+      const reasons = [...failed.values()].filter((w, i, all) => all.findIndex((x) => x.text === w.text) === i);
+      const where = (w) => chats.filter((c) => failed.get(c)?.text === w.text).map(titleOf).join(', ');
+      notice(reasons.map((w) => words('not-sent-in', { chat: where(w), why: w })), true);
     });
   }
 }
@@ -134,7 +135,7 @@ async function withThem(chat, place, parts) {
   place.cards = [...place.cards, ...all.filter(Boolean).flat()];
   if (!all.every(Boolean)) {
     await takeBack(chat, [place], true);
-    if (here() !== chat) notice(`${titleOf(chat)}: Nothing was sent. ${(troubles.get(chat) || []).join(' ')}`, true);
+    if (here() !== chat) notice(words('not-sent-in', { chat: titleOf(chat), why: troubles.get(chat)?.[0] }), true);
     return;
   }
   fill(chat, place, parts());
@@ -174,12 +175,11 @@ const plainFile = ({ id, name, size, looks, picture, type, w, h, duration, words
 function hand(chat, outs, instead = null, stays = false) {
   const parts = outs.map((o) => ({ id: o.id, at: o.at, text: o.text, reply_to: o.to?.id ?? null, file: o.file ? plainFile(o.file) : null, waits: !!o.waits }));
   inTurn('post', { chatId: chat, parts, instead, stays }).then(heard, (e) => {
-    for (const o of outs) o.failed = sentence(String(e));
+    for (const o of outs) o.failed = String(e);
     failedIn(chat, outs[0]);
     redrawSent(chat);
   });
 }
-const sentence = (s) => (/[.!?]$/.test(s) ? s : s + '.');
 
 // Rust says how things stand in a chat: everything it has there, and what has
 // gone a moment ago. What it doesn't know yet is on its way to it.
@@ -211,10 +211,11 @@ const asSeen = (chat) => seenIn(chat).map((o) => JSON.stringify(asMessage(o))).j
 function failedIn(chat, o) {
   goingIn(chat).forEach((x) => { if (x.failed) x.toldSo = true; });
   if (here() === chat) return;
-  notice(`${titleOf(chat)}: ${howFailed(o)}`, true);
+  notice(words(o.unsure ? 'maybe-sent-in' : 'not-sent-in', { chat: titleOf(chat), why: why(o.failed, '') }), true);
 }
 const titleOf = (chat) => state.chats?.find((c) => c.chat_id === chat)?.title || forward.name(chat) || 'In another chat';
-const howFailed = (o) => `${o.unsure ? 'This may not have been sent' : 'Not sent'}. ${o.failed}`;
+// The reason only if it means something to you.
+const howFailed = (o) => words(o.unsure ? 'maybe-sent' : 'not-sent', { net: netName(state.info?.network), why: why(o.failed, '') });
 
 // These messages are in the index. Those that were drawn before make room.
 function areThere(chat, all) {
@@ -246,7 +247,7 @@ async function startOutbox(kept) {
   const left = [...going].map(([chat, outs]) => [chat, outs.filter((o) => o.waits && !o.late && !o.shown)]).filter(([, outs]) => outs.length);
   await kept;
   for (const [chat, outs] of left) await takeBack(chat, outs, true);
-  if (left.length) notice(`${left.map(([chat]) => titleOf(chat)).join(', ')}: Nothing was sent. The files weren’t here yet.`, true);
+  if (left.length) notice(words('files-late', { chat: left.map(([chat]) => titleOf(chat)).join(', ') }), true);
 }
 
 // --- trying again, and not at all ----------------------------------------------------------
@@ -258,7 +259,7 @@ async function tryAgain(chat, outs) {
   lookAgain(chat, outs);
   const known = outs.filter((o) => o.posted), rest = outs.filter((o) => !o.posted);
   if (rest.length) hand(chat, rest, null, true);
-  for (const o of known) await inTurn('again', { chatId: chat, id: o.id, cut: cut.get(o) }).then(heard, (e) => notice(String(e), true));
+  for (const o of known) await inTurn('again', { chatId: chat, id: o.id, cut: cut.get(o) }).then(heard, (e) => notice(e, true));
 }
 
 let mayStillGo = 0; // how often Rust said so of something that was taken back
@@ -292,12 +293,12 @@ async function takeBack(chat, all, keep) {
   // An earlier try may have arrived, though the answer didn't: only Rust knows that.
   let maybe = outs.some((o) => o.unsure);
   const heardSo = mayStillGo; // then that is what has to be read, and not this
-  const say = () => mayStillGo === heardSo && notice(`${keep ? 'Back in the field' : 'Deleted here'}. It may have been sent all the same.`);
+  const say = () => mayStillGo === heardSo && notice(words('maybe-gone'));
   for (const o of outs) {
     o.late?.forEach((one) => one.callOff());
     if (keep && known(o)) {
       let it;
-      try { it = await ask(o); } catch (e) { o.leaves = false; notice(String(e), true); continue; } // it is out already
+      try { it = await ask(o); } catch (e) { o.leaves = false; notice(e, true); continue; } // it is out already
       maybe ||= !!it?.unsure;
     } else if (known(o)) ask(o).then((it) => { if (it?.unsure && !maybe) say(); if (isRecording(o.file) && !o.lost) throwAway(chat, o.file); }, (e) => comesBack(chat, o, e));
     const { text, to } = seen.get(o);
@@ -322,8 +323,8 @@ async function takeBack(chat, all, keep) {
 
 // It couldn't be deleted: it is out already, or nothing can be written down. It stands there
 // again, as Rust has it, and if that is over, not any more.
-async function comesBack(chat, o, why) {
-  notice(String(why), true);
+async function comesBack(chat, o, e) {
+  notice(e, true);
   o.leaves = false;
   if (!arrived.has(o.id) && !goingIn(chat).includes(o)) setGoing(chat, [...goingIn(chat), o]);
   const all = await invoke('outbox').catch(() => []);
@@ -347,6 +348,7 @@ function lookAgain(chat, outs) {
 function redrawSent(chat) {
   if (here() === chat) { drawMessages(); stay(); }
   drawList();
+  if (settingsPage.isOpen()) programs.drawAnew(); // it says who left something here
 }
 
 // As the index will have it, so it is drawn by the same hands (app.js, album.js).
@@ -383,20 +385,20 @@ function belowSent(parts) {
   const mine = parts.filter((m) => m.out), outs = mine.map((m) => m.out), chat = state.shown, [o] = outs;
   const button = (text, run) => el('button', { type: 'button', text, onclick: run });
   if (o?.failed) {
-    return el('div', { class: 'unsent bad', role: 'alert' }, el('span', { text: howFailed(o) }), ' ',
+    return el('div', { class: 'unsent bad', role: 'alert' }, el('span', { text: howFailed(o), title: howFailed(o).title }), ' ',
       outs.some((x) => !x.lost) && button(anew(o), () => tryAgain(chat, outs.filter((x) => !x.lost))), ' ', button('Delete', () => takeBack(chat, mine)));
   }
   const slow = outs.filter(prepares);
   if (!slow.length) return null;
   const percent = slow.find((x) => x.file?.percent)?.file.percent;
-  return el('div', { class: 'unsent', role: 'status' }, el('span', { class: 'how', 'data-id': slow[0].file?.id, text: slow[0].waits ? 'Getting the files…' : percent ? `Preparing… ${percent} %` : 'Preparing…' }), ' ',
+  return el('div', { class: 'unsent', role: 'status' }, el('span', { class: 'how', 'data-id': slow[0].file?.id, text: slow[0].waits ? words('getting-files') : words('preparing', { percent: percent && `${percent} %` }) }), ' ',
     button('Cancel', () => takeBack(chat, mine.filter((m) => slow.includes(m.out)), true)));
 }
 
 const sentMenu = (m, at) => menu(at, 'Message', [
   m.out.failed && !m.out.lost && { text: anew(m.out), sign: 'front', run: () => tryAgain(state.shown, [m.out]) },
   at.link && links.row(at.link),
-  m.text && { text: 'Copy text', key: '⌘C', sign: 'copy', run: () => navigator.clipboard.writeText(m.text).catch((x) => notice(String(x), true)) },
+  m.text && { text: 'Copy text', key: '⌘C', sign: 'copy', run: () => navigator.clipboard.writeText(m.text).catch((x) => notice(x, true)) },
   m.out.failed ? { text: 'Delete', sign: 'close', run: () => takeBack(state.shown, [m]) }
     : onItsWay(m.out) && { text: 'Don’t send', sign: 'close', run: () => takeBack(state.shown, [m], true) },
 ].filter(Boolean));

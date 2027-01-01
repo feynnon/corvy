@@ -91,7 +91,7 @@ export async function reacting({ page, check, out, group, family, open, sent }) 
   await msg('$g4').locator('.react').click();
   await page.keyboard.press('1');
   await page.locator('#unsent').waitFor();
-  check((await page.locator('#unsent').innerText()) === refuse && (await page.locator('#unsent').getAttribute('role')) === 'alert' && await shows('$g4', '😂'), 'one that could not be sent says why, and the old one is back');
+  check((await page.locator('#unsent').innerText()) === 'That didn’t work. Try again.' && (await page.locator('#unsent div[title]').getAttribute('title')) === refuse && (await page.locator('#unsent').getAttribute('role')) === 'alert' && await shows('$g4', '😂'), 'one that could not be sent says so, and the old one is back');
   // Also when another chat is open by then.
   slow = 400;
   await msg('$g4').hover();
@@ -99,7 +99,7 @@ export async function reacting({ page, check, out, group, family, open, sent }) 
   await page.keyboard.press('1');
   await open('Jonas');
   await page.locator('#notice .bad').waitFor();
-  check((await text(page.locator('#notice'))).startsWith(`${family.title}: ${refuse}`) && !(await page.locator('#unsent').count()), 'also in another chat by then, with the name of the one it was for');
+  check((await text(page.locator('#notice'))).startsWith(`${family.title}: Your reaction wasn’t sent.`) && !(await page.locator('#unsent').count()), 'also in another chat by then, with the name of the one it was for');
   await page.locator('#notice button').click();
   // And when the settings are in its place.
   await open('Family');
@@ -108,7 +108,7 @@ export async function reacting({ page, check, out, group, family, open, sent }) 
   await page.keyboard.press('1');
   await page.keyboard.press('Meta+,');
   await page.locator('#notice .notice').waitFor({ timeout: 3000 }).catch(() => {});
-  check((await text(page.locator('#notice'))).startsWith(`${family.title}: ${refuse}`), 'and while the settings are open');
+  check((await text(page.locator('#notice'))).startsWith(`${family.title}: Your reaction wasn’t sent.`), 'and while the settings are open');
   await page.locator('#notice button').click({ timeout: 1000 }).catch(() => {});
   slow = 0;
   refuse = null;
@@ -266,22 +266,22 @@ export async function reacting({ page, check, out, group, family, open, sent }) 
   notices = [{ id: '$n1', text: '⚠️ Your ❤️ didn’t arrive: not connected' }];
   await page.evaluate(() => refreshMessages());
   check(await shows('$g1', '🎉') && (await page.evaluate(() => document.getElementById('msgs').scrollTop)) === 0, 'further up in a chat a reaction shows too, and nothing moves');
-  check((await page.locator('#unsent').innerText()) === notices[0].text, 'one that did not arrive says so there');
+  check((await page.locator('#unsent').innerText()) === 'Your ❤️ wasn’t sent.', 'one that did not arrive says so there');
   await page.evaluate(() => { document.getElementById('unsent').remove(); return refreshMessages(); });
   check((await page.locator('#unsent').count()) === 0, 'once');
 
   // A message of yours that the network refused, and then it is deleted. What the index
   // leaves out then is checked beside it (sync.rs).
-  const why = 'it is too long', saysIt = (times) => page.waitForFunction(([w, n]) => document.getElementById('chat').innerText.split(w).length - 1 === n, [why, times], { timeout: 3000 }).then(() => true, () => false);
+  const why = 'It is too long for this chat.', saysIt = (times) => page.waitForFunction(([w, n]) => document.getElementById('chat').innerText.split(w).length - 1 === n, [why, times], { timeout: 3000 }).then(() => true, () => false);
   const end = () => page.evaluate(() => { const box = document.getElementById('msgs'); box.scrollTop = box.scrollHeight; return refreshMessages(); });
   const top = () => page.waitForFunction(() => { const box = document.getElementById('msgs'); box.dispatchEvent(new Event('wheel')); box.scrollTop = 0; return !state.stick; });
   const mine = { id: '$no', from: 'me', at: new Date(Date.now() - 2000).toISOString(), text: 'Seven is fine' };
-  const line = { id: '$why', from: 'WhatsApp', kind: 'notice', at: new Date(Date.now() - 1000).toISOString(), text: `⚠️ Your message was not bridged: ${why}`, reply_to: { id: '$no', from: 'me', text: mine.text } };
+  const line = { id: '$why', from: 'WhatsApp', kind: 'notice', at: new Date(Date.now() - 1000).toISOString(), text: `⚠️ Your message was not bridged: the message is too long`, reply_to: { id: '$no', from: 'me', text: mine.text } };
   const refused = () => { group.push(mine, line); notices = [{ id: line.id, text: line.text }]; };
   const deleted = () => { group.splice(group.indexOf(mine), 2, { id: '$no', from: 'me', at: mine.at, deleted: true }); notices = []; };
   refused();
   await page.evaluate(() => refreshMessages());
-  check(await saysIt(1) && (await page.locator('#unsent').innerText()) === line.text, 'nor one that the network refused, while you read further up');
+  check(await saysIt(1) && (await page.locator('#unsent').innerText()) === `⚠️ Your message wasn’t sent. ${why}`, 'nor one that the network refused, while you read further up');
   await end();
   check(await saysIt(1) && (await msg('$why').count()) === 1 && (await page.locator('#unsent').count()) === 0, 'at the end it stands in the chat, and not above the field as well');
   deleted();
@@ -294,10 +294,10 @@ export async function reacting({ page, check, out, group, family, open, sent }) 
   await top();
   await page.evaluate(() => refreshMessages());
   check(await saysIt(1), 'further up it is said again for the next one');
-  await page.evaluate(() => trouble(state.shown, ...troubles.get(state.shown), 'A file was too large.'));
+  await page.evaluate(() => trouble(state.shown, ...troubles.get(state.shown), words('file-gone')));
   deleted();
   await page.evaluate(() => refreshMessages());
-  check(await saysIt(0) && (await page.locator('#unsent').innerText()) === 'A file was too large.' && (await page.evaluate(() => document.getElementById('msgs').scrollTop)) === 0, 'and goes there too, and nothing else with it');
+  check(await saysIt(0) && (await page.locator('#unsent').innerText()) === 'The file is gone. Add it again.' && (await page.evaluate(() => document.getElementById('msgs').scrollTop)) === 0, 'and goes there too, and nothing else with it');
   await page.evaluate(() => trouble(state.shown));
   group.pop();
 

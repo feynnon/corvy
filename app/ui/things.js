@@ -18,12 +18,12 @@ function passedOn(text = '') {
 // Whether it was passed on, and the words that stand below the thing itself: a
 // contact and a thing that is only named have theirs in it already.
 function saidOf(m) {
-  const [on, text] = passedOn(m.text);
+  const [on] = passedOn(m.text), text = wordsIn(m);
   if (isContact(m)) return [on, cardOf(m)[1]];
   return [on, absent(m) && m.kind === 'other' ? text.split('\n').slice(1).join('\n') : text];
 }
 
-const wordsIn = (m) => passedOn(m?.text)[1];
+const wordsIn = (m) => (m?.kind === 'notice' && fromBridge(m.text)?.text) || passedOn(m?.text)[1];
 const passedOnLine = () => el('div', { class: 'on' }, drawing('reply'), 'Forwarded'); // the arrow of an answer, turned round
 
 // --- what isn't here -----------------------------------------------------------------

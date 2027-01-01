@@ -3,6 +3,6 @@
 <plist version="1.0">
 <dict>
   <key>NSMicrophoneUsageDescription</key>
-  <string>For what you dictate, and for voice messages if you turn those on. Corvy listens only while it says so in the window, and what it hears stays on this Mac unless you send it.</string>
+  <string>To dictate and record voice messages. What you say stays on this Mac unless you send it.</string>
 </dict>
 </plist>

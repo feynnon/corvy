@@ -223,7 +223,7 @@ read. The door gives it a name; the same again gives the same path.
   sentences.
 - **`trouble`**: why some are missing, a sentence for each file that can't be read.
 - `set` to what it is already changes nothing and is `ok`. What it changes counts at once, also
-  in an open window. There it says "Changed by “Name”", with *Undo*.
+  in an open window. There it says "“Name” changed this", with *Undo*.
 - Nothing is said by itself when a setting changes: ask when they are shown.
 
 ## Accounts

@@ -62,7 +62,7 @@ const viewer = (() => {
       whole(s);
     });
     what.addEventListener('error', () => {
-      if (s.what === what) s.room.replaceChildren(el('div', { class: 'att', text: video ? 'This video can’t be played here. Save it to open it in another app.' : 'This picture can’t be shown.' }));
+      if (s.what === what) s.room.replaceChildren(el('div', { class: 'att', text: words(video ? 'cant-play' : 'cant-show') }));
     });
     if (video) what.addEventListener('play', hush);
     else what.addEventListener('click', (e) => {

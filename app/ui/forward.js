@@ -19,11 +19,11 @@ const forward = (() => {
   const TILES = 3;
   // Why something can't go: beside its line in the menu, and as a sentence.
   const NOT = {
-    absent: ['Not on this Mac', 'That isn’t on this Mac, so it can’t be forwarded.'],
-    once: ['Only to be seen once', 'That was meant to be seen once, so it can’t be forwarded.'],
-    moves: ['Only works in WhatsApp', 'This sticker only works in WhatsApp, so it can’t be forwarded.'],
-    live: ['Can’t leave its chat', 'A live location can’t be forwarded.'],
-    empty: ['Nothing in it', 'There is nothing in that message that could be forwarded.'],
+    absent: ['Not on this Mac', 'forward-absent'],
+    once: ['Only to be seen once', 'forward-once'],
+    moves: ['Only works in WhatsApp', 'forward-moves'],
+    live: ['Can’t leave its chat', 'forward-live'],
+    empty: ['Nothing in it', 'forward-empty'],
   };
 
   // --- what goes on ------------------------------------------------------------------
@@ -32,7 +32,7 @@ const forward = (() => {
     const all = inside(standsAt(m.id)?.closest('.msg'));
     return all.filter(shareable).length > 1 && all.some((x) => x.id === m.id) ? all : [m];
   };
-  const why = (m) => (m.place?.live ? 'live' : absent(m) ? 'absent' : m.attachment?.once ? 'once' : typeOf(m) === 'application/was' ? 'moves' : null);
+  const isnt = (m) => (m.place?.live ? 'live' : absent(m) ? 'absent' : m.attachment?.once ? 'once' : typeOf(m) === 'application/was' ? 'moves' : null);
   // Two bridges write a name above what had been forwarded already: Telegram's does, also
   // above an answer to another chat, and quotes the rest; LinkedIn's does, and has a line of
   // the network below it. Nobody wrote any of that, and it stays here.
@@ -50,7 +50,7 @@ const forward = (() => {
   // `files`: the messages whose files go. `text`: what goes without being asked for.
   // `words`: what was written with the files; that goes only if you want it to.
   function goods(all) {
-    const files = all.filter((m) => m.attachment && !m.deleted), [m] = files.length ? files : all, not = all.length === 1 && why(m);
+    const files = all.filter((m) => m.attachment && !m.deleted), [m] = files.length ? files : all, not = all.length === 1 && isnt(m);
     if (not) return { not: NOT[not] };
     const said = all.map((x) => (x.transcript || (x.attachment && playable(x)) ? '' : unnamed(isContact(x) ? cardOf(x)[1] : wordsIn(x)))).filter(Boolean).join('\n');
     if (m.place) return { files: [], text: [m.place.name, m.place.address, m.place.at && `https://maps.google.com/?q=${m.place.at.join(',')}`].filter(Boolean).join('\n'), words: m.place.words || '' };
@@ -127,7 +127,7 @@ const forward = (() => {
 
   function open(all) {
     const what = goods(all);
-    if (what.not) { notice(what.not[1]); return; }
+    if (what.not) { notice(words(what.not[1])); return; }
     if (!box) make();
     closeMenu();
     textCard.close();
@@ -150,7 +150,7 @@ const forward = (() => {
       const known = new Set(chats.map((c) => c.chat_id));
       chats = touched ? [...chats, ...all.filter((c) => !known.has(c.chat_id))] : inTurnOf(all);
       draw();
-    }, (e) => { if (still() && !chats.length) list.replaceChildren(el('div', { class: 'error', text: String(e) })); });
+    }, (e) => { if (still() && !chats.length) list.replaceChildren(failedHere(e, 'list-failed')); });
     if (now.files.length) invoke('refusals', { messageIds: now.files.map((m) => m.id) }).then((said) => {
       if (!still()) return;
       refused = said || {};
@@ -180,7 +180,7 @@ const forward = (() => {
     fits = found(field.value);
     const can = fits.filter((c) => !refused[c.chat_id]);
     if (!can.some((c) => c.chat_id === on)) on = can[0]?.chat_id ?? null;
-    list.replaceChildren(...fits.slice(0, shown).map(goal), ...(fits.length ? [] : [el('div', { class: 'empty', text: chats.length ? 'No chat has that name.' : 'No chats yet.' })]));
+    list.replaceChildren(...fits.slice(0, shown).map(goal), ...(fits.length ? [] : [el('div', { class: 'empty', text: words(chats.length ? 'no-such-chat' : 'no-chats') })]));
     list.classList.toggle('several', !!picked.size);
     light(on);
     drawFoot();
@@ -269,12 +269,11 @@ const forward = (() => {
   }
 
   function send() {
-    const what = now, all = [...picked], n = all.length;
+    const what = now, all = [...picked];
     over = performance.now() + 400;
     close();
     viewer.close();
-    const says = toast(n > 1 ? `On its way to ${n} chats` : `On its way to ${titleOf(all[0])}`);
-    sendPast(all, textOf(what), () => what.files.map(card), says);
+    sendPast(all, textOf(what), () => what.files.map(card));
   }
 
   // --- dragged onto a chat ---------------------------------------------------------------------
@@ -286,7 +285,7 @@ const forward = (() => {
     const m = e.target.matches?.('#msgs img') && messages.get(e.target.closest('.tile[id], .msg'));
     clearTimeout(forgets);
     ended = false;
-    carried = m && quotable(m) && !why(m) ? m : null;
+    carried = m && quotable(m) && !isnt(m) ? m : null;
   });
   // The page hears that it ended before Corvy says where: it is still over the window then,
   // and macOS may be writing the picture down first. If it then hears that nothing is over

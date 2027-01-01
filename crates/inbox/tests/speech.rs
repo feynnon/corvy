@@ -206,7 +206,7 @@ fn the_model_is_loaded_once_and_nothing_about_the_user_goes_along() {
     let meetings = mac.at("Library/Application Support/org.sokki.app/meetings");
     std::fs::create_dir_all(&meetings).unwrap();
     std::fs::write(meetings.join("index.json"), r#"[{"status":{"kind":"processing"}}]"#).unwrap();
-    assert!(mac.settings().contains("Loads what it takes to understand speech, once: 0 of 0 MB"), "{}", mac.settings());
+    assert!(mac.settings().contains("Downloading what it needs: 0 of 0 MB"), "{}", mac.settings());
     for _ in 0..2 {
         // The stand-in for the program can't write anything down.
         assert!(mac.run(&["voice"]).unwrap_err().contains("no voice message can be written down now"));
@@ -214,7 +214,7 @@ fn the_model_is_loaded_once_and_nothing_about_the_user_goes_along() {
     }
     let host = mac.address.trim_start_matches("http://");
     assert_eq!(mac.asked(), [format!("GET /speech/model.gguf HTTP/1.1\r\nHost: {host}\r\nUser-Agent: Corvy\r\nAccept: */*\r\n\r\n")]);
-    assert!(mac.settings().contains("Waits: nothing can be written down right now"), "{}", mac.settings());
+    assert!(mac.settings().contains("Nothing can be written down right now"), "{}", mac.settings());
 }
 
 #[test]
@@ -225,12 +225,12 @@ fn it_goes_on_where_it_stopped() {
         let why = mac.run(&["voice"]).unwrap_err();
         assert!(why.contains("the speech model could not be loaded"), "{why}");
         assert_eq!(mac.here(), (None, Some(part)));
-        assert!(mac.settings().contains("couldn’t be loaded from GitHub"), "{}", mac.settings());
+        assert!(mac.settings().contains("The download didn’t work"), "{}", mac.settings());
     }
     mac.run(&["voice"]).unwrap_err();
     assert_eq!(mac.here(), (Some(SIZE as u64), None));
     assert!(mac.asked()[2].contains("Range: bytes=200000-\r\n"));
-    assert!(!mac.settings().contains("GitHub. Corvy tries again"), "{}", mac.settings());
+    assert!(!mac.settings().contains("The download didn’t work"), "{}", mac.settings());
 }
 
 #[test]
@@ -264,10 +264,10 @@ fn what_cannot_be_loaded_now_waits() {
     let huge = format!("{}/speech/model.gguf {} {}", mac.address, 1u64 << 60, mac.sha256);
     mac.server.lock().unwrap().code = Some(404);
     assert!(mac.run(&["voice"]).unwrap_err().contains("404"));
-    assert!(mac.settings().contains("couldn’t be loaded from GitHub. Corvy tries again every 15 minutes"), "{}", mac.settings());
-    assert!(!voice(away.clone()) && says(away).contains("couldn’t be loaded from GitHub"));
+    assert!(mac.settings().contains("The download didn’t work. Check your internet connection"), "{}", mac.settings());
+    assert!(!voice(away.clone()) && says(away).contains("The download didn’t work"));
     let asked = mac.asked().len();
-    assert!(!voice(huge.clone()) && says(huge).contains("the disk is too full"));
+    assert!(!voice(huge.clone()) && says(huge).contains("Your disk is too full"));
     assert_eq!(mac.asked().len(), asked, "without room for it, nobody is asked");
     let waits = Store::open(&mac.at("index.sqlite")).unwrap().next_voice_message(jiff::Timestamp::now().as_second()).unwrap();
     assert_eq!(waits.unwrap().0, "$a");
@@ -309,7 +309,7 @@ fn it_stops_loading_what_nobody_needs_any_more() {
     // Another one doesn't write into the same file, and that is no failure.
     let why = mac.run(&["voice"]).unwrap_err();
     assert!(why.contains("being loaded already, 0 of 0 MB are here"), "{why}");
-    assert!(mac.settings().contains("Loads what it takes"), "{}", mac.settings());
+    assert!(mac.settings().contains("Downloading what it needs"), "{}", mac.settings());
 
     mac.run(&["settings", "voice-text", "off"]).unwrap();
     mac.gives_later(200_000);
@@ -337,7 +337,7 @@ fn over_a_phone_it_is_loaded_only_if_the_user_says_so() {
     };
     let why = run(&["voice"]);
     assert!(why.contains("the network is a phone’s or saves data") && why.contains("voice --load"), "{why}");
-    assert!(run(&["settings", "voice-text"]).contains("Waits for the next Wi-Fi"));
+    assert!(run(&["settings", "voice-text"]).contains("Waits for a connection without a data limit"));
     assert!(mac.asked().is_empty());
     // Also when it looks at the network again.
     mac.gives(100_000);
@@ -354,7 +354,7 @@ fn over_a_phone_it_is_loaded_only_if_the_user_says_so() {
     // Over another network it goes by itself, and nothing is left of that.
     let mac = Mac::new();
     let index = mac.service_over("1");
-    assert!(within(60, || mac.settings().contains("Waits for the next Wi-Fi")));
+    assert!(within(60, || mac.settings().contains("Waits for a connection without a data limit")));
     std::thread::sleep(std::time::Duration::from_secs(1));
     assert!(mac.asked().is_empty() && mac.here() == (None, None));
     drop(index);
@@ -378,19 +378,19 @@ fn it_also_stops_when_the_network_becomes_a_phones() {
     mac.gives_later(200_000);
     let why = String::from_utf8(by_hand.wait_with_output().unwrap().stderr).unwrap();
     assert!(why.contains("the network is a phone’s or saves data") && !why.contains("turned off"), "{why}");
-    assert!(half(&mac) && mac.settings().contains("Waits for the next Wi-Fi"), "{:?} {}", mac.here(), mac.settings());
+    assert!(half(&mac) && mac.settings().contains("Waits for a connection without a data limit"), "{:?} {}", mac.here(), mac.settings());
 
     becomes("0");
     let _index = mac.service_over(network.to_str().unwrap());
-    assert!(within(60, || mac.asked().len() == 2 && !mac.settings().contains("Wi-Fi")));
+    assert!(within(60, || mac.asked().len() == 2 && !mac.settings().contains("Waits for a connection")));
     becomes("1");
     mac.gives_later(290_000);
-    assert!(within(60, || mac.settings().contains("Waits for the next Wi-Fi")), "{}", mac.settings());
+    assert!(within(60, || mac.settings().contains("Waits for a connection without a data limit")), "{}", mac.settings());
     assert!(half(&mac));
     mac.gives(usize::MAX);
     becomes("0");
     assert!(within(60, || mac.here() == (Some(SIZE as u64), None)), "{:?}", mac.here());
-    assert!(!mac.settings().contains("Wi-Fi") && mac.asked()[2].contains("Range: bytes="));
+    assert!(!mac.settings().contains("Waits for a connection") && mac.asked()[2].contains("Range: bytes="));
 }
 
 /// A disk can break a file and keep its size. Then nothing could be written down for ever.
@@ -406,7 +406,7 @@ fn a_broken_model_is_loaded_again() {
     assert!(why.contains("was broken") && !model.exists(), "{why}");
     mac.run(&["voice", "--load"]).unwrap();
     assert_eq!(std::fs::read(&model).unwrap(), mac.server.lock().unwrap().model);
-    assert!(!mac.settings().contains("Waits"), "the new one isn't blamed: {}", mac.settings());
+    assert!(!mac.settings().contains("Nothing can be written down"), "the new one isn't blamed: {}", mac.settings());
 }
 
 /// Sokki is there and can't: then Corvy gets ready to do it.
@@ -431,7 +431,7 @@ fn a_sokki_that_failed_is_not_forgotten_over_that() {
     let why = mac.run(&["voice"]).unwrap_err();
     assert!(why.contains("404") && why.contains("no ffmpeg"), "both reasons: {why}");
     let all: serde_json::Value = serde_json::from_str(&mac.run(&["settings", "voice-text", "--json"]).unwrap()).unwrap();
-    assert!(all.to_string().contains("Waits: Sokki can’t write anything down right now") && all.to_string().contains("open-sokki"), "{all}");
+    assert!(all.to_string().contains("Sokki can’t write anything down right now") && all.to_string().contains("open-sokki"), "{all}");
     mac.sokki(true);
     assert_eq!(mac.run(&["voice"]).unwrap(), "1 steps done");
 }

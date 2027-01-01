@@ -57,7 +57,7 @@ pub const SWITCHES: [Switch; 7] = [
         name: "voice-text",
         part: MESSAGES,
         title: "Write down voice messages",
-        about: "On this Mac. The words stand below the sound, and search finds them. What it takes to understand speech is loaded once, 550 MB from GitHub, for dictating too, unless Sokki does it.",
+        about: "The words show below the sound, and search finds them. This happens on this Mac. It downloads 550 MB from GitHub once, unless you have Sokki.",
         field: |s| &mut s.voice_text,
         guard: None,
     },
@@ -65,7 +65,7 @@ pub const SWITCHES: [Switch; 7] = [
         name: "voice-check",
         part: MESSAGES,
         title: "Check voice messages with Claude",
-        about: "Finds misheard words and looks names up on the web. The text of voice messages, the names in the chat and the words in Sokki’s dictionary then go to Anthropic. Chats kept from agents stay out of it.",
+        about: "Corrects misheard words. The text of voice messages, the names in the chat and the words in Sokki’s dictionary go to Anthropic, and names are looked up on the web. Chats kept from agents are left out.",
         field: |s| &mut s.ask_claude,
         guard: Some(Guard {
             now: "Voice messages are now checked with Claude",
@@ -77,7 +77,7 @@ pub const SWITCHES: [Switch; 7] = [
         name: "voice-record",
         part: MESSAGES,
         title: "Record voice messages",
-        about: "Puts Voice (⇧⌘D) beside Dictate (⌘D) in chats that take voice messages. Off, because text is kinder to whoever gets it: they can read it anywhere and find it again.",
+        about: "Adds the button Voice (⇧⌘D) in chats that take voice messages.",
         field: |s| &mut s.record_voice,
         guard: None,
     },
@@ -85,7 +85,7 @@ pub const SWITCHES: [Switch; 7] = [
         name: "picture-text",
         part: MESSAGES,
         title: "Read the text in pictures",
-        about: "On this Mac. Search then finds it.",
+        about: "Search then finds it. This happens on this Mac.",
         field: |s| &mut s.picture_text,
         guard: None,
     },
@@ -93,7 +93,7 @@ pub const SWITCHES: [Switch; 7] = [
         name: "sort-chats",
         part: CHATS,
         title: "Sort new chats into Work and Private",
-        about: "On this Mac, once an hour. What you sorted yourself stays where it is.",
+        about: "Once an hour, on this Mac. What you sorted yourself stays where it is.",
         field: |s| &mut s.sort_chats,
         guard: None,
     },
@@ -101,7 +101,7 @@ pub const SWITCHES: [Switch; 7] = [
         name: "maps",
         part: CHATS,
         title: "Show places on a map",
-        about: "Loads the map around a place from OpenFreeMap, a free service, when you look at it. The service learns your internet address and the area, 4 to 20 kilometres across, but not the place, the chat or who sent it. Whoever sent a place can find out that it was looked at, and near which large city. Turned off, the maps on this Mac are deleted.",
+        about: "Loads the map from OpenFreeMap, a free service, when you look at a place. It learns your internet address and the area, 4 to 20 km across, but not the place, the chat or who sent it. Who sent the place can find out that you looked, and near which large city. Turning this off deletes the maps on this Mac.",
         field: |s| &mut s.maps,
         guard: Some(Guard {
             now: "Places are now shown on a map",
@@ -113,7 +113,7 @@ pub const SWITCHES: [Switch; 7] = [
         name: "updates",
         part: APP,
         title: "Look for a new version every day",
-        about: "Asks GitHub which one is the newest. Nothing about you goes along.",
+        about: "Asks GitHub. Nothing about you is sent.",
         field: |s| &mut s.look_for_updates,
         guard: None,
     },
@@ -419,7 +419,7 @@ pub fn notices(r: &Reader) -> Result<Vec<Value>> {
 fn waits(name: &str, store: &Store) -> Option<(Cow<'static, str>, &'static str)> {
     let there = sokki::app_there();
     let get = if there { "open-sokki" } else { "get-sokki" };
-    let old = "Starts as soon as Sokki is up to date. The one on this Mac is too old.";
+    let old = "Sokki on this Mac is too old. Update it, then this starts.";
     let on = Settings::load();
     let says = |why: &'static str, helps| Some((Cow::from(why), helps));
     match name {
@@ -427,41 +427,41 @@ fn waits(name: &str, store: &Store) -> Option<(Cow<'static, str>, &'static str)>
             Speech::Works => None,
             // First of all what the user can do something about.
             Speech::Loading(have, all, None) if sokki::transcriber().is_some() => Some((
-                format!("Sokki can’t write anything down right now. Open it to see whether it needs an update or is still loading something. Meanwhile Corvy loads what it takes to do it itself, once: {} of {} MB are here.", have / 1_000_000, megabytes(all)).into(),
+                format!("Sokki can’t write anything down right now. Open it to see why. Corvy is downloading what it needs to do it without Sokki: {} of {} MB.", have / 1_000_000, megabytes(all)).into(),
                 "open-sokki",
             )),
             Speech::Loading(..) | Speech::Stuck if sokki::transcriber().is_some() => says(
-                "Waits: Sokki can’t write anything down right now. Open it to see whether it needs an update or is still loading something. Corvy tries again every 15 minutes.",
+                "Sokki can’t write anything down right now. Open it to see why.",
                 "open-sokki",
             ),
             Speech::Loading(have, all, None) => {
-                Some((format!("Loads what it takes to understand speech, once: {} of {} MB are here.", have / 1_000_000, megabytes(all)).into(), ""))
+                Some((format!("Downloading what it needs: {} of {} MB.", have / 1_000_000, megabytes(all)).into(), ""))
             }
             Speech::Loading(_, _, Some(Pause::Metered)) => says(
-                "Waits for the next Wi-Fi: what it takes to understand speech has 550 MB, too much for a phone’s hotspot or Low Data Mode. Corvy then loads it by itself. `corvy voice --load` does it now.",
+                "Waits for a connection without a data limit to download 550 MB.",
                 "",
             ),
             Speech::Loading(..) if !crate::speech::fits() => {
-                says("Waits: the disk is too full for what it takes to understand speech, 550 MB. Corvy tries again every 15 minutes.", "")
+                says("Your disk is too full for what this needs. Make about 2 GB of room.", "")
             }
             Speech::Loading(..) => {
-                says("Waits: what it takes to understand speech couldn’t be loaded from GitHub. Corvy tries again every 15 minutes and goes on where it stopped.", "")
+                says("The download didn’t work. Check your internet connection. Corvy keeps trying.", "")
             }
-            Speech::Stuck => says("Waits: nothing can be written down right now. Maybe the disk is full. Corvy tries again every 15 minutes.", ""),
+            Speech::Stuck => says("Nothing can be written down right now. Check whether your disk is full.", ""),
             Speech::Nobody => says(if there { old } else { "Needs Sokki, a free app that writes down what is said on this Mac." }, get),
         },
         "voice-check" if sokki::transcriber().is_none() => says("Needs Sokki, a free app that looks for such words with your Claude.", if there { get } else { "get-sokki" }),
-        "voice-check" if !on.voice_text => says("Voice messages aren’t written down now, so there is nothing to check.", ""),
+        "voice-check" if !on.voice_text => says("Turn on “Write down voice messages” first.", ""),
         "voice-check" if sokki::tidier().is_none() => says(old, "open-sokki"),
         "voice-check" if on.ask_claude && crate::claude_failed(store) => says(
-            "Waits: Claude didn’t answer the last time. It isn’t installed on this Mac, nobody is signed in to it, or its limit is reached. Until then the text stays as it was written down.",
+            "Claude didn’t answer last time. Check that it is installed on this Mac, that you are signed in, and that its limit isn’t reached.",
             "",
         ),
         "sort-chats" if sokki::Model::installed().is_none() && !sokki::model_fits() => {
-            says("Not on this Mac: the language model for it needs Apple silicon and 12 GB of memory. You sort chats yourself.", "")
+            says("Not on this Mac: it needs Apple silicon and 12 GB of memory.", "")
         }
         "sort-chats" if sokki::Model::installed().is_none() => {
-            says(if there { "Needs the language model that Sokki loads for meetings." } else { "Needs Sokki, a free app, and its language model on this Mac." }, get)
+            says(if there { "Needs the language model Sokki uses for meetings. Load it there." } else { "Needs Sokki, a free app, and its language model on this Mac." }, get)
         }
         _ => None,
     }
@@ -517,7 +517,7 @@ pub fn list(r: &Reader) -> Result<(Vec<Value>, Vec<String>)> {
                     "on": !access.networks.contains(&n),
                     "usually": true,
                     "title": format!("Agents may read {}", network_name(&n)),
-                    "about": "Off: they see nothing of it, neither chats nor people. A chat you kept from them yourself stays hidden either way.",
+                    "about": "If this is off, they see none of its chats or people. Chats you kept from them one by one stay hidden either way.",
                     "part": ACCOUNTS,
                     "network": n,
                     "protects_you": true,

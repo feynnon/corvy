@@ -34,6 +34,7 @@ pub mod programs;
 pub mod query;
 pub mod react;
 mod renew;
+pub mod says;
 pub mod settings;
 pub mod setup;
 pub mod sender;
@@ -464,7 +465,7 @@ fn at_once() -> Vec<Writer> {
 pub enum NoDictation {
     /// The speech model isn't here, and isn't loaded either: `voice-text` is off.
     Off,
-    /// As a sentence for the user.
+    /// As a word for the window (`says`).
     Because(String),
 }
 
@@ -476,15 +477,15 @@ pub fn can_dictate(store: &Store) -> Result<(), NoDictation> {
     }
     let because = |why: String| Err(NoDictation::Because(why));
     if !writers().is_empty() {
-        return because("Sokki is busy with a meeting and can’t write down anything else until that is done. Dictate again then.".into());
+        return because("sokki-busy".into());
     }
     match speech::loading().filter(|_| !sokki::chosen()) {
-        None => because("Nobody on this Mac can write down what is said.".into()),
+        None => because("cant-dictate".into()),
         Some(_) if !Settings::load().voice_text => Err(NoDictation::Off),
-        Some(_) if !speech::fits() => because("Dictating needs a speech model, and the disk is too full for it. Corvy tries again every 15 minutes.".into()),
-        Some(_) if paused(store) == Some(Pause::Metered) => because("You can’t dictate yet: it takes a speech model of 550 MB, too much for a phone’s hotspot or Low Data Mode. Corvy loads it by itself on the next Wi-Fi.".into()),
-        Some(_) if paused(store).is_some() => because("Dictating needs a speech model, and it couldn’t be loaded from GitHub. Corvy tries again every 15 minutes and goes on where it stopped.".into()),
-        Some((have, all)) => because(format!("Corvy is still loading what it takes to understand speech: {} of {} MB are here. Dictate once it is.", have / 1_000_000, speech::megabytes(all))),
+        Some(_) if !speech::fits() => because("model-disk".into()),
+        Some(_) if paused(store) == Some(Pause::Metered) => because("model-wifi".into()),
+        Some(_) if paused(store).is_some() => because("model-failed".into()),
+        Some((have, all)) => because(says::no("model-loading", serde_json::json!({ "have": have / 1_000_000, "all": speech::megabytes(all) }))),
     }
 }
 
@@ -495,13 +496,13 @@ pub fn write_down_dictated(sound: &std::path::Path) -> Result<String, NoDictatio
     let longest = std::time::Duration::from_secs(60 + std::fs::metadata(sound).map_or(0, |m| m.len()) / 96_000 * 2);
     let writers = at_once();
     if writers.is_empty() {
-        can_dictate(&Store::open_read(&config::index_path()).map_err(|e| NoDictation::Because(format!("{e:#}")))?)?;
+        can_dictate(&Store::open_read(&config::index_path()).map_err(|e| NoDictation::Because(says::because("not-written-down", format!("{e:#}"))))?)?;
     }
-    let (mut why, mut failed) = ("Nobody on this Mac can write it down right now.", Vec::new());
+    let (mut why, mut failed) = ("not-written-down".to_string(), Vec::new());
     for writer in writers {
         let (words, who) = match &writer {
-            Writer::Sokki(program) => (sokki::transcribe(program, sound, longest), "Sokki couldn’t write it down. Open Sokki to see whether it needs an update or is still loading something."),
-            Writer::Corvy => (std::fs::read(sound).map_err(Into::into).and_then(|sound| speech::transcribe(&sound, longest, true)), "It couldn’t be written down."),
+            Writer::Sokki(program) => (sokki::transcribe(program, sound, longest), "sokki-failed"),
+            Writer::Corvy => (std::fs::read(sound).map_err(Into::into).and_then(|sound| speech::transcribe(&sound, longest, true)), "not-written-down"),
         };
         match words {
             Ok(words) => {
@@ -510,13 +511,13 @@ pub fn write_down_dictated(sound: &std::path::Path) -> Result<String, NoDictatio
             }
             Err(e) => {
                 eprintln!("what was dictated could not be written down: {e:#}");
-                why = who;
+                why = says::because(who, format!("{e:#}"));
                 failed.push(writer);
             }
         }
     }
     look_into(failed, None);
-    Err(NoDictation::Because(why.into()))
+    Err(NoDictation::Because(why))
 }
 
 /// Notes who of them can write down nothing at all, for then Corvy gets ready to do it

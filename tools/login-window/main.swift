@@ -124,7 +124,7 @@ final class CookieLogin: NSObject, WKScriptMessageHandler, WKNavigationDelegate,
     let window: NSWindow
     var timer: Timer?
     let closer = Closer()
-    let status = NSTextField(labelWithString: "Log in here. This window closes by itself once you're connected.")
+    let status = NSTextField(labelWithString: "Log in here. This window closes by itself.")
     var popups: [Popup] = []
     /// When the page that means "logged in" first showed.
     var reachedAt: Date?
@@ -223,7 +223,7 @@ final class CookieLogin: NSObject, WKScriptMessageHandler, WKNavigationDelegate,
 
     func webView(_ w: WKWebView, didFailProvisionalNavigation n: WKNavigation!, withError e: Error) {
         note("page did not load: \((e as NSError).domain) \((e as NSError).code)")
-        if reachedAt == nil { status.stringValue = "The page didn't load. Check your connection, then close this window and try again." }
+        if reachedAt == nil { status.stringValue = "The page didn't load. Check your internet connection, close this window and try again." }
     }
 
     func matches(_ re: NSRegularExpression?, _ s: String) -> Bool {
@@ -291,7 +291,7 @@ final class CookieLogin: NSObject, WKScriptMessageHandler, WKNavigationDelegate,
             note("loading the second page")
             web.load(URLRequest(url: u))
         } else if waited > 60 {
-            status.stringValue = "You're logged in, but the site didn't send what the bridge needs. Please close this window."
+            status.stringValue = "Logging in didn't work. Close this window and try again."
         }
     }
 

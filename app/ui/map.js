@@ -70,8 +70,8 @@ const map = (() => {
     while (at.i < at.end) out.push(number(b, at));
     return out;
   }
-  const words = new TextDecoder();
-  const value = (b) => { let v; read(b, (n, x) => { v = n === 1 ? words.decode(x) : typeof x === 'number' ? x : undefined; }); return v; };
+  const utf8 = new TextDecoder();
+  const value = (b) => { let v; read(b, (n, x) => { v = n === 1 ? utf8.decode(x) : typeof x === 'number' ? x : undefined; }); return v; };
 
   // The lines of one shape, in the square's own measure. What lies far outside
   // is brought near.
@@ -122,9 +122,9 @@ const map = (() => {
       let called = '', extent = EXTENT;
       const [features, keys, values] = [[], [], []];
       read(layer, (n, x) => {
-        if (n === 1) called = words.decode(x);
+        if (n === 1) called = utf8.decode(x);
         else if (n === 2) features.push(x);
-        else if (n === 3) keys.push(words.decode(x));
+        else if (n === 3) keys.push(utf8.decode(x));
         else if (n === 4) values.push(value(x));
         else if (n === 5) extent = x;
       });
@@ -351,7 +351,7 @@ const map = (() => {
   function make({ still, moved, gone } = {}) {
     const canvas = el('canvas', { 'aria-hidden': 'true' }), holder = el('div', { class: 'pins' }), trouble = el('div', { class: 'trouble', role: 'status' });
     // Where it can be clicked, whose map it is leads to its licence.
-    const from = still ? 'OpenStreetMap' : el('button', { type: 'button', title: 'The licence of its data, in the browser', onclick: () => invoke('open_licence').catch((e) => notice(String(e), true)) }, 'OpenStreetMap');
+    const from = still ? 'OpenStreetMap' : el('button', { type: 'button', title: 'The licence of its data, in the browser', onclick: () => invoke('open_licence').catch((e) => notice(e, true)) }, 'OpenStreetMap');
     const box = el('div', { class: 'map' }, canvas, holder, el('div', { class: 'by' }, 'OpenFreeMap © OpenMapTiles Data from ', from), trouble);
     const c = canvas.getContext('2d');
     let v = { x: 0.5, y: 0.5, z: 3 }, want = null, pins = [], names = [], due = 0, naming = 0, w = 0, h = 0, uses = new Set(), loading = null, none = false, failed = false;
@@ -390,7 +390,7 @@ const map = (() => {
     function say() {
       box.classList.toggle('bare', none);
       // Only shows where there is no map. One in a message may still wait for others.
-      const text = failed && !loading ? 'The map could not be loaded.' : loading || still ? 'Loading the map…' : '';
+      const text = failed && !loading ? words('map-failed').text : loading || still ? words('map-loading').text : '';
       if (trouble.textContent !== text) trouble.textContent = text;
     }
     function measure() {

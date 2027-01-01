@@ -6,6 +6,7 @@
 //! `plugins.updater.pubkey` in tauri.conf.json is empty, there is none of this.
 
 use inbox::config::Settings;
+use inbox::says::because;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter};
 use tauri_plugin_updater::{Update, UpdaterExt};
@@ -22,10 +23,10 @@ pub fn updates(app: AppHandle) -> Value {
 
 async fn newer(app: &AppHandle) -> Result<Option<Update>, String> {
     if !has_key(app) {
-        return Err("this app was built without updates".into());
+        return Err("no-updates".into());
     }
-    let found = app.updater().map_err(|e| e.to_string())?.check().await;
-    found.map_err(|e| format!("Could not look for a new version: {e}"))
+    let found = app.updater().map_err(|e| because("look-failed", e))?.check().await;
+    found.map_err(|e| because("look-failed", e))
 }
 
 /// The version that is out, if it is newer than this one.
@@ -47,7 +48,7 @@ pub async fn update(app: AppHandle) -> Result<(), String> {
             let _ = app.emit("update-progress", (have as u64 * 100 / all).min(100));
         }
     };
-    let failed = |e: String| format!("The new version could not be installed: {e}");
+    let failed = |e: String| because("update-failed", e);
     let archive = update.download(progress, || {}).await.map_err(|e| failed(e.to_string()))?;
     let (version, processor) = inside(&archive).map_err(|e| failed(format!("{e:#}")))?;
     if version != update.version {

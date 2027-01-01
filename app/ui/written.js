@@ -162,7 +162,7 @@ async function setFix(m, index, on) {
   drawSaid(m);
   const set = lastFix.then(() => invoke('set_fix', { messageId: m.id, index, on }));
   lastFix = set.catch(() => {});
-  try { Object.assign(latest(m), await set); } catch (e) { notice(String(e), true); }
+  try { Object.assign(latest(m), await set); } catch (e) { notice(e, true); }
   if (corrected.get(m.id) !== now) return; // another click is on its way
   corrected.delete(m.id);
   const known = saidIn(m);
@@ -195,11 +195,11 @@ async function showHeard(m, at, { fix, keyboard } = {}) {
   read.ariaBusy = 'true';
   copy.disabled = true;
   textCard.show(m, at, card, { keyboard, on: fix === undefined ? ['right', 'above', 'left', 'below'] : ['below', 'above'] });
-  const late = setTimeout(() => read.prepend(el('span', { class: 'late', text: 'Getting the words…' })), 400);
+  const late = setTimeout(() => read.prepend(el('span', { class: 'late', text: words('getting-words') })), 400);
   let text;
   try { text = await invoke('heard', { messageId: m.id }) || m.text; } catch (e) {
     if (card.isConnected) textCard.close();
-    notice(String(e), true);
+    notice(e, true);
     return;
   } finally { clearTimeout(late); }
   read.replaceChildren(...links.into(text));

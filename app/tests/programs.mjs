@@ -82,10 +82,10 @@ export async function programsAsk({ page, check, out, calls }) {
   it.list[0] = program('k3', 'Phone', 'asks', { instead: true });
   await button('Don’t allow').click();
   check((await until(async () => (await says.innerText()).includes('Your answer came too late. “Phone” has asked again.'))) && (await until(async () => (await card.count()) === 1)) && it.list[0].may === 'asks', 'an answer counts only for the key that was asked about');
-  it.broken = 'This Mac’s disk is full.';
+  it.broken = 'database or disk is full';
   await calm();
   await button('Don’t allow').click();
-  check((await until(async () => (await says.innerText()).includes('Your answer wasn’t saved, so this program still can’t send anything. This Mac’s disk is full.'))) && (await until(async () => (await card.count()) === 1)), 'one that can’t be written down is said, and the question is there again');
+  check((await until(async () => (await says.innerText()).includes('Your answer wasn’t saved, so “Phone” still can’t send anything. Your disk is full.'))) && (await until(async () => (await card.count()) === 1)), 'one that can’t be written down is said, and the question is there again');
   it.broken = null;
   // It is moved by what stands below it: a double click there would meet it.
   // The window asks for the status every half minute, so the card comes from there.
@@ -165,7 +165,19 @@ export async function programsAsk({ page, check, out, calls }) {
   await changes(() => { it.list.shift(); });
   await calm();
   await button('Stop Phone', row('k1')).click();
-  check((await row('k1').innerText()).includes('Stopped at') && (await row('k1').getByRole('button').count()) === 0 && (await until(() => it.list[1].may === 'ended')), 'one click stops a program at once');
+  check((await row('k1').innerText()).includes('Stopped ') && (await row('k1').getByRole('button').count()) === 0 && (await until(() => it.list[1].may === 'ended')), 'one click stops a program at once');
+  // What it hadn't sent yet only you can send now, and its line says so as long as there is some.
+  const left = (...by) => page.evaluate((by) => window.__heard.outbox({ payload: { chat_id: '!lea:x', n: (lastHeard.get('!lea:x') || 0) + 1, out: by.map((by, i) => ({ id: `left${i}`, at: Date.now(), text: 'Late', reply_to: null, by, asks: by !== null, failed: 'Not now.' })) } }), by);
+  const stands = async () => (await row('k1').innerText()).replace(/\s+/g, ' ');
+  const plain = await stands();
+  check(/^Phone Stopped at [^.]+\.$/.test(plain), 'if nothing of it waits, that is all it says: ' + plain);
+  await left('Watch', null);
+  check((await stands()) === plain, 'nor does it say so about what somebody else left there');
+  await left('PHONE');
+  check((await stands()).endsWith('Some of its messages weren’t sent. Send or delete them in your chats.'), 'if something of it waits, it says where: ' + (await stands()));
+  await page.screenshot({ path: join(out, '4-programs-left.png') });
+  await left();
+  check((await stands()) === plain, 'and no longer once that is sent or deleted');
 
   // What they sent.
   const sent = (id, minutes, more) => ({ id, at: Date.now() - minutes * 60e3, by: 'Phone', chat_id: '!lea:x', chat: 'Lea', network: 'whatsapp', picture: null, text: `Text ${id}`, message_id: null, is: { state: 'sent' }, ...more });
@@ -183,7 +195,7 @@ export async function programsAsk({ page, check, out, calls }) {
   await button('Show', others).click();
   await lines.first().waitFor();
   const all = (await lines.allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').replace(/ \d+:\d\d( [AP]M)? /, ' · ').replace(/^L /, '').trim());
-  check((await lines.count()) === 5 && all[0].startsWith('Lea from Phone') && all[0].endsWith('Waits for you') && all[1].includes('<b>not bold</b>') && all[2].includes('👍 to “Sounds good”') && all[3].endsWith('Not sent: The network didn’t take it.') && all[4].endsWith('Taken back, may have arrived') && (await lines.locator('.avatar').count()) === 5, 'it says who sent what where, and what became of it ' + all.join(' / '));
+  check((await lines.count()) === 5 && all[0].startsWith('Lea from Phone') && all[0].endsWith('Waits for you') && all[1].includes('<b>not bold</b>') && all[2].includes('👍 to “Sounds good”') && all[3].endsWith('Not sent') && all[4].endsWith('Taken back, may have arrived') && (await lines.locator('.avatar').count()) === 5, 'it says who sent what where, and what became of it ' + all.join(' / '));
   check(await button('Hide', others).evaluate((b) => b === document.activeElement), 'the keyboard stays on the button');
   await lines.last().evaluate((line) => line.scrollIntoView({ block: 'center' }));
   await page.screenshot({ path: join(out, '4-programs-sent.png') });
