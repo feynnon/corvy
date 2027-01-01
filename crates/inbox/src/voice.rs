@@ -62,7 +62,7 @@ impl Way {
     /// while it is read.
     pub fn takes(&self, sound: &Path) -> Result<()> {
         let size = std::fs::metadata(sound)?.len();
-        ensure!(size <= MOST, "it is too large to become a voice message: {}, and {} is the most", megabytes(size), megabytes(MOST));
+        ensure!(size <= MOST, "it is too large for a voice message: {}, and {} is the most", megabytes(size), megabytes(MOST));
         Ok(())
     }
 

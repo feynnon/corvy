@@ -160,7 +160,7 @@ const settingsPage = (() => {
   function commandLine() {
     if (!now.open) return;
     const c = now.command || { is: 'asking' };
-    const all = 'Your agents can change all of this too';
+    const all = `Your agents can change ${programs.any() ? 'almost ' : ''}all of this too`;
     const does = (text) => button(text, (e) => { e.currentTarget.disabled = true; askTerminal(true); });
     const [text, make] = {
       ready: [`${all}. Ask them, or type it yourself.`, code],

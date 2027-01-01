@@ -219,7 +219,7 @@ fn a_recording_waits_for_the_next_window() {
     std::thread::sleep(Duration::from_secs(6)); // it sends by then
     assert_eq!(left().iter().map(|o| (o.id.as_str(), o.failed.clone())).collect::<Vec<_>>(), [("1", None), ("2", None)]);
     let heard = || corvy.shelf.news("phone").unwrap().unwrap().into_iter().map(|(id, heard)| (id, heard.is)).collect::<Vec<_>>();
-    let why = "A voice message before it isn’t ready yet. It goes after that, once Corvy is open on your Mac.";
+    let why = "Open Corvy on your Mac: the voice message before this one has to go first.";
     assert_eq!(heard(), [("2".into(), json!({ "state": "waits", "code": "away", "why": why }))], "whoever handed it in hears why");
     corvy.server.hangs(true);
     let window = corvy.window();

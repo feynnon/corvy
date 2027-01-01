@@ -1031,7 +1031,7 @@ fn what_cant_go_as_a_file_says_why() {
     std::fs::File::create(&large).unwrap().set_len(20 << 30).unwrap(); // it takes no room on the disk
     let asked = std::time::Instant::now();
     assert_eq!(why(&mut door, file("1", ADA, &large, "")), "“large.zip” is too large: 21.5 GB, and this chat takes 209 MB.");
-    assert_eq!(why(&mut door, voice("1", ADA, &large, "")), "It is too large to become a voice message: 21.5 GB, and 200 MB is the most.");
+    assert_eq!(why(&mut door, voice("1", ADA, &large, "")), "It is too large for a voice message: 21.5 GB, and 200 MB is the most.");
     assert!(asked.elapsed() < Duration::from_secs(5), "{:?}", asked.elapsed());
     assert!(waiting(&corvy, ADA).is_empty() && corvy.server.seen().files.is_empty());
     // Nothing of that holds up what comes next.

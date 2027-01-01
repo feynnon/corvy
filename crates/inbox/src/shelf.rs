@@ -223,6 +223,14 @@ fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
     lock.lock().unwrap_or_else(|broken| broken.into_inner())
 }
 
+/// Why something couldn't be written down here, as the user hears it.
+pub fn not_written(e: &anyhow::Error) -> &'static str {
+    match e.downcast_ref::<rusqlite::Error>().and_then(|e| e.sqlite_error_code()) {
+        Some(rusqlite::ErrorCode::DiskFull) => "This Mac’s disk is full.",
+        _ => "Try again.",
+    }
+}
+
 impl Shelf {
     pub fn new(at: PathBuf) -> Shelf {
         Shelf::with_patience(at, Duration::from_secs(5))
@@ -797,6 +805,15 @@ pub mod tests {
     fn there(shelf: &Shelf) -> Vec<String> {
         let ids = |lies: &Lies| lies.outs.iter().map(|o| o.id.clone()).collect::<Vec<_>>().join(" ");
         shelf.all().unwrap().iter().map(|(chat, lies)| format!("{chat} {} | {}", lies.field.text, ids(lies))).collect()
+    }
+
+    #[test]
+    fn why_it_could_not_be_written_down_is_said_in_plain_words() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch("PRAGMA max_page_count = 2; CREATE TABLE a (b TEXT);").unwrap();
+        let full = db.execute("INSERT INTO a VALUES (?1)", ["x".repeat(100_000)]).unwrap_err();
+        assert_eq!(not_written(&anyhow::Error::from(full).context("more")), "This Mac’s disk is full.");
+        assert_eq!(not_written(&anyhow::anyhow!("something else")), "Try again.");
     }
 
     #[test]

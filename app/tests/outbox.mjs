@@ -305,9 +305,9 @@ export async function sending({ page, check, out, sent, chats, open, calls }) {
   await page.locator('.unsent').last().getByText('Delete').click();
   check(await comes(async () => (await page.locator('#notice').innerText()).startsWith('It has been sent already.')) && await comes(async () => (await last()) === 'From another chat') && (await page.evaluate(() => going.get('!lea:x').length)) === 1, 'and if it is long gone, it doesn’t come back');
   await page.locator('#notice .act').click();
-  // From a program that may not write in your name any more: it waits for you.
-  await tell(LEA, { asks: true, failed: '“Phone” may not write in your name any more.' });
-  check((await below()) === 'Not sent. “Phone” may not write in your name any more. Send Delete', 'what a program without a key has left there only you can send ' + (await below()));
+  // From a program that may no longer send messages as you: it waits for you.
+  await tell(LEA, { asks: true, failed: '“Phone” may no longer send messages as you.' });
+  check((await below()) === 'Not sent. “Phone” may no longer send messages as you. Send Delete', 'what a program without a key has left there only you can send ' + (await below()));
   await page.fill('#reply', 'Half a thought');
   await comes(() => keptIn(LEA) === 'Half a thought');
   await page.locator('.unsent').getByText('Send', { exact: true }).click();

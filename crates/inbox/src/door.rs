@@ -46,7 +46,7 @@ fn no<T>(what: &'static str, why: impl Into<String>) -> Result<T, No> {
 }
 
 fn ended<T>() -> Result<T, No> {
-    no("key", "This program may not write in your name any more.")
+    no("key", "This program may no longer send messages as you. Let it ask again, then allow it on your Mac.")
 }
 
 fn later<T>(e: &anyhow::Error) -> Result<T, No> {
@@ -316,12 +316,12 @@ fn agent(events: &Receiver<Event>) -> std::io::Result<()> {
 /// The name under which this key may write. If it asks for that, it waits for the user.
 /// None: the program has gone meanwhile.
 fn asked(shelf: &Shelf, events: &Receiver<Event>, key: &str, name: &Value) -> Result<Option<String>, No> {
-    let denied = || no("denied", "You didn’t allow this program to write in your name.");
+    let denied = || no("denied", "You didn’t allow this program to send messages as you.");
     let right = || shelf.programs(|all| all.iter().find(|p| p.key == key).map(|p| (p.may, p.name.clone()))).or_else(|e| later(&e));
     if name.is_null() {
         return match right()? {
             Some((May::Yes, name)) => Ok(Some(name)),
-            Some((May::Asks, _)) => no("asked", "You haven’t answered yet whether this program may write in your name."),
+            Some((May::Asks, _)) => no("asked", "You haven’t answered yet whether this program may send messages as you. The question is in Corvy."),
             Some((May::No, _)) => denied(),
             Some((May::Ended, _)) | None => ended(),
         };
@@ -347,7 +347,7 @@ fn asked(shelf: &Shelf, events: &Receiver<Event>, key: &str, name: &Value) -> Re
             Err(RecvTimeoutError::Disconnected) | Ok(Event::Over) => return Ok(None),
             Ok(Event::Line(line)) => {
                 let n = line.as_ref().and_then(|line| line.get("n"));
-                if n.is_some() && gone(says_no(n, No("asked", "You haven’t answered yet whether this program may write in your name.".into()))) {
+                if n.is_some() && gone(says_no(n, No("asked", "You haven’t answered yet whether this program may send messages as you. The question is in Corvy.".into()))) {
                     return Ok(None);
                 }
             }

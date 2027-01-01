@@ -58,7 +58,7 @@ export async function programsAsk({ page, check, out, calls }) {
   // The question.
   await changes(() => { it.list = [program('k1', 'Phone', 'asks')]; });
   await card.waitFor();
-  check((await card.innerText()).startsWith('“Phone” wants to write in your name') && (await page.evaluate(() => document.activeElement.id)) === 'reply' && !(await card.locator('kbd').count()), 'a program that wants to write asks below the list, without a key, and what you write goes on');
+  check((await card.innerText()).startsWith('Let “Phone” send messages as you?') && (await page.evaluate(() => document.activeElement.id)) === 'reply' && !(await card.locator('kbd').count()), 'a program that wants to write asks below the list, without a key, and what you write goes on');
   await page.screenshot({ path: join(out, '4-program-asks.png') });
   await button('Allow').click();
   check((await card.count()) === 1 && !it.told.length, 'a click that was meant for what stood there before doesn’t count');
@@ -69,22 +69,22 @@ export async function programsAsk({ page, check, out, calls }) {
   it.slow = 400;
   await button('Allow').click();
   check((await card.count()) === 0 && !it.told.length, 'an answer shows at once');
-  check((await until(() => it.told.length === 1)) && it.told[0].join() === 'decide,k1,true' && (await until(async () => (await says.innerText()).startsWith('“Phone” may write in your name now.'))), 'it is about exactly this key, and says where it can be stopped');
+  check((await until(() => it.told.length === 1)) && it.told[0].join() === 'decide,k1,true' && !(await says.innerText()).includes('Phone'), 'it is about exactly this key, and that it worked needs no words');
   it.slow = 0;
   check((await page.inputValue('#reply')) === 'half a sent', 'what stands in the field stays there');
 
   // Another one with the same name, and one that asks anew while you answer.
   await changes(() => { it.list.unshift(program('k2', 'Phone', 'asks', { instead: true })); });
   await card.waitFor();
-  check((await card.innerText()).includes('The “Phone” that may write until now stops then.'), 'one that takes the place of another says so');
+  check((await card.innerText()).includes('You already allowed a “Phone”. This one would replace it.'), 'one that takes the place of another says so');
   await calm();
   it.list[0] = program('k3', 'Phone', 'asks', { instead: true });
   await button('Don’t allow').click();
-  check((await until(async () => (await says.innerText()).includes('“Phone” has asked anew in the meantime'))) && (await until(async () => (await card.count()) === 1)) && it.list[0].may === 'asks', 'an answer counts only for the key that was asked about');
-  it.broken = 'the disk is full';
+  check((await until(async () => (await says.innerText()).includes('Your answer came too late. “Phone” has asked again.'))) && (await until(async () => (await card.count()) === 1)) && it.list[0].may === 'asks', 'an answer counts only for the key that was asked about');
+  it.broken = 'This Mac’s disk is full.';
   await calm();
   await button('Don’t allow').click();
-  check((await until(async () => (await says.innerText()).includes('Nothing has changed for “Phone”: the disk is full'))) && (await until(async () => (await card.count()) === 1)), 'one that can’t be written down is said, and the question is there again');
+  check((await until(async () => (await says.innerText()).includes('Your answer wasn’t saved, so this program still can’t send anything. This Mac’s disk is full.'))) && (await until(async () => (await card.count()) === 1)), 'one that can’t be written down is said, and the question is there again');
   it.broken = null;
   // It is moved by what stands below it: a double click there would meet it.
   const told = (all) => page.evaluate((all) => { state.status.notices = all; renderSide(); }, all);
@@ -143,7 +143,8 @@ export async function programsAsk({ page, check, out, calls }) {
   await page.keyboard.press('Meta+,');
   await row('k1').waitFor();
   const words = async () => (await others.innerText()).replace(/\s+/g, ' ');
-  check(/Watch Wants to write in your name\. It asked at .+ Allow Don’t allow Phone May write in your name in all your chats, fetch pictures and files from them and change settings\. You allowed it at .+ Stop Tablet May not write in your name\. You said no at .+ Allow What they sent .+ Show Only you can change this/.test(await words()), 'there each program says what it may, and since when');
+  check(/A program you allow can send in every chat as you, mark chats as read, mute them or take them off your list, open pictures and files, and change settings\. Only you decide this: your agents can’t\. Watch Wants to be allowed\. Asked at .+ Allow Don’t allow Phone Allowed at .+ Stop Tablet You said no at .+ Allow What they sent Every message that another program sent as you\. Show$/.test(await words()), 'there it says what a program may that is allowed, and since when each one is');
+  check((await box.locator('.say').innerText()).includes('Your agents can change almost all of this too'), 'and agents can’t change that');
   await page.screenshot({ path: join(out, '4-programs.png') });
   await button('Allow', row('k4')).click();
   check((await button('Stop Tablet', row('k4')).count()) === 1 && (await until(() => it.list[2].may === 'yes')), 'after a no you can still say yes');

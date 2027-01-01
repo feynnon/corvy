@@ -304,7 +304,7 @@ impl Preparing<'_> {
                 return e;
             }
             let full = e.chain().any(|e| e.downcast_ref().is_some_and(is_full));
-            e.context(if full { format!("There isn’t enough room on this Mac to make “{name}” ready.") } else { format!("Corvy couldn’t make “{name}” ready just now. Try it again.") })
+            e.context(if full { format!("“{name}” can’t be sent: this Mac’s disk is full.") } else { format!("“{name}” couldn’t be added. Try again.") })
         })
     }
 

@@ -150,7 +150,7 @@ fn set(by: &str, line: &Value) -> Answer {
         return Ok(no("no_setting", "There is no such setting."));
     };
     if on && what.is_locked() {
-        return if what.get(&store)? { done() } else { Ok(no("locked", "What agents may read can only be widened in Corvy’s window.")) };
+        return if what.get(&store)? { done() } else { Ok(no("locked", "Only Corvy’s window on your Mac can turn this on.")) };
     }
     settings::set(&store, &what, on, By::Program(by))?;
     done()
@@ -246,7 +246,7 @@ fn read(shelf: &Shelf, line: &Value) -> Answer {
     }
     let news = format!("SELECT {NEWS_SQL} FROM rooms r, (SELECT ?3 AS seen, ?4 AS seen_row) p WHERE r.room_id = ?2");
     if store.db.query_row(&news, (&owner.user_id, chat, seen.ts, seen.row), |r| r.get(0))? {
-        return Ok(no("too_late", "Something newer has come in this chat."));
+        return Ok(no("too_late", "There is a newer message in this chat, so it stays as it was."));
     }
     match client.mark_read(chat, event) {
         Ok(_) => done(),

@@ -77,7 +77,7 @@ impl Passing {
     pub fn spoken(&self, store: &Store, chat: &str, program: &Path, from: &Path, folder: &Path) -> Result<Option<Ready>> {
         let way = if self.voice { voice::Way::of(store, chat)? } else { None };
         match way.map(|way| way.pass_on(program, from, folder, self.seconds)) {
-            Some(Err(e)) if by_the_mac(&e) => Err(e.context("Corvy couldn’t make this voice message ready just now. Try it again.")),
+            Some(Err(e)) if by_the_mac(&e) => Err(e.context("This voice message couldn’t be added. Try again.")),
             made => Ok(made.and_then(Result::ok)),
         }
     }

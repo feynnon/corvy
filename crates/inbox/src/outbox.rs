@@ -217,7 +217,7 @@ pub fn asks_now(outs: &mut Vec<Out>) {
     outs.retain_mut(|o| {
         if o.asks && !o.goes {
             let by = o.by.as_deref().unwrap_or_default();
-            (o.failed, o.code, o.held) = (Some(format!("“{by}” may not write in your name any more.")), None, None);
+            (o.failed, o.code, o.held) = (Some(format!("“{by}” may no longer send messages as you.")), None, None);
         }
         !o.asks || o.goes || o.reacts.is_none()
     });
@@ -318,7 +318,7 @@ pub const PACE: Pace = Pace {
 };
 /// What went stays known for so long: the index has it after a moment.
 pub const RECENT: Duration = Duration::from_secs(60);
-const BEHIND: &str = "A voice message before it isn’t ready yet. It goes after that, once Corvy is open on your Mac.";
+const BEHIND: &str = "Open Corvy on your Mac: the voice message before this one has to go first.";
 /// So many numbers are known in each chat, so that none is taken twice.
 const KNOWN: usize = 200;
 

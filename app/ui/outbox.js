@@ -18,7 +18,7 @@
 //   event_id  the server has it, since `went`
 //   failed    why it wasn't sent; unsure: it may have been; lost: there is nothing to try
 //             again; cut: its files are gone, only the words could go; asks: it is from a
-//             program that may not write in your name any more, so only you can send it
+//             program that may no longer send messages as you, so only you can send it
 const going = new Map();
 const lastHeard = new Map(); // chat → the number of the last thing Rust said about it
 const lastSent = new Map(); // chat → what you sent last, for the list, until the index has it

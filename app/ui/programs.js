@@ -1,4 +1,4 @@
-// Which other programs on this Mac may write in your name: the question below the list,
+// Which other programs on this Mac may send messages as you: the question below the list,
 // their part in the settings, and what they have sent (crates/inbox/src/programs.rs).
 // Loaded before settings.js, which shows the rows, and app.js, whose parts it uses.
 'use strict';
@@ -31,24 +31,23 @@ const programs = (() => {
   document.addEventListener('click', (e) => { if (page.justMoved() && e.target.closest?.('.srow')) e.stopPropagation(); }, true);
 
   // At once in the picture; if it didn't work it is as before, and says so.
-  async function answer(p, may, how) {
+  async function answer(p, may, how, failed) {
     now.chosen.set(p.key, { may, until: null, at: Date.now() });
     draw();
     let done, why;
     try { done = await how(); } catch (e) { why = String(e); }
     now.chosen.delete(p.key);
-    if (why) notice(`Nothing has changed for “${p.name}”: ${why}`, true);
-    else if (!done) notice(`Nothing has changed: “${p.name}” has asked anew in the meantime.`);
+    if (why) notice(`${failed} ${why}`, true);
     await load();
-    return !why && done;
+    if (!why && !done && now.list.some((other) => other.name === p.name && other.may === 'asks')) notice(`Your answer came too late. “${p.name}” has asked again.`);
   }
-  async function decide(p, yes) {
-    if (!(await answer(p, yes ? 'yes' : 'no', () => invoke('decide', { key: p.key, yes })))) return;
-    if (!settingsPage.isOpen()) notice(yes ? `“${p.name}” may write in your name now. You can stop it in the settings.` : `“${p.name}” may not write in your name. You can still allow it in the settings.`);
-  }
-  const stop = (p) => answer(p, 'ended', () => invoke('stop_program', { key: p.key }));
+  const decide = (p, yes) => answer(p, yes ? 'yes' : 'no', () => invoke('decide', { key: p.key, yes }), 'Your answer wasn’t saved, so this program still can’t send anything.');
+  const stop = (p) => answer(p, 'ended', () => invoke('stop_program', { key: p.key }), `“${p.name}” wasn’t stopped and can still send messages as you.`);
 
   // --- the question -----------------------------------------------------------------
+
+  // All that one who is allowed can do (crates/inbox/src/door): nothing may be missing here.
+  const MAY = 'mark chats as read, mute them or take them off your list, open pictures and files, and change settings';
 
   let over;
   function drawQuestion() {
@@ -59,8 +58,8 @@ const programs = (() => {
     if (key === now.card) return;
     now.card = key;
     const does = (text, yes) => el('button', { type: 'button', class: 'btn', onclick: (e) => { if (card.by(e)) decide(p, yes); } }, text);
-    $('asks').replaceChildren(...(p ? [el('div', { class: 'told' }, el('b', { text: `“${p.name}” wants to write in your name` }),
-      el('span', { text: 'It can then send in all your chats without asking you each time, mark them as read, fetch pictures and files from them and change settings. Allow it only if you are setting it up right now.' + (p.instead ? ` The “${p.name}” that may write until now stops then.` : '') }),
+    $('asks').replaceChildren(...(p ? [el('div', { class: 'told' }, el('b', { text: `Let “${p.name}” send messages as you?` }),
+      el('span', { text: `${p.instead ? `You already allowed a “${p.name}”. This one would replace it. ` : ''}Without asking again, it could send in every chat, ${MAY}. Only allow it if you just set it up yourself.` }),
       el('div', {}, does('Allow', true), does('Don’t allow', false)))] : []));
     card.drawn();
   }
@@ -68,10 +67,10 @@ const programs = (() => {
   // --- in the settings ----------------------------------------------------------------
 
   const ABOUT = {
-    asks: (p) => `Wants to write in your name. It asked ${dayAndTime(p.at)}.`,
-    yes: (p) => `May write in your name in all your chats, fetch pictures and files from them and change settings. You allowed it ${dayAndTime(p.at)}.`,
-    no: (p) => `May not write in your name. You said no ${dayAndTime(p.at)}.`,
-    ended: (p) => `Stopped ${dayAndTime(p.at)}. What still waited stays in its chat, for you to send or delete. To write again it has to ask anew.`,
+    asks: (p) => `Wants to be allowed. Asked ${dayAndTime(p.at)}.`,
+    yes: (p) => `Allowed ${dayAndTime(p.at)}.`,
+    no: (p) => `You said no ${dayAndTime(p.at)}.`,
+    ended: (p) => `Stopped ${dayAndTime(p.at)}. What it hadn’t sent yet waits in the chats for you.`,
   };
 
   // `row` and `button` as the settings make them.
@@ -86,13 +85,13 @@ const programs = (() => {
     };
     const looks = now.sent !== null;
     return [
+      now.lines.get('fine', '', () => el('p', { class: 'fine', text: `A program you allow can send in every chat as you, ${MAY}. Only you decide this: your agents can’t.` })),
       ...all.map((p) => row(`program.${p.key}`, { title: p.name, about: ABOUT[p.may](p), controls: can[p.may] && { key: p.may, make: () => can[p.may](p) } })),
       row('sent-by-others', {
-        title: 'What they sent', about: 'Everything that went out in your name from another program, and what became of it.',
+        title: 'What they sent', about: 'Every message that another program sent as you.',
         bad: false, more: now.wrong, controls: { key: String(looks), make: () => button(looks ? 'Hide' : 'Show', look, { 'aria-expanded': String(looks) }) },
       }),
       ...(looks ? sentRows(button) : []),
-      now.lines.get('fine', '', () => el('p', { class: 'fine', text: 'Only you can change this, and only here: no command does it.' })),
     ];
   }
 
@@ -155,5 +154,5 @@ const programs = (() => {
     Object.assign(now, { sent: null, more: false, wrong: '', read: false, lines: new Drawn(), page: where });
   }
 
-  return { load, rows, refresh: () => refresh(), opened };
+  return { load, rows, any: () => now.list.length > 0, refresh: () => refresh(), opened };
 })();

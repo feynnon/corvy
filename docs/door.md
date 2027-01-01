@@ -325,6 +325,6 @@ in a file of its own (0600) and then asks once, on the same line, whether they a
 **What this doesn't stop.** An agent with a shell is the same user to macOS. It can read
 the key where the other program keeps it, the server's token in `~/.config`, or write
 into the queue. The key separates who may do what and prevents mistakes; it is no lock.
-So the window says "may write in your name", not "only this program can". Why Corvy
+So the window asks about a program of this name, and doesn't say that only this one can. Why Corvy
 doesn't look at the calling program's signature instead, and what a lock would need:
 [research](research/2026-12-31-agents-write.md).

@@ -73,7 +73,7 @@ impl Workers {
                     let Ok(job) = next else { return };
                     // Without an answer its chat would wait for good.
                     let done = catch_unwind(AssertUnwindSafe(|| ready(&job).unwrap_or_else(|e| why_not(&e))));
-                    let done = done.unwrap_or_else(|_| no("other", "Corvy couldn’t make this file ready."));
+                    let done = done.unwrap_or_else(|_| no("other", "Corvy couldn’t make this file ready. Try again, or send it from your Mac."));
                     if tell.send(Event::Ready(job.n, job.chat, done.map(Box::new))).is_err() {
                         return;
                     }
