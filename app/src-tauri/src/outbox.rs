@@ -9,6 +9,7 @@ use inbox::sender;
 use inbox::shelf::{Known, Shelf};
 use inbox::store::Store;
 use serde_json::{json, Value};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tauri::Emitter;
@@ -26,7 +27,7 @@ impl Way for ToServer {
         let owner = Owner::load()?;
         let store = Store::open_read(&config::index_path())?;
         let client = Client::new(&owner.homeserver, &owner.access_token);
-        let packing = Packing { store: &store, client: &client, ready: &|network| inbox::can_send(network, &owner) };
+        let packing = Packing { store: &store, client: &client, ready: &|network| inbox::can_send(network, &owner), stop: &AtomicBool::new(false) };
         if !packing.together(chat, &ready, &out.text)? {
             return Ok(Packed::Apart);
         }

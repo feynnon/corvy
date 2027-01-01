@@ -19,13 +19,15 @@ use crate::store::Store;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::Arc;
 use std::time::Duration;
 
 mod beside;
 mod files;
 use beside::Beside;
-use files::Job;
+use files::{Job, Workers};
 
 /// The longest text, in bytes: the server takes messages of 64 KB, and in JSON a text
 /// may get longer.
@@ -75,7 +77,8 @@ fn came(line: &Value) -> Option<i64> {
 
 // --- each of these is one step -------------------------------------------------------
 
-/// Puts this behind all that waits in the chat. The same again changes nothing.
+/// Puts this behind all that waits in the chat. The same again changes nothing, and one that
+/// was taken back before it came is gone.
 pub fn hands_in(shelf: &Shelf, key: &str, chat: &str, out: Out) -> Result<Heard, No> {
     let (id, sum) = (out.id.clone(), out.sum.clone());
     // From when it came it gets older, however long it takes to write it down.
@@ -89,7 +92,7 @@ pub fn hands_in(shelf: &Shelf, key: &str, chat: &str, out: Out) -> Result<Heard,
     match done {
         Err(e) => later(&e),
         Ok(None) => ended(),
-        Ok(Some((by, Some(heard)))) if heard.by == by && heard.sum == sum => Ok(heard),
+        Ok(Some((by, Some(heard)))) if heard.by == by && (heard.sum == sum || heard.never_came()) => Ok(heard),
         Ok(Some(_)) => is_taken(),
     }
 }
@@ -106,26 +109,44 @@ fn is_taken<T>() -> Result<T, No> {
     no("taken", "This number is another message already.")
 }
 
-/// Changes one that this program has handed in.
-fn changes(shelf: &Shelf, key: &str, id: &str, how: impl FnOnce(&mut Lies) -> Result<(), No>) -> Result<Heard, No> {
-    let chat = match shelf.heard(id) {
-        Err(e) => return later(&e),
-        Ok(heard) => heard.map(|heard| heard.chat).unwrap_or_default(),
-    };
-    let done = shelf.change_for(key, &chat, id, |lies, program| {
-        let mine = lies.heard.get(id).is_some_and(|heard| heard.by == who(&program.name));
-        if mine { how(lies) } else { no("no_message", NO_MESSAGE) }
-    });
-    match done {
-        Err(e) => later(&e),
-        Ok(None) => ended(),
-        Ok(Some((done, heard))) => done.and(heard.ok_or_else(|| No("no_message", NO_MESSAGE.into()))),
+/// Changes one that this program has handed in. `new`: what to do with a number that nobody
+/// has handed in yet; it gets the name of the program.
+fn changes(shelf: &Shelf, key: &str, id: &str, new: impl Fn(&mut Lies, String) -> Result<(), No>, how: impl Fn(&mut Lies) -> Result<(), No>) -> Result<Heard, No> {
+    loop {
+        let chat = match shelf.heard(id) {
+            Err(e) => return later(&e),
+            Ok(heard) => heard.map(|heard| heard.chat).unwrap_or_default(),
+        };
+        let done = shelf.change_for(key, &chat, id, |lies, program| {
+            let by = who(&program.name);
+            match lies.heard.get(id) {
+                // Another door has handed it in this very moment, for a chat that wasn't looked at.
+                Some(heard) if heard.chat != chat => None,
+                Some(heard) if heard.by == by && !chat.is_empty() => Some(how(lies)),
+                None if !lies.known.contains_key(id) => Some(new(lies, by)),
+                _ => Some(none()),
+            }
+        });
+        return match done {
+            Err(e) => later(&e),
+            Ok(None) => ended(),
+            Ok(Some((None, _))) => continue,
+            Ok(Some((Some(done), heard))) => done.and(heard.ok_or_else(|| No("no_message", NO_MESSAGE.into()))),
+        };
     }
+}
+
+fn none<T>() -> Result<T, No> {
+    no("no_message", NO_MESSAGE)
+}
+
+fn is_number(id: &str) -> bool {
+    (16..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
 }
 
 /// What the user wrote stays: only they say that it goes, however late it is.
 pub fn again(shelf: &Shelf, key: &str, id: &str) -> Result<Heard, No> {
-    changes(shelf, key, id, |lies| {
+    changes(shelf, key, id, |_, _| none(), |lies| {
         if lies.heard[id].is["state"] == "asks" {
             return no("locked", "This can only be sent in Corvy’s window.");
         }
@@ -136,8 +157,14 @@ pub fn again(shelf: &Shelf, key: &str, id: &str) -> Result<Heard, No> {
 }
 
 /// One that the network has refused is on the server, and leaves the chat, too (`clears`).
-pub fn takes_back(shelf: &Shelf, key: &str, id: &str) -> Result<Heard, No> {
-    changes(shelf, key, id, |lies| {
+/// What isn't here yet never comes any more: another door of this program may be about to hand
+/// it in. `chat`: where it is on its way to through this one. Else there is no such message.
+pub fn takes_back(shelf: &Shelf, key: &str, id: &str, chat: Option<&str>) -> Result<Heard, No> {
+    let never = |lies: &mut Lies, by: String| {
+        lies.heard.insert(id.into(), Heard::never(by, chat.unwrap_or_default()));
+        if chat.is_some() { Ok(()) } else { none() }
+    };
+    changes(shelf, key, id, never, |lies| {
         if let Some(place) = lies.outs.iter().position(|o| o.id == id) {
             if lies.outs[place].goes {
                 return no("too_late", "It is on its way already.");
@@ -165,8 +192,8 @@ enum Event {
     Line(Option<Value>),
     /// Something lies there that didn't before, maybe.
     Changed,
-    /// A file that came with this line is ready, for this chat; or why it can't go.
-    Ready(Value, String, Result<Box<Out>, No>),
+    /// The file with this number of `Busy` is ready, for this chat; or why it can't go.
+    Ready(u64, String, Result<Box<Out>, No>),
     Over,
 }
 
@@ -220,7 +247,8 @@ pub fn serve() -> anyhow::Result<()> {
     let Some(key) = key.as_str().filter(digits).map(checksum) else {
         return Ok(says_no(None, No("bad", "A key is 64 hexadecimal digits.".into()))?);
     };
-    let files = files::workers(&tell);
+    let files = Workers::new(&tell);
+    std::thread::spawn(crate::files::sweep);
     std::thread::spawn(move || {
         let shelf = Shelf::new(Shelf::path());
         loop {
@@ -241,8 +269,9 @@ pub fn serve() -> anyhow::Result<()> {
     };
     let can: Vec<&str> = CAN.into_iter().chain(beside::CAN).collect();
     say(&json!({ "hello": 1, "as": name, "agent": false, "can": can, "most": { "text": MOST } }))?;
-    let beside = Beside::new(&key);
-    Talk { shelf, key, beside, files, told: BTreeMap::new(), held: BTreeMap::new(), busy: BTreeMap::new() }.goes_on(&events);
+    let mut talk = Talk { shelf, beside: Beside::new(&key), key, me: who(&name), files, told: BTreeMap::new(), held: BTreeMap::new(), busy: BTreeMap::new(), n: 0 };
+    let is_done = talk.goes_on(&events);
+    talk.ends(is_done);
     Ok(())
 }
 
@@ -336,18 +365,34 @@ struct Talk {
     shelf: Shelf,
     /// Its checksum.
     key: String,
+    /// Whose it is (`who`).
+    me: String,
     beside: Beside,
-    files: Sender<Job>,
+    files: Workers,
     /// The newest state of each that was said here.
     told: BTreeMap<String, i64>,
     /// By chat, in their order: these couldn't be written down. Nothing overtakes them.
     held: BTreeMap<String, Vec<String>>,
-    /// By chat: the number of a file that is being made ready, and what came behind it.
-    busy: BTreeMap<String, (String, VecDeque<Value>)>,
+    /// By chat: a file that is being made ready, and what came behind it.
+    busy: BTreeMap<String, Busy>,
+    /// Of the last of these.
+    n: u64,
+}
+
+struct Busy {
+    /// The how manieth it is. What is heard of one that was stopped is of no use any more.
+    n: u64,
+    line: Value,
+    id: String,
+    /// It was handed in before, and it is only looked whether this is the same.
+    known: bool,
+    stop: Arc<AtomicBool>,
+    behind: VecDeque<Value>,
 }
 
 impl Talk {
-    fn goes_on(mut self, events: &Receiver<Event>) {
+    /// Whether all that was asked for is done when it is over. Else the key has ended.
+    fn goes_on(&mut self, events: &Receiver<Event>) -> bool {
         let mut over = false;
         loop {
             // What became of the others, too, which may have changed with this one.
@@ -358,12 +403,15 @@ impl Talk {
                         tells(&json!({ "is": shown(&id, &heard) }));
                     }
                 },
-                Ok(None) => return ended().unwrap_or_else(tells_no(None)),
+                Ok(None) => {
+                    ended().unwrap_or_else(tells_no(None));
+                    return false;
+                }
                 Err(e) => eprintln!("inbox door: {e:#}"), // it looks again now and then
             }
             // The caller has gone. What it asked for is still done.
             if over && self.busy.is_empty() {
-                return self.beside.ends();
+                return true;
             }
             let goes_on = match events.recv() {
                 Ok(Event::Line(Some(line))) => self.hears(line),
@@ -371,8 +419,8 @@ impl Talk {
                     tells_no(None)(No("bad", "This line can’t be read.".into()));
                     true
                 }
-                Ok(Event::Ready(line, chat, done)) => self.is_ready(&line, &chat, done),
-                Ok(Event::Changed) => true,
+                Ok(Event::Ready(n, chat, done)) => self.is_ready(n, &chat, done),
+                Ok(Event::Changed) => self.lets_go(),
                 Ok(Event::Over) => {
                     over = true;
                     true
@@ -380,8 +428,17 @@ impl Talk {
                 Err(_) => false,
             };
             if !goes_on {
-                return;
+                return false;
             }
+        }
+    }
+
+    /// Nothing of a file stays that isn't ready yet.
+    fn ends(self, is_done: bool) {
+        self.busy.values().for_each(|file| file.stop.store(true, Ordering::Relaxed));
+        self.files.ends();
+        if is_done {
+            self.beside.ends();
         }
     }
 
@@ -393,13 +450,17 @@ impl Talk {
             self.beside.takes(line);
             return true;
         }
-        let is_behind = |chat: &str, file: &str, lines: &VecDeque<Value>| match what {
+        if what == "take_back" {
+            let done = self.takes_back(&line);
+            return self.answers(&n, done) && self.lets_go();
+        }
+        let is_behind = |chat: &str, file: &Busy| match what {
             "send" | "react" | "file" => line["chat_id"] == chat,
-            "again" | "take_back" => line["id"] == file || lines.iter().any(|before| before["id"] == line["id"]),
+            "again" => file.has(&line["id"]),
             _ => false,
         };
-        if let Some((_, (_, lines))) = self.busy.iter_mut().find(|(chat, (file, lines))| is_behind(chat, file, lines)) {
-            lines.push_back(line);
+        if let Some((_, file)) = self.busy.iter_mut().find(|(chat, file)| is_behind(chat, file)) {
+            file.behind.push_back(line);
             return true;
         }
         let done = self.does(&line);
@@ -420,29 +481,53 @@ impl Talk {
         !is_key && !is_over
     }
 
-    /// A file is ready, or can't go. Then it is the turn of what came behind it.
-    fn is_ready(&mut self, line: &Value, chat: &str, done: Result<Box<Out>, No>) -> bool {
-        let id = line["id"].as_str().unwrap_or_default();
+    /// A file is ready, or can't go.
+    fn is_ready(&mut self, n: u64, chat: &str, done: Result<Box<Out>, No>) -> bool {
+        let Some(file) = self.busy.get(chat).filter(|file| file.n == n) else { return true };
         let done = done.and_then(|out| match out.sum.is_empty() {
-            false => self.takes(line, chat, *out),
+            false => self.takes(&file.line, chat, *out),
             // Its number is known, and its file is gone.
-            true => changes(&self.shelf, &self.key, id, |_| Ok(())).or_else(|why| if why.0 == "no_message" { is_taken() } else { Err(why) }),
+            true => changes(&self.shelf, &self.key, &file.id, |_, _| none(), |_| Ok(())).or_else(|why| if why.0 == "no_message" { is_taken() } else { Err(why) }),
         });
-        let done = self.settles(chat, id, done);
-        let behind = self.busy.remove(chat).map(|(_, lines)| lines).unwrap_or_default();
-        self.answers(&line["n"], done) && behind.into_iter().all(|line| self.hears(line))
+        self.is_over(chat, done)
+    }
+
+    /// Then it is the turn of what came behind it.
+    fn is_over(&mut self, chat: &str, done: Result<Heard, No>) -> bool {
+        let Some(file) = self.busy.remove(chat) else { return true };
+        file.stop.store(true, Ordering::Relaxed);
+        let done = self.settles(chat, &file.id, done);
+        self.answers(&file.line["n"], done) && file.behind.into_iter().all(|line| self.hears(line))
+    }
+
+    /// It waits for nothing: what is on its way goes no further (`lets_go`), and what stands
+    /// behind a file is gone when its turn comes.
+    fn takes_back(&mut self, line: &Value) -> Result<Done, No> {
+        let Some(id) = line["id"].as_str() else { return no("bad", "It doesn’t say which one.") };
+        if !is_number(id) {
+            return none(); // and never will be
+        }
+        // What waited for it can go on.
+        self.held.values_mut().for_each(|held| held.retain(|held| held != id));
+        let chat = self.busy.iter().find(|(_, file)| file.has(&line["id"])).map(|(chat, _)| chat.as_str());
+        takes_back(&self.shelf, &self.key, id, chat).map(|heard| Done::Is(id.into(), heard))
+    }
+
+    /// Of a file that is on its way and was taken back meanwhile, here or through another door,
+    /// the server gets no more.
+    fn lets_go(&mut self) -> bool {
+        let back = |file: &Busy| self.shelf.heard(&file.id).ok().flatten().filter(|heard| heard.by == self.me && heard.is["state"] == "gone");
+        let one = self.busy.iter().filter(|(_, file)| !file.known).find_map(|(chat, file)| Some((chat.clone(), back(file)?)));
+        one.is_none_or(|(chat, heard)| self.is_over(&chat, Ok(heard)) && self.lets_go())
     }
 
     fn does(&mut self, line: &Value) -> Result<Done, No> {
         let what = line["do"].as_str().unwrap_or_default();
         match what {
             "send" | "react" | "file" => self.hands_in(line, what),
-            "again" => Ok(self.with_id(line, again)?),
-            "take_back" => {
-                let id = line["id"].as_str().unwrap_or_default();
-                // It never came here, and what waits for it can go on.
-                self.held.values_mut().for_each(|held| held.retain(|held| held != id));
-                self.with_id(line, takes_back)
+            "again" => {
+                let Some(id) = line["id"].as_str() else { return no("bad", "It doesn’t say which one.") };
+                again(&self.shelf, &self.key, id).map(|heard| Done::Is(id.into(), heard))
             }
             "seen" => {
                 let Some(of) = line["of"].as_object() else { return no("bad", "It doesn’t say what was seen.") };
@@ -461,15 +546,9 @@ impl Talk {
         }
     }
 
-    fn with_id(&self, line: &Value, does: impl Fn(&Shelf, &str, &str) -> Result<Heard, No>) -> Result<Done, No> {
-        let Some(id) = line["id"].as_str() else { return no("bad", "It doesn’t say which one.") };
-        does(&self.shelf, &self.key, id).map(|heard| Done::Is(id.into(), heard))
-    }
-
     fn hands_in(&mut self, line: &Value, what: &str) -> Result<Done, No> {
         let word = |name: &str| line[name].as_str().map(String::from);
-        let good = |id: &String| (16..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b));
-        let Some(id) = word("id").filter(good) else { return no("bad", "This is no number: 16 to 64 letters, digits, - or _.") };
+        let Some(id) = word("id").filter(|id| is_number(id)) else { return no("bad", "This is no number: 16 to 64 letters, digits, - or _.") };
         let Some(chat) = word("chat_id") else { return no("bad", "It doesn’t say for which chat.") };
         let mut out = Out { id: id.clone(), at: written(line["at"].as_i64()), ..Default::default() };
         if what == "react" {
@@ -490,15 +569,25 @@ impl Talk {
             }
             (out.text, out.reply_to) = (text.trim().into(), word("reply_to"));
         }
-        if what == "file" {
-            let known = self.is_new(&chat, &out).map(|new| !new);
-            let known = known.or_else(|why| self.settles(&chat, &id, Err(why)).map(|_| false))?;
-            self.busy.insert(chat.clone(), (id, VecDeque::new()));
-            let _ = self.files.send(Job { line: line.clone(), chat, out, known });
-            return Ok(Done::Later);
-        }
-        let done = self.takes(line, &chat, out);
+        let done = match if what == "file" { self.file(line, &chat, &out) } else { Ok(false) } {
+            Ok(true) => return Ok(Done::Later),
+            Ok(false) => self.takes(line, &chat, out),
+            Err(why) => Err(why),
+        };
         self.settles(&chat, &id, done)
+    }
+
+    /// It is made ready now. False if that is of no use: it was taken back before it came.
+    fn file(&mut self, line: &Value, chat: &str, out: &Out) -> Result<bool, No> {
+        let known = !self.is_new(chat, out)?;
+        if known && self.shelf.heard(&out.id).or_else(|e| later(&e))?.is_some_and(|heard| heard.never_came()) {
+            return Ok(false);
+        }
+        self.n += 1;
+        let stop = Arc::new(AtomicBool::new(false));
+        self.files.makes(Job { n: self.n, line: line.clone(), chat: chat.into(), out: out.clone(), known, stop: stop.clone() });
+        self.busy.insert(chat.into(), Busy { n: self.n, line: line.clone(), id: out.id.clone(), known, stop, behind: VecDeque::new() });
+        Ok(true)
     }
 
     /// Remembers what couldn't be written down, or that it has been by now.
@@ -563,6 +652,13 @@ impl Talk {
             Ok(Ok(()))
         };
         look().unwrap_or_else(|e| later(&e))
+    }
+}
+
+impl Busy {
+    /// Whether this is its number, or that of something behind it.
+    fn has(&self, id: &Value) -> bool {
+        self.id == *id || self.behind.iter().any(|line| line["id"] == *id)
     }
 }
 

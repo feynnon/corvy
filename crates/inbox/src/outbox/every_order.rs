@@ -85,6 +85,8 @@ struct May {
     /// It is taken back through the door, or tried again.
     undo: u8,
     retry: u8,
+    /// The same through another door, before this one has handed it in or in the same moment.
+    early: u8,
     /// The program that keeps the index finds there what has arrived.
     finds: u8,
     /// The key of the program that hands things in ends.
@@ -199,6 +201,7 @@ enum Step {
     Dies,
     Doubts,
     Undoes,
+    Forestalls,
     Retries,
     Ends,
     Relogs,
@@ -294,6 +297,8 @@ struct Street {
     out: Vec<usize>,
     /// The numbers of what the other program has handed in.
     phones: BTreeSet<String>,
+    /// What was taken back before it came, and its program has heard that there is none.
+    never: BTreeSet<&'static str>,
     /// Its key has ended. These were out in that moment, and may still get an answer.
     ended: Option<BTreeSet<String>>,
     /// The user has sent these themselves since.
@@ -420,10 +425,14 @@ fn door_takes(everyone: &Everyone, chat: &str, parts: Vec<Out>, anew: bool) {
         // Who gets a no knows that it isn't sent. The user may have written the same again in
         // the window meanwhile: this says nothing about that.
         let said = door::hands_in(&shelf(), KEY, chat, part);
-        let stands = if said.is_ok() { Stands::Handed } else { Stands::TurnedAway };
-        let waits = anew && said.is_ok_and(|heard| heard.is["state"] != "gone");
+        let gone = said.as_ref().is_ok_and(|heard| heard.is["state"] == "gone");
+        let stands = if gone { Stands::Back } else if said.is_ok() { Stands::Handed } else { Stands::TurnedAway };
+        let waits = anew && stands == Stands::Handed;
         // The same may be handed in twice at a time, and only one of them gets a no.
-        let again = |t: &&mut Thing| (waits && t.stands == Stands::GivenUp) || (stands == Stands::Handed && t.stands == Stands::TurnedAway);
+        let again = |t: &&mut Thing| (waits && t.stands == Stands::GivenUp) || (stands != Stands::TurnedAway && t.stands == Stands::TurnedAway);
+        if stands == Stands::Handed && mine.iter().any(|name| everyone.street().never.contains(name)) {
+            everyone.wrong("it was taken back before it came, and goes all the same");
+        }
         everyone.street().those(&mine).filter(|t| t.by == Other && (t.stands == Stands::Pressed || again(t))).for_each(|t| t.stands = stands);
     }
 }
@@ -576,6 +585,8 @@ struct Run<'a> {
     last: Option<(&'static str, Vec<Out>, Option<&'static str>)>,
     /// The same for the door.
     came: Option<(&'static str, Vec<Out>)>,
+    /// What it hands in next, if that has a number already (`Forestalls`).
+    next_out: Option<Vec<Out>>,
     count: usize,
     full: bool,
     shut: bool,
@@ -620,6 +631,7 @@ impl<'a> Run<'a> {
             places: Default::default(),
             last: None,
             came: None,
+            next_out: None,
             count: 0,
             full: false,
             shut: false,
@@ -960,6 +972,13 @@ impl<'a> Run<'a> {
                     steps.push(Retries);
                 }
             }
+            if may.early > 0 && steps.contains(&Else) && self.next_out.is_none() {
+                steps.push(Forestalls);
+            }
+            // Only that one may be handed in meanwhile.
+            if self.next_out.is_some() && self.who.contains_key(&Undo) && ![Other, Doubt, Retry].iter().any(|who| self.who.contains_key(who)) {
+                steps.push(Else);
+            }
             if may.ends > 0 && !self.who.contains_key(&Ending) {
                 steps.push(Ends);
             }
@@ -1164,13 +1183,9 @@ impl<'a> Run<'a> {
             }
             Else => {
                 let Written { chat, words, files, .. } = self.plan.others[self.others];
+                let parts = self.next_out.take().unwrap_or_else(|| self.comes_next());
                 self.others += 1;
-                let id = self.number();
                 self.writes(Other, chat, &[&[words], files].concat());
-                let mut parts = self.parts(id, words, files);
-                if words == THUMB {
-                    (parts[0].text, parts[0].reacts) = (String::new(), Some(Reacts { to: "$before".into(), emoji: words.into(), on: true }));
-                }
                 self.came = Some((chat, parts.clone()));
                 if self.plan.service {
                     let everyone = self.everyone.clone();
@@ -1201,7 +1216,7 @@ impl<'a> Run<'a> {
                 let (id, mine, everyone) = (parts[0].id.clone(), names(&json!(parts[0])), self.everyone.clone());
                 everyone.street().those(&mine).filter(|t| t.by == Other && t.stands == Stands::Handed).for_each(|t| t.stands = Stands::Leaves);
                 self.sets_out(Undo, move || {
-                    let said = door::takes_back(&shelf(), KEY, &id);
+                    let said = door::takes_back(&shelf(), KEY, &id, None);
                     if matches!(said, Err(No("too_late", _))) && is_put_off(&id) {
                         everyone.wrong("it can't be taken back, and isn't out");
                     }
@@ -1210,6 +1225,26 @@ impl<'a> Run<'a> {
                     let still = |t: &&mut Thing| t.by == Other && (t.stands == Stands::Leaves || (said.is_ok() && t.stands == Stands::Handed));
                     for thing in everyone.street().those(&mine).filter(still) {
                         thing.stands = if said.is_ok() { Stands::Back } else { Stands::Handed };
+                        thing.maybe |= said.as_ref().is_ok_and(|heard| heard.is["unsure"] == true);
+                    }
+                });
+            }
+            Forestalls => {
+                self.may.early -= 1;
+                let parts = self.comes_next();
+                let (id, mine, everyone) = (parts[0].id.clone(), names(&json!(parts[0])), self.everyone.clone());
+                self.next_out = Some(parts);
+                self.sets_out(Undo, move || {
+                    let said = door::takes_back(&shelf(), KEY, &id, None);
+                    if matches!(said, Err(No("too_late", _))) && is_put_off(&id) {
+                        everyone.wrong("it can't be taken back, and isn't out");
+                    }
+                    // Who hears that there is no such message knows that it never comes.
+                    if matches!(said, Err(No("no_message", _))) {
+                        everyone.street().never.extend(&mine);
+                    }
+                    for thing in everyone.street().those(&mine).filter(|_| said.is_ok()) {
+                        thing.stands = Stands::Back;
                         thing.maybe |= said.as_ref().is_ok_and(|heard| heard.is["unsure"] == true);
                     }
                 });
@@ -1363,6 +1398,16 @@ impl<'a> Run<'a> {
     fn number(&mut self) -> &'static str {
         self.count += 1;
         name(&self.count.to_string())
+    }
+
+    /// What the other program hands in next.
+    fn comes_next(&mut self) -> Vec<Out> {
+        let (Written { words, files, .. }, id) = (self.plan.others[self.others], self.number());
+        let mut parts = self.parts(id, words, files);
+        if words == THUMB {
+            (parts[0].text, parts[0].reacts) = (String::new(), Some(Reacts { to: "$before".into(), emoji: words.into(), on: true }));
+        }
+        parts
     }
 
     /// The window makes one message of each file, and the words go with the first.
@@ -1865,8 +1910,8 @@ impl<'a> Run<'a> {
             (who, mine, chats, disk),
             (got, window, things, &street.field, &street.files, &street.maybe, street.warned, street.excused),
             (self.may, self.pressed, self.others, self.typed, self.places.keys().collect::<Vec<_>>(), last, (self.full, self.shut, self.wrote)),
-            (self.tried.is_some(), self.world.locked(), self.closed(), self.came.is_some()),
-            (&street.ended, &street.released, street.logins, &street.forgotten),
+            (self.tried.is_some(), self.world.locked(), self.closed(), self.came.is_some(), self.next_out.is_some()),
+            (&street.never, &street.ended, &street.released, street.logins, &street.forgotten),
         ))
     }
 
@@ -1882,7 +1927,7 @@ impl<'a> Run<'a> {
         let mut things: Vec<_> = street.things.iter().map(|(n, t)| (t.place, *n, t.stands, t.maybe, (t.answers, t.draft, t.ours, self.slept - t.slept >= PACE.young))).collect();
         things.sort_by_key(|(place, ..)| *place);
         let things: Vec<_> = things.into_iter().map(|(_, n, stands, maybe, answers)| (n, stands, maybe, answers)).collect();
-        mark((disk, got, recordings, things, street.warned, street.excused, self.may, self.pressed, self.others, (self.full, self.shut, self.wrote, street.logins, &street.forgotten)))
+        mark((disk, got, recordings, things, street.warned, street.excused, self.may, self.pressed, self.others, (self.full, self.shut, self.wrote, street.logins, &street.forgotten, &street.never)))
     }
 
     fn mark_of(&self, chats: &BTreeMap<String, Chat>) -> u64 {
@@ -2150,11 +2195,12 @@ fn plan(asked: &str) -> Plan {
     let may = May {
         trouble: many("trouble"), crash: many("crash"), back: many("back"), anew: many("anew"), again: many("again"),
         patience: many("patience"), sleep: many("sleep"), twice: many("twice"), full: many("full"), shut: many("shut"), quit: many("quit"),
-        close: many("close"), dies: many("dies"), doubt: many("doubt"), undo: many("undo"), retry: many("retry"), finds: many("finds"),
+        close: many("close"), dies: many("dies"), doubt: many("doubt"), undo: many("undo"), early: many("early"), retry: many("retry"), finds: many("finds"),
         ends: many("ends"), login: many("login"), spoils: many("spoils"),
     };
     let (written, others): (Vec<_>, Vec<_>) = (written.collect(), others.collect());
-    assert!(many("service") == 0 || others.iter().all(|w| w.files.is_empty()), "no files come through the door yet");
+    assert!(many("service") == 0 || others.iter().all(|w| w.files.is_empty()), "the door has made a file ready before it hands it in");
+    assert!(many("spoils") == 0 || many("early") == 0, "what never came only the broken one knew");
     assert!(many("close") == 0 || many("service") == 1, "nobody would go on");
     assert!(many("typed") == 0 || many("full") == 0, "it is the page that tries again to write a draft down (reply.js)");
     assert!(many("spoils") == 0 || many("typed") == 0, "it is the page that writes a draft down anew (reply.js)");
@@ -2184,9 +2230,10 @@ const SEVERAL: [&str; 8] = [
 ];
 const SEPARATE: [&str; 3] = ["hi yo trouble", "hi yo full back", "hi too trouble"];
 /// Two programs that can send, and the door.
-const TWO: [&str; 9] = [
+const TWO: [&str; 12] = [
     "service too doubt trouble", "service hi too undo retry", "service hi crash", "service too full undo", "service hi shut undo too", "service away too back",
     "service too trouble finds", "service picture trouble finds", "service voice trouble finds",
+    "service too early trouble doubt", "service hi too early undo", "service too early full",
 ];
 /// The key of the other program ends; and it reacts to something.
 const KEYS: [&str; 7] = [

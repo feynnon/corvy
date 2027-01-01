@@ -423,7 +423,7 @@ fn what_cant_be_taken_over_says_why() {
         (react("1", ADA, HELLO, "Hi", true), "bad"),
         (react("1", BEN, HELLO, "👍", true), "no_message"),
         (of("again", "1"), "no_message"),
-        (of("take_back", "1"), "no_message"),
+        (of("take_back", "9"), "no_message"),
         (json!({ "do": "again" }), "bad"),
         (json!({ "do": "seen" }), "bad"),
     ] {
@@ -920,18 +920,18 @@ fn a_file_goes_in_its_turn_and_isnt_needed_any_more_then() {
     std::fs::write(&paper, b"%PDF-1.7 made up").unwrap();
     std::fs::write(&photo, include_bytes!("../../../app/src-tauri/icons/128x128.png")).unwrap();
 
-    // What comes for the same chat waits behind it, and nothing else does.
+    // What comes for the same chat waits behind it, and nothing else does. Taking back never waits.
     corvy.server.hangs(true);
     door.says(with_n(file("1", ADA, &paper, "The plan"), 11));
     door.says(with_n(text("2", ADA), 12));
     door.says(with_n(text("3", ADA), 13));
     door.says(with_n(of("take_back", "3"), 14));
     door.says(with_n(text("4", BEN), 15));
-    assert_eq!(door.hears()["n"], 15, "another chat");
+    assert_eq!([door.hears()["n"].clone(), door.hears()["n"].clone()], [json!(14), json!(15)], "another chat");
     corvy.server.hangs(false);
-    let states: Vec<_> = (0..4).map(|_| door.hears()).map(|heard| (heard["n"].as_u64().unwrap(), heard["is"]["state"].as_str().unwrap().to_string())).collect();
+    let states: Vec<_> = (0..3).map(|_| door.hears()).map(|heard| (heard["n"].as_u64().unwrap(), heard["is"]["state"].as_str().unwrap().to_string())).collect();
     let waits = |n: u64| (n, "waits".to_string());
-    assert_eq!(states, [waits(11), waits(12), waits(13), (14, "gone".into())]);
+    assert_eq!(states, [waits(11), waits(12), (13, "gone".into())]);
     let lie = waiting(&corvy, ADA);
     assert_eq!(lie.iter().map(|out| out.id.clone()).collect::<Vec<_>>(), [number("1"), number("2")]);
     let shown = lie[0].file.as_ref().unwrap();
@@ -1059,6 +1059,90 @@ fn a_slow_file_holds_up_its_own_chat_only() {
     assert_eq!([door.hears()["n"].clone(), door.hears()["n"].clone()], [json!(13), json!(14)]);
     corvy.server.is_slow(None);
     assert_eq!([door.hears()["n"].clone(), door.hears()["n"].clone()], [json!(11), json!(12)]);
+}
+
+/// Long before the server has all of it, and whoever sends runs. None of them may go out.
+#[test]
+fn a_file_is_taken_back_at_once_while_it_is_on_its_way() {
+    let (corvy, mut door) = with_phone();
+    let _service = corvy.service();
+    door.is(text("first", ADA));
+    door.until(&number("first"), "sent");
+    let wrong = corvy.folder().join("wrong.pdf");
+    std::fs::write(&wrong, [b"%PDF-1.7 the wrong one".as_slice(), &vec![b'x'; 40_000_000]].concat()).unwrap();
+    corvy.server.seen().sips = true; // 8 seconds for it
+    for n in 0..5 {
+        let [it, before, after] = ["it", "before", "after"].map(|what| format!("{what}{n}"));
+        door.says(with_n(file(&it, ADA, &wrong, ""), 1001));
+        door.says(with_n(text(&before, ADA), 1002));
+        door.says(with_n(text(&after, ADA), 1003));
+        // While it is read, or while the server gets it.
+        if n % 2 == 0 {
+            std::thread::sleep(Duration::from_millis(10 * n));
+        } else {
+            until("it goes to the server", || corvy.server.seen().begun > n as usize / 2);
+        }
+        let asked = std::time::Instant::now();
+        // What stands behind it can be taken back, too, and the file is none the faster for it.
+        for (back, n) in [(&before, 1004), (&it, 1005)] {
+            door.says(with_n(of("take_back", back), n));
+        }
+        let mut heard = BTreeMap::new();
+        while heard.len() < 5 {
+            let one = door.hears();
+            if let Some(n) = one["n"].as_u64() {
+                heard.insert(n, one["is"]["state"].as_str().unwrap_or_else(|| panic!("{one}")).to_string());
+            }
+        }
+        assert!(asked.elapsed() < Duration::from_secs(2), "it waits for the file: {:?}", asked.elapsed());
+        assert_eq!(heard.into_values().collect::<Vec<_>>(), ["gone", "gone", "waits", "gone", "gone"]);
+        assert_eq!(door.is(file(&it, ADA, &wrong, ""))["state"], "gone", "and it stays so");
+        door.until(&number(&after), "sent");
+    }
+    until("the server hears that nothing more of it comes", || { let seen = corvy.server.seen(); seen.broken_off.len() == seen.begun });
+    let seen = corvy.server.seen();
+    assert!(seen.begun >= 2 && seen.broken_off.iter().all(|came| *came < 10_000_000), "{:?}", seen.broken_off);
+    assert!(seen.files.is_empty() && seen.got().iter().all(|(_, text, _)| *text == "Hi first" || text.starts_with("Hi after")), "{:?}", seen.got());
+}
+
+/// The caller's line broke while a file was on its way, and the door goes on with it. In the
+/// next one the user takes back what got no answer.
+#[test]
+fn what_is_taken_back_before_it_is_handed_in_never_goes() {
+    let (corvy, mut door) = with_phone();
+    let _service = corvy.service();
+    let slow = corvy.folder().join("slow.pdf");
+    std::fs::write(&slow, b"%PDF-1.7 a long one").unwrap();
+    corvy.server.is_slow(Some(b"%PDF-1.7 a long one"));
+    door.says(with_n(file("1", ADA, &slow, ""), 11));
+    door.says(with_n(text("2", ADA), 12));
+    door.says(with_n(text("3", ADA), 13));
+    drop(door.program.0.stdin.take());
+    let mut next = Door::with(&corvy, KEY);
+    // First the one behind: it would go as soon as the file is out of its way.
+    assert_eq!((next.no(of("take_back", "2")), next.no(of("take_back", "1"))), ("no_message".into(), "no_message".into()));
+    assert_eq!((next.no(of("take_back", "1")), next.no(of("again", "1"))), ("no_message".into(), "no_message".into()), "the same line, the same answer");
+    // The server has no answer for the file yet, and what came behind it goes.
+    next.until(&number("3"), "sent");
+    corvy.server.is_slow(None);
+    let heard: Vec<_> = std::iter::from_fn(|| door.lines.recv_timeout(Duration::from_secs(30)).ok()).filter(|heard| !heard["n"].is_null()).collect();
+    assert_eq!(heard.iter().map(|heard| (heard["n"].as_u64().unwrap(), heard["is"]["state"].as_str().unwrap())).collect::<Vec<_>>(), [(11, "gone"), (12, "gone"), (13, "waits")]);
+    // Nor does it if it is handed in later, and then its file may be gone.
+    std::fs::remove_file(&slow).unwrap();
+    assert_eq!((next.is(file("1", ADA, &slow, ""))["state"].clone(), next.is(text("2", ADA))["state"].clone()), ("gone".into(), "gone".into()));
+    next.is(text("4", ADA));
+    next.until(&number("4"), "sent");
+    assert_eq!(corvy.server.got(), ["Hi 3", "Hi 4"]);
+    // It says nothing about it by itself, and the user's list doesn't have what never was there.
+    drop(next);
+    let mut later = Door::with(&corvy, KEY);
+    later.is(text("5", BEN));
+    assert!(later.all.iter().all(|heard| !heard.contains(&number("1")) && !heard.contains(&number("2"))), "{:?}", later.all);
+    let list = corvy.shelf.handed_in(None, 50).unwrap();
+    assert_eq!(list.iter().map(|one| one.id.clone()).collect::<std::collections::BTreeSet<_>>(), ["3", "4", "5"].map(number).into());
+    // Of another program it says nothing.
+    lets_in(&corvy, OTHER, "Watch");
+    assert_eq!(Door::with(&corvy, OTHER).no(of("take_back", "1")), "no_message");
 }
 
 /// It was killed: nobody hears any answer, and all it had asked for is done.

@@ -711,7 +711,7 @@ pub mod shelf {
             let back: Vec<_> = lies.back(&before).cloned().collect();
             let said = lies.said(&before);
             (lies.known, lies.had) = Default::default();
-            let theirs: Vec<_> = std::mem::take(&mut lies.heard).into_iter().filter(|(id, now)| heard[id] != *now).collect();
+            let theirs: Vec<_> = std::mem::take(&mut lies.heard).into_iter().filter(|(id, now)| heard.get(id) != Some(now)).collect();
             if lies == before && theirs.is_empty() && back.is_empty() {
                 all.chats.insert(chat.into(), lies);
                 return (done, false);
@@ -723,7 +723,10 @@ pub mod shelf {
                 all.says(&id, new, is);
             }
             for (id, now) in theirs {
-                all.says(&id, now.clone(), now.is.clone());
+                if !all.heard.contains_key(&id) {
+                    all.over.insert(id.clone(), Known::Back);
+                }
+                all.says(&id, Heard { is: Default::default(), ..now.clone() }, now.is.clone());
                 all.heard.entry(id).and_modify(|heard| heard.leaves = now.leaves);
             }
             for out in back {

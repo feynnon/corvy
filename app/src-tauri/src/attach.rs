@@ -17,7 +17,7 @@ use tauri::Emitter;
 
 use crate::{err, voice, Res};
 use inbox::config::{self, Owner};
-use inbox::files::{self, Preparing, Ready, Taken};
+use inbox::files::{self, copies, Preparing, Ready, Taken};
 use inbox::matrix::{passes, Client};
 use inbox::passing::{self, Passing};
 use inbox::store::Store;
@@ -67,7 +67,7 @@ impl Drop for Item {
 /// A pasted picture and a promised file were only written down for Corvy. The
 /// last one in a folder takes that along. The user's own files aren't touched.
 fn tidy(from: &Path) {
-    if from.starts_with(waiting()) {
+    if from.starts_with(copies()) {
         let _ = std::fs::remove_file(from);
         let _ = from.parent().map(std::fs::remove_dir);
     }
@@ -81,35 +81,25 @@ fn items() -> MutexGuard<'static, BTreeMap<String, Item>> {
     ITEMS.lock().unwrap_or_else(|broken| broken.into_inner())
 }
 
-/// Where the copies lie while they wait: one folder for each Corvy that runs.
-fn waiting() -> PathBuf {
-    std::env::temp_dir().join("corvy-files").join(std::process::id().to_string())
-}
-
 fn new_folder() -> std::io::Result<(String, PathBuf)> {
     use std::os::unix::fs::DirBuilderExt;
     static LAST: AtomicU64 = AtomicU64::new(0);
     let id = format!("f{}", LAST.fetch_add(1, Ordering::Relaxed) + 1);
-    let folder = waiting().join(&id);
+    let folder = copies().join(&id);
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&folder)?;
     Ok((id, folder))
 }
 
-/// What a Corvy that no longer runs has left there.
+/// What a Corvy that no longer runs has left there, also one that had this number.
 pub fn sweep() {
-    let mine = waiting();
-    for old in mine.parent().and_then(|all| std::fs::read_dir(all).ok()).into_iter().flatten().flatten() {
-        let runs = std::process::Command::new("/bin/kill").arg("-0").arg(old.file_name()).stderr(std::process::Stdio::null()).status();
-        if old.path() == mine || !runs.is_ok_and(|s| s.success()) {
-            let _ = std::fs::remove_dir_all(old.path());
-        }
-    }
+    let _ = std::fs::remove_dir_all(copies());
+    inbox::files::sweep();
 }
 
 /// At the end: nothing of what waited stays, but recordings that weren't sent.
 pub fn leave() {
     items().retain(|_, item| item.outlasts());
-    let _ = std::fs::remove_dir_all(waiting());
+    let _ = std::fs::remove_dir_all(copies());
 }
 
 /// Files that came in one of the four ways, and what went wrong with others.

@@ -12,7 +12,7 @@ use serde_json::{json, Map, Value};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::matrix::{answer_to, Client};
@@ -180,6 +180,23 @@ impl Ready {
             VIDEO => "video",
             SOUND => "sound",
             _ => "file",
+        }
+    }
+}
+
+/// Where the copies lie that this program makes of files. They are needed no longer than it runs.
+pub fn copies() -> PathBuf {
+    std::env::temp_dir().join("corvy-files").join(std::process::id().to_string())
+}
+
+/// Deletes the copies of programs that don't run any more: they were killed, or crashed.
+pub fn sweep() {
+    for old in copies().parent().and_then(|all| std::fs::read_dir(all).ok()).into_iter().flatten().flatten() {
+        let program = old.file_name().to_str().and_then(|name| name.parse::<i32>().ok()).filter(|program| *program > 0);
+        // No signal is sent: this only asks whether there is such a program.
+        let is_gone = |program| unsafe { libc::kill(program, 0) } == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+        if program.is_some_and(is_gone) {
+            let _ = std::fs::remove_dir_all(old.path());
         }
     }
 }
@@ -506,6 +523,17 @@ pub struct Packing<'a> {
     pub client: &'a Client,
     /// Whether the user can send on this network now (`can_send`).
     pub ready: &'a dyn Fn(&str) -> Result<()>,
+    /// Set when it isn't to go any more: then the server doesn't get the rest of it.
+    pub stop: &'a AtomicBool,
+}
+
+/// Reads on until that is set.
+pub(crate) struct Stops<'a, R>(pub R, pub &'a AtomicBool);
+
+impl<R: Read> Read for Stops<'_, R> {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        if self.1.load(Ordering::Relaxed) { Err(std::io::Error::other("it was taken back")) } else { self.0.read(into) }
+    }
 }
 
 impl Packing<'_> {
@@ -523,10 +551,10 @@ impl Packing<'_> {
         let bytes = std::fs::File::open(&file.path).with_context(|| format!("{} isn’t on this Mac any more", file.called()))?;
         // Only a video needs the small one: the bridges can't make it here.
         let small = match &file.small {
-            Some((bytes, mime, _)) if file.kind == VIDEO => Some(self.client.upload(&bytes[..], bytes.len() as u64, mime)?),
+            Some((bytes, mime, _)) if file.kind == VIDEO => Some(self.client.upload(Stops(&bytes[..], self.stop), bytes.len() as u64, mime)?),
             _ => None,
         };
-        let url = self.client.upload(bytes, file.size, &file.mime)?;
+        let url = self.client.upload(Stops(bytes, self.stop), file.size, &file.mime)?;
         Ok(content_of(file, &url, small.as_deref(), text, reply_to))
     }
 
@@ -637,7 +665,7 @@ mod tests {
 
         fn packing<T>(&self, client: &Client, how: impl FnOnce(&Packing) -> T) -> T {
             let ready = |network: &str| if self.logged_out.get() { bail!("{network} is logged out") } else { Ok(()) };
-            how(&Packing { store: &self.store, client, ready: &ready })
+            how(&Packing { store: &self.store, client, ready: &ready, stop: &AtomicBool::new(false) })
         }
 
         fn pack(&self, file: &Ready, text: &str, reply_to: Option<&str>) -> Result<Value> {

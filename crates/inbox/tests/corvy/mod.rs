@@ -45,6 +45,11 @@ pub struct Seen {
     pub no_files: Option<&'static str>,
     /// As long as this is there, it takes its time with this file.
     pub slow: Option<Vec<u8>>,
+    /// It takes files in sips: for 100 KB it needs 20 ms.
+    pub sips: bool,
+    /// How many files began to come, and how many of their bytes did if the rest never came.
+    pub begun: usize,
+    pub broken_off: Vec<usize>,
     /// Nobody hears what happened since.
     pub quiet: bool,
 }
@@ -141,9 +146,18 @@ impl Server {
                 _ => {}
             }
         }
-        let mut body = vec![0; length];
-        reads.read_exact(&mut body).unwrap();
         let asked = first.split(' ').nth(1).unwrap().to_string();
+        let mut body = vec![0; length];
+        let (mut came, is_file) = (0, asked.ends_with("/upload"));
+        self.seen().begun += is_file as usize;
+        while came < length {
+            let sip = (is_file && self.seen().sips).then(|| std::thread::sleep(Duration::from_millis(20)));
+            let to = sip.map_or(length, |()| length.min(came + 100_000));
+            if reads.read_exact(&mut body[came..to]).is_err() {
+                return self.seen().broken_off.push(came);
+            }
+            came = to;
+        }
         let content = || serde_json::from_slice::<Value>(&body).unwrap_or_default();
         let parts: Vec<String> = asked.split('/').map(|part| part.replace("%21", "!").replace("%3A", ":").replace("%24", "$")).collect();
         let parts: Vec<&str> = parts.iter().map(String::as_str).collect();

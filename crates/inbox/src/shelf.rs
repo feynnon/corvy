@@ -96,6 +96,18 @@ pub struct HandedIn {
 }
 
 impl Heard {
+    /// A program has taken this number back before anything lay here under it. So nothing ever
+    /// will. `chat`: where it would have gone, or nothing if nobody knows that here. Then the
+    /// program has heard that there is no such message, and nothing else is said of it.
+    pub(crate) fn never(by: String, chat: &str) -> Heard {
+        Heard { by, chat: chat.into(), sum: String::new(), v: 0, is: gone(false), seen: chat.is_empty().into(), leaves: None }
+    }
+
+    /// Nobody knows what would have been in it.
+    pub(crate) fn never_came(&self) -> bool {
+        self.sum.is_empty()
+    }
+
     /// What was sent once doesn't become so again: the network may have refused it since.
     pub(crate) fn is_new(&self, is: &Value) -> bool {
         self.is != *is && !(is["state"] == "sent" && self.is["event_id"].is_string())
@@ -420,7 +432,7 @@ impl Shelf {
     pub fn handed_in(&self, before: Option<(i64, &str)>, most: usize) -> anyhow::Result<Vec<HandedIn>> {
         self.in_one_step(TransactionBehavior::Deferred, |db| {
             let several = |rest: &str, with: &[&dyn rusqlite::ToSql]| -> anyhow::Result<Vec<HandedIn>> {
-                let mut all = db.prepare_cached(&format!("SELECT id, chat, by, over, said, event, one FROM outs WHERE by IS NOT NULL AND {rest}"))?;
+                let mut all = db.prepare_cached(&format!("SELECT id, chat, by, over, said, event, one FROM outs WHERE by IS NOT NULL AND chat <> '' AND {rest}"))?;
                 let one = |r: &rusqlite::Row| {
                     let out: Option<Out> = r.get::<_, Option<String>>(6)?.and_then(|one| serde_json::from_str(&one).ok());
                     let over: Option<i64> = r.get(3)?;
@@ -725,6 +737,10 @@ fn write(db: &Connection, chat: &str, before: &Lies, now_lies: &Lies) -> anyhow:
         says(db, &id, &is)?;
     }
     for (id, one) in now_lies.heard.iter().filter(|(id, one)| before.heard.get(*id) != Some(one)) {
+        if !before.heard.contains_key(id) {
+            db.prepare_cached("INSERT INTO outs (id, chat, over, by, sum, said, seen) VALUES (?1, ?2, ?3, ?4, ?5, 'null', ?6)")?
+                .execute(params![id, one.chat, now(), one.by, one.sum, one.seen])?;
+        }
         says(db, id, &one.is)?;
         db.execute("UPDATE outs SET leaves = ?2 WHERE id = ?1", params![id, one.leaves])?;
     }

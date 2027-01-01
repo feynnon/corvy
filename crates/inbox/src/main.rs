@@ -162,6 +162,7 @@ fn index(once: bool) -> Result<()> {
         let queue = inbox::sender::outbox_of_the_service(&folder);
         outbox = Some(queue.clone());
         std::thread::spawn(move || inbox::sender::service(&queue, &folder));
+        std::thread::spawn(inbox::files::sweep);
         std::thread::spawn(inbox::door::clears);
         std::thread::spawn(inbox::watch_logins);
         std::thread::spawn(inbox::write_down_voice_messages);
