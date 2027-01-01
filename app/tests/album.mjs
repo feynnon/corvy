@@ -348,6 +348,14 @@ export async function sharing({ page, check, out, sent, answers, family, open })
   await shot('12-video-large.png');
   await page.keyboard.press('Escape');
 
+  // What is said about a picture goes on below it: the bubble is as wide as the picture.
+  const said = 'That is what I would like to try tomorrow, as a greeting for the new year to send to everybody';
+  await show(photo(3, 0, { text: said }), photo(1, 60, { text: said }), photo(6, 120, { text: 'Look' }), photo(9, 180, { text: said, picture_text: 'On a sign' }));
+  await page.waitForFunction(() => [...document.querySelectorAll('#msgs .pic')].filter((i) => i.naturalWidth).length === 4);
+  const beside = await page.evaluate(() => [...document.querySelectorAll('#msgs .msg')].map((b) => [b, b.querySelector('.pic')].map((e) => e.getBoundingClientRect().width)).map(([b, p]) => Math.round(b - p)).join());
+  check(beside === '8,8,8,8', 'words below a picture make its bubble no wider than the picture ' + beside);
+  await shot('12-words-below.png');
+
   // The first picture isn't where one would look for it: only after 0.08 s, or black.
   const films = ['$v201', '$v202fade'], both = (more, ids = films) => ids.map((id, i) => ({ ...video(0, i * 100), id, ...more }));
   const drawn = () => page.waitForFunction((n) => [...document.querySelectorAll('#msgs .film')].filter((f) => f.querySelector('canvas') || f.querySelector('.still')?.naturalWidth).length === n, 2, { timeout: 5000 }).then(() => true, () => false);

@@ -310,8 +310,10 @@ kbd.hold { display: none; }
 .msg.me .reacts { left: auto; right: 10px; }
 .msg:has(.reacts) { margin-bottom: 16px; }
 .pic { display: block; max-width: 100%; max-height: 320px; border-radius: var(--r-float); }
-/* 4 from the edge of the bubble, all around; what is said about it is no wider. */
+/* 4 from the edge of the bubble, all around. What is said about it makes the bubble no wider
+   than the picture, and under a narrow one it has the 164 that a phone's photo upright has. */
 .msg:has(> :is(.enlarge, .holds)) { --most: 428px; }
+.msg:has(> .enlarge, > .holds > .enlarge) > div:not([class]) { contain: inline-size; contain-intrinsic-inline-size: 164px; }
 .enlarge { all: unset; position: relative; display: block; width: fit-content; max-width: 420px; border-radius: var(--r-float); cursor: zoom-in; }
 .msg > :is(.enlarge, .holds) { margin: 4px -8px; }
 .msg > :is(.enlarge, .holds):first-child { margin-top: -4px; }
