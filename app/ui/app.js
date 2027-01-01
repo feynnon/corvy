@@ -532,15 +532,22 @@ function attachment(m) {
   if (m.kind === 'sticker') return sticker(m, file);
   const what = look(m);
   if (!what.matches('.film, video')) what.className = 'pic';
-  const open = el('button', { class: 'enlarge', type: 'button', 'aria-label': isFilm(m) ? 'Play the video' : 'Show the picture large', onclick: () => { if (canOpen(m)) viewer.open(m.id); } }, roomFor(m, what));
-  what.addEventListener('error', () => { failed.set(m.id, Date.now()); looks.delete(m.id); if (!open.isConnected) return; pictures.delete(m.id); inPlace(open, () => open.replaceWith(file())); });
-  what.addEventListener('load', stay);
+  const open = el('button', { class: 'enlarge', type: 'button', 'aria-label': isFilm(m) ? 'Play the video' : 'Show the picture large', onclick: () => { if (canOpen(m)) viewer.open(m.id); } }, what);
+  const b = () => open.closest('.msg');
+  what.addEventListener('error', () => { failed.set(m.id, Date.now()); looks.delete(m.id); if (!open.isConnected) return; pictures.delete(m.id); inPlace(open, () => { notPictured(b()); open.replaceWith(file()); }); });
+  const there = () => {
+    if (!open.isConnected || !open.contains(what)) return;
+    const room = roomOf(m, what);
+    if (!hasRoom(b(), room)) inPlace(open, () => giveRoom(b(), room));
+  };
+  for (const e of ['load', 'loadedmetadata']) what.addEventListener(e, there);
   return open;
 }
 
 // What the viewer shows; a video only once it is sent.
 const canOpen = (m) => !m.out || (m.kind === 'image' && !!m.out.file.ready && !!m.out.file.id);
-const shows = (m) => !!m.attachment && !m.deleted && !isContact(m) && m.kind !== 'sticker' && !playable(m) && !unplayable(m) && (isFilm(m) || PICTURES.includes(typeOf(m))) && canOpen(m);
+const isPicture = (m) => !!m.attachment && !m.deleted && !isContact(m) && m.kind !== 'sticker' && !playable(m) && !unplayable(m) && (isFilm(m) || PICTURES.includes(typeOf(m)));
+const shows = (m) => isPicture(m) && canOpen(m);
 
 function quote(q) {
   const text = q.deleted ? 'Message deleted' : q.text;
@@ -569,6 +576,10 @@ function timeOf(m) {
 function bubble(m, goesOn, named, all = [m]) {
   const b = frame(m, goesOn, named, m.reply_to), [on, text] = saidOf(m);
   if (on) b.append(passedOnLine());
+  if (isPicture(m)) {
+    b.append(withSign(m, attachment(m)));
+    return answerable(pictured(b, roomOf(m, look(m)), text ? [el('span', { class: 'words' }, links.into(text))] : [], reacts(m), timeOf(m)), m);
+  }
   if (absent(m)) { b.classList.add('absent'); b.append(absentLine(all)); }
   if (m.deleted) b.append(el('span', { class: 'att', text: 'Message deleted' }));
   if (playable(m) && !isVoice(m)) b.append(el('div', { class: 'title', text: m.attachment.name }));
@@ -612,7 +623,7 @@ function withDays(msgs, { i, day, before, at } = START) {
     // What wasn't sent days ago stands at the end all the same.
     if (d !== day && !(m.out && sentAt(m) < at)) { line(`day ${d} ${m.id}`, () => el('div', { class: 'day', text: d })); day = d; before = null; }
     if (parts.some((p) => p.id === state.newFrom)) { line('new', () => el('div', { class: 'new', role: 'separator' }, el('span', { text: 'New' }))); before = null; }
-    const who = writer(m), goesOn = before === who && sentAt(m) - at < 10 * 60e3, named = m.from !== only;
+    const who = writer(m), goesOn = before === who, named = m.from !== only;
     const whose = named && !goesOn && m.from !== 'me' && [state.isGroup || state.info.picture, faceFailed('msg ' + m.id)];
     // A place may have a map now, or be somebody's no longer.
     const sign = m.place ? null : [parts.map(signOf), goesOn, named, whose, !!reactable(m), parts.some(unplayable)].join();

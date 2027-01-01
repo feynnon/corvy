@@ -68,13 +68,13 @@ function whyAbsent(all) {
 const absentLine = (all) => el('div', { class: 'thing' }, drawing(all[0].kind) || drawing('phone'),
   el('div', {}, el('div', { class: 'name', text: whatIsAbsent(all) }), el('div', { class: 'how', text: whyAbsent(all) }), all.slice(1).map((m) => el('span', { id: 'm-' + m.id }))));
 
-// --- pictures ------------------------------------------------------------------------------
+// --- stickers ------------------------------------------------------------------------------
 
 // It has its size before it is there, so nothing jumps; then it has its own.
 function roomFor(m, what) {
   const { w, h } = m.attachment;
-  if (!w || !h || what.videoWidth || (what.naturalWidth && !what.dataset.small) || what.querySelector('canvas') || what.querySelector('.still')?.naturalWidth) return what;
-  const part = Math.min(1, 420 / w, 320 / h); // as in style.css
+  if (!w || !h || what.videoWidth || what.naturalWidth) return what;
+  const part = Math.min(1, 190 / w, 190 / h); // as in style.css
   Object.assign(what.style, { width: Math.max(1, Math.round(w * part)) + 'px', height: 'auto', aspectRatio: `${w} / ${h}` });
   for (const e of ['load', 'loadedmetadata']) what.addEventListener(e, () => inPlace(what, () => what.removeAttribute('style')), { once: true });
   return what;

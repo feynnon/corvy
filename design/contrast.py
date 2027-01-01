@@ -7,6 +7,7 @@ import re
 import sys
 
 GROUNDS = ['bg', 'side', 'pane', 'hover', 'active']
+SHADE = re.compile(r'--shade: rgb\(0 0 0 / (\.\d+)\);')
 CAPS = [g + '+cap' for g in GROUNDS + ['bubble', 'chip', 'float']]  # a key's cap: 8 % of --text on the ground
 PAIRS = [  # ink, grounds, needs
     ('text', GROUNDS + ['bubble', 'float', 'chip', 'chip-on', 'hit'], 4.5),
@@ -26,6 +27,7 @@ PAIRS = [  # ink, grounds, needs
     ('map-ink-green', ['map-land', 'map-green'], 4.5),
     ('map-ink-water', ['map-land', 'map-water'], 4.5),
     ('muted', ['map-land'], 4.5),  # whose map it is
+    ('white', ['shade'], 4.5),  # the time on a picture, at its worst: on one that is white
 ]
 
 
@@ -43,7 +45,9 @@ def ratio(a, b):
 def modes(css):
     """The colours by day and by night, by name."""
     found = re.findall(r'--([\w-]+): (?:light-dark\((#[0-9a-f]{6}), (#[0-9a-f]{6})\)|(#[0-9a-f]{6}));', css)
-    return {n: d or same for n, d, _, same in found}, {n: k or same for n, _, k, same in found}
+    left = f'{round(255 * (1 - float(SHADE.search(css)[1]))):02x}'  # what a white picture still gives through it
+    over = {'white': '#ffffff', 'shade': '#' + left * 3}
+    return {n: d or same for n, d, _, same in found} | over, {n: k or same for n, _, k, same in found} | over
 
 
 def ground(m, name):

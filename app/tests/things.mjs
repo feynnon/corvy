@@ -94,7 +94,7 @@ export async function things({ page, check, out, sent, answers, family, open }) 
   check((await page.locator('.album').count()) === 1 && (await said(0)) === 'Paula Weber\nForwarded\nThe lake', 'photos that were passed on together are one album, which says so once');
   await page.screenshot({ path: join(out, 't4-album.png') });
   const room = await page.evaluate(() => {
-    const what = el('img', { class: 'pic' }), open = el('button', { class: 'enlarge' }, what), b = el('div', { class: 'msg them' }, open);
+    const what = el('img', { class: 'sticks' }), b = el('div', { class: 'msg them' }, what);
     $('msgs').append(b);
     roomFor({ attachment: { w: 3000, h: 4000 } }, what);
     const size = [what.offsetWidth, what.offsetHeight].join();
@@ -103,16 +103,16 @@ export async function things({ page, check, out, sent, answers, family, open }) 
     b.remove();
     return [size, after].join(' ');
   });
-  check(room === '240,320 ', 'a picture has its size before it is there ' + room);
+  check(room === '143,190 ', 'a sticker has its size before it is there ' + room);
   const tall = await page.evaluate(() => ['image', 'video', 'gif', 'sticker'].map((kind) => {
     const name = { image: 'a.jpg', sticker: 'a.webp' }[kind] || 'a.mp4', type = { image: 'image/jpeg', sticker: 'image/webp' }[kind] || 'video/mp4';
-    const b = el('div', { class: 'msg them' }, attachment({ id: '$tall' + kind, kind: kind === 'gif' ? 'video' : kind, attachment: { name, type, w: 1, h: 1e5, gif: kind === 'gif' } }));
+    const b = bubble({ id: '$tall' + kind, from: 'me', at: new Date().toISOString(), kind: kind === 'gif' ? 'video' : kind, attachment: { name, type, w: 1, h: 1e5, gif: kind === 'gif' } });
     $('msgs').append(b);
     const height = b.offsetHeight;
     b.remove();
     return height;
   }));
-  check(tall.every((h) => h > 100 && h < 360), 'nothing makes itself as high as it says it is ' + tall.join());
+  check(tall.every((h) => h > 100 && h <= 500), 'nothing makes itself as high as it says it is ' + tall.join());
 
   // --- words ---
   await show(m('audio', { text: `${FORWARDED}\nSee you at six`, transcript: 'done', attachment: { name: 'Voice message.ogg', type: 'audio/ogg' } }), m('file', { missing: { why: 'phone', name: 'Plan.pdf' } }));

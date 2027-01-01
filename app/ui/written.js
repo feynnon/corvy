@@ -55,7 +55,7 @@ const textCard = (() => {
     if (!at) return null;
     const [s, view] = [at, $('msgs')].map((e) => e.getBoundingClientRect());
     const w = box.offsetWidth, h = box.offsetHeight, within = (x, from, to) => Math.max(from, Math.min(x, to));
-    const level = within(s.bottom - h, view.top + 8, view.bottom - h), flush = at.matches('mark') ? s.left : s.right - w;
+    const level = within(s.top, view.top + 8, view.bottom - h), flush = at.matches('mark') ? s.left : s.right - w;
     const all = {
       right: { left: s.right + 4, top: level, fits: s.right + 4 + w <= innerWidth - 8 },
       below: { left: flush, top: s.bottom + 4, fits: s.bottom + 4 + h <= view.bottom },

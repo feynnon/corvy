@@ -412,7 +412,7 @@ function lookSent(m) {
   const large = picture && f.ready && el('img', { src: mediaUrl(m), alt: f.name });
   const what = picture ? small || large
     : el('span', { class: 'film' }, small || drawing(f.looks === 'video' ? 'video' : 'image'), small && f.looks === 'video' && el('span', { class: 'plays' }, drawing('play')),
-      f.duration ? el('span', { class: 'how', text: clock(f.duration / 1000) }) : null);
+      f.duration ? howLong(f.duration / 1000) : null);
   what.dataset.ready = stands;
   if (what === small) what.dataset.small = 'true';
   if (large && what !== large) large.decode().then(() => {

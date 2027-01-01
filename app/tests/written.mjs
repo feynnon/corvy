@@ -22,11 +22,11 @@ const copying = (page) => page.evaluate(() => { window.copied = []; Object.defin
 /** The picture with the words "from the shop" below it, in the chat with Jonas. */
 export async function reading({ page, check, note }) {
   const frame = await note.evaluate((b) => { const r = b.getBoundingClientRect(), p = b.querySelector('.pic').getBoundingClientRect(); return [p.left - r.left, p.top - r.top, r.right - p.right].map(Math.round).join(); });
-  check(frame === '4,4,4', 'a picture fills its bubble but for 4 at the edges ' + frame);
+  check(frame === '0,0,0', 'a picture goes to the edges of its bubble ' + frame);
   const sign = signOf(note), card = cardOf(page), text = card.locator('.read');
   check(!(await note.innerText()).includes('Your parcel') && (await note.getByText('from the shop').isVisible()), 'what is written in a picture waits, what someone wrote about it shows');
-  const corner = await note.evaluate((b) => { const p = b.querySelector('.pic').getBoundingClientRect(), s = b.querySelector('.textsign').getBoundingClientRect(); return [p.right - s.right, p.bottom - s.bottom, s.width, s.height].map(Math.round).join(); });
-  check(corner === '4,4,28,28' && (await sign.getAttribute('aria-label')) === 'Text in the picture' && (await sign.getAttribute('aria-expanded')) === 'false' && (await page.locator('#m-\\$pic .textsign').count()) === 0, 'a sign in the corner of the picture says that there is some, and only there ' + corner);
+  const corner = await note.evaluate((b) => { const p = b.querySelector('.pic').getBoundingClientRect(), s = b.querySelector('.textsign').getBoundingClientRect(); return [p.right - s.right, s.top - p.top, s.width, s.height].map(Math.round).join(); });
+  check(corner === '6,6,28,28' && (await sign.getAttribute('aria-label')) === 'Text in the picture' && (await sign.getAttribute('aria-expanded')) === 'false' && (await page.locator('#m-\\$pic .textsign').count()) === 0, 'a sign in the corner of the picture says that there is some, and only there ' + corner);
 
   // Right after the click, before anything else is drawn.
   const flip = () => note.evaluate((b) => {
@@ -211,13 +211,13 @@ export async function written({ page, check, out, answers, family, open, find })
   await show(talk(20, 0), tall(3000, { text: 'For you' }));
   const last = bubble('$tall');
   await signOf(last).click();
-  check((await where()) === 'left', 'the card of your last picture is right at the left of the sign, off the field you write in: ' + await where());
+  check((await where()) === 'below', 'the card of your last picture is right below the sign, off the field you write in: ' + await where());
   await page.screenshot({ path: join(out, '13-written.png') });
   messages = [...messages, ...talk(2, 3200)];
   await page.evaluate(() => refreshMessages());
   await page.locator('[id="m-$w3201"]').waitFor();
   await page.waitForTimeout(100);
-  check((await card.count()) === 1 && (await where()) === 'left', 'a new message pushes the picture up, and the card with it: ' + await where());
+  check((await card.count()) === 1 && (await where()) === 'below', 'a new message pushes the picture up, and the card with it: ' + await where());
 
   const long = Array.from({ length: 40 }, (_, i) => `Line ${i + 1} of a long letter`).join('\n');
   await show(talk(20, 0), tall(3000), talk(14, 3100));
@@ -225,7 +225,7 @@ export async function written({ page, check, out, answers, family, open, find })
   await last.evaluate((b) => b.scrollIntoView({ block: 'start' }));
   await signOf(last).click();
   check((await where()) === 'below', 'with room there it is below the sign: ' + await where());
-  await page.evaluate(() => { $('msgs').scrollTop += 40; });
+  await page.evaluate(() => { $('msgs').scrollTop -= 40; });
   await page.waitForTimeout(100);
   check((await where()) === 'below', 'and goes with the picture when you scroll: ' + await where());
   await page.evaluate(() => { $('msgs').scrollTop = 0; });
@@ -254,11 +254,11 @@ export async function written({ page, check, out, answers, family, open, find })
 
   const menuCard = 'Today\nPumpkin soup 6.50', ferry = 'Ferry to the island\nLast one back 17:40';
   const tiles = page.locator('#msgs .tile'), signs = page.locator('#msgs .tiles .textsign');
-  const corners = () => page.evaluate(() => [...document.querySelectorAll('#msgs .textsign')].map((s) => { const a = s.getBoundingClientRect(), t = s.previousSibling.getBoundingClientRect(); return [t.right - a.right, t.bottom - a.bottom].map(Math.round).join(' '); }).join());
+  const corners = () => page.evaluate(() => [...document.querySelectorAll('#msgs .textsign')].map((s) => { const a = s.getBoundingClientRect(), t = s.previousSibling.getBoundingClientRect(); return [t.right - a.right, a.top - t.top].map(Math.round).join(' '); }).join());
   for (const n of [2, 3, 4]) {
     await show(Array.from({ length: n }, (_, i) => photo('$s' + (i + 1), i, menuCard)));
     const all = await corners();
-    check(all === Array(n).fill('4 4').join() && (await tiles.count()) === n, `of ${n} pictures each has the sign in its own corner ${all}`);
+    check(all === Array(n).fill('6 6').join() && (await tiles.count()) === n, `of ${n} pictures each has the sign in its own corner ${all}`);
   }
   await show(photo('$s1', 0, null, { text: 'Lunch at the lake' }), photo('$s2', 1, menuCard), photo('$s3', 2), photo('$s4', 3, ferry));
   check((await signs.count()) === 2 && (await signs.evaluateAll((all) => all.map((s) => s.ariaLabel).join())) === 'Text in photo 2,Text in photo 4', 'in an album only the pictures with text have it, and it says which one it is');
@@ -299,7 +299,7 @@ export async function written({ page, check, out, answers, family, open, find })
   await open('Jonas');
   messages = seven;
   await search('$s6', 'Last one «back» 17:40');
-  const under = await page.evaluate(() => { const [c, t] = [document.querySelector('.written.over'), document.querySelectorAll('.tile')[3]].map((e) => e.getBoundingClientRect()); return [c.left - t.right, c.bottom - t.bottom].map(Math.round).join(); });
+  const under = await page.evaluate(() => { const [c, t] = [document.querySelector('.written.over'), document.querySelectorAll('.tile')[3]].map((e) => e.getBoundingClientRect()); return [c.left - t.right, c.top - t.top].map(Math.round).join(); });
   check((await card.locator('.head').innerText()) === 'Text in photo 6' && under === '4,0' && (await signs.count()) === 1 && !(await tiles.nth(3).locator('+ .textsign').count()), 'that of a picture behind the last one shows too, beside that one ' + under);
   await page.keyboard.press('Escape');
   check(!(await card.count()) && (await page.locator('.album').count()) === 1, 'and esc closes it');

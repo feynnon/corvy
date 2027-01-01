@@ -107,7 +107,7 @@ export async function sending({ page, check, out, sent, chats, open, calls }) {
   const comes = async (is) => { for (let i = 0; i < 300 && !(await is()); i++) await page.waitForTimeout(10); return !!(await is()); };
   const press = async (text) => { if (text) await page.fill('#reply', text); await page.focus('#reply'); await page.keyboard.press('Enter'); };
   const plain = (t) => t.replace(/\s+/g, ' ').trim();
-  const last = async (n = 1) => page.evaluate((n) => [...document.querySelectorAll('#msgs .msg')].slice(-n).map((b) => [...b.childNodes].filter((x) => x.nodeType === 3 || x.matches('.words, div:not(.who, .avatar)')).map((x) => x.textContent).join('')).join('|'), n);
+  const last = async (n = 1) => page.evaluate((n) => [...document.querySelectorAll('#msgs .msg')].slice(-n).map((b) => [...b.childNodes].filter((x) => x.nodeType === 3 || x.matches('div:not(.who, .avatar)')).map((x) => (x.querySelector?.('.words') || x).textContent).join('')).join('|'), n);
   const below = () => page.locator('.unsent').allInnerTexts().then((all) => all.map(plain).join('|'));
   const top = async () => plain(await page.locator('#chats .row').first().innerText());
   const news = async () => { await page.evaluate(() => refreshMessages()); await page.evaluate(() => renderList()); };

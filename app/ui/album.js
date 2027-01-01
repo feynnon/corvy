@@ -93,20 +93,69 @@ function album(parts, goesOn, named) {
   tiles.at(-1).append(...all.slice(TILES).map((m) => el('span', { id: 'm-' + m.id })));
   // On each tile the sign that something is written in it, but not on the one that
   // stands for more.
-  const signs = tiles.map((t, i) => all[i].picture_text && !t.querySelector('.rest') && inCorner(asks(pictureSign(all[i], all), all[i]), i, tiles.length));
-  b.append(el('div', { class: 'tiles', 'data-n': tiles.length }, tiles.map((t, i) => [t, signs[i]]).flat()));
-  if (gone.length) b.append(el('div', { class: 'att' }, gone.map((m) => el('span', { id: 'm-' + m.id })), gone.length > 1 ? `${gone.length} deleted` : `${KINDS[gone[0].kind]} deleted`));
-  for (const m of texts) b.append(asks(el('div', { class: 'words', id: onlyText(m) ? 'm-' + m.id : null }, links.into(wordsIn(m))), m));
-  b.append(reacts(...albums.get(b)), timeOf({ at: all.at(-1).at, edited: parts.some((m) => m.edited), out: all.map((m) => m.out).find((o) => o && isSlow(o)) }));
-  return answerable(b, first);
+  const signs = tiles.map((t, i) => all[i].picture_text && !t.querySelector('.rest') && asks(pictureSign(all[i], all), all[i]));
+  const { grid, ...room } = gridOf(all);
+  b.append(el('div', { class: 'tiles', 'data-grid': grid }, tiles.map((t, i) => el('div', { class: 'cell' }, t, signs[i]))));
+  const lines = texts.map((m) => asks(el('span', { class: 'words', id: onlyText(m) ? 'm-' + m.id : null }, links.into(wordsIn(m))), m));
+  if (gone.length) lines.unshift(el('span', { class: 'att' }, gone.map((m) => el('span', { id: 'm-' + m.id })), gone.length > 1 ? `${gone.length} deleted` : `${KINDS[gone[0].kind]} deleted`));
+  return answerable(pictured(b, room, lines, reacts(...albums.get(b)), timeOf({ at: all.at(-1).at, edited: parts.some((m) => m.edited), out: all.map((m) => m.out).find((o) => o && isSlow(o)) })), first);
 }
 
-// The place of the tile in the square (style.css), for what lies on it.
-function inCorner(e, i, n) {
-  const column = n === 3 ? Math.min(i, 1) : i % 2;
-  e.style.gridArea = `${i < 2 ? 1 : 2} / ${column + 1} / span ${n === 3 && !i ? 2 : 1} / span 1`;
-  return e;
+// Two stand side by side, higher if they are upright. Of three the first is the large one: at
+// the left if it is upright, else above the others. Four are a square.
+function gridOf(all) {
+  const upright = (m) => { const [w, h] = shapeOf(m); return h > w; }, n = Math.min(all.length, TILES);
+  if (n === 2) return { grid: 'two', w: ALBUM, h: all.every(upright) ? 273 : 210 };
+  if (n === 3) return upright(all[0]) ? { grid: 'left', w: ALBUM, h: 378 } : { grid: 'top', w: ALBUM, h: ALBUM };
+  return { grid: 'four', w: ALBUM, h: ALBUM };
 }
+
+// --- the room of a picture ----------------------------------------------------------------
+
+// The bubble is as wide as its picture, which goes to its edges, and the picture is as large
+// as it is, but not too large to take in and not too small for what lies on it. The index knows
+// its size, so it has that room before it is there, and nothing moves when it comes.
+const ALBUM = 420, MOST = [480, 500], LEAST = [200, 96], UNKNOWN = { w: 240, h: 180 };
+
+// What the index says. What you send is measured a moment later, but the picture on its card
+// has its shape.
+function shapeOf({ attachment: { w, h }, out }) {
+  if (w && h) return [w, h];
+  const { naturalWidth, naturalHeight } = out?.file.img || {};
+  return naturalWidth ? [naturalWidth * 1e3, naturalHeight * 1e3] : [];
+}
+// The size it has itself, once it is there. Of what you send a small one shows at first.
+function sidesOf(what) {
+  const e = what.matches('.film') ? what.querySelector('canvas, .still') : what;
+  if (!e || e.dataset.small) return [];
+  return e.matches('canvas') ? [e.width, e.height] : [e.naturalWidth ?? e.videoWidth, e.naturalHeight ?? e.videoHeight];
+}
+function roomOf(m, what) {
+  let [w, h] = shapeOf(m);
+  // Some networks say no size, or the one from before it was turned: then its own counts.
+  const [wide, high] = sidesOf(what);
+  if (wide && high && !(w && Math.abs((w * high) / (h * wide) - 1) < 0.05)) [w, h] = [wide, high];
+  if (!w) return UNKNOWN;
+  const part = Math.min(1, MOST[0] / w, MOST[1] / h), room = [w, h].map((x, i) => Math.max(LEAST[i], Math.round(x * part)));
+  return { w: room[0], h: room[1], tiny: Math.max(room[0] / w, room[1] / h) > 1.25 }; // it isn't blown up, it stands in the middle
+}
+const hasRoom = (b, { w, h }) => b.style.getPropertyValue('--w') === String(w) && b.style.getPropertyValue('--h') === String(h);
+function giveRoom(b, { w, h, tiny }) {
+  b.classList.toggle('tiny', !!tiny);
+  b.style.setProperty('--w', w);
+  b.style.setProperty('--h', h);
+}
+
+// What is said about it stands below, with the time in the last line. Without words the time
+// lies on the picture.
+function pictured(b, room, lines, reacted, time) {
+  b.classList.add('pictured', ...(lines.length ? [] : ['alone']));
+  giveRoom(b, room);
+  b.append(...lines.map((line, i) => el('div', { class: 'below' }, line, i === lines.length - 1 && time)), reacted, ...(lines.length ? [] : [time]));
+  return b;
+}
+// It can't be shown after all: a bubble like that of any other file.
+const notPictured = (b) => b?.classList.remove('pictured', 'alone', 'tiny');
 
 // What a tile shows, or a video on its own. The same element again when the chat
 // is drawn anew, so nothing flickers; app.js forgets them with the chat.
@@ -147,14 +196,18 @@ function photo(m) {
 const toRead = new WeakMap(), failed = new Map(); // a video's message → when it couldn't be read
 const unplayable = (m) => failed.get(m.id) > Date.now() - 60e3;
 const stillUrl = (m) => 'media://localhost/' + encodeURIComponent('still/' + m.id);
-const howLong = (seconds) => el('span', { class: 'how', text: clock(seconds) });
+const howLong = (seconds) => el('span', { class: 'how' }, drawing('video'), clock(seconds));
 function film(m) {
   const { still, duration } = m.attachment;
   const box = el('span', { class: 'film' }, el('span', { class: 'plays' }, drawing('play')), duration ? howLong(duration / 1000) : null);
   toRead.set(box, m);
   if (!still) { inView.observe(box); return box; }
   const kept = el('img', { class: 'still', alt: '', crossorigin: 'anonymous', src: stillUrl(m) });
-  kept.addEventListener('load', () => box.dispatchEvent(new Event('load'))); // the room it was given goes (things.js)
+  kept.addEventListener('load', () => {
+    box.dispatchEvent(new Event('load'));
+    const { w, h } = m.attachment; // one from before pictures were as large as now
+    if (w && h && kept.naturalWidth * 1.2 < w * sharp(w, h)) inView.observe(box);
+  });
   kept.addEventListener('error', () => { kept.remove(); inView.observe(box); });
   box.prepend(kept);
   return box;
@@ -167,7 +220,9 @@ const inView = new IntersectionObserver((all) => all.filter((e) => e.isIntersect
     if (!read) { looks.delete(m.id); return; } // another chat is open by now
     const { picture, seconds } = read;
     if (picture) {
-      inPlace(box, () => { box.querySelectorAll('img').forEach((x) => x.remove()); box.prepend(picture); box.removeAttribute('style'); });
+      box.querySelectorAll('img').forEach((x) => x.remove());
+      box.prepend(picture);
+      box.dispatchEvent(new Event('load'));
       picture.toBlob(async (jpeg) => {
         if (jpeg) invoke('keep_still', { messageId: m.id, picture: [...new Uint8Array(await jpeg.arrayBuffer())], ms: seconds < Infinity ? Math.round(seconds * 1000) : null }).catch(() => {}); // it is read again next time
       }, 'image/jpeg', 0.8);
@@ -211,9 +266,11 @@ async function firstPicture(src) {
     return { picture, seconds: v.duration };
   } finally { v.removeAttribute('src'); v.load(); } // or it would hold the whole file
 }
-// Sharp at the largest it is shown, 420 × 320 on its own and 164 in an album (style.css).
+// How much of its size a picture needs to be sharp where it shows: two points for one, on its
+// own and in an album.
+const sharp = (w, h) => Math.min(1, Math.max(Math.min((2 * MOST[0]) / w, (2 * MOST[1]) / h), ALBUM / Math.min(w, h)));
 function drawn(v) {
-  const { videoWidth: w, videoHeight: h } = v, part = Math.min(1, Math.max(Math.min(840 / w, 640 / h), 328 / Math.min(w, h)));
+  const { videoWidth: w, videoHeight: h } = v, part = sharp(w, h);
   const c = el('canvas', { width: Math.max(1, Math.round(w * part)), height: Math.max(1, Math.round(h * part)) });
   c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
   return c;

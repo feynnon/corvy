@@ -253,8 +253,8 @@ kbd.hold { display: none; }
 /* --- a message ---------------------------------------------------------------------- */
 /* Each in a bubble with its time in the lower right corner, as in WhatsApp: theirs
    at the left, yours at the right. The first of a few points at who wrote it. */
-.msg { --quiet: var(--muted); position: relative; display: flow-root; max-width: min(75%, var(--most, 100%), 100% - var(--free, 112px)); margin-top: 12px; padding: 8px 12px; border-radius: var(--r-bubble); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
-.msg.again { margin-top: 2px; }
+.msg { --quiet: var(--muted); position: relative; display: flow-root; max-width: min(75%, 100% - var(--free, 112px)); margin-top: 12px; padding: 8px 12px; border-radius: var(--r-bubble); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.msg.again { margin-top: 3px; }
 .msg.them { align-self: flex-start; background: var(--bubble); box-shadow: inset 0 0 0 1px var(--line); }
 .msg.me { --quiet: var(--me-soft); --ring: var(--me-text); align-self: flex-end; background: var(--me); color: var(--me-text); }
 .msg.them:not(.again) { border-top-left-radius: var(--r-tag); }
@@ -309,36 +309,52 @@ kbd.hold { display: none; }
 .msg .reacts .n { padding-left: 1px; color: var(--soft); font-variant-numeric: tabular-nums; }
 .msg.me .reacts { left: auto; right: 10px; }
 .msg:has(.reacts) { margin-bottom: 16px; }
-.pic { display: block; max-width: 100%; max-height: 320px; border-radius: var(--r-float); }
-/* 4 from the edge of the bubble, all around. What is said about it makes the bubble no wider
-   than the picture, and under a narrow one it has the 164 that a phone's photo upright has. */
-.msg:has(> :is(.enlarge, .holds)) { --most: 428px; }
-.msg:has(> .enlarge, > .holds > .enlarge) > div:not([class]) { contain: inline-size; contain-intrinsic-inline-size: 164px; }
-.enlarge { all: unset; position: relative; display: block; width: fit-content; max-width: 420px; border-radius: var(--r-float); cursor: zoom-in; }
-.msg > :is(.enlarge, .holds) { margin: 4px -8px; }
-.msg > :is(.enlarge, .holds):first-child { margin-top: -4px; }
+/* A picture, a video or an album: it goes to the edges of its bubble, which is as wide as it is.
+   --w and --h are its room, from the size in the index (album.js), so it is there before the
+   picture, and nothing jumps. In a low window it gets smaller, to be seen as a whole, and no
+   wider than a message may be (.msg, .msgs). Its height is worked out from that: with an
+   aspect-ratio WebKit takes twice as long for a long chat, and stops for 300 ms while it scrolls. */
+.pictured { --column: min(696px, 100cqw - 40px); --tall: min(500px, 100vh - 200px); --wide: min(var(--w) * 1px, max(200px, var(--tall) * var(--w) / var(--h)), .75 * var(--column), var(--column) - var(--free, 112px)); box-sizing: border-box; width: var(--wide); padding: 0; }
+.pictured > :is(.enlarge, .holds, .tiles) { height: calc(var(--wide) * var(--h) / var(--w)); border-radius: inherit; overflow: hidden; }
+.pictured:not(.alone) > :is(.enlarge, .holds, .tiles) { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.pictured > :is(.who, .on, .quote) ~ :is(.enlarge, .holds, .tiles) { border-top-left-radius: 0; border-top-right-radius: 0; }
+.enlarge { all: unset; position: relative; display: block; width: 100%; background: var(--chip); cursor: zoom-in; }
+.holds > .enlarge { height: 100%; border-radius: inherit; }
+.enlarge :is(.pic, .film), .enlarge .film :is(img, canvas) { display: block; width: 100%; height: 100%; object-fit: cover; object-position: 50% 0; } /* of a very tall one the top */
+.tiny .enlarge :is(.pic, img, canvas) { object-fit: none; object-position: 50% 50%; }
+/* A hair along its edge, or a white one would have none by day and a black one none at night. */
+:is(.enlarge, .tiles)::before { content: ''; position: absolute; z-index: 1; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px light-dark(rgb(0 0 0 / .09), rgb(255 255 255 / .1)); pointer-events: none; }
+.pictured > :is(.who, .on) { padding: 6px 12px 0; }
+.pictured > :is(.who, .on):has(+ :is(.enlarge, .holds, .tiles)) { padding-bottom: 5px; }
+.pictured > .quote { margin: 8px 12px; max-width: calc(100% - 24px); }
+.pictured > .who + .quote { margin-top: 2px; }
+.pictured > .below { display: flow-root; padding: 6px 12px 0; }
+.pictured > .below:has(+ .reacted) { padding-bottom: 8px; }
+/* What lies on a picture: small, dark and the same everywhere, 6 from its edges. */
+.alone > .meta, .film .how { position: absolute; z-index: 1; bottom: 6px; display: flex; align-items: center; gap: 4px; height: 20px; margin: 0; padding: 0 7px; border-radius: 999px; background: var(--shade); color: #fff; font-size: var(--size-tiny); line-height: 20px; white-space: nowrap; font-variant-numeric: tabular-nums; pointer-events: none; }
+.msg.alone > .meta { position: absolute; right: 6px; margin: 0; color: #fff; }
+.msg.alone > .meta.going .kind { right: 7px; top: 4px; }
+.film .how { left: 6px; }
+.film .how .kind { width: 13px; height: 13px; }
+.alone:has(.reacts) :is(.meta, .how) { bottom: 10px; }
 /* A video: its first picture with a triangle, and how long it is. */
 .film .plays { position: absolute; inset: 0; margin: auto; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; background: var(--shade); color: #fff; cursor: pointer; }
 :is(.enlarge, .tile):hover .plays { background: rgb(0 0 0 / .75); }
 .film .plays .kind { width: 18px; height: 18px; fill: currentColor; }
-.film .how { position: absolute; left: 8px; bottom: 8px; padding: 0 6px; border-radius: 999px; background: var(--shade); color: #fff; font-size: var(--size-tiny); line-height: 16px; font-variant-numeric: tabular-nums; }
-.enlarge .film { position: relative; display: block; min-width: 96px; max-height: 320px; border-radius: var(--r-float); background: var(--chip); overflow: hidden; }
-.enlarge .film:not(:has(canvas, .still)) { width: 240px; height: 180px; } /* until it is read */
 .film.blank { background: #000; } /* it can be played, but no picture came */
 .film.blank .plays { background: rgb(255 255 255 / .2); }
 :is(.enlarge, .tile):hover .film.blank .plays { background: rgb(255 255 255 / .3); }
-.enlarge .film > img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .enlarge .film > .kind { position: absolute; inset: 0; width: 20px; height: 20px; margin: auto; color: var(--soft); }
-.enlarge .film :is(canvas, .still) { display: block; width: auto; height: auto; max-width: 100%; max-height: 320px; margin: auto; }
 /* A click plays it, wherever it is. The hand is only over the triangle, as in other players. */
 .enlarge:has(.film), .album .tile:has(.film) { cursor: default; }
-/* Several shared together: one square of up to four, 2 apart, as in WhatsApp. It has
-   its size before the pictures are there, so nothing jumps. */
-.msg.album { width: 328px; box-sizing: border-box; padding-inline: 12px; }
-.album .tiles { position: relative; display: grid; grid: 1fr 1fr / 1fr 1fr; gap: 2px; aspect-ratio: 1; margin: 4px -8px; border-radius: var(--r-float); overflow: hidden; white-space: normal; user-select: none; }
-.album .tiles:first-child { margin-top: -4px; }
-.album .tiles[data-n="2"] { grid: 1fr / 1fr 1fr; aspect-ratio: 2; }
-.album .tiles[data-n="3"] .tile:first-child { grid-row: span 2; }
+/* Several shared together: up to four, 2 apart, as in WhatsApp; of three the first is large. */
+.album .tiles { position: relative; display: grid; grid: 1fr 1fr / 1fr 1fr; gap: 2px; background: var(--pane); white-space: normal; user-select: none; }
+.album .tiles[data-grid="two"] { grid: 1fr / 1fr 1fr; }
+.album .tiles[data-grid="left"] { grid: 1fr 1fr / 3fr 2fr; }
+.album .tiles[data-grid="top"] { grid: 3fr 2fr / 1fr 1fr; }
+.album .tiles[data-grid="left"] .cell:first-child { grid-row: span 2; }
+.album .tiles[data-grid="top"] .cell:first-child { grid-column: span 2; }
+.album .cell { position: relative; display: grid; min-width: 0; min-height: 0; }
 .album .tile { all: unset; position: relative; display: grid; place-items: center; min-width: 0; min-height: 0; background: var(--chip); color: var(--soft); overflow: hidden; cursor: zoom-in; }
 .album .tile :is(img, canvas) { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .album .tile > .kind { width: 20px; height: 20px; }
@@ -349,8 +365,8 @@ kbd.hold { display: none; }
 /* What is written in a picture (written.js): the sign on it, and the card over the chat,
    which voice messages have too.
    That has twelve lines and a half: half a line says that it goes on. */
-.holds { position: relative; width: fit-content; max-width: 420px; }
-.textsign { all: unset; position: absolute; right: 4px; bottom: 4px; display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--r); background: var(--shade); --ring: #fff; color: #fff; }
+.holds { position: relative; }
+.textsign { all: unset; position: absolute; z-index: 1; right: 6px; top: 6px; display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--r); background: var(--shade); --ring: #fff; color: #fff; }
 .textsign:hover { background: rgb(0 0 0 / .75); }
 .textsign[aria-expanded="true"] { --ring: #000; background: #fff; color: #000; box-shadow: 0 0 0 1px var(--shade); }
 .msg > .holds:has(> .file) { display: flex; align-items: center; gap: 12px; margin: 0; } /* the picture isn't there */

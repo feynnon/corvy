@@ -23,8 +23,15 @@ export function keeping(cmd, { messageId, picture, ms }) {
   return null;
 }
 
-/** Answers for `media://localhost/<id>`: $s7 is a view, $v7 a video, $v7fade one that begins black, $v7cut one that says what it is and then ends, the ones with "gone" are missing. */
+/** Answers for `media://localhost/<id>`: $s7 is a view, $z80x60 a picture of that size, $v7 a video, $v7fade one that begins black, $v7cut one that says what it is and then ends, the ones with "gone" are missing. */
 export async function shared(id, req, res) {
+  const [, w, h] = /^\$z(\d+)x(\d+)/.exec(id) || [];
+  if (w) {
+    await held;
+    res.setHeader('content-type', 'image/svg+xml');
+    res.end(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="100%" height="100%" fill="#fff"/><circle cx="50%" cy="50%" r="30" fill="#c33"/></svg>`);
+    return true;
+  }
   const [, kind, n, how = ''] = /^(?:still\/)?\$(s|v)(\d+)(gone|fade|cut)?$/.exec(id) || [];
   if (!kind) return false;
   wanted.push(id);
@@ -48,6 +55,13 @@ export async function shared(id, req, res) {
   return true;
 }
 
+// The same picture with a third of its sides.
+const smaller = async (page, jpeg) => Buffer.from(await page.evaluate(async (all) => {
+  const i = await createImageBitmap(new Blob([new Uint8Array(all)])), c = document.createElement('canvas');
+  Object.assign(c, { width: i.width / 3, height: i.height / 3 }).getContext('2d').drawImage(i, 0, 0, c.width, c.height);
+  return [...new Uint8Array(await (await new Promise((r) => c.toBlob(r, 'image/jpeg'))).arrayBuffer())];
+}, [...jpeg]));
+
 export async function sharing({ page, check, out, sent, answers, family, open }) {
   const start = new Date(Date.now() - 36e5).setMilliseconds(0);
   // As the app gives them: the time in seconds, and in milliseconds beside it.
@@ -68,7 +82,8 @@ export async function sharing({ page, check, out, sent, answers, family, open })
   // What stands in the chat: "4 of 7" for an album, the id of any other message.
   const chat = () => page.evaluate(() => [...document.querySelectorAll('#msgs .msg')].map((b) => (b.matches('.album') ? `${b.querySelectorAll('.tile').length} of ${b.querySelector('.tile').ariaLabel.match(/of (\d+)/)[1]}` : b.id.slice(2))).join(', '));
   const tiles = page.locator('#msgs .tile');
-  const boxes = () => tiles.evaluateAll((all) => { const g = all[0].parentElement.getBoundingClientRect(); return all.map((t) => { const r = t.getBoundingClientRect(); return [r.left - g.left, r.top - g.top, r.width, r.height].map((x) => Math.round(x / g.width * 10)).join(' '); }).join(', '); });
+  const boxes = () => tiles.evaluateAll((all) => { const g = all[0].closest('.tiles').getBoundingClientRect(); return `${Math.round(g.width)}×${Math.round(g.height)}: ` + all.map((t) => { const r = t.getBoundingClientRect(); return [r.left - g.left, r.top - g.top, r.width, r.height].map((x) => Math.round(x / g.width * 10)).join(' '); }).join(', '); });
+  const shaped = (w, h, s, more) => ({ id: `$z${w}x${h}`, from: 'Paula Weber', kind: 'image', attachment: { name: 'IMG.jpg', type: 'image/jpeg', w, h }, ...at(s, more) });
   const loaded = () => page.waitForFunction(() => [...document.querySelectorAll('#msgs .tile img')].every((i) => i.naturalWidth));
   const about = async () => (await page.locator('.viewer .about').innerText()).replace(/\s+/g, ' ');
   const count = async () => /(\d+ of \d+)/.exec(await about())?.[1];
@@ -80,21 +95,26 @@ export async function sharing({ page, check, out, sent, answers, family, open })
 
   // --- the grid
 
+  const upright = (n) => ({ attachment: { name: 'IMG.jpg', type: 'image/jpeg', w: n % 2 ? 1600 : 1200, h: n % 2 ? 1200 : 1600 } });
   await show(some(1, 2, 0));
-  check((await chat()) === '2 of 2' && (await boxes()) === '0 0 5 5, 5 0 5 5', 'two pictures shared together stand side by side');
+  check((await chat()) === '2 of 2' && (await boxes()) === '420×210: 0 0 5 5, 5 0 5 5', 'two pictures shared together stand side by side');
+  await show(some(1, 2, 0, upright(2)));
+  check((await boxes()) === '420×273: 0 0 5 7, 5 0 5 7', 'two that are upright have more room above and below ' + (await boxes()));
   await show(some(1, 3, 0));
-  check((await chat()) === '3 of 3' && (await boxes()) === '0 0 5 10, 5 0 5 5, 5 5 5 5', 'of three the first is as high as the two others');
+  check((await chat()) === '3 of 3' && (await boxes()) === '420×420: 0 0 10 6, 0 6 5 4, 5 6 5 4', 'of three the first is the large one, above the others ' + (await boxes()));
+  await show(photo(1, 0, upright(2)), photo(2, 1), photo(3, 2));
+  check((await boxes()) === '420×378: 0 0 6 9, 6 0 4 4, 6 5 4 4', 'or at their left if it is upright ' + (await boxes()));
   await show(some(1, 4, 0));
-  check((await chat()) === '4 of 4' && (await boxes()) === '0 0 5 5, 5 0 5 5, 0 5 5 5, 5 5 5 5' && !(await page.locator('.rest').count()), 'four are a square');
+  check((await chat()) === '4 of 4' && (await boxes()) === '420×420: 0 0 5 5, 5 0 5 5, 0 5 5 5, 5 5 5 5' && !(await page.locator('.rest').count()), 'four are a square');
   held = new Promise((r) => { held = null; setTimeout(r, 400); });
   await show(some(1, 7, 0));
   const early = await page.locator('.album').boundingBox();
   await loaded();
   const late = await page.locator('.album').boundingBox();
-  check(JSON.stringify(early) === JSON.stringify(late) && late.width === 328, 'the album has its size before its pictures are there');
+  check(JSON.stringify(early) === JSON.stringify(late) && late.width === 420, 'the album has its size before its pictures are there');
   check((await chat()) === '4 of 7' && (await page.locator('.rest').innerText()) === '+3' && (await tiles.last().getAttribute('aria-label')) === 'Photo 4 of 7, and 3 more', 'of seven the last one says that there are three more');
   const edge = await page.evaluate(() => { const r = (s) => document.querySelector(s).getBoundingClientRect(), [b, g] = [r('.album'), r('.album .tiles')]; return [g.left - b.left, b.right - g.right].map(Math.round).join(); });
-  check(edge === '4,4', 'it fills its bubble but for 4 at the sides ' + edge);
+  check(edge === '0,0', 'it goes to the edges of its bubble ' + edge);
   await shot('12-album.png');
   const same = await page.evaluate(async () => { const was = [...document.querySelectorAll('.tile img')]; await refreshMessages(); const is = [...document.querySelectorAll('.tile img')]; return was[0].isConnected && was.every((i, k) => i === is[k]); });
   check(same, 'a new message leaves the pictures as they are, nothing flickers');
@@ -315,7 +335,7 @@ export async function sharing({ page, check, out, sent, answers, family, open })
   await page.waitForFunction(() => document.querySelectorAll('.enlarge canvas').length === 2 && document.querySelectorAll('.enlarge .film').length === 3);
   const lone = page.locator('[id="m-$v7"]');
   const looks = await lone.evaluate((b) => { const [m, c] = [b, b.querySelector('canvas')].map((e) => e.getBoundingClientRect()); return { edge: [c.left - m.left, c.top - m.top, m.right - c.right].map(Math.round).join(), high: c.height, shape: (c.width / c.height).toFixed(2), whole: (b.querySelector('canvas').width / b.querySelector('canvas').height).toFixed(2) }; });
-  check(looks.edge === '4,4,4' && looks.high <= 320 && looks.shape === looks.whole && /0:0\d/.test(await lone.innerText()) && (await lone.innerText()).includes('Our first dive'), 'a video on its own shows its first picture, whole, with a triangle and how long it is ' + JSON.stringify(looks));
+  check(looks.edge === '0,0,0' && looks.high === 270 && looks.shape === looks.whole && /0:0\d/.test(await lone.innerText()) && (await lone.innerText()).includes('Our first dive'), 'a video on its own shows its first picture, whole, with a triangle and how long it is ' + JSON.stringify(looks));
   check((await page.locator('.file .name').allInnerTexts()).join() === 'VID_5.mp4,old.avi', 'one that can’t be played stays a file to save');
   check(!wanted.includes('$v1') && wanted.includes('$v7'), 'one that is far above is not read');
   await shot('12-video.png');
@@ -353,8 +373,80 @@ export async function sharing({ page, check, out, sent, answers, family, open })
   await show(photo(3, 0, { text: said }), photo(1, 60, { text: said }), photo(6, 120, { text: 'Look' }), photo(9, 180, { text: said, picture_text: 'On a sign' }));
   await page.waitForFunction(() => [...document.querySelectorAll('#msgs .pic')].filter((i) => i.naturalWidth).length === 4);
   const beside = await page.evaluate(() => [...document.querySelectorAll('#msgs .msg')].map((b) => [b, b.querySelector('.pic')].map((e) => e.getBoundingClientRect().width)).map(([b, p]) => Math.round(b - p)).join());
-  check(beside === '8,8,8,8', 'words below a picture make its bubble no wider than the picture ' + beside);
+  check(beside === '0,0,0,0', 'words below a picture make its bubble no wider than the picture ' + beside);
   await shot('12-words-below.png');
+  // A link in them too: a long one breaks where the picture ends, and with an album it is one as well.
+  const far = 'https://example.org/' + 'greetings-for-the-new-year/'.repeat(4);
+  await show(shaped(300, 240, 0, { text: 'From ' + far }), some(60, 3, 600), photo(63, 603, { text: 'All of them: ' + far }));
+  const linked = await page.evaluate(() => [...document.querySelectorAll('#msgs .msg.pictured')].map((b) => { const r = b.getBoundingClientRect(), a = b.querySelector('.words a'), l = a?.getBoundingClientRect(); return [Math.round(r.width - b.querySelector('.enlarge, .tiles').getBoundingClientRect().width), !!a && l.left >= r.left && l.right <= r.right, a?.dataset.opens].join(' '); }).join());
+  check(linked === `0 true ${far},0 true ${far}`, 'a long link below a picture or an album makes it no wider and can be clicked ' + linked);
+  await shot('12-links-below.png');
+
+  // --- the room a picture has
+
+  // From its size in the index, before it is there; and no place in the chat moves when it comes.
+  const SIZES = { '1600x1200': '480×360', '1200x1600': '375×500', '1170x2532': '231×500', '4000x400': '480×96', '1000x5000': '200×500', '300x240': '300×240', '170x90': '200×96', '80x60': '200×96' };
+  const rooms = () => page.evaluate(() => [...document.querySelectorAll('#msgs .msg.pictured')].map((b) => { const r = b.querySelector('.enlarge, .tiles').getBoundingClientRect(); return [r.width, r.height].map(Math.round).join('×'); }).join());
+  const places = () => page.evaluate(() => JSON.stringify([...document.querySelectorAll('#msgs .msg')].map((b) => { const r = b.getBoundingClientRect(); return [r.top, r.width, r.height].map(Math.round); })));
+  const allHere = () => page.waitForFunction(() => [...document.querySelectorAll('#msgs :is(.enlarge, .tile) img')].every((i) => i.naturalWidth));
+  const letGo = () => { let arrives; held = new Promise((r) => { arrives = () => { held = null; r(); }; }); return arrives; };
+  let arrive = letGo();
+  await show(Object.keys(SIZES).map((k, i) => shaped(...k.split('x').map(Number), i * 60)), text('$t1', 900, 'Hm'));
+  const before1 = [await rooms(), await places()];
+  arrive();
+  await allHere();
+  check(before1[0] === Object.values(SIZES).join() && before1[0] === (await rooms()) && before1[1] === (await places()), 'a picture is as large as it is, up to 480 × 500, and has that room before it is there ' + before1[0]);
+  const fits = await page.evaluate(() => [...document.querySelectorAll('#msgs .pic')].map((i) => getComputedStyle(i).objectFit).join());
+  check(fits === 'cover,cover,cover,cover,cover,cover,cover,none', 'a small one isn’t blown up ' + fits);
+  // What lies on the smallest one: whatever the time says, each has its place.
+  await show(shaped(160, 80, 0, { picture_text: 'On a sign', edited: true }), video(8, 600, { edited: true, attachment: { name: 'a.mp4', type: 'video/mp4', w: 128, h: 72, duration: 5_025_000 } }));
+  const on = await page.evaluate(() => [...document.querySelectorAll('#msgs .alone')].map((b) => {
+    b.querySelector(':scope > .meta').textContent = '10:45 PM, edited';
+    const p = b.querySelector('.enlarge').getBoundingClientRect(), all = [...b.querySelectorAll(':scope > .meta, .how, .textsign')].map((e) => e.getBoundingClientRect());
+    const apart = all.every((a, i) => all.slice(i + 1).every((c) => a.right < c.left || c.right < a.left || a.bottom < c.top || c.bottom < a.top));
+    return [all.length, apart, all.every((a) => Math.min(a.left - p.left, a.top - p.top, p.right - a.right, p.bottom - a.bottom) >= 6 - 0.01)].join(' ');
+  }).join());
+  check(on === '2 true true,2 true true', 'the time, the length of a video and the sign for text lie on it side by side, 6 from the edges ' + on);
+  const ground = await page.evaluate(() => getComputedStyle(document.querySelector('.alone > .meta')).backgroundColor + getComputedStyle(document.querySelector('.alone > .meta')).color);
+  check(ground === 'rgba(0, 0, 0, 0.55)rgb(255, 255, 255)', 'the time is white on a dark ground, so it can be read on every picture ' + ground);
+  // With words the time stands in their last line, below the picture.
+  await show(shaped(1600, 1200, 0, { text: 'Hi' }), shaped(1200, 1600, 60), shaped(1170, 2532, 120, { text: said }));
+  const line = await page.evaluate(() => [...document.querySelectorAll('#msgs .msg')].map((b) => { const [p, t, w] = ['.enlarge', '.meta', '.words'].map((s) => b.querySelector(s)?.getBoundingClientRect()); return w ? `below ${w.top > p.bottom && t.bottom > w.bottom - 6 && t.top < w.bottom + 6}` : `on it ${t.bottom < p.bottom}`; }).join());
+  check(line === 'below true,on it true,below true', 'without words the time lies on the picture, else in their last line ' + line);
+  await shot('12-words-and-time.png');
+  // The index knows no size, or the one from before it was turned: it gets its own, and what you read stays.
+  arrive = letGo();
+  await show({ ...shaped(900, 1200, 0), attachment: { name: 'IMG.jpg', type: 'image/jpeg', w: 1200, h: 900 } }, { ...shaped(1600, 1201, 60), attachment: { name: 'IMG.jpg', type: 'image/jpeg' } }, text('$t1', 120, 'Hm'), words(40, 200));
+  const turned = [await rooms()], below1 = () => page.evaluate(() => Math.round(document.getElementById('m-$t1').getBoundingClientRect().top));
+  await page.evaluate(() => { state.stick = state.fresh = false; const box = document.getElementById('msgs'); box.scrollTop = document.getElementById('m-$t1').offsetTop - box.offsetTop - 20; });
+  turned.push(await below1());
+  arrive();
+  await allHere();
+  await page.waitForTimeout(50);
+  turned.push(await rooms(), await below1());
+  check(turned[0] === '480×360,240×180' && turned[2] === '375×500,480×360' && Math.abs(turned[1] - turned[3]) <= 1, 'one whose size nobody knew gets its own, and what you read stays in its place ' + turned.join(' '));
+  // Older ones above what you read.
+  older = [words(3, -900), shaped(1500, 1100, -600), shaped(1100, 2532, -500, { text: said }), some(51, 5, -400)].flat();
+  arrive = letGo();
+  await show(words(40, 0));
+  await page.evaluate(() => { state.stick = state.fresh = false; document.getElementById('msgs').scrollTop = 0; });
+  const mark = () => page.evaluate(() => Math.round(document.getElementById('m-$w0-0').getBoundingClientRect().bottom));
+  const was1 = await mark();
+  await page.evaluate(() => loadOlder());
+  const then = await mark();
+  arrive();
+  await allHere();
+  check(Math.abs(was1 - then) <= 1 && then === (await mark()) && (await page.locator('.pictured').count()) === 3, 'older pictures come in above, and what you read stays, before and after they are there ' + [was1, then, await mark()]);
+  older = [];
+  // A low window: still whole. And one that can't be shown is a file like any other.
+  await page.setViewportSize({ width: 760, height: 480 });
+  await show(shaped(1200, 1600, 0), shaped(1600, 1200, 60), { ...photo(3, 120, { text: 'Look' }), id: '$s3gone' });
+  const low = await page.evaluate(() => { const m = document.getElementById('msgs'); return [m.scrollWidth <= m.clientWidth, [...document.querySelectorAll('.enlarge')].map((e) => { const r = e.getBoundingClientRect(), b = e.closest('.msg').getBoundingClientRect(); return [r.height <= m.clientHeight, r.width === b.width, (r.width / r.height).toFixed(2)].join(' '); })].join(); });
+  check(low === 'true,true true 0.75,true true 1.33', 'in the smallest window a picture is still seen as a whole ' + low);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.locator('.file').waitFor();
+  const lost = await page.evaluate(() => { const b = document.querySelector('.msg:has(.file)'); return [b.matches('.pictured'), getComputedStyle(b).padding, b.textContent.includes('Look'), getComputedStyle(b.querySelector('.meta')).position].join(); });
+  check(lost === 'false,8px 12px,true,static', 'one that can’t be shown has the bubble of any other file ' + lost);
 
   // The first picture isn't where one would look for it: only after 0.08 s, or black.
   const films = ['$v201', '$v202fade'], both = (more, ids = films) => ids.map((id, i) => ({ ...video(0, i * 100), id, ...more }));
@@ -374,6 +466,13 @@ export async function sharing({ page, check, out, sent, answers, family, open })
   check(early2 === size && (await sizes()) === size, 'as large as before, also while it loads ' + [size, early2, await sizes()]);
   await page.evaluate(() => drawMessages());
   check((await sizes()) === size, 'and when the chat is drawn again');
+  // One from before pictures were this large is too small to be sharp now: it is made once more.
+  stills.set('$v211', { ms: 1000, jpeg: await smaller(page, jpegs[0].jpeg) });
+  wanted.length = 0;
+  await show({ ...video(211, 0), attachment });
+  for (let i = 0; i < 100 && stills.get('$v211').jpeg.length < jpegs[0].jpeg.length; i++) await page.waitForTimeout(50);
+  check(wanted.includes('$v211') && stills.get('$v211').jpeg.length === jpegs[0].jpeg.length && (await sizes()) === size.split(',')[0], 'a small one from before is read once more, in the same room ' + [await sizes(), wanted]);
+  await show(both({ attachment }));
   const large = () => page.evaluate(() => { const v = document.querySelector('.viewer .on video'); return [v.offsetWidth, v.offsetHeight].join('×'); });
   const before = await page.evaluate(() => { document.querySelector('.enlarge').click(); const v = document.querySelector('.viewer .on video'); return [v.readyState, v.poster.endsWith('still%2F%24v201')].join(); }), sizeAtOnce = await large();
   check((await plays()) && before === '0,true' && sizeAtOnce === (await large()) && sizeAtOnce === '1256×707', 'large its picture is there in the same moment, before the video is, and as large ' + [before, sizeAtOnce, await large()]);

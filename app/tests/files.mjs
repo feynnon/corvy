@@ -170,6 +170,17 @@ export async function filing({ page, check, out, sent, open }) {
   check(await settled('Next.pdf'), 'and the field is free for the next message');
   await page.getByLabel('Remove Next.pdf').click();
 
+  // One picture on its own has all its room in the first moment, and keeps it: once it is
+  // drawn large, and once the index has it.
+  await dropped([['Alone.jpg', 1000, 'picture']]);
+  await settled('Alone.jpg');
+  const room = () => page.evaluate(() => { const b = [...document.querySelectorAll('#msgs .msg')].at(-1), r = b.querySelector('.enlarge').getBoundingClientRect(); return [b.id.startsWith('m-out-') ? 'yours' : 'index', b.offsetWidth, r.width, r.height].map((x) => (x > 0 ? Math.round(x) : x)).join(' '); });
+  await page.evaluate(() => document.getElementById('reply').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) && 0);
+  const rooms = [await room()];
+  await comes(async () => { await page.evaluate(() => refreshMessages()); return (await room()).startsWith('index'); });
+  rooms.push(await room());
+  check(rooms.join() === 'yours 480 480 360,index 480 480 360', 'a picture you send has its room at once, and keeps it ' + rooms);
+
   // Words that are too long for a caption go first, on their own.
   await dropped([['Lake.jpg', 1000, 'picture']]);
   await settled('Lake.jpg');
