@@ -1071,6 +1071,17 @@ fn no_server_runs_without_its_bridges() {
     }
 }
 
+/// The power went while the server from before got the copy: its store was set aside. The
+/// app went to the Trash, and `inbox setup` of the scripts began with an empty one.
+#[test]
+fn nothing_starts_empty_when_the_app_is_gone() {
+    goes_well("A.server=breaks", &[
+        (Act::Open, &[("move tuwunel → before-app/replaced/1800000000/tuwunel", ThePowerGoes)]),
+        (Act::Gone, &[]),
+        (Act::Setup, &[]),
+    ]);
+}
+
 /// "Going back" couldn't be written down, and the power went before the server from
 /// before had got the copy. The next start took it for one of a server that had run
 /// since, and wrote over it with what the app had left: all chats were gone.

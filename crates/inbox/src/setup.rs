@@ -290,6 +290,8 @@ fn run_alone(start: &[&str], say: &dyn Fn(Step)) -> Result<()> {
             return takeover::take_over(start, say);
         }
     }
+    // Also if the app is gone that was at it when it was cut off.
+    takeover::put_data_back()?;
     let mut start = start.to_vec();
     if config::app_bundle().is_some() {
         // They ran here until the app was gone, or its services were taken away.
