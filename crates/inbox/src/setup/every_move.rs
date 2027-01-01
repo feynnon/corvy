@@ -920,3 +920,52 @@ fn the_made_up_mac_takes_over_and_goes_back() {
     }
     assert!(state.jobs.values().all(|j| &*j.side == "B"));
 }
+
+// --- the shortest ways to what went wrong once ----------------------------------------
+
+enum Then {
+    Comes(Trouble),
+    ThePowerGoes,
+}
+use Then::{Comes, ThePowerGoes};
+
+/// Goes this way: what is done, and what happens after which step. Then only the window
+/// is opened. Nothing may go wrong on it.
+fn goes_well(moods: &str, ways: &[(Act, &[(&str, Then)])]) {
+    let folder = Folder::new();
+    let first = from_scripts(&folder.0);
+    here(|m| m.moods = Rc::new(plan(moods).moods));
+    let (mut state, mut told) = (first.clone(), Vec::new());
+    for (act, then) in ways {
+        let mut way = Way::calm(*act);
+        for (after, what) in *then {
+            here(|m| m.put(state.clone()));
+            let (_, ran) = mac::start(way.trouble, || go(*act));
+            let step = ran.steps.iter().position(|s| s == after).map(|n| n + 1);
+            // Nothing: before the first.
+            let n = step.or(after.is_empty().then_some(0)).unwrap_or_else(|| panic!("{act:?} has no step {after:?}: {:#?}", ran.steps));
+            match what {
+                Comes(trouble) => way.trouble = Some((n, *trouble)),
+                ThePowerGoes => way.end = End::Power(n),
+            }
+        }
+        match go_on(&state, way, &mut told) {
+            Ok((then, _)) => state = then,
+            Err(wrong) => panic!("{}\n=> {wrong}", told.join("\n")),
+        }
+    }
+    if here(|m| m.app()).unwrap().is_some() && let Err(wrong) = rest(&state, &mut told) {
+        panic!("{}\n=> {wrong}", told.join("\n"));
+    }
+}
+
+/// "Going back" couldn't be written down, and the power went before the server from
+/// before had got the copy. The next start took it for one of a server that had run
+/// since, and wrote over it with what the app had left: all chats were gone.
+#[test]
+fn the_only_copy_stays_until_a_server_has_answered() {
+    goes_well("A.server=breaks", &[(Act::Open, &[
+        ("move agents/tuwunel.plist.new → agents/tuwunel.plist", Comes(Trouble::Unmoved)),
+        ("make before-app/replaced", ThePowerGoes),
+    ])]);
+}
