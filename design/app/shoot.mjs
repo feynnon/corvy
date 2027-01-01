@@ -4,8 +4,9 @@
 //
 // LOOK.css is put on top of the app's own style, to try something out.
 // SCHEME=light|dark  SIZE=1000x720  OPEN=house  GROUPS="snoozed muted"
+// WITH=photos OPEN=lake: a chat full of pictures (photos.mjs)
 // CHAT='{"state":"muted","kept":true}' how the open chat stands, `kept`: from agents
-// DO='js to run in the page before the picture'
+// DO='js to run in the page before the picture'; if it ends in a string, that is printed
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -13,6 +14,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CHATS, MESSAGES, MEMBERS, PICTURES, NOW } from './people.mjs';
 
+const extra = process.env.WITH ? await import(`./${process.env.WITH}.mjs`) : {};
 const app = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'app');
 const { webkit } = createRequire(join(app, 'package.json'))('playwright-core');
 const [out, look] = process.argv.slice(2);
@@ -57,6 +59,8 @@ const server = createServer(async (req, res) => {
     return res.end(JSON.stringify((answers[cmd] || (() => null))(args)));
   }
   if (url.startsWith('/media/picture/')) { res.setHeader('content-type', 'image/svg+xml'); return res.end(PICTURES[url.slice(15)]); }
+  const drawn = url.startsWith('/media/') && extra.drawn?.(url.slice(7));
+  if (drawn) { res.setHeader('content-type', 'image/svg+xml'); return res.end(drawn); }
   if (url.startsWith('/media/')) {
     const m = Object.values(MESSAGES).flat().find((x) => x.id === url.slice(7));
     if (m?.kind === 'image') { res.setHeader('content-type', 'image/svg+xml'); return res.end(PICTURES.note); }
@@ -94,11 +98,11 @@ if (look) await page.addStyleTag({ content: await readFile(look, 'utf8') });
 await page.waitForSelector('.row');
 if (open) {
   await page.locator(`.row[data-id=${open}] .main`).click();
-  await page.waitForSelector('.msg');
+  await page.waitForSelector('.msg', { state: 'attached' });
   await page.mouse.move(width - 5, 5);
 }
 await page.waitForTimeout(500);
-if (process.env.DO) { await page.evaluate(process.env.DO); await page.waitForTimeout(300); }
+if (process.env.DO) { const said = await page.evaluate(process.env.DO); if (typeof said === 'string') console.log(said); await page.waitForFunction(() => [...document.images].every((i) => i.complete || i.getBoundingClientRect().top > innerHeight || i.getBoundingClientRect().bottom < 0)); await page.waitForTimeout(300); }
 await page.screenshot({ path: out });
 await browser.close();
 server.close();
