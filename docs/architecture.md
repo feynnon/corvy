@@ -80,8 +80,8 @@ Corvy.app/Contents
   - `before-app` in the data folder keeps the way back: the launchd files, the
     `inbox` and those two configs of before, and a copy of the databases, each made
     while its service is stopped (a clone on APFS, so without space or waiting). The
-    copy is readable for the user only; the window says that it is there, and it is
-    deleted after 14 days.
+    copy is readable for the user only and is deleted after 14 days. The window says
+    nothing about it, nor about the move itself: nobody has to do anything.
   - `before-app/stage.json` is written before the first change and says "moved" only
     when every service that was there was seen running for five seconds, within
     a minute: macOS now and then ends a new program at its first start. One that keeps
@@ -117,7 +117,8 @@ Corvy.app/Contents
     with its own server then, and goes back again if that doesn't answer either.
   - `inbox setup --undo` goes back later, for good. The copy isn't used for that, it
     would lose what came since: if an old program doesn't open the data any more,
-    everything goes forward to the app in the same way.
+    everything goes forward to the app in the same way. Who wants the copy finds it for
+    those 14 days in `~/Library/Application Support/local-inbox/before-app/data`.
   - If only the login to the server is lost (`owner.json`), the window shows the first
     screen, but it logs in again and takes over as usual. Without the password in
     `owner-password` nobody gets at the chats: it says so and makes no new one.

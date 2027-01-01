@@ -121,9 +121,6 @@ function made(cmd, args) {
     case 'heard': return 'um hi just calling about Thursday';
     case 'setup_state': return first.state;
     case 'services_trouble': { const t = first.trouble; first.trouble = null; return t ?? null; }
-    case 'services_moving': return !!first.moving;
-    case 'copy_from_before': return first.copy ?? null;
-    case 'show_copy': first.shown = true; return null;
     case 'set_up': return first.setUp();
     case 'uninstall': return ['WhatsApp', 'Signal'];
     case 'move_app': first.moved = true; return null;
@@ -974,27 +971,8 @@ if (!REAL) {
   await bar.getByText('Again: Signal did not start.').waitFor();
   first.setUp = () => ({ ok: true });
   await bar.getByRole('button', { name: 'Try again' }).click();
-  await bar.getByText('Everything runs from the app now.').waitFor();
-  check(true, 'when the app could not take over what ran before, it says so and can try again');
-  await page.waitForTimeout(5200);
-  first.moving = true;
-  await page.evaluate(() => window.__heard['services-moving']({}));
-  await bar.getByText('If you quit, it goes on the next time you open Corvy.').waitFor();
-  await page.screenshot({ path: join(out, '10d-moving.png') });
-  first.moving = false;
-  await page.evaluate(() => window.__heard['services-ready']({}));
-  await page.waitForTimeout(100);
-  check(!(await bar.innerText()), 'while the services move it says that quitting does no harm, and no longer than that');
-  first.copy = { until: new Date(2027, 0, 12).getTime() };
-  await page.evaluate(() => window.__heard['services-ready']({}));
-  await bar.getByText(/copy of your chats from before stays until (12 January|January 12)\./).waitFor();
-  await page.screenshot({ path: join(out, '10c-copy.png') });
-  await bar.getByRole('button', { name: 'Show' }).click();
-  await bar.getByRole('button', { name: 'Close' }).click();
-  await page.evaluate(() => window.__heard['services-ready']({}));
-  await page.waitForTimeout(100);
-  check(first.shown && !(await bar.innerText()), 'after taking over it says once that there is a copy, and until when');
-  first.copy = null;
+  await page.waitForFunction(() => !document.getElementById('update').innerText);
+  check(true, 'when the app could not take over what ran before, it says so and can try again; once it did, it is quiet');
 
   // Deleting everything: only after a question, and Cancel has the keyboard.
   const ask = page.locator('dialog.sure'), gone = () => calls.filter((c) => c === 'uninstall').length;

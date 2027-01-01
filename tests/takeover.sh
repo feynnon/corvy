@@ -53,7 +53,7 @@ within 60 "… and one can be taken back" read_as "$given" "🐝"
 is "… agents find inbox where it was" "$mine/Contents/Helpers/inbox" "$(readlink "$data/bin/inbox")"
 is "… there is a copy of everything from before, for nobody else" "700 700 ${networks[*]} $room" "$(stat -f %Lp "$data/before-app" "$kept" | xargs) $(for n in "${networks[@]}"; do sql "$kept/bridges/$n/bridge.db" "SELECT value FROM kv_store WHERE key = 'made-up login'"; done | xargs) $(sql "$kept/index.sqlite" "SELECT room_id FROM places")"
 is "… but not of the maps" "agent-access.json appservices bridges index.sqlite settings.json tuwunel" "$(ls "$kept" | grep -v 'sqlite-' | xargs)"
-is "… and the window says so" yes "$([[ "$(said)" == *"A copy of your chats from before stays until "* ]] && echo yes || said)"
+is "… and the window says nothing about all that" "" "$(said)"
 before="$(pids)"
 rm "$data/bin/inbox"
 open_app 10

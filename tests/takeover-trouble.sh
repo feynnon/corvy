@@ -710,7 +710,7 @@ END
   within 30 "… and they run" all_up
   instead_of mautrix-slack "$now" <<<"sleep 20; exec '$programs/real-mautrix-slack' \"\$@\""
   open_app 12
-  is "the next start goes on with it, and the window says so" yes "$([[ "$(said)" == *"If you quit, it goes on the next time you open Corvy."* ]] && echo yes || said)"
+  is "the next start goes on with it, and the window says nothing" "moving " "$(stage) $(said)"
   open_app 90
   is "… until it is done" "moved $all 7" "$(stage) $(services) $(from "$mine/")"
   nothing_lost
@@ -721,7 +721,7 @@ END
 updated_to_a_broken_one() {
   inbox setup 2>/dev/null
   open_app 15
-  is "all run from the app, and the window has nothing to say about that" "$all 7 yes" "$(services) $(from "$mine/") $([[ "$(said)" == *"The app has taken over."* ]] && echo yes || said)"
+  is "all run from the app, and the window has nothing to say about that" "$all 7 " "$(services) $(from "$mine/") $(said)"
   instead_of mautrix-signal "$now" <<<'exit 1'; touch "$programs/inbox"
   open_app 190
   is "the window says what is missing since the update" yes "$([[ "$(said)" == *"Signal did not start after Corvy was updated."* ]] && echo yes || said)"

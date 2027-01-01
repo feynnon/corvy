@@ -361,32 +361,9 @@ async fn set_up(app: tauri::AppHandle) -> Res {
 #[derive(Default)]
 struct Trouble(Mutex<Option<String>>);
 
-/// The services are moving to the app, or back.
-#[derive(Default)]
-struct Moving(AtomicBool);
-
-#[tauri::command]
-fn services_moving(app: tauri::AppHandle) -> bool {
-    app.state::<Moving>().0.load(Ordering::Relaxed)
-}
-
 #[tauri::command(async)]
 fn services_trouble(app: tauri::AppHandle) -> Res {
     Ok(json!(app.state::<Trouble>().0.lock().map_err(err)?.take()))
-}
-
-/// The copy from before the app took over, as long as there is one.
-#[tauri::command(async)]
-fn copy_from_before() -> Res {
-    Ok(setup::copy_from_before().map_or(Value::Null, |(_, until)| json!({ "until": until * 1000 })))
-}
-
-#[tauri::command(async)]
-fn show_copy() -> Res {
-    if let Some((folder, _)) = setup::copy_from_before() {
-        Command::new("/usr/bin/open").arg("-R").arg(folder).status().map_err(err)?;
-    }
-    Ok(Value::Null)
 }
 
 #[tauri::command(async)]
@@ -921,10 +898,7 @@ fn main() {
             connect,
             setup_state,
             set_up,
-            services_moving,
             services_trouble,
-            copy_from_before,
-            show_copy,
             open_login_items,
             move_app,
             uninstall,
@@ -978,23 +952,15 @@ fn main() {
             // have to be started from where it is now.
             // The services built from source move to the app the same way.
             app.manage(Trouble::default());
-            app.manage(Moving::default());
             let window = app.handle().clone();
             std::thread::spawn(move || {
-                let moving = |yes| window.state::<Moving>().0.store(yes, Ordering::Relaxed);
-                let done = setup::resume(&|| {
-                    moving(true);
-                    let _ = window.emit("services-moving", ());
-                });
-                moving(false);
-                if let Err(e) = done {
+                // Nobody has to do anything while they move, so the window doesn't say it.
+                if let Err(e) = setup::resume(&|| {}) {
                     eprintln!("the services could not be started: {e:#}");
                     if let Ok(mut t) = window.state::<Trouble>().0.lock() {
                         *t = Some(format!("{e:#}"));
                     }
                     let _ = window.emit("services-trouble", ());
-                } else {
-                    let _ = window.emit("services-ready", ());
                 }
             });
             watch(app.handle().clone());

@@ -47,37 +47,11 @@ async function servicesTrouble() {
   if (!said) return;
   const close = ['Close', () => updateAt.replaceChildren()];
   const again = async () => {
-    updateBar('Trying again. That can take a few minutes…');
+    updateBar('Trying again…');
     const r = await invoke('set_up').catch((e) => ({ ok: false, message: String(e) }));
-    if (r.ok) { updateBar('Done. Everything runs from the app now.', [], 5); setTimeout(copyFromBefore, 6000); }
-    else updateBar(r.message, [close, ['Try again', again]]);
+    if (r.ok) updateAt.replaceChildren(); else updateBar(r.message, [close, ['Try again', again]]);
   };
   updateBar(said, [close, ['Try again', again]]);
 }
 listen('services-trouble', servicesTrouble);
 servicesTrouble();
-
-// It takes minutes, and whoever quits then should know that it does no harm.
-const MOVING = 'Corvy is changing how it runs in the background. That takes a few minutes. If you quit, it goes on the next time you open Corvy.';
-async function servicesMoving() {
-  if (await invoke('services_moving').catch(() => false)) updateBar(MOVING);
-}
-listen('services-moving', servicesMoving);
-servicesMoving();
-
-// After the app has taken over, once: there is a copy of the chats on this Mac
-// that nobody would look for, and when it goes.
-async function copyFromBefore() {
-  const copy = await invoke('copy_from_before').catch(() => null);
-  if (!copy || remembered('copy') === String(copy.until) || updateAt.firstChild) return;
-  const day = dated(new Date(copy.until), { day: 'numeric', month: 'long' });
-  updateBar(`The app has taken over. A copy of your chats from before stays until ${day}.`, [
-    ['Show', () => invoke('show_copy')],
-    ['Close', () => { remember('copy', String(copy.until)); updateAt.replaceChildren(); }],
-  ]);
-}
-listen('services-ready', () => {
-  if (updateAt.textContent === MOVING) updateAt.replaceChildren();
-  copyFromBefore();
-});
-copyFromBefore();
