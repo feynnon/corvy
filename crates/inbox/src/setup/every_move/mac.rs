@@ -699,6 +699,10 @@ pub mod fs {
         }
 
         /// Whoever would wait here comes later.
+        pub fn lock(&self) -> io::Result<()> {
+            self.takes(-1).then_some(()).ok_or_else(|| io::ErrorKind::WouldBlock.into())
+        }
+
         pub fn lock_shared(&self) -> io::Result<()> {
             self.takes(1).then_some(()).ok_or_else(|| io::ErrorKind::WouldBlock.into())
         }
