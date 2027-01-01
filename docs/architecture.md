@@ -103,8 +103,9 @@ Corvy.app/Contents
     `inbox`, the lines of those configs that it changes (`.lines`; never a whole one,
     there are keys in a bridge's), and a copy of the databases, each made
     while its service is stopped (a clone on APFS, so without space or waiting). The
-    copy is readable for the user only and is deleted after 14 days. The window says
-    nothing about it, nor about the move itself: nobody has to do anything.
+    copy is readable for the user only and is deleted after 14 days, if a server
+    answers then. The window says nothing about it, nor about the move itself: nobody
+    has to do anything.
   - `before-app/stage.json` is written before the first change and says "moved" only
     when every service that was there was seen running for five seconds, within
     a minute: macOS now and then ends a new program at its first start. One that keeps
@@ -128,9 +129,11 @@ Corvy.app/Contents
     that doesn't open its data stands still and the window says so: better than messages
     that are gone. If the app is another one by then, its server gets a copy of its own
     right before it touches the data (`before-app/again`), which goes as soon as a server
-    answers. Until then it may be the only place with the last messages that a server
+    answers. Before that copy is there launchd has no file to start that server from, so
+    a restart of the Mac doesn't either. Until one answers it may be the only place with the last messages that a server
     opens, so nothing overwrites it and the window names it. The one from before the app
-    stays. Of what a copy replaces, the last stays in `before-app/replaced` for the same
+    stays. A copy that a cut has left behind is made anew only if a server answers at the
+    next start. Of what a copy replaces, the last stays in `before-app/replaced` for the same
     14 days; if the power goes between the two steps, it comes back first.
   - A server gets two minutes for its first answer, and ten if it doesn't end again
     and again: a new version may write a large store anew. Ending once says nothing.
@@ -147,7 +150,9 @@ Corvy.app/Contents
   - If only the login to the server is lost (`owner.json`), the window shows the first
     screen, but it logs in again and takes over as usual. Without the password in
     `owner-password` nobody gets at the chats: it says so and makes no new one.
-  - `tests/takeover.sh` and `tests/takeover-trouble.sh` go through all of that.
+  - `tests/takeover.sh` and `tests/takeover-trouble.sh` go through all of that with the
+    real programs. `setup/every_move.rs` goes through every order of a few starts, cut
+    off after each step, on a made-up Mac ([how](research/2026-12-31-every-move.md)).
 - **Deleting everything** (`setup::uninstall`) looks at all three folders before it
   touches anything. Each has to be called `local-inbox`, hold what Corvy puts there,
   and be no link; an empty or strange path or variable stops it. Then the accounts
