@@ -1,6 +1,9 @@
 //! What setting up wants from this Mac: files that change, programs that run,
-//! answers, and time. It all comes from here, so that tests can have a made-up Mac.
+//! answers, and time. It all comes from here, so that tests can have a made-up Mac
+//! (every_move/mac.rs).
+#![cfg_attr(test, allow(dead_code, unused_imports))]
 
+use crate::store::Store;
 use anyhow::{Result, anyhow};
 use serde_json::Value;
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
@@ -8,6 +11,7 @@ use std::path::Path;
 use std::time::Duration;
 
 pub use crate::matrix::{bridge_logout, bridge_whoami};
+pub(crate) use crate::sender::at_the_bridge;
 pub use crate::speech::forget_cache;
 pub use std::os::unix::fs::OpenOptionsExt as Mode;
 pub use std::process::Command;
@@ -26,6 +30,15 @@ pub mod thread {
 /// Seconds since 1970.
 pub fn now() -> i64 {
     jiff::Timestamp::now().as_second()
+}
+
+/// The messages of a network that its bridge has, without having said what became of them.
+pub fn on_its_way(index: &Path, network: &str, owner: &str) -> Result<Vec<String>> {
+    Store::open_read(index)?.on_its_way(network, owner)
+}
+
+pub fn nobody_will_say(index: &Path, messages: &[String]) -> Result<()> {
+    Store::open(index)?.nobody_will_say(messages)
 }
 
 /// Whether another program has this port.

@@ -12,6 +12,10 @@ pub const MOVABLE: [&str; 5] =
     ["LOCAL_INBOX_DATA", "LOCAL_INBOX_SECRETS", "LOCAL_INBOX_LOGS", "LOCAL_INBOX_AGENTS", "LOCAL_INBOX_LABELS"];
 
 pub(crate) fn var(name: &str) -> Option<OsString> {
+    #[cfg(test)]
+    if let Some(made_up) = crate::setup::every_move::mac::var(name) {
+        return made_up;
+    }
     std::env::var_os(name)
 }
 
@@ -59,6 +63,10 @@ pub fn index_path() -> PathBuf {
 /// The app this program is part of (`Corvy.app`), if it is: then the server
 /// and the bridges are in it too, under `Contents/Helpers`.
 pub fn app_bundle() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(made_up) = crate::setup::every_move::mac::this_program() {
+        return bundle_of(&made_up.canonicalize().ok()?);
+    }
     bundle_of(&std::env::current_exe().ok()?.canonicalize().ok()?)
 }
 

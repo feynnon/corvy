@@ -215,7 +215,9 @@ pub(super) fn tell_all() {
 mod tests {
     use super::*;
     use std::cell::{Cell, RefCell};
+    use std::fs;
     use std::panic::{AssertUnwindSafe, catch_unwind, panic_any};
+    use std::process::Command;
 
     /// A bridge that reads its config at each start and writes it again, as the real ones
     /// do.

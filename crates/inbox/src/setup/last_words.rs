@@ -3,8 +3,8 @@
 //! ends a bridge, it gets a moment to send what it has, and nothing new comes in.
 
 use super::*;
-use crate::sender::{at_the_bridge, For};
-use crate::store::Store;
+use crate::sender::For;
+use mac::{at_the_bridge, nobody_will_say, on_its_way};
 
 /// So long at most: a message may hang for good.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -34,14 +34,14 @@ fn hold_up(bridges: &[&str], data: &Path, index: &Path, owner: &str, patience: D
             Err(_) => false, // as if nobody was there
         });
         // An index from before all this has no messages on their way.
-        let left = || Ok::<_, anyhow::Error>(bridges.iter().map(|b| Store::open_read(index)?.on_its_way(b, owner)).collect::<Result<Vec<_>>>()?.concat());
+        let left = || Ok::<_, anyhow::Error>(bridges.iter().map(|b| on_its_way(index, b, owner)).collect::<Result<Vec<_>>>()?.concat());
         let left = left().unwrap_or_default();
         if !free.is_empty() || !left.is_empty() {
             quiet = Instant::now();
         }
         if start.elapsed() >= patience {
             if !left.is_empty()
-                && let Err(e) = Store::open(index).and_then(|s| s.nobody_will_say(&left))
+                && let Err(e) = nobody_will_say(index, &left)
             {
                 eprintln!("{e:#}");
             }
@@ -55,7 +55,9 @@ fn hold_up(bridges: &[&str], data: &Path, index: &Path, owner: &str, patience: D
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::Store;
     use serde_json::{json, Value};
+    use std::{fs, thread};
 
     const ME: &str = "@owner:x";
 
