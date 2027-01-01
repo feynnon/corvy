@@ -255,7 +255,7 @@ pub(super) fn keep_copy(service: &str) -> Result<()> {
     // One that is there already is from an attempt that was cut off here, and the
     // program has been running again since then. But once the app has had the data,
     // it is the one from before all this, and stays. The server's does anyway:
-    // `look_whether_copy_is_old` has taken it away if it may go.
+    // `look_whether_copies_are_old` has taken it away if it may go.
     let stays = (r.only_on || service == SERVER) && data_of(service).iter().any(|p| copy().join(p).exists());
     match service {
         SERVER if stays => copy_data(service, &copy_again()),
@@ -528,7 +528,7 @@ pub(super) fn take_over(start: &[&str], say: &dyn Fn(Step)) -> Result<()> {
     let (mut record, fits) = match Record::load().filter(|r| r.stage == Stage::Moving) {
         Some(mut r) => {
             let fits = put_data_back().and_then(|()| {
-                look_whether_copy_is_old(&r);
+                look_whether_copies_are_old(&r);
                 meet_this_app(&mut r)
             });
             // One that came with the app may have been stopped on the way back.
@@ -555,17 +555,20 @@ pub(super) fn take_over(start: &[&str], say: &dyn Fn(Step)) -> Result<()> {
     }
 }
 
-/// The copy of the server's data is from a run that was cut off. If the server has
-/// answered since, something may have come that it lacks, and a new one is made when
-/// it stops. If not, it may be all there is. It may only just have started, with the
-/// Mac for instance; but a newer version doesn't wait long for one that keeps ending, or
-/// hangs.
-fn look_whether_copy_is_old(r: &Record) {
+/// The copies of the server's data are from a run that was cut off. If the server has
+/// answered since, something may have come that they lack, and new ones are made when
+/// it stops. If not, one of them may be all there is. It may only just have started,
+/// with the Mac for instance; but a newer version doesn't wait long for one that keeps
+/// ending, or hangs.
+fn look_whether_copies_are_old(r: &Record) {
     let answers = || wait_for_server_with(|lives| if lives { 120 } else { 0 }).is_ok();
-    // Once the app has had the data, it is for the user.
-    let is_there = !r.only_on && runs_from_source(SERVER) && copy().join("tuwunel").exists();
-    if is_there && loaded(SERVER).unwrap_or(true) && answers() {
-        delete(&data_of(SERVER).iter().map(|p| copy().join(p)).collect::<Vec<_>>());
+    // Once the app has had the data, the first one is for the user.
+    let first = !r.only_on && runs_from_source(SERVER) && copy().join("tuwunel").exists();
+    if (first || is_copied_again()) && loaded(SERVER).unwrap_or(true) && answers() {
+        delete(&[copy_again()]);
+        if first {
+            delete(&data_of(SERVER).iter().map(|p| copy().join(p)).collect::<Vec<_>>());
+        }
     }
 }
 
@@ -587,11 +590,7 @@ fn meet_this_app(record: &mut Record) -> Result<()> {
             continue;
         }
         // Its data has changed since the copy. If this one can't go on with it, one
-        // from right now is the way back; until it answers, so it is asked before
-        // anything can start it once more.
-        if server_answers() {
-            delete(&[copy_again()]);
-        }
+        // from right now is the way back, until it answers.
         swap(s, &text, || copy_data(s, &copy_again()))?;
         wait_for_server()?;
         delete(&[copy_again()]);

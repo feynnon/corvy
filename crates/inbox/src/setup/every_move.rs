@@ -967,6 +967,17 @@ fn a_service_nobody_can_ask_about_still_runs() {
     goes_well("", &[(Act::Delete, &[("stop index", Comes(Trouble::Deaf))])]);
 }
 
+/// The power went while the app took over once more, right after it had made its second
+/// copy. The server from before ran again, and messages came. The next app gave its server
+/// the data all the same, and kept the copy that lacked them.
+#[test]
+fn a_second_copy_is_made_anew_when_messages_have_come() {
+    goes_well("A.signal=breaks B.server=breaks", &[
+        (Act::Open, &[("move before-app/again/.half → before-app/again/tuwunel", ThePowerGoes)]),
+        (Act::New("B"), &[]),
+    ]);
+}
+
 /// "Going back" couldn't be written down, and the power went before the server from
 /// before had got the copy. The next start took it for one of a server that had run
 /// since, and wrote over it with what the app had left: all chats were gone.
@@ -976,4 +987,26 @@ fn the_only_copy_stays_until_a_server_has_answered() {
         ("move agents/tuwunel.plist.new → agents/tuwunel.plist", Comes(Trouble::Unmoved)),
         ("make before-app/replaced", ThePowerGoes),
     ])]);
+}
+
+/// The copies wait for a server that has just started. One that ends again and again, or
+/// hangs, kept the next version waiting for minutes before it began.
+#[test]
+fn a_server_that_does_not_come_is_not_waited_for_long() {
+    for (mood, seconds) in [("B.server=end C.server=end", 30), ("B.server=hang C.server=hang", 130)] {
+        let folder = Folder::new();
+        let mut state = from_scripts(&folder.0);
+        here(|m| m.moods = Rc::new(plan(mood).moods));
+        // Each time cut off right after the server of this version has started.
+        for (act, at) in [(Act::Open, "start tuwunel"), (Act::New("B"), ""), (Act::Open, "start tuwunel"), (Act::New("C"), "")] {
+            here(|m| m.put(state.clone()));
+            let n = mac::start(None, || go(act)).1.steps.iter().position(|s| s == at);
+            let end = n.map_or(End::Done, |n| End::Crash(n + 1));
+            state = go_on(&state, Way { end, ..Way::calm(act) }, &mut Vec::new()).unwrap().0;
+        }
+        let ran = mac::start(None, || go(Act::Open)).1;
+        let stops = ran.steps.iter().position(|s| s == "stop tuwunel").unwrap();
+        let took = ran.after[stops].time - state.time;
+        assert!(took < Duration::from_secs(seconds), "{mood}: {took:?}");
+    }
 }
