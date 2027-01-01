@@ -136,6 +136,16 @@ kbd.hold { display: none; }
 .group::after { content: ''; width: 5px; height: 5px; margin: 0 2px 0 0; border: solid currentColor; border-width: 0 1.3px 1.3px 0; transform: rotate(-45deg); }
 .group[aria-expanded="true"]::after { margin-bottom: 3px; transform: rotate(45deg); }
 
+/* The locked chats (locks.js): the lock stands below the faces, the word below the names. In the
+   folder the same line leads back, and stays in sight. */
+.folder { flex-shrink: 0; height: 36px; }
+.folder .kind { width: 36px; }
+.folder .fresh { margin: 0 3px 0 auto; }
+.folder:has(kbd) { position: sticky; top: 0; z-index: 1; background: var(--side); color: var(--text); }
+.folder:has(kbd) .kind { width: 16px; }
+.folder:has(kbd):hover { background: var(--hover); }
+.folder:has(kbd):active { background: var(--active); }
+
 /* What the window has to say, below the list. */
 .says > :not(:empty) { margin-top: 8px; }
 .notice { display: flex; align-items: center; gap: 8px; justify-content: space-between; padding: 4px 4px 4px 10px; border-radius: var(--r); background: var(--hover); font-size: var(--size-small); }

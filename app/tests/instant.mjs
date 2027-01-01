@@ -295,6 +295,26 @@ const passedOn = async () => {
 };
 await measure('a picture for two other chats: choosing them, sending it', passedOn, { whole: 'seen' });
 
+// A chat you lock is gone from the window at once, and so is one in the folder when you
+// leave that, while the app says nothing.
+const locked = async () => {
+  const all = [];
+  for (let i = 0; i < TIMES / 6; i++) {
+    for (const leave of [false, true]) {
+      await start();
+      if (leave) await page.evaluate(() => { state.view = 'locked'; state.info.locked = true; document.activeElement.blur(); });
+      else await page.locator('#more').click();
+      await page.evaluate(() => { world.silent = true; });
+      if (leave) { await step(all, 'Escape', "!document.getElementById('msgs') && state.view === 'all'"); continue; }
+      await page.evaluate(() => { window.next = pressing.next('click', () => (document.getElementById('msgs') ? '' : 'seen')); });
+      await page.getByRole('menuitem', { name: 'Lock chat' }).click();
+      all.push(await page.evaluate(() => window.next));
+    }
+  }
+  return all;
+};
+await measure('locking a chat, leaving the locked ones', locked, { whole: 'seen' });
+
 // It would notice: work that takes three pictures, and one that waits for an answer.
 await start();
 await page.evaluate(() => { const quick = sendNow; sendNow = (...a) => { const t = performance.now(); while (performance.now() - t < 50); quick(...a); }; });

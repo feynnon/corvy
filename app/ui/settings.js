@@ -292,5 +292,8 @@ const settingsPage = (() => {
   }
   const clock = (iso) => (new Date(iso).toDateString() === new Date().toDateString() ? '' : dated(new Date(iso), { day: 'numeric', month: 'long' }) + ', ') + dated(new Date(iso), CLOCK);
 
-  return { open, close, draw, drawNotices, refresh: () => now.open && load(), isOpen: () => now.open, toggle: () => (now.open ? close() : open()) };
+  // These chats can't be seen any more, so it doesn't lead back to one.
+  const forget = (chats) => { if (chats.includes(now.back)) now.back = null; };
+
+  return { open, close, forget, draw, drawNotices, refresh: () => now.open && load(), isOpen: () => now.open, toggle: () => (now.open ? close() : open()) };
 })();

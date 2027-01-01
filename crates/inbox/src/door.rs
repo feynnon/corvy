@@ -528,6 +528,11 @@ impl Talk {
             "send" | "react" | "file" => self.hands_in(line, what),
             "again" => {
                 let Some(id) = line["id"].as_str() else { return no("bad", "It doesn’t say which one.") };
+                // One that was locked since isn't there for it any more.
+                let locked = |chat: &str| Store::open_read(&index_path())?.is_locked(chat);
+                if let Ok(Some(heard)) = self.shelf.heard(id) && locked(&heard.chat).unwrap_or(false) {
+                    return no("no_chat", "There is no such chat.");
+                }
                 again(&self.shelf, &self.key, id).map(|heard| Done::Is(id.into(), heard))
             }
             "seen" => {

@@ -305,6 +305,11 @@ impl<'a> Indexer<'a> {
                 }
             }
             self.apply_marks(room, r)?;
+            // After all of it: which network the room is on may stand behind it.
+            let state = ["state", "state_after"].into_iter().flat_map(|key| r[key]["events"].as_array().into_iter().flatten());
+            for ev in state.chain(&timeline).filter(|ev| s(&ev["type"]) == Some(crate::locks::LOCKED_THERE)) {
+                crate::locks::heard(self.store, &self.owner, room, ev)?;
+            }
             if let Some(prev) = s(&r["timeline"]["prev_batch"]) {
                 if new {
                     // Page back from here through the whole history later.

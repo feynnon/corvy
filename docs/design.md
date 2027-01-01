@@ -110,11 +110,12 @@ decision, 2026-12-29). Colours, gold, signs, icon and logos stay Corvy's.
 | Part | Shape |
 |---|---|
 | row of the list | a card with corners of 8, 8 above and below a face of 36, 8 from the edge and 2 from the next row, no line between rows |
+| locked chats | one line above all others, 36 high, as in WhatsApp (the owner's wish, 2027-01-01): a lock below the faces, "Locked chats" below the names, and the golden eye with "2 new" at the right. Without a locked chat, in a search and under a filter it isn't there. Behind it a list like the other one; the line then is "‹ Locked chats" with its key, esc, and stays in sight. Whatever leaves it clears the open chat in the same picture (`app/ui/locks.js`) |
 | heading of a group | 30 high, 12 in 500, `--muted`, no sign; its count, or how many are unread, and an arrow at the right |
 | new in a row | the golden eye and "2 new" in `--new-ink`, under the time |
 | buttons of a row | their words, without keys: ⌘E is for the open chat, and its menu shows it. A click beside them opens the chat |
 | header | logo and network, a slash, the chat's name, what is not as usual about it, the people; at the right "…". No other button and no keys |
-| what is not as usual | beside the name in the header, in `--muted`, without a frame: the tag of its space, a pin, a crossed bell, a clock with the time, a tick, a crossed robot (kept from agents), the first five as in the list. Each has its name in a hint and for VoiceOver. An active chat in Private that agents may read has none |
+| what is not as usual | beside the name in the header, in `--muted`, without a frame: the tag of its space, a pin, a crossed bell, a clock with the time, a tick, a lock, a crossed robot (kept from agents; a locked chat is so anyway), the first five as in the list. Each has its name in a hint and for VoiceOver. An active chat in Private that agents may read has none |
 | who is typing | below the chat's name, in 11 and `--now`: "typing…", in a group "Ben is typing…", "Ben and Paula are typing…", "3 people are typing…". In the list the same words stand where the last message was. In the chat a bubble as high as a message of one line, with three dots of 6 in `--muted`, in a group with the face beside it. As in WhatsApp, and the same on every network. The name stays in its place, no row moves, and the message comes where the dots were, in the same frame (`app/ui/typing.js`) |
 | messages | each in a bubble with corners of 16, at most three quarters wide, the time in the lower right corner: theirs at the left on `--bubble` with a `--line`, yours at the right on `--me`. The first of a few has a corner of 4 towards the one who wrote it; the next one of the same person follows 3 below, however much later, until somebody else writes or a day begins: then 12 |
 | link in a text | the address as it stands there, in `--accent`, in your own bubble in its ink, with a thin line below it at 45 % of that; the same below a picture, on the card and in the large picture. It breaks wherever the line ends and makes no bubble wider. Only what is certain is one: an address with letters that look like others stays text. No preview. A right click copies it, in the menu of the message |
@@ -231,6 +232,7 @@ No state is told by colour alone, and none is faded out.
 | snoozed | in the group Snoozed, with the time it returns instead of its own |
 | muted | in the group Muted; never 600, never gold; the heading says "1 unread" in `--muted` |
 | settled | in the group Settled, otherwise a row like any other |
+| locked | nowhere but behind "Locked chats"; there a lock beside the name of the open chat |
 | kept from agents | a crossed robot beside the name of the open chat, also when its whole network is; the list doesn't show it |
 
 ✓ "Muted, 1 unread" in grey

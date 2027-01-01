@@ -405,6 +405,19 @@ fn what_is_handed_in_goes_once_and_in_its_order() {
 }
 
 #[test]
+fn a_locked_chat_is_not_there_for_another_program() {
+    let (corvy, mut door) = with_phone();
+    let index = inbox::store::Store::open(&corvy.folder().join("index.sqlite")).unwrap();
+    index.lock(ADA, true).unwrap();
+    for line in [text("1", ADA), react("1", ADA, HELLO, "👍", true), json!({ "do": "put", "chat_id": ADA, "how": "pin" }), json!({ "do": "read", "chat_id": ADA, "event_id": HELLO })] {
+        assert_eq!(door.no(line.clone()), "no_chat", "{line}");
+    }
+    door.is(text("2", BEN));
+    index.lock(ADA, false).unwrap();
+    door.is(text("3", ADA));
+}
+
+#[test]
 fn what_cant_be_taken_over_says_why() {
     let (corvy, mut door) = with_phone();
     let with = |name: &str, to: Value| { let mut line = text("1", ADA); line[name] = to; line };

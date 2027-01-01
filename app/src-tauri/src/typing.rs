@@ -57,7 +57,9 @@ fn listen(app: &tauri::AppHandle) -> anyhow::Result<()> {
         let seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
         drop(SEEN_AGAIN.wait_while(seen, |on| !*on));
         since = typing::round(&client, &since, |room, who| {
-            if let Ok(people) = typing::people(&store, &owner.user_id, room, who) {
+            // Of a locked chat the window hears nothing while its folder is shut.
+            let shut = crate::locked::index().and_then(|now| now.shuts(room)).unwrap_or(true);
+            if let (false, Ok(people)) = (shut, typing::people(&store, &owner.user_id, room, who)) {
                 let _ = app.emit("typing", json!({ "chat_id": room, "people": people }));
             }
         })?;

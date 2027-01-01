@@ -109,7 +109,7 @@ proptest! {
         }
     }
 
-    /// Chats are hidden from agents one by one or by network, messages answer
+    /// Chats are hidden from agents one by one or by network, or are locked, messages answer
     /// each other across chats, and the address books know everyone. Whatever
     /// an agent asks, no word and no number of a hidden chat comes back.
     #[test]
@@ -120,6 +120,7 @@ proptest! {
         messages in vec((0..6usize, proptest::option::of(0..20usize), any::<bool>()), 1..20),
         networks in proptest::sample::subsequence(NETWORKS.to_vec(), 0..3),
         hidden in vec(any::<bool>(), 6),
+        locked in vec(any::<bool>(), 6),
     ) {
         let (dir, store) = store();
         let ix = Indexer { store: &store, owner: "@owner:x".into() };
@@ -127,7 +128,7 @@ proptest! {
             networks: networks.iter().map(|n| n.to_string()).collect(),
             chats: (0..chats.len()).filter(|i| hidden[*i]).map(|i| format!("!{i}:x")).collect(),
         };
-        let hides = |i: usize| hidden[i] || networks.contains(&NETWORKS[chats[i].network]);
+        let hides = |i: usize| hidden[i] || locked[i] || networks.contains(&NETWORKS[chats[i].network]);
         // Every word of a chat says which one it is from.
         let word = |i: usize| format!("{}{}", if hides(i) { "secret" } else { "open" }, ["one", "two", "three", "four", "five", "six"][i]);
         let same = same.filter(|(a, b)| a.max(b) < &chats.len() && chats[*a].network != chats[*b].network);
@@ -188,6 +189,7 @@ proptest! {
             if c.left {
                 store.ensure_room(&room, "leave").unwrap();
             }
+            store.lock(&room, locked[i]).unwrap();
         }
         let r = Reader { store: &store, owner: "@owner:x".into(), blocked, pictures: false };
         let mut said = r.list_chats(&ChatFilter { limit: 50, ..Default::default() }).unwrap().to_string();

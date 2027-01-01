@@ -213,7 +213,8 @@ function failedIn(chat, o) {
   if (here() === chat) return;
   notice(words(o.unsure ? 'maybe-sent-in' : 'not-sent-in', { chat: titleOf(chat), why: why(o.failed, '') }), true);
 }
-const titleOf = (chat) => state.chats?.find((c) => c.chat_id === chat)?.title || forward.name(chat) || 'In another chat';
+// The name of a locked one is not for everyone who walks by.
+const titleOf = (chat) => (locks.has(chat) ? 'In a locked chat' : null) || state.chats?.find((c) => c.chat_id === chat)?.title || forward.name(chat) || 'In another chat';
 // The reason only if it means something to you.
 const howFailed = (o) => words(o.unsure ? 'maybe-sent' : 'not-sent', { net: netName(state.info?.network), why: why(o.failed, '') });
 

@@ -203,6 +203,14 @@ CREATE TABLE IF NOT EXISTS workspaces (
   at INTEGER NOT NULL
 );
 
+-- Chats in the folder that opens with Touch ID (locks.rs).
+CREATE TABLE IF NOT EXISTS locks (
+  room_id TEXT PRIMARY KEY,
+  locked INTEGER NOT NULL,
+  -- What the network said last; NULL: nothing yet.
+  there INTEGER
+);
+
 -- Where you put a chat in the list. It stays on this Mac: the networks don't
 -- hear of it, and they can't give it back either.
 CREATE TABLE IF NOT EXISTS places (
@@ -255,6 +263,8 @@ END;
 
 pub struct Store {
     pub db: Connection,
+    /// Only after `show_locked` (locks.rs).
+    pub(crate) shows_locked: bool,
 }
 
 /// A message as the indexer stores it.
@@ -467,7 +477,7 @@ impl Store {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
         }
-        Ok(Store { db })
+        Ok(Store { db, shows_locked: false })
     }
 
     /// Opens the index for reading only.
@@ -477,7 +487,7 @@ impl Store {
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         db.busy_timeout(std::time::Duration::from_secs(10))?;
-        Ok(Store { db })
+        Ok(Store { db, shows_locked: false })
     }
 
     /// Every chat of a network, also those the user has left.
@@ -800,8 +810,8 @@ impl Store {
     }
 
     /// The next transcript that isn't as good as it can be. `claude`: who may
-    /// be checked by Claude too, None for nobody. A chat that is kept from
-    /// agents is kept from this one as well, and so is one whose network isn't
+    /// be checked by Claude too, None for nobody. A chat that is locked or kept
+    /// from agents is kept from this one as well, and so is one whose network isn't
     /// known yet if any network is (NULL NOT IN is only true for an empty
     /// list). Newest first, three tries.
     pub fn next_untidied(&self, claude: Option<&AgentAccess>, now: i64) -> Result<Option<Heard>> {
@@ -812,6 +822,7 @@ impl Store {
             .query_row(
                 "SELECT t.event_id, e.room_id, t.raw, t.tidied, t.want FROM (
                    SELECT t.*, CASE WHEN ?2 AND e.room_id NOT IN (SELECT value FROM json_each(?3))
+                       AND e.room_id NOT IN (SELECT l.room_id FROM locks l WHERE l.locked)
                        AND r.network NOT IN (SELECT value FROM json_each(?4)) THEN 2 ELSE 1 END AS want
                    FROM transcripts t JOIN events e ON e.event_id = t.event_id LEFT JOIN rooms r ON r.room_id = e.room_id) t
                  JOIN events e ON e.event_id = t.event_id
@@ -2249,7 +2260,7 @@ mod tests {
         let renaming = rusqlite::Transaction::new_unchecked(&st.db, rusqlite::TransactionBehavior::Immediate).unwrap();
         renaming.execute("UPDATE spaces SET id = 'boulders', name = 'Boulders' WHERE id = 'climbing'", []).unwrap();
         let other = std::thread::spawn(move || Store::open_read(&path).and_then(|_| {
-            let other = Store { db: Connection::open(&path)? };
+            let other = Store { db: Connection::open(&path)?, shows_locked: false };
             other.db.busy_timeout(std::time::Duration::from_secs(10))?;
             other.set_workspace("!a:x", &by_the_user("climbing"))
         }));

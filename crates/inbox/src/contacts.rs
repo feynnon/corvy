@@ -304,6 +304,7 @@ impl<'a> Contacts<'a> {
         let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
         for row in rows {
             let (id, network, direct, workspace, history_complete) = row?;
+            // Locked ones aren't here at all.
             let hidden = reader.blocked.hides(&id, Some(&network));
             chats.push(Chat { id, network, direct, workspace, hidden, history_complete, mine: Tally::default() });
         }
@@ -699,7 +700,7 @@ fn kept(reader: &Reader, books: &AddressBooks, is_me: &impl Fn(&Account) -> bool
     ))?;
     for room in rooms {
         let (room, network, direct, title) = room?;
-        if !reader.blocked.hides(&room, Some(&network)) {
+        if !reader.hides(&room, Some(&network))? {
             continue;
         }
         // Everyone who was ever in it, and who still is.

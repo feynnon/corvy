@@ -78,5 +78,9 @@ const typing = (() => {
     new MutationObserver(seen).observe($('chat'), { childList: true }); // another chat, or the settings
     seen();
   }
-  return { line, dots, told, watch };
+  // These chats are locked from now on, or their folder was shut.
+  function forget(chats) {
+    for (const id of chats) { clearTimeout(now.get(id)?.timer); now.delete(id); }
+  }
+  return { line, dots, told, watch, forget };
 })();

@@ -29,6 +29,7 @@ use inbox::store::{Before, Label, Put, Store};
 
 mod attach;
 mod drafts;
+mod locked;
 mod outbox;
 mod programs;
 mod recorder;
@@ -41,6 +42,12 @@ type Res = Result<Value, String>;
 
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
+}
+
+/// The window goes away, or its page does: nothing listens, and the locked chats are shut.
+fn out_of_sight(app: &tauri::AppHandle) {
+    voice::out_of_sight();
+    locked::shut(app);
 }
 
 /// The window is on its way out of full screen and goes away after that.
@@ -68,7 +75,7 @@ fn after_full_screen(app: tauri::AppHandle) {
             // still does at the end of full screen.
             let app = app.clone();
             std::thread::spawn(move || {
-                voice::out_of_sight();
+                out_of_sight(&app);
                 app.get_webview_window("main").map(|w| w.hide())
             });
         }
@@ -80,7 +87,7 @@ fn after_full_screen(app: tauri::AppHandle) {
 
 fn with_reader<T>(f: impl FnOnce(&Reader) -> anyhow::Result<T>) -> Result<T, String> {
     let owner = Owner::load().map_err(err)?;
-    let store = Store::open_read(&config::index_path()).map_err(err)?;
+    let store = locked::index().map_err(err)?;
     let r = Reader { store: &store, owner: owner.user_id, blocked: Default::default(), pictures: true };
     f(&r).map_err(err)
 }
@@ -92,6 +99,7 @@ fn filter(view: &str, network: Option<String>, workspace: Option<String>) -> Cha
         "review" => f.to_review = true,
         "reply" => f.needs_reply = true,
         "unread" => f.unread_only = true,
+        "locked" => f.locked = true,
         "official" => f.networks = ["elster", "ba", "gmail"].map(String::from).to_vec(),
         _ => {}
     }
@@ -154,10 +162,10 @@ fn delete_space(id: String, on: bool) -> Res {
     Ok(Value::Null)
 }
 
-/// What is known about one chat, without its messages.
+/// What is known about one chat, without its messages; `shut` if it was locked meanwhile.
 #[tauri::command(async)]
 fn chat(chat_id: String) -> Res {
-    with_reader(|r| r.chat_info(&chat_id))
+    with_reader(|r| if r.hides(&chat_id, None)? { Ok(json!({ "shut": true })) } else { r.chat_info(&chat_id) })
 }
 
 /// Settles, snoozes, mutes or pins chats, or takes that back. Returns where
@@ -179,7 +187,7 @@ fn put_back(before: Vec<Before>) -> Res {
 /// A voice message's words as they were heard, before they were tidied.
 #[tauri::command(async)]
 fn heard(message_id: String) -> Res {
-    let store = Store::open_read(&config::index_path()).map_err(err)?;
+    let store = locked::index_of(&message_id).map_err(err)?;
     Ok(json!(store.heard(&message_id).map_err(err)?))
 }
 
@@ -213,6 +221,7 @@ fn status() -> Res {
     let on = config::Settings::load();
     s["maps"] = json!(on.maps);
     s["records_voice"] = json!(on.record_voice);
+    s["locked"] = with_reader(|r| r.locked())?;
     Ok(s)
 }
 
@@ -272,6 +281,7 @@ fn open_licence() -> Res {
 /// message; where that is, the index knows.
 #[tauri::command(async)]
 fn open_place(message_id: String) -> Res {
+    locked::index_of(&message_id).map_err(err)?;
     let place = with_reader(|r| r.place(&message_id))?;
     let (Some(lat), Some(long)) = (place["at"][0].as_f64(), place["at"][1].as_f64()) else { return Err("this place has no coordinates".into()) };
     let name = inbox::matrix::encode(place["name"].as_str().unwrap_or("Location"));
@@ -450,8 +460,7 @@ struct Media {
 }
 
 fn media_of(message_id: &str) -> anyhow::Result<Media> {
-    let store = Store::open_read(&config::index_path())?;
-    Ok(store.db.query_row(
+    Ok(locked::index_of(message_id)?.db.query_row(
         "SELECT media_url, coalesce(mimetype, ''), coalesce(file_name, '') FROM events
          WHERE event_id = ?1 AND media_url IS NOT NULL",
         [message_id],
@@ -571,7 +580,7 @@ fn media(path: &str, range: Option<&str>) -> tauri::http::Response<Vec<u8>> {
         return shown(attach::picture(id).map(|(bytes, mime)| (Arc::new(bytes), mime)), range, "no-store");
     }
     if let Some(id) = id.strip_prefix("still/") {
-        let still = Store::open_read(&config::index_path()).and_then(|s| s.still(id)).ok().flatten();
+        let still = locked::index_of(id).and_then(|s| s.still(id)).ok().flatten();
         return shown(still.map(|jpeg| (Arc::new(jpeg), "image/jpeg")), None, "private, max-age=86400");
     }
     let found = media_of(&id).ok().and_then(|m| {
@@ -947,6 +956,9 @@ fn main() {
             react,
             reactions,
             set_agent_access,
+            locked::open_locked,
+            locked::close_locked,
+            locked::lock_chat,
             connect,
             setup_state,
             set_up,
@@ -1041,13 +1053,13 @@ fn main() {
             Ok(())
         })
         // macOS may end a page, and Tauri loads it again: what it showed is gone.
-        .on_page_load(|_, page| if page.event() == tauri::webview::PageLoadEvent::Started { voice::out_of_sight() })
+        .on_page_load(|w, page| if page.event() == tauri::webview::PageLoadEvent::Started { out_of_sight(w.app_handle()) })
         // As in other Mac apps, closing the window leaves the app running, and a
         // click in the Dock brings the window back.
         .on_window_event(|w, event| match event {
             tauri::WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
-                voice::out_of_sight();
+                out_of_sight(w.app_handle());
                 put_away(w);
             }
             tauri::WindowEvent::DragDrop(event) => attach::dragged(w, event),

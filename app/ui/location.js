@@ -126,7 +126,7 @@ const locations = (() => {
       now.show(all.map((p) => p.place.at), 16, names ? names.offsetLeft + names.offsetWidth : 0);
       load();
     }
-    box.addEventListener('close', () => { clearTimeout(late); stage.replaceChildren(); });
+    box.addEventListener('close', () => { clearTimeout(late); stage.replaceChildren(); about.replaceChildren(); });
     box.addEventListener('keydown', (e) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const by = { ArrowLeft: [90, 0], ArrowRight: [-90, 0], ArrowUp: [0, 90], ArrowDown: [0, -90] }[e.key];
@@ -154,5 +154,5 @@ const locations = (() => {
     if (end) toEnd(box); else box.scrollTop = top;
   }
 
-  return { parts, changed };
+  return { parts, changed, open: (m) => large().open(m), close: () => made?.close() };
 })();

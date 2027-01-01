@@ -29,6 +29,7 @@ import { forwarding } from './forward.mjs';
 import { hearing, reading, tallOne, written } from './written.mjs';
 import { linked } from './links.mjs';
 import { typed } from './typing.mjs';
+import { asLocked, inSight, lockable, locking, shut } from './locks.mjs';
 import { filtering, letThrough, sorted, space, spacesOf } from './spaces.mjs';
 
 const ui = join(dirname(fileURLToPath(import.meta.url)), '..', 'ui');
@@ -90,16 +91,16 @@ const seen = new Promise((r) => { sawChats = r; }); // also on a busy Mac the br
 function made(cmd, args) {
   switch (cmd) {
     case 'status': return {
-      networks: CHATS.map((c) => ({ network: c.network, chats: 1, unread: c.unread, chats_still_loading_history: loading })),
-      workspaces: spacesOf(CHATS), to_review: reviewing().length,
+      networks: inSight(CHATS).map((c) => ({ network: c.network, chats: 1, unread: c.unread, chats_still_loading_history: loading })),
+      locked: shut(CHATS), workspaces: spacesOf(inSight(CHATS)), to_review: reviewing().length,
       last_sync: lastLook ?? ago(0), agent_access: { networks: [...agentAccess(), ...keptNetworks], chats: [...kept] }, notices: [...notices(), ...below()], maps: isOn('maps'), records_voice: isOn('voice-record'),
     };
     // Slower than anything else, as when the bridges have just started.
     case 'accounts': return Promise.all([seen, new Promise((r) => setTimeout(r, 1500))]).then(() => accounts);
     case 'set_workspace': { const c = CHATS.find((x) => x.chat_id === args.chatId); c.workspace = args.workspace; delete c.sorted_by_agent; return null; }
     case 'confirm_workspaces': args.chatIds.forEach((id) => { delete CHATS.find((x) => x.chat_id === id).sorted_by_agent; }); return null;
-    case 'list_chats': return letThrough(CHATS, args).filter((c) => !args.query || c.title.toLowerCase().includes(args.query.toLowerCase()));
-    case 'chat': return { ...sorted(CHATS.find((c) => c.chat_id === args.chatId)), members: ['Jonas Weber'] };
+    case 'list_chats': return letThrough(inSight(CHATS, args), args).filter((c) => !args.query || c.title.toLowerCase().includes(args.query.toLowerCase()));
+    case 'chat': return lockable(cmd, args) ?? { ...asLocked(sorted(CHATS.find((c) => c.chat_id === args.chatId))), members: ['Jonas Weber'] };
     case 'put': return args.chatIds.map((id) => {
       const c = CHATS.find((x) => x.chat_id === id), { state, snoozed_until } = c;
       c.state = { settle: 'settled', snooze: 'snoozed', mute: 'muted', pin: 'pinned' }[args.how.do] || 'active';
@@ -107,10 +108,10 @@ function made(cmd, args) {
       return { chat_id: id, was: { state, snoozed_until } };
     });
     case 'put_back': args.before.forEach((b) => { const c = CHATS.find((x) => x.chat_id === b.chat_id); c.state = b.was.state; c.snoozed_until = b.was.snoozed_until; }); return null;
-    case 'read_chat': return slowly.get(args.chatId)?.(args) || { chat: { ...sorted(CHATS.find((c) => c.chat_id === args.chatId)), members: ['Jonas Weber'] }, messages: withPosted(args.chatId, args.chatId === '!fam:x' ? GROUP : MESSAGES), more_before: false };
+    case 'read_chat': return lockable(cmd, args) ?? slowly.get(args.chatId)?.(args) ?? { chat: { ...asLocked(sorted(CHATS.find((c) => c.chat_id === args.chatId))), members: ['Jonas Weber'] }, messages: withPosted(args.chatId, args.chatId === '!fam:x' ? GROUP : MESSAGES), more_before: false };
     case 'search': return found || [{ chat_id: '!jonas:x', message_id: '$3', chat: 'Jonas Weber', network: 'linkedin', from: 'Jonas Weber', at: ago(5), text: 'an invite for «Thursday» 15:00' },
       { chat_id: '!jonas:x', message_id: '$note', chat: 'Jonas Weber', network: 'linkedin', from: 'Jonas Weber', at: ago(19), text: 'open until «Thursday»', in_picture: true }]
-      .filter((h) => h.text.replace(/[«»]/g, '').toLowerCase().includes(args.query.toLowerCase()) && letThrough(CHATS, args).some((c) => c.chat_id === h.chat_id));
+      .filter((h) => h.text.replace(/[«»]/g, '').toLowerCase().includes(args.query.toLowerCase()) && letThrough(inSight(CHATS, args), args).some((c) => c.chat_id === h.chat_id));
     case 'set_fix': {
       FIXES[args.index].state = args.on ? 'done' : 'undone';
       const said = (f) => (f.state === 'done' ? f.meant : f.heard);
@@ -130,7 +131,7 @@ function made(cmd, args) {
     case 'newest_version': return { version: first.newest, this: '0.1.0' };
     case 'connect': return first.connect(args.bridge);
     case 'react': case 'reactions': return reactor(cmd, args, GROUP);
-    default: return drafting(cmd, args) ?? posting(cmd, args, sent) ?? programming(cmd, args) ?? setting(cmd, args) ?? locating(cmd, args) ?? attaching(cmd, args) ?? recorder(cmd, args) ?? keeping(cmd, args) ?? space(cmd, args, CHATS) ?? {};
+    default: return drafting(cmd, args) ?? posting(cmd, args, sent) ?? programming(cmd, args) ?? setting(cmd, args) ?? locating(cmd, args) ?? attaching(cmd, args) ?? recorder(cmd, args) ?? keeping(cmd, args) ?? space(cmd, args, CHATS) ?? lockable(cmd, args) ?? {};
   }
 }
 const REAL = process.env.REAL === '1';
@@ -171,7 +172,7 @@ SOUND.writeUInt16LE(1, 32); SOUND.writeUInt16LE(8, 34); SOUND.write('data', 36);
 // Each call has to fit its command in the app: the name, no argument it doesn't
 // know, none missing. Tauri says so only when the button is pressed.
 const src = join(ui, '..', 'src-tauri', 'src');
-const rust = (await Promise.all(['main.rs', 'settings.rs', 'attach.rs', 'drafts.rs', 'outbox.rs', 'programs.rs', 'typing.rs', 'voice.rs', 'updates.rs'].map((f) => readFile(join(src, f), 'utf8')))).join('\n');
+const rust = (await Promise.all(['main.rs', 'settings.rs', 'attach.rs', 'drafts.rs', 'locked.rs', 'outbox.rs', 'programs.rs', 'typing.rs', 'voice.rs', 'updates.rs'].map((f) => readFile(join(src, f), 'utf8')))).join('\n');
 const listed = rust.slice(rust.indexOf('generate_handler!['), rust.indexOf('])', rust.indexOf('generate_handler![')));
 const COMMANDS = Object.fromEntries([...rust.matchAll(/#\[tauri::command[^\]]*\]\s*(?:pub )?(?:async )?fn (\w+)\(([^)]*)\)/g)]
   .filter(([, name]) => new RegExp(`\\b${name}\\b`).test(listed))
@@ -518,7 +519,7 @@ if (!REAL) {
   check((await page.locator('.compose button:visible').evaluateAll((all) => all.map((b) => b.id || b.type).join())) === 'attach,dictate,submit', 'where you write there is only what is about the message');
   await more.click();
   const all = await lines();
-  check(all.join() === 'Pin ⇧⌘P,Mute ⇧⌘M,Snooze… ⌘S,Settle ⌘E,Move to… In Work ⌥⌘M,Keep from agents They may read' && (await more.getAttribute('aria-expanded')) === 'true', 'it opens the chat’s menu, which says how things are: ' + all);
+  check(all.join() === 'Pin ⇧⌘P,Mute ⇧⌘M,Snooze… ⌘S,Settle ⌘E,Move to… In Work ⌥⌘M,Lock chat,Keep from agents They may read' && (await more.getAttribute('aria-expanded')) === 'true', 'it opens the chat’s menu, which says how things are: ' + all);
   await page.screenshot({ path: join(out, '6-more.png') });
   await more.click();
   check(!(await page.locator('.menu').count()) && (await more.getAttribute('aria-expanded')) === 'false' && (await focus()) === 'reply', 'a second click closes it, and you can go on writing');
@@ -752,6 +753,7 @@ if (!REAL) {
   await sharing({ page, check, out, sent, answers: slowly, family: CHATS[1], open });
   await things({ page, check, out, sent, answers: slowly, family: CHATS[1], open });
   await written({ page, check, out, answers: slowly, family: CHATS[1], open, find: (hits) => { found = hits; } });
+  await locking({ page, check, out, chats: CHATS, calls, open });
   await linked({ page, check, out, calls, latest, answers: slowly, family: CHATS[1], open });
   await typed({ page, check, out, calls, latest, answers: slowly, chats: CHATS, open });
   await sending({ page, check, out, sent, chats: CHATS, open, calls });

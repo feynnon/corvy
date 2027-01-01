@@ -36,7 +36,7 @@ pub(crate) const NETWORK: Opt = ("network", "NAME", "Only this network: whatsapp
 const WORK: Opt = ("work", "", "Only chats in Work");
 const PRIVATE: Opt = ("private", "", "Only chats in Private");
 const SPACE: Opt = ("space", "NAME", "Only chats in this space; the command spaces lists them");
-pub(crate) const HIDDEN: Opt = ("include-hidden", "", "Also what the user keeps from agents. Agents: only if the user asks for exactly that");
+pub(crate) const HIDDEN: Opt = ("include-hidden", "", "Also what the user keeps from agents, but no locked chats. Agents: only if the user asks for exactly that");
 const OFFSET: Opt = ("offset", "N", "Skip the first N: next_offset of the page before");
 
 const COMMANDS: &[Command] = &[

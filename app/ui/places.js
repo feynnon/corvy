@@ -245,8 +245,9 @@ function chatMenu(c, at) {
   const now = { unpin: 'Pinned', unmute: 'Muted', front: upper(c.snoozed_until ? until(c.snoozed_until) : standing(c)) };
   const rows = ALL[standing(c)].map((what) => ({ text: label(what, c), hint: now[what], about: PUTS[what].about, key: PUTS[what].key, sign: what, run: () => act(what, c, from) }));
   rows.push(null, { text: 'Move to…', hint: `In ${spaceName(c.workspace)}`, key: COMMANDS.move.key, sign: 'move', run: () => moveMenu(c, from) });
+  rows.push({ text: c.locked ? 'Unlock chat' : 'Lock chat', sign: c.locked ? 'unlock' : 'lock', about: words(c.locked ? 'about-unlock' : 'about-lock').text, run: () => locks.put(c, !c.locked) });
   // A network that is kept from agents as a whole is not changed for one chat.
-  rows.push(access().networks.includes(c.network) ? { text: 'Kept from agents', hint: `All of ${netName(c.network)}`, sign: 'kept', off: true }
+  rows.push(c.locked ? { text: 'Kept from agents', hint: 'While locked', sign: 'kept', off: true } : access().networks.includes(c.network) ? { text: 'Kept from agents', hint: `All of ${netName(c.network)}`, sign: 'kept', off: true }
     : kept(c) ? { text: 'Let agents read it', hint: 'Kept from them', sign: 'agents', run: () => setKept(c, false) }
       : { text: 'Keep from agents', hint: 'They may read', sign: 'kept', run: () => setKept(c, true) });
   menu(from, c.title, rows, at instanceof Element ? at : undefined);
@@ -393,7 +394,7 @@ const rowOfChat = (id) => document.querySelector(`#chats .row[data-id="${CSS.esc
 function drawHead(c) {
   const where = standing(c), all = access().networks.includes(c.network);
   const people = c.kind === 'group' && c.members.length ? `${c.members.length + 1} people` : '';
-  const drawn = [people, where, c.snoozed_until, spaceName(c.workspace), kept(c), all, !!c.reactions, !!c.files, !!c.voice && recordsVoice()].join();
+  const drawn = [people, where, c.snoozed_until, spaceName(c.workspace), kept(c), all, !!c.locked, !!c.reactions, !!c.files, !!c.voice && recordsVoice()].join();
   const same = state.info?.chat_id === c.chat_id && $('marks').dataset.drawn === drawn;
   state.info = c;
   drawToEnd();
@@ -407,7 +408,8 @@ function drawHead(c) {
     where === 'muted' && mark('mute', 'Muted', PUTS.mute.about),
     where === 'snoozed' && mark('snooze', c.snoozed_until ? 'Snoozed ' + until(c.snoozed_until) : 'Snoozed', PUTS.snooze.about, c.snoozed_until && until(c.snoozed_until, true)),
     where === 'settled' && mark('settle', 'Settled', PUTS.settle.about),
-    kept(c) && mark('kept', all ? `${netName(c.network)} is kept from agents` : 'Kept from agents'),
+    c.locked && mark('lock', 'Locked'),
+    !c.locked && kept(c) && mark('kept', all ? `${netName(c.network)} is kept from agents` : 'Kept from agents'),
   ].filter(Boolean));
   menuFor(c);
 }
@@ -416,5 +418,7 @@ async function refreshHead() {
   const id = state.shown;
   if (!id || !$('marks')) return;
   const c = await invoke('chat', { chatId: id }).catch(() => null);
-  if (c && id === state.shown && $('marks')) drawHead(c);
+  if (id !== state.shown || !$('marks')) return;
+  if (c?.shut) closeChat(); // it was locked meanwhile, on the phone
+  else if (c) drawHead(c);
 }

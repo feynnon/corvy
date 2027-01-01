@@ -56,6 +56,10 @@ pub fn write(owner: &Owner, text: &str, html: Option<&str>) -> Result<String> {
 /// is kept from agents is left out in any case.
 pub fn read(store: &Store, owner: &Owner, limit: i64, access: &AgentAccess, include_hidden: bool) -> Result<Vec<Value>> {
     let room = store.get_state("note_room")?;
+    let locked = room.as_deref().is_some_and(|room| store.is_locked(room).unwrap_or(true));
+    if locked {
+        bail!("the user keeps their notes from agents");
+    }
     if !include_hidden && access.hides(room.as_deref().unwrap_or(""), Some(BRIDGE)) {
         bail!("the user keeps their notes from agents (--include-hidden, only if they ask for it)");
     }

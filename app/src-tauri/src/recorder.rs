@@ -65,6 +65,11 @@ impl Source {
     }
 }
 
+/// Whether the user's screen is locked, or somebody else has it.
+pub fn screen_locked() -> bool {
+    os::screen_locked()
+}
+
 /// Starts to record into `file`, for so many seconds at most, as long as it is
 /// `wanted`. If it ends by itself, `tell` hears so, and `why`.
 pub fn start(source: Source, id: &str, file: &Path, longest: u32, wanted: impl Fn() -> bool + Send + 'static, tell: impl Fn(Value) + Send + 'static) -> Result<(), String> {
@@ -315,6 +320,10 @@ mod os {
         unsafe { CGSessionCopyCurrentDictionary().and_then(|s| Retained::from_raw(s.as_ptr())) }
     }
 
+    pub(super) fn screen_locked() -> bool {
+        session().is_some_and(locked)
+    }
+
     /// Locked, or another user has the screen.
     pub(super) fn locked(session: Retained<Session>) -> bool {
         autoreleasepool(|_| {
@@ -398,7 +407,7 @@ mod os {
         }
 
         fn locked(&self) -> bool {
-            session().is_some_and(locked)
+            screen_locked()
         }
     }
 
@@ -417,6 +426,9 @@ mod os {
     }
     pub fn start(_: &std::path::Path) -> anyhow::Result<Box<dyn super::Microphone>> {
         anyhow::bail!("recording needs macOS")
+    }
+    pub(super) fn screen_locked() -> bool {
+        false
     }
     pub struct Awake;
     impl Awake {

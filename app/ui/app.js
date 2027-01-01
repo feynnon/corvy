@@ -159,6 +159,8 @@ const DRAWINGS = {
   pin: 'M5.7 1.8h4.6l-.6 4.3 2.5 2.7H3.8l2.5-2.7zM8 8.8v5.4',
   move: 'M2.6 5h9.6M9.6 2.4L12.2 5 9.6 7.6M13.4 11H3.8M6.4 8.4L3.8 11l2.6 2.6',
   agents: 'M4 5.4h8a1.4 1.4 0 0 1 1.4 1.4v4.6a1.4 1.4 0 0 1-1.4 1.4H4a1.4 1.4 0 0 1-1.4-1.4V6.8A1.4 1.4 0 0 1 4 5.4zM8 5.4V2.8M6 8.6v.8M10 8.6v.8',
+  lock: 'M4.6 7.2h6.8a1 1 0 0 1 1 1v4.4a1 1 0 0 1-1 1H4.6a1 1 0 0 1-1-1V8.2a1 1 0 0 1 1-1zM5.6 7.2V4.8a2.4 2.4 0 0 1 4.8 0v2.4M8 9.8v1.4',
+  unlock: 'M4.6 7.2h6.8a1 1 0 0 1 1 1v4.4a1 1 0 0 1-1 1H4.6a1 1 0 0 1-1-1V8.2a1 1 0 0 1 1-1zM5.6 7.2V4.4a2.4 2.4 0 0 1 4.6-1M8 9.8v1.4',
   kept: 'M4 5.4h8a1.4 1.4 0 0 1 1.4 1.4v4.6a1.4 1.4 0 0 1-1.4 1.4H4a1.4 1.4 0 0 1-1.4-1.4V6.8A1.4 1.4 0 0 1 4 5.4zM8 5.4V2.8M5.4 8.6v.8M10.8 8.6v.8M2.4 2l11.2 12',
   dots: 'M3.4 7.4a.6.6 0 1 0 0 1.2.6.6 0 0 0 0-1.2zM8 7.4a.6.6 0 1 0 0 1.2.6.6 0 0 0 0-1.2zM12.6 7.4a.6.6 0 1 0 0 1.2.6.6 0 0 0 0-1.2z',
   filter: 'M2.4 4.4h11.2M4.6 8h6.8M6.6 11.6h2.8',
@@ -215,7 +217,7 @@ function renderSide() {
   const s = state.status || { networks: [] };
   const toReview = s.to_review || 0;
   const on = filters(), drawn = on.map((f) => f.text).join('\n');
-  $('q').placeholder = !on.length ? 'Search all chats' : state.space ? `Search in ${spaceName(state.space)}` : 'Search in these chats';
+  $('q').placeholder = locks.isOpen() ? 'Search locked chats' : !on.length ? 'Search all chats' : state.space ? `Search in ${spaceName(state.space)}` : 'Search in these chats';
   $('filter').setAttribute('aria-pressed', String(!!on.length));
   if ($('filters').dataset.on !== drawn) {
     $('filters').dataset.on = drawn;
@@ -256,6 +258,7 @@ function stoppedAt(last) {
 // The list has all chats until you say otherwise. A space, a network and a view
 // go together, and a search looks only there too.
 function setFilter(part) {
+  if (locks.isOpen() && part.view !== 'locked') locks.left({ view: 'all', ...part });
   if (state.view === 'review') state.view = 'all';
   Object.assign(state, part);
   state.review.clear();
@@ -267,7 +270,7 @@ const showAll = () => setFilter({ space: null, network: null, view: 'all' });
 const filters = () => [
   state.space && { text: spaceName(state.space), off: { space: null } },
   state.network && { text: netName(state.network), network: state.network, off: { network: null } },
-  state.view !== 'all' && { text: VIEWS.find(([id]) => id === state.view)?.[1] || 'Check sorting', off: { view: 'all' } },
+  state.view !== 'all' && !locks.isOpen() && { text: VIEWS.find(([id]) => id === state.view)?.[1] || 'Check sorting', off: { view: 'all' } },
 ].filter(Boolean);
 const chip = (f) => el('span', { class: 'chip' }, f.network && logo(f.network, true), el('span', { text: f.text }),
   el('button', { type: 'button', 'aria-label': `Without ${f.text}`, title: `Without ${f.text}`, onclick: (e) => {
@@ -281,7 +284,7 @@ function filterMenu(at) {
   const line = (what, id, off = null) => ({ id: `${what} ${id}`, on: state[what] === id, run: () => { setFilter({ [what]: state[what] === id ? off : id }); filterMenu(`${what} ${id}`); } });
   const networks = (state.status?.networks || []).map((n) => ({ ...line('network', n.network), name: netName(n.network), network: n.network }));
   menu($('filter'), 'Filter', [
-    { id: 'all', text: 'All chats', key: COMMANDS.all.key, on: !filters().length, run: () => { showAll(); filterMenu('all'); } },
+    { id: 'all', text: 'All chats', key: COMMANDS.all.key, on: !filters().length && !locks.isOpen(), run: () => { showAll(); filterMenu('all'); } },
     null,
     ...spaces().map(({ id, name, unread }, i) => ({ ...line('space', id), text: name, hint: unread && `${unread} new`, key: COMMANDS[`space-${i + 1}`]?.key, about: 'Right click: rename or delete it', more: (e) => spaceMenu(id, e) })),
     { text: 'New space…', sign: 'more', run: () => newSpace($('filter')) },
@@ -458,7 +461,7 @@ async function renderList() {
       if (late()) return;
       const part = (title, rows) => rows.length ? [el('div', { class: 'part', text: title }), ...rows] : [];
       const all = [...part('Chats', chats.map((c) => chatRow(c, true))), ...part('Messages', hits.map(hitRow))];
-      chatRows.put($('chats'), (all.length ? all : [filters().length ? el('div', { class: 'empty' }, words('nothing-found-here'), showsAll('Search all chats')) : el('div', { class: 'empty', text: words('nothing-found') })]));
+      chatRows.put($('chats'), [...locks.top(), ...(all.length ? all : [filters().length ? el('div', { class: 'empty' }, words('nothing-found-here'), showsAll('Search all chats')) : el('div', { class: 'empty', text: words('nothing-found') })])]);
     } else if (view === 'review') {
       const chats = await invoke('list_chats', { view: 'review', network: null, query: null, workspace: null });
       if (late()) return;
@@ -469,11 +472,13 @@ async function renderList() {
     } else {
       const chats = await calmly(() => invoke('list_chats', { view, network, query: null, workspace }));
       if (late()) return;
+      if (view === 'locked' && !chats.length) { showAll(); return; }
       state.chats = chats;
-      if (!filters().length) forward.knows(chats);
+      if (view === 'all' && !filters().length) forward.knows(chats);
       drawList();
     }
   } catch (e) {
+    if (late()) return;
     state.chats = null;
     chatRows.put($('chats'), [failedHere(e, 'list-failed')]);
   }
@@ -488,7 +493,7 @@ function drawList() {
   if (!chats || query || view === 'review' || state.dragging) return;
   const none = () => (filters().length ? el('div', { class: 'empty' }, words(space && !network && view === 'all' ? 'empty-space' : 'no-chats-here'), showsAll('Show all chats'))
     : el('div', { class: 'empty' }, words('no-chats'), el('button', { type: 'button', class: 'btn', text: 'Connect an account', onclick: () => settingsPage.open() })));
-  aimed.keep(() => chatRows.put($('chats'), chats.length ? grouped(listWithSent(chats)) : [none()]));
+  aimed.keep(() => chatRows.put($('chats'), [...locks.top(), ...(chats.length ? grouped(listWithSent(chats)) : locks.any() && !filters().length ? [] : [none()])]));
 }
 
 // --- one chat -------------------------------------------------------------
@@ -667,6 +672,17 @@ function drawSent() {
   bubbles.put($('msgs'), [...withDays(withSent(state.messages), end), ...typing.dots()], node);
 }
 
+// Nothing is open, and nothing of what was is kept.
+function closeChat() {
+  textCard.close();
+  stopRecording();
+  for (const box of players.values()) box.audio.pause();
+  for (const all of [bubbles, looks, pictures, players]) all.clear();
+  Object.assign(state, { chat: null, shown: null, info: null, messages: null, more: false });
+  menuFor(null);
+  if (!settingsPage.isOpen()) $('chat').replaceChildren(grip(), el('div', { class: 'empty', text: words('pick') }));
+}
+
 const grip = () => el('div', { class: 'grip', 'data-tauri-drag-region': true });
 
 // `focus`: the message to go to; `words`: found in the picture, whose text then shows.
@@ -688,6 +704,7 @@ async function openChat(id, focus, words) {
   }
   if (settingsPage.isOpen()) return; // opened meanwhile
   const c = data.chat;
+  if (c.locked && !locks.isOpen()) { state.chat = state.shown; return; } // the folder was shut meanwhile
   state.isGroup = c.kind === 'group';
   if (state.shown !== id || c.unread) state.newFrom = firstNew(data.messages, c.unread);
   if (state.shown !== id) looks.clear();
@@ -919,6 +936,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) rest
 listen('index-changed', changed);
 listen('typing', ({ payload }) => typing.told(payload));
 typing.watch();
+listen('locked-shut', locks.shut);
 listen('programs', programs.load);
 programs.load();
 startKeys();

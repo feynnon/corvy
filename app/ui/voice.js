@@ -231,7 +231,7 @@ function startVoice(kept) {
 }
 async function stillThere(chats, lost) {
   if (!chats.length && !lost) return;
-  const names = await Promise.all(chats.map((chatId) => invoke('chat', { chatId }).then((c) => c.title, () => 'another chat')));
+  const names = await Promise.all(chats.map((chatId) => invoke('chat', { chatId }).then((c) => c.title || 'a locked chat', () => 'another chat')));
   // What nobody knows the chat of is said first: the others can be found.
   if (!lost) { notice(words('voice-waits', { chats: new Intl.ListFormat('en').format(names) })); return; }
   notice(words(lost > 1 ? 'recordings-left' : 'recording-left', { n: lost }), false, el('button', { type: 'button', class: 'btn', text: 'Show in Finder', onclick: () => invoke('show_lost').catch((e) => notice(e, true)) }));

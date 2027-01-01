@@ -87,6 +87,7 @@ const hints = (() => {
   for (const e of ['pointerdown', 'wheel', 'blur', 'scroll']) addEventListener(e, hide, { capture: true, passive: true });
 
   return {
+    hide,
     of: (e) => (wanted(e) === e ? e.title || e.dataset.hint || e.ariaLabel : ''),
     // Says it at once, for a second: "Copied".
     say(e, text) {

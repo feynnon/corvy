@@ -224,6 +224,22 @@ press the button on one chat and drag over the others.
 Chats that are muted on the network are muted here too, until you say otherwise.
 Nothing you do here reaches the network: nobody's phone changes, not even yours.
 
+## Locked chats
+
+**Lock chat** in a chat's menu puts it away as WhatsApp does, on every network. It leaves
+the list, the search and every count, and one line at the top of the list, **Locked
+chats**, stands for all of them. That line opens with Touch ID or your Mac's password.
+It shuts when you leave it, when you close the window and when the screen is locked.
+**Unlock chat** in there brings a chat back.
+
+Agents, the command line and other programs don't see a locked chat at all, and Claude
+never checks its voice messages. Only the window can unlock one. It is a lock on Corvy,
+not on the files: whoever can read your files can still read them, see
+[below](#agents-with-a-shell).
+
+A chat you have locked in WhatsApp isn't locked here by itself yet: the bridge doesn't pass
+that on.
+
 The idea and most of the rules come from the threads in
 [T3 Code](https://github.com/pingdotgg/t3code) (MIT).
 
@@ -441,7 +457,8 @@ or a QR code for WhatsApp. No copying cookies out of browser devtools. In the ap
 | `set_workspace` | put a chat into another space; the only tool that changes anything |
 
 After **Keep from agents** in a chat's menu, agents can't list, read or find that
-chat. **Let agents read it** in the same place takes it back.
+chat. **Let agents read it** in the same place takes it back. [Locked chats](#locked-chats)
+they never see.
 
 `list_chats`, `list_contacts` and `search` take `workspace` to see only one space.
 `status` lists them: agents see what your spaces are called, except for one in which you
@@ -468,7 +485,8 @@ never is. All of it is on this Mac already, so no network is asked
 
 What you keep from agents is left out here as well, and each list says how much. `inbox notes`
 fails if you keep Signal or your Note to Self from agents. You see everything with
-`--include-hidden`. An agent could add that too, and the help asks it not to: a shell is no lock.
+`--include-hidden`, but for locked chats: those open only in the window. An agent could add
+that too, or open the index by itself, and the help asks it not to: a shell is no lock.
 
 ### Agents that write to you
 

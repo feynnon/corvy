@@ -45,7 +45,7 @@ is where someone was when they started to share it (or at the time moved), not w
 If a login has ended, tell the user: newer messages are missing.
 - To change a setting of Corvy, or to mute, pin, snooze or settle a chat, when the user \
 asks for it: these tools can't, the command line can, `corvy settings` and `corvy help`.
-- The user may keep some networks or chats from agents; those don't appear. status, \
+- The user may keep some networks or chats from agents, or lock a chat; those don't appear. status, \
 list_contacts and contact_info say how much is left_out: mention it if something isn't found.";
 
 struct Tools {

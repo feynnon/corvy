@@ -60,7 +60,7 @@ function announce(text) {
 // clicks; the window shows each at once.
 let lastGiven = Promise.resolve();
 async function give(m, emoji) {
-  const id = m.id, chatId = state.shown, title = state.info.title, one = state.info.reactions.each === 1;
+  const id = m.id, chatId = state.shown, one = state.info.reactions.each === 1;
   const on = !given(m).some((g) => alike(g, emoji));
   const rest = reactionsOf(m).filter((r) => r.from !== 'me' || !(one || alike(r.emoji, emoji)));
   const now = on ? [...rest, { emoji, from: 'me' }] : rest;
@@ -72,7 +72,7 @@ async function give(m, emoji) {
   const sent = lastGiven.then(() => invoke('react', { chatId, messageId: id, emoji, on }));
   lastGiven = sent.catch(() => {});
   let known = null;
-  try { known = await sent; } catch (e) { if (here() === chatId) trouble(chatId, e); else notice(words('reaction-failed-in', { chat: title, why: why(e, '') }), true); }
+  try { known = await sent; } catch (e) { if (here() === chatId) trouble(chatId, e); else notice(words('reaction-failed-in', { chat: titleOf(chatId), why: why(e, '') }), true); }
   if (known && here() === chatId) latest(m).reactions = known;
   if (waiting.get(id) === now) waiting.delete(id); // else another click is on its way
   drawReactions(id);

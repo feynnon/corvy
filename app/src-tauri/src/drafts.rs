@@ -31,8 +31,12 @@ pub fn drafts_trouble() -> Value {
     json!(outbox::shelf().and_then(Shelf::trouble))
 }
 
-/// A message of a chat, unless it was deleted.
+/// A message of a chat, unless it was deleted. Of one in a locked chat only its number, while
+/// the folder is shut: then what you wrote still answers it.
 pub fn message(chat: &str, id: &str) -> Option<Value> {
+    if crate::locked::index().is_ok_and(|store| store.shuts(chat).unwrap_or(true)) {
+        return Some(json!({ "id": id }));
+    }
     let near = crate::with_reader(|r| r.read_chat(chat, 20, None, None, Some(id))).ok()?;
     near["messages"].as_array()?.iter().find(|m| m["id"] == id && m["deleted"] != true).cloned()
 }

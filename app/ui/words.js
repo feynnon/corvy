@@ -80,12 +80,17 @@ const WORDS = {
   'did-move': ['you moved a chat to another space', 'undo it', 'Moved to {space}'],
   'did-keep': ['you kept a chat from agents', 'undo it', 'Chat kept from agents'],
   'did-let': ['you let agents read a chat', 'undo it', 'Agents may read this chat'],
+  'did-lock': ['you locked a chat', 'undo it', 'Chat locked'],
+  'did-unlock': ['you unlocked a chat', 'undo it', 'Chat unlocked'],
   'did-delete-space': ['you deleted a space', 'undo it', '{space} deleted'],
   'did-discard-words': ['you threw away what you dictated', 'undo it', 'Dictation discarded'],
   'did-discard': ['you threw away a recording', 'undo it', 'Recording discarded'],
   'about-settle': ['the pointer rests on Settle', 'click it', 'Done for now. The next message brings it back.'],
   'about-snooze': ['the pointer rests on Snooze', 'click it', 'Away until a time, or until the next message.'],
   'about-mute': ['the pointer rests on Mute', 'click it', 'New messages arrive, but the chat stays out of the way.'],
+  'about-lock': ['the pointer rests on Lock chat', 'click it', 'Moves it to “Locked chats”. Opens with Touch ID or your password. Agents can’t read it.'],
+  'about-unlock': ['the pointer rests on Unlock chat', 'click it', 'Moves it back to your other chats. Opens without Touch ID.'],
+  'no-mac-password': ['you lock a chat, and the Mac has no password to ask for', 'set one', 'To lock chats, first set a password for your Mac in System Settings.'],
 
   // --- a space gets a name (app.js) ---
   'space-there': ['you rename a space, and another one has that name', 'take another name', 'There is already a space called “{name}”.'],

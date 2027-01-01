@@ -106,11 +106,13 @@ const programs = (() => {
 
   // The newest anew, and what was there of the older ones stays; or, with `last`, what
   // comes after that one.
+  let turn = 0;
   async function refresh(last) {
     if (!now.sent) return;
+    const mine = turn;
     let got;
     try { got = await invoke('sent_by_others', { at: last?.at ?? null, id: last?.id ?? null }); } catch (e) { got = null; now.wrong = why(e).text; }
-    if (!now.sent) return;
+    if (!now.sent || mine !== turn) return;
     if (got) {
       const ids = new Set(got.list.map((one) => one.id)), end = got.list.at(-1);
       const rest = now.sent.filter((one) => !ids.has(one.id));
@@ -121,6 +123,15 @@ const programs = (() => {
       now.read = true;
     }
     settingsPage.draw();
+  }
+
+  // None of what was there counts any more, nor an answer that is on its way.
+  function anew() {
+    if (!now.sent) return;
+    turn++;
+    Object.assign(now, { sent: [], more: false, read: false });
+    settingsPage.draw();
+    refresh();
   }
 
   const BECAME = {
@@ -154,5 +165,5 @@ const programs = (() => {
     Object.assign(now, { sent: null, more: false, wrong: '', read: false, lines: new Drawn(), page: where });
   }
 
-  return { load, rows, any: () => now.list.length > 0, refresh: () => refresh(), opened, drawAnew };
+  return { load, rows, any: () => now.list.length > 0, refresh: () => refresh(), anew, opened, drawAnew };
 })();

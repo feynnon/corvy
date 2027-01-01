@@ -198,21 +198,29 @@ impl Reader<'_> {
     /// became of it. `before`: the last one that was there already. For the window.
     pub fn sent_by_others(&self, shelf: &Shelf, before: Option<(i64, &str)>) -> anyhow::Result<Value> {
         let named = shelf.who_writes()?.into_iter().map(|p| (who(&p.name), p.name)).collect::<HashMap<_, _>>();
-        let found = shelf.handed_in(before, PAGE)?;
-        let more = found.iter().filter(|one| one.over).count() == PAGE;
         let mut chats: HashMap<String, Value> = HashMap::new();
-        let mut list = vec![];
-        for one in &found {
-            if !chats.contains_key(&one.chat) {
-                chats.insert(one.chat.clone(), self.chat_info(&one.chat).unwrap_or_default());
+        let (mut list, mut more) = (vec![], true);
+        let mut before = before.map(|(at, id)| (at, id.to_string()));
+        // A page may be all about locked chats: then the next one is looked at.
+        while more && list.is_empty() {
+            let found = shelf.handed_in(before.as_ref().map(|(at, id)| (*at, id.as_str())), PAGE)?;
+            more = found.iter().filter(|one| one.over).count() == PAGE;
+            before = found.iter().rfind(|one| one.over).map(|one| (one.at, one.id.clone()));
+            for one in &found {
+                if self.store.shuts(&one.chat)? {
+                    continue;
+                }
+                if !chats.contains_key(&one.chat) {
+                    chats.insert(one.chat.clone(), self.chat_info(&one.chat).unwrap_or_default());
+                }
+                let chat = &chats[&one.chat];
+                let mut line = json!({
+                    "id": one.id, "at": one.at, "is": one.is, "by": named.get(&one.by).unwrap_or(&one.by),
+                    "chat_id": one.chat, "chat": chat["title"], "network": chat["network"], "picture": chat["picture"],
+                });
+                self.adds_words(one, &mut line)?;
+                list.push(line);
             }
-            let chat = &chats[&one.chat];
-            let mut line = json!({
-                "id": one.id, "at": one.at, "is": one.is, "by": named.get(&one.by).unwrap_or(&one.by),
-                "chat_id": one.chat, "chat": chat["title"], "network": chat["network"], "picture": chat["picture"],
-            });
-            self.adds_words(one, &mut line)?;
-            list.push(line);
         }
         Ok(json!({ "list": list, "more": more }))
     }

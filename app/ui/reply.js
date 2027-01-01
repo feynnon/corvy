@@ -138,10 +138,13 @@ function frameQuoted() {
   if (m) standsAt(m.id)?.classList.add('quoted');
 }
 function drawQuoted() {
-  const m = quoted.get(state.shown);
+  let m = quoted.get(state.shown);
+  // Of one in a locked chat only its number was known at the start (drafts.rs).
+  const known = m && !m.from && state.messages?.find((x) => x.id === m.id);
+  if (known) quoted.was(state.shown, m = known);
   frameQuoted();
   $('quoted')?.replaceChildren(...(m ? [
-    el('div', { class: 'quote' }, el('b', { text: m.from === 'me' ? 'You' : m.from }), el('span', {}, ...said(m))),
+    el('div', { class: 'quote' }, el('b', { text: m.from === 'me' ? 'You' : m.from || 'An earlier message' }), m.from && el('span', {}, ...said(m))),
     el('button', { type: 'button', class: 'act', 'aria-label': 'Answer no message in particular', title: 'Don’t quote (esc)', 'aria-keyshortcuts': 'Escape', onclick: () => answerTo(null) }, drawing('close'), kbd('esc')),
   ] : []));
 }

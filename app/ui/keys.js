@@ -39,7 +39,8 @@ const COMMANDS = {
   pin: { key: '⇧⌘P', menu: 'Pin', ...onChat('⇧⌘P') },
   move: { key: '⌥⌘M', menu: 'Move to…', can: () => !!chat(), run: () => moveMenu(chat(), $('more')) },
   // Without a key; whole networks are not changed for one chat.
-  agents: { menu: 'Keep from Agents', can: () => !!chat() && !access().networks.includes(chat().network), run: () => setKept(chat(), !kept(chat())) },
+  agents: { menu: 'Keep from Agents', can: () => !!chat() && !chat().locked && !access().networks.includes(chat().network), run: () => setKept(chat(), !kept(chat())) },
+  lock: { menu: 'Lock Chat', can: () => !!chat(), run: () => locks.put(chat(), !chat().locked) },
   next: { key: '⌃⇥', menu: 'Next Chat', run: () => step(1) },
   previous: { key: '⌃⇧⇥', menu: 'Previous Chat', run: () => step(-1) },
   updates: { menu: 'Check for Updates…', run: () => lookForUpdate(true) },
@@ -173,7 +174,7 @@ async function menuBar() {
     sub('File', 'CloseWindow'),
     sub('Edit', 'Undo', 'Redo', 'Separator', 'Cut', 'Copy', 'Paste', 'SelectAll', 'Separator', 'search'),
     sub('View', 'all', 'toreply', 'unread', 'official', 'filter', 'Separator', 'space-all', ...spaces().slice(0, 8).map((_, i) => `space-${i + 1}`), 'Separator', 'sidebar', 'Fullscreen'),
-    sub('Chat', 'reply', 'react', 'forward', 'earlier', 'later', 'attach', 'dictate', ...(recordsVoice() ? ['voice'] : []), 'Separator', 'settle', 'snooze', 'mute', 'pin', 'move', 'agents', 'Separator', 'next', 'previous'),
+    sub('Chat', 'reply', 'react', 'forward', 'earlier', 'later', 'attach', 'dictate', ...(recordsVoice() ? ['voice'] : []), 'Separator', 'settle', 'snooze', 'mute', 'pin', 'move', 'lock', 'agents', 'Separator', 'next', 'previous'),
     windows,
   ]) });
   await bar.setAsAppMenu();
@@ -192,6 +193,7 @@ function menuFor(c) {
   say('mute', has('unmute') ? 'Unmute' : 'Mute');
   say('pin', has('unpin') ? 'Unpin' : 'Pin');
   say('move', 'Move to…');
+  say('lock', c?.locked ? 'Unlock Chat' : 'Lock Chat');
   say('agents', c && kept(c) ? 'Let Agents Read It' : 'Keep from Agents');
   inMenu.agents?.setEnabled(COMMANDS.agents.can());
   for (const id of ['reply', 'forward', 'earlier', 'later']) inMenu[id]?.setEnabled(!!c);

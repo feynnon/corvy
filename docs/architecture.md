@@ -240,6 +240,27 @@ doesn't exist, so that nobody can find out who it is by asking. `--include-hidde
 for the user, and scripts that must know about every account need it
 (`remove-bridge.sh`).
 
+**Locked chats** (`locks.rs`, table `locks`) are hidden by default, not by asking: the
+condition for "a chat" that every query has (`A_CHAT_SQL`) leaves them out, and a
+connection to the index gives out what is in one only after `show_locked`. Only the window
+calls that, while the folder is open (`app/src-tauri/src/locked.rs`): macOS asks for Touch
+ID or the password (LocalAuthentication, `deviceOwnerAuthentication`), and it shuts when
+the user leaves it, when the window or its page goes and when the screen is locked. Nobody
+else can open it or take a chat out, also not with `--include-hidden`. They count as left
+out for agents, so that one can say that something is missing. The Mac without a password
+locks nothing: nobody would get it out again. An agent's session from before this version
+would go on reading them, so the first lock ends those (`end_old_sessions`), once.
+
+WhatsApp tells every linked device which chats are locked, but the bridge drops it
+([what WhatsApp gives](research/2027-01-01-whatsapp-data-and-presence.md)). The index
+already takes it from a state event of the room, `org.local_inbox.locked` with
+`{"locked": true}`; nothing sends one yet. It has to come from the WhatsApp bridge's own
+bot, in a room of WhatsApp (`locks::heard`); anything else, and whatever isn't clear,
+opens no chat. It counts when it changes there, so a chat you have unlocked here stays
+so, and one you have locked here isn't opened by a network that never heard of it.
+A new room has to bring its lock with it, among the state it is made with: until it does,
+the chat is open here.
+
 Pictures stay on the Matrix server. The index holds their addresses (`mxc://…`):
 a chat's in `rooms.avatar`, a person's in `members.avatar`. The app asks the
 server for a 96-pixel version (`media://localhost/picture/<address>`) and keeps

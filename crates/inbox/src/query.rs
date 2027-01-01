@@ -11,6 +11,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use crate::bridged::{self, split_header};
 use crate::files::Taken;
 use crate::kinds::file_name;
+use crate::locks::locked_rooms;
 use crate::marks::Marks;
 use crate::place;
 use crate::store::{Space, Store, FAILED, NEWS_SQL, PRIVATE, WORK};
@@ -132,8 +133,16 @@ fn to_review_sql() -> String {
     format!("(w.by = 'agent' AND w.reviewed = 0 AND (w.sure = 0 OR {WORKSPACE_SQL} != 'private'))")
 }
 
-/// The chats that can show up anywhere: a person's or a group's, not left.
-pub(crate) const A_CHAT_SQL: &str = "r.membership = 'join' AND r.is_space = 0 AND r.network IS NOT NULL";
+macro_rules! any_chat {
+    () => {
+        "r.membership = 'join' AND r.is_space = 0 AND r.network IS NOT NULL"
+    };
+}
+pub(crate) use any_chat;
+/// The chats there are: a person's or a group's, not left. Also those that are locked.
+pub(crate) const ANY_CHAT_SQL: &str = any_chat!();
+/// The chats that can show up anywhere. Locked ones have a place of their own (locks.rs).
+pub(crate) const A_CHAT_SQL: &str = concat!(any_chat!(), " AND r.room_id NOT IN ", locked_rooms!());
 
 /// When someone last wrote in a chat.
 const LAST_MESSAGE_SQL: &str = "(SELECT e.ts FROM events e WHERE e.room_id = r.room_id AND e.replaces IS NULL
@@ -213,6 +222,8 @@ pub struct ChatFilter {
     pub unsorted: bool,
     /// Only pinned and active chats.
     pub in_front: bool,
+    /// The locked chats, and only they. An error while they are shut.
+    pub locked: bool,
     /// Only chats with one person (true) or only groups (false).
     pub direct: Option<bool>,
     /// Only chats whose last message is from then or later, or from before.
@@ -279,9 +290,10 @@ impl<'a> Reader<'a> {
     /// The chats that match, as SQL after `FROM`, and its arguments: ?1 is the
     /// owner, the rest are positional after it.
     fn matching(&self, f: &ChatFilter, now: i64) -> Result<(String, Vec<Sql>)> {
+        let which = self.store.which(f.locked)?;
         let mut sql = format!(
             "rooms r LEFT JOIN workspaces w ON w.room_id = r.room_id LEFT JOIN places p ON p.room_id = r.room_id
-             WHERE {A_CHAT_SQL}"
+             WHERE {which}"
         );
         let mut args: Vec<Sql> = vec![Sql::Text(self.owner.clone())];
         if let Some(n) = &f.network {
@@ -329,7 +341,7 @@ impl<'a> Reader<'a> {
         }
         if let Some(q) = &f.query {
             sql.push_str(" AND r.room_id IN (SELECT value FROM json_each(?))");
-            args.push(Sql::Text(json!(self.titled(q)?).to_string()));
+            args.push(Sql::Text(json!(self.titled(q, which)?).to_string()));
         }
         if let Some(d) = f.direct {
             sql.push_str(if d { " AND r.is_dm = 1" } else { " AND r.is_dm = 0" });
@@ -347,9 +359,9 @@ impl<'a> Reader<'a> {
 
     /// The chats with this in their title. Not with LIKE, which takes % for
     /// anything and doesn't know that Ö is a big ö.
-    fn titled(&self, part: &str) -> Result<Vec<String>> {
+    fn titled(&self, part: &str, which: &str) -> Result<Vec<String>> {
         let part = part.to_lowercase();
-        let mut st = self.store.db.prepare_cached(&format!("SELECT r.room_id, {TITLE_SQL} FROM rooms r WHERE {A_CHAT_SQL}"))?;
+        let mut st = self.store.db.prepare_cached(&format!("SELECT r.room_id, {TITLE_SQL} FROM rooms r WHERE {which}"))?;
         let all = st.query_map([&self.owner], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<Vec<(String, String)>, _>>()?;
         Ok(all.into_iter().filter(|(_, title)| title.to_lowercase().contains(&part)).map(|(id, _)| id).collect())
     }
@@ -357,7 +369,7 @@ impl<'a> Reader<'a> {
     /// What to say about something that isn't there. The same for what is
     /// hidden: a difference would tell which it is.
     fn none(&self, what: &str, id: &str) -> String {
-        let kept = !self.blocked.networks.is_empty() || !self.blocked.chats.is_empty();
+        let kept = !self.blocked.networks.is_empty() || !self.blocked.chats.is_empty() || (!self.pictures && self.store.has_locked());
         format!("no {what} {id:?}{}", if kept { " that agents may see" } else { "" })
     }
 
@@ -379,6 +391,7 @@ impl<'a> Reader<'a> {
     pub fn networks(&self) -> Result<Vec<String>> {
         let mut st = self.store.db.prepare(&format!("SELECT r.room_id, r.network FROM rooms r WHERE {A_CHAT_SQL}"))?;
         let all = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<Vec<(String, String)>, _>>()?;
+        // Locked ones aren't among them.
         let shown = all.into_iter().filter(|(id, network)| !self.blocked.hides(id, Some(network)));
         Ok(shown.map(|(_, network)| network).collect::<BTreeSet<_>>().into_iter().collect())
     }
@@ -392,16 +405,17 @@ impl<'a> Reader<'a> {
                 Ok((r.get(0)?, r.get(1)?))
             })
             .optional()?;
-        let hidden = of.is_some_and(|(room, network)| self.blocked.hides(&room, network.as_deref()));
-        let url = if hidden { None } else { self.store.media_url(message)? };
+        let hidden = of.map(|(room, network)| self.hides(&room, network.as_deref())).transpose()?;
+        let url = if hidden == Some(true) { None } else { self.store.media_url(message)? };
         url.ok_or_else(|| anyhow::anyhow!(self.none("attachment in", message)))
     }
 
-    /// How many chats the user keeps from agents, whatever was asked for: a
-    /// number that changed with the question would say what is in them.
+    /// How many chats the user keeps from agents, those they have locked among them,
+    /// whatever was asked for: a number that changed with the question would say what is
+    /// in them.
     pub fn hidden_chats(&self) -> Result<i64> {
-        let everything = Reader { store: self.store, owner: self.owner.clone(), blocked: Default::default(), pictures: false };
-        Ok(everything.count_chats(&Default::default())? - self.count_chats(&Default::default())?)
+        let all: i64 = self.store.db.query_row(&format!("SELECT count(*) FROM rooms r WHERE {ANY_CHAT_SQL}"), [], |r| r.get(0))?;
+        Ok(all - self.count_chats(&Default::default())?)
     }
 
     pub fn list_chats(&self, f: &ChatFilter) -> Result<Value> {
@@ -458,6 +472,9 @@ impl<'a> Reader<'a> {
                 }
                 if let (true, Some(p)) = (self.pictures, r.get::<_, Option<String>>(9)?) {
                     chat["picture"] = json!(p);
+                }
+                if f.locked {
+                    chat["locked"] = json!(true);
                 }
                 Ok(chat)
             })?
@@ -541,10 +558,10 @@ impl<'a> Reader<'a> {
                 },
             )
             .optional()?;
-        let shown = row.filter(|(_, network, _)| !self.blocked.hides(room, network.as_deref()));
-        let Some((mut info, _, bot)) = shown else {
+        let Some((mut info, network, bot)) = row else { bail!(self.no_chat(room)) };
+        if self.hides(room, network.as_deref())? {
             bail!(self.no_chat(room));
-        };
+        }
         let mut members: Vec<String> = self
             .members(room)?
             .into_iter()
@@ -554,6 +571,10 @@ impl<'a> Reader<'a> {
         members.sort();
         members.truncate(50);
         info["members"] = json!(members);
+        // Only the open folder gets here with one.
+        if self.store.is_locked(room)? {
+            info["locked"] = json!(true);
+        }
         // For the app: agents can't react and send no files.
         let allowed = self.store.reactions_allowed(room)?;
         if self.pictures && allowed.each > 0 {
@@ -810,9 +831,10 @@ impl<'a> Reader<'a> {
                 )
                 .optional()?;
             // Networks let people quote one chat in another, also one that is
-            // kept from agents.
+            // locked or kept from agents.
+            let hidden = quoted.as_ref().map(|q| self.hides(&q.5, q.6.as_deref())).transpose()?;
             let quoted = quoted
-                .filter(|q| !self.blocked.hides(&q.5, q.6.as_deref()))
+                .filter(|_| hidden == Some(false))
                 .map(|(sender, body, kind, file, redacted, ..)| (sender, body, kind, file, redacted));
             m["reply_to"] = match quoted {
                 Some((s, _, _, _, true)) => json!({ "id": r, "from": self.who(members, &s), "deleted": true }),
@@ -926,6 +948,10 @@ impl<'a> Reader<'a> {
             rest.push_str(" AND e.room_id = ?");
             args.push(Sql::Text(r.into()));
         }
+        // `within` has said already which ones; else they aren't looked into.
+        if !f.within.is_some_and(|w| w.locked) {
+            rest.push_str(concat!(" AND e.room_id NOT IN ", locked_rooms!()));
+        }
         for n in &self.blocked.networks {
             rest.push_str(" AND r.network != ?");
             args.push(Sql::Text(n.clone()));
@@ -1005,21 +1031,24 @@ impl<'a> Reader<'a> {
 
     /// The spaces in their order, with how many chats are in each, and how many
     /// unread messages, as in `stats`. Leaves out a space the user made if all
-    /// its chats are kept from agents: its name would say something about them,
-    /// also after the user has left them.
+    /// its chats are locked or kept from agents: its name would say something about
+    /// them, also after the user has left them. In the window it stays.
     fn counted_spaces(&self) -> Result<Vec<(Space, i64, i64)>> {
         let mut st = self.store.db.prepare(&format!(
             "SELECT {WORKSPACE_SQL}, r.network, r.room_id,
-               CASE WHEN {A_CHAT_SQL} THEN CASE WHEN r.unread > 0 AND {} IN ('pinned', 'active') THEN r.unread ELSE 0 END END
+               CASE WHEN {A_CHAT_SQL} THEN CASE WHEN r.unread > 0 AND {} IN ('pinned', 'active') THEN r.unread ELSE 0 END END,
+               r.room_id IN {}
              FROM rooms r LEFT JOIN workspaces w ON w.room_id = r.room_id LEFT JOIN places p ON p.room_id = r.room_id",
-            state_sql(now())
+            state_sql(now()),
+            locked_rooms!()
         ))?;
         // Each room with its unread messages, None if it isn't in the list.
-        let rooms: Vec<(String, Option<String>, String, Option<i64>)> =
-            st.query_map([&self.owner], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?;
+        let rooms: Vec<(String, Option<String>, String, Option<i64>, bool)> =
+            st.query_map([&self.owner], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect::<Result<_, _>>()?;
+        let hides = |room: &str, network: &Option<String>, locked: bool| self.blocked.hides(room, network.as_deref()) || (locked && !self.pictures);
         let counted = self.store.spaces()?.into_iter().filter_map(|s| {
             let (hidden, seen): (Vec<_>, Vec<_>) =
-                rooms.iter().filter(|r| r.0 == s.id).partition(|(_, network, room, _)| self.blocked.hides(room, network.as_deref()));
+                rooms.iter().filter(|r| r.0 == s.id).partition(|(_, network, room, _, locked)| hides(room, network, *locked));
             let chats: Vec<i64> = seen.iter().filter_map(|r| r.3).collect();
             let shown = s.id == WORK || s.id == PRIVATE || hidden.is_empty() || !chats.is_empty();
             shown.then(|| (s, chats.len() as i64, chats.iter().sum()))

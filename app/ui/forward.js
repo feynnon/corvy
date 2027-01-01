@@ -81,6 +81,8 @@ const forward = (() => {
   // All of them, also while the list shows only some.
   let everyone = null;
   const knows = (chats) => { everyone = chats; };
+  // It was locked: then it is offered no more.
+  const forget = (id) => { everyone = everyone?.filter((c) => c.chat_id !== id) || null; };
   const plainly = (s) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
   const names = new WeakMap();
   const nameOf = (c) => names.get(c) ?? names.set(c, ` ${plainly(`${c.title} ${netName(c.network)}`).replace(/[^\p{L}\p{N}]+/gu, ' ')}`).get(c);
@@ -143,12 +145,12 @@ const forward = (() => {
     list.scrollTop = 0;
     const mine = ++asked;
     const still = () => mine === asked && box.open;
-    if (!everyone || filters().length) invoke('list_chats', { view: 'all', network: null, query: null, workspace: null }).then((all) => {
+    if (!everyone || filters().length || state.query) invoke('list_chats', { view: 'all', network: null, query: null, workspace: null }).then((all) => {
       everyone = all;
       if (!still()) return;
       // What you are about to choose stays where it is.
-      const known = new Set(chats.map((c) => c.chat_id));
-      chats = touched ? [...chats, ...all.filter((c) => !known.has(c.chat_id))] : inTurnOf(all);
+      const [known, there] = [chats, all].map((some) => new Set(some.map((c) => c.chat_id)));
+      chats = touched ? [...chats.filter((c) => there.has(c.chat_id)), ...all.filter((c) => !known.has(c.chat_id))] : inTurnOf(all);
       draw();
     }, (e) => { if (still() && !chats.length) list.replaceChildren(failedHere(e, 'list-failed')); });
     if (now.files.length) invoke('refusals', { messageIds: now.files.map((m) => m.id) }).then((said) => {
@@ -325,5 +327,5 @@ const forward = (() => {
     onclick: () => open(whole(m)) },
     el('span', { class: 'act' }, drawing('forward'), kbd(COMMANDS.forward.key, 'hold'))));
 
-  return { open, whole, knows, target, rows, button, dragged, name: (chat) => everyone?.find((c) => c.chat_id === chat)?.title, get box() { return box; } };
+  return { open, close, whole, knows, forget, target, rows, button, dragged, name: (chat) => everyone?.find((c) => c.chat_id === chat)?.title, get box() { return box; } };
 })();
