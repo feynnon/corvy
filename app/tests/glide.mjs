@@ -104,6 +104,9 @@ export async function gliding({ page, say, start, pause }) {
   const wheel = await run(() => ({ ...rests(), lifted: document.querySelectorAll('.lifted').length }));
   say(!wheel.moves && !wheel.lifted && wheel.end > 100, `whoever scrolls has the chat in hand at once: ${Math.round(wheel.end)} px from the end`);
 
+  const open = () => run(() => { send('And this'); const on = glide.isOn(), all = [...document.querySelectorAll('#msgs .msg')].slice(-2); all[0].click(); return on && !glide.isOn() && !rests().moves; });
+  say(await open(), 'what opens with a click finds the message in its place');
+
   // From further up what you sent is there before the rest: the answer comes in between.
   await watched();
   await run(() => { slowly(); scrolledUp(700); });
@@ -135,6 +138,29 @@ export async function gliding({ page, say, start, pause }) {
   await run(() => { delete document.hidden; });
   say(one.glides && one.jump <= 1 && !one.lies && under, 'what others write comes from below the field');
   say([many, old, unseen].every((t) => !t.glides && t.end < 1), `many at once, old ones and what comes while nobody looks stand there: ${[many, old, unseen].map((t) => t.glides)}`);
+
+  // Somebody is typing: the dots come like a message. What you send goes above them, and they
+  // stay where they are; the message they stand for takes their place.
+  await watched();
+  await run(() => { slowly(); typing.told({ chat_id: '!c0:x', people: [{ name: 'Tom Berger' }] }); });
+  await page.locator('.typing').waitFor({ state: 'attached' });
+  const typed = { come: (await times())[0] };
+  const place = () => run(() => Math.round(document.querySelector('.typing').getBoundingClientRect().top));
+  await run(() => glide.land());
+  const stood = await place();
+  typed.seen = await run(() => send('While you type'));
+  typed.send = (await times())[0];
+  typed.stay = (await place()) - stood;
+  await run(() => { glide.land(); scrolledUp(400); });
+  await pause(60);
+  await times();
+  typed.up = await run(() => send('And from further up'));
+  typed.again = (await times())[0];
+  await run(() => { glide.land(); return theirs(1); });
+  typed.there = (await times())[0];
+  // In the list stands that they are typing, not what you sent.
+  const good = [typed.seen, typed.up].every((x) => WHOLE.startsWith(x) && x.includes('in sight, empty field')) && !typed.stay && [typed.come, typed.send, typed.again, typed.there].every((t) => t?.glides && t.jump <= 1 && t.end < 1) && !(await page.locator('.typing').count());
+  say(good, `the dots of who is typing glide along, and never lie in the way of what you send${good ? '' : ': ' + JSON.stringify(typed)}`);
 
   // Another chat meanwhile: nothing of it stays.
   await run(() => { glide.land(); send('And over'); return openChat('!c1:x'); });

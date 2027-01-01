@@ -635,15 +635,18 @@ function onlyWriter(msgs) {
 }
 
 // `end` is where the last thing in the chat begins, and what stood before it: from
-// there on it can be drawn without looking at the rest.
+// there on it can be drawn without looking at the rest. `calm` is the last such place
+// with nothing in it or above it that you sent and the index doesn't have yet.
 const START = { i: 0, day: '', before: null, at: 0 };
-let end = null;
-function withDays(msgs, { i, day, before, at } = START) {
+let end = null, calm = null;
+function withDays(msgs, from = START) {
+  let { i, day, before, at } = from, still = from !== end || from === calm;
   const out = [], only = onlyWriter(state.messages);
   const line = (key, make) => out.push(bubbles.get(key, '', make));
   for (const parts of gatheredAbsent(gathered(i ? msgs.slice(i) : msgs))) {
     const [m] = parts, first = out.length;
     end = { of: state.messages, i, day, before, at };
+    if (still &&= !parts.some((p) => p.out)) calm = end;
     const d = dated(sentAt(m), { weekday: 'long', day: 'numeric', month: 'long' });
     // What wasn't sent days ago stands at the end all the same.
     if (d !== day && !(m.out && sentAt(m) < at)) { line(`day ${d} ${m.id}`, () => el('div', { class: 'day', text: d })); day = d; before = null; }
@@ -670,19 +673,23 @@ function withDays(msgs, { i, day, before, at } = START) {
 const bubbles = new Drawn();
 function drawMessages() {
   pictures.clear();
-  end = null;
+  end = calm = null;
   $('msgs').classList.toggle('faces', !onlyWriter(state.messages));
   const more = state.more && bubbles.get('more', '', () => el('div', { class: 'more' }, el('button', { class: 'btn', type: 'button', text: 'Older messages', onclick: loadOlder })));
   bubbles.put($('rows'), [...(more ? [more] : []), ...withDays(withSent(state.messages)), ...typing.dots()]);
   textCard.follow();
   frameQuoted();
   polls.drawn();
+  drawNear();
 }
-// Only the end of it, for ↩: a long chat takes no longer than a short one.
-function drawSent() {
-  if (end?.of !== state.messages) { drawMessages(); return; }
-  const { node } = end;
-  bubbles.put($('rows'), [...withDays(withSent(state.messages), end), ...typing.dots()], node);
+// Only the end of it, for ↩: a long chat takes no longer than a short one. From `calm` on
+// it is all that you sent, for when one of those is another now.
+function drawSent(from = end) {
+  const all = withSent(state.messages), first = all.findIndex((m) => m.out);
+  if (from?.of !== state.messages || from.node.parentNode !== $('rows') || (from === calm && first >= 0 && first <= from.i)) { drawMessages(); return; }
+  if (from === calm) for (const [id, m] of pictures) if (m.out) pictures.delete(id);
+  bubbles.put($('rows'), [...withDays(all, from), ...typing.dots()], from.node);
+  drawNear();
 }
 
 // Nothing is open, and nothing of what was is kept.
@@ -725,7 +732,7 @@ async function openChat(id, focus, words) {
   areThere(id, data.messages);
   bubbles.clear();
   glide.land();
-  const msgs = el('div', { class: 'msgs', id: 'msgs' }, el('div', { class: 'rows', id: 'rows' }));
+  const msgs = el('div', { class: 'msgs', id: 'msgs' }, el('div', { class: 'cut' }, el('div', { class: 'rows', id: 'rows' })));
   $('chat').replaceChildren(
     el('header', { 'data-tauri-drag-region': 'deep', oncontextmenu: (e) => chatMenu(state.info, e) },
       el('div', { class: 'crumb' }, logo(c.network), el('span', { class: 'on', text: netName(c.network) }), el('span', { class: 'slash', text: '/', 'aria-hidden': 'true' }),
@@ -750,6 +757,7 @@ async function openChat(id, focus, words) {
     state.stick = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 40;
     if (state.stick && state.behind) refreshMessages(); // what came while you read further up
     drawToEnd();
+    drawNear();
   });
   drawToEnd();
   const last = data.messages[data.messages.length - 1];
@@ -768,6 +776,26 @@ function toEnd(msgs) {
   const news = state.fresh && msgs.querySelector('.new');
   if (news && news.getBoundingClientRect().top < msgs.getBoundingClientRect().top + 16) news.scrollIntoView({ block: 'start' });
 }
+
+// The buttons beside a message are for the mouse. So only what is in sight has them, and as
+// much again above and below: with 3,000 messages loaded WebKit would look at every one of
+// them for each picture. It comes a moment later, so that nothing you do waits for it.
+let near = new Set(), nearing = null;
+function drawNear() {
+  nearing ??= setTimeout(() => {
+    nearing = null;
+    const all = $('rows')?.children, now = new Set();
+    if (!all?.length) return;
+    const { top, bottom, height } = $('msgs').getBoundingClientRect(), at = (i) => all[i].getBoundingClientRect();
+    let low = 0, high = all.length - 1;
+    while (low < high) { const i = (low + high) >> 1; if (at(i).bottom < top - height) low = i + 1; else high = i; }
+    for (let i = low; i < all.length && at(i).top < bottom + height; i++) now.add(all[i]);
+    for (const row of near) if (!now.has(row)) row.classList.remove('near');
+    for (const row of now) row.classList.add('near');
+    near = now;
+  }, 50);
+}
+addEventListener('resize', drawNear);
 
 // While you read further up: the way back, and how much came there meanwhile. It stands
 // above the field you write in, which keeps the keyboard. The shape is T3 Code's.

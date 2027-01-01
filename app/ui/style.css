@@ -251,7 +251,8 @@ kbd.hold { display: none; }
 /* One column in the middle. What scrolls away fades out below the header. */
 .msgs { flex: 1; overflow-y: auto; -webkit-mask-image: linear-gradient(transparent, #000 20px); mask-image: linear-gradient(transparent, #000 20px); }
 /* What glides (glide.js) is cut off here, or the chat would be longer meanwhile. */
-.rows { --room: max(20px, calc((100% - 696px) / 2)); overflow-y: clip; padding: 20px var(--room) 16px; display: flex; flex-direction: column; }
+.cut { overflow-y: clip; }
+.rows { --room: max(20px, calc((100% - 696px) / 2)); padding: 20px var(--room) 16px; display: flex; flex-direction: column; will-change: transform; }
 .rows > * { flex-shrink: 0; }
 /* What you sent, on its way out of the field. */
 .lifted { position: relative; z-index: 2; flex-shrink: 0; height: 0; pointer-events: none; }
@@ -292,7 +293,13 @@ kbd.hold { display: none; }
 .unsent.bad { color: var(--alert); }
 .unsent button { all: unset; display: inline-block; margin: -3px -4px -3px 6px; padding: 3px 4px; border-radius: var(--r-tag); color: var(--text); font-weight: 500; text-decoration: underline; text-underline-offset: 3px; }
 .unsent button:hover { color: var(--accent); }
-.msg .avatar { position: absolute; left: -42px; top: 0; width: 30px; height: 30px; font-size: var(--size-tiny); white-space: normal; }
+/* Nothing that stands far above or below is a layer of its own, unless it has to be: with 3,000
+   messages WebKit would go through each of them for every picture (drawNear in app.js). */
+.rows > .msg:not(.near, .alone):not(:has(.reacts)) { position: static; }
+.rows > .msg:not(.near) > :is(.answer, .react, .pass, .etc) { display: none; }
+.msg .avatar { float: left; margin: -8px 24px 0 -54px; width: 30px; height: 30px; font-size: var(--size-tiny); white-space: normal; }
+.msg.pictured > .avatar { margin: 0 12px 0 -42px; } /* it has no padding */
+.msg .avatar:not(:has(img)) { position: static; overflow: visible; }
 .msgs:not(.faces) .avatar { display: none; }
 .msg .who { font-weight: 600; white-space: normal; }
 .msg .quote { all: unset; box-sizing: border-box; display: block; max-width: 100%; font-size: var(--size-small); color: var(--quiet); border-left: 2px solid currentColor; padding: 3px 6px 3px 8px; margin: 0; }

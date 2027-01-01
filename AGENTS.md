@@ -68,7 +68,8 @@ scripts/holes.sh                                   # known holes in our librarie
 **What you do you see in the same frame; waiting happens behind it.** That must never
 get longer: nothing a key or a click does waits for `invoke`. Draw first, then ask, and say
 so if it fails. What moves starts from a picture that shows everything already.
-`instant.mjs` fails otherwise; its limits only ever go down
+`instant.mjs` fails otherwise; its limits only ever go down. `NO RESULT` (it ends with 3) means the
+Mac was too busy to say (`yardstick.mjs`): no failure, and no yes either. Measure again
 ([why these](docs/research/2026-12-30-instant-send.md)).
 
 A change to the window comes with a check in `ui-smoke.mjs`; one to the index with a

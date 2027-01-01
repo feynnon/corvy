@@ -68,14 +68,15 @@ if the first is just missed. People begin to notice a delay at 0.1 seconds (2).
 |---|---|---|
 | ↩ and reactions, also while the server is silent for ten seconds and while the index changes | 33 ms | 100 ms |
 | the card of a voice message and a word taken back on it, while the index says nothing | 33 ms | 100 ms |
-| ↩ with 3,000 messages loaded | 100 ms | 150 ms |
+| ↩ with 3,000 messages loaded (100 and 150 ms until 2027-01-02) | 80 ms | 120 ms |
 | what someone else wrote | 100 ms | 150 ms |
 | the same while the index changes thirty times a second | 600 ms | 900 ms |
 
 - Every single press has to show in the very next picture. That doesn't depend on how fast the Mac is, and it catches
   whatever waits for an answer.
 - The times are taken from the key itself. If they are too long, it measures once more, and only what is too slow twice
-  counts: another build may keep the Mac busy. With all ten cores busy it still passed.
+  counts: another build may keep the Mac busy. With all ten cores busy it still passed. Since 2027-01-02 it can also
+  say that the Mac is [too busy to tell](2027-01-01-send-motion.md#with-3000-messages-loaded).
 - The test slows the window down itself, with 50 ms of work and with waiting for one answer, and fails if it doesn't
   notice either.
 - The same code (`press.js`) runs in the self-test of the built app (`app/tests/window.sh`), where nothing goes out.

@@ -17,6 +17,7 @@ import { reactor, reacting } from './react.mjs';
 import { agentAccess, isOn, notices, setting, settingUp, switchTo } from './settings.mjs';
 import { locating, locations, mapsAreOn, mapSquare } from './location.mjs';
 import { feeling, felt, hands } from './feel.mjs';
+import { nearAndFar } from './near.mjs';
 import { attaching, filing, waitingPicture } from './files.mjs';
 import { recording, recorder, SPEECH } from './voice.mjs';
 import { keeping, sharing, shared } from './album.mjs';
@@ -297,6 +298,7 @@ await page.addInitScript(() => {
   const get = window.fetch;
   window.fetch = (a, ...b) => get(String(a).replace('media://localhost', '/media'), ...b);
 });
+const alike = await nearAndFar(page);
 await page.goto(url);
 await page.waitForSelector('.row', { timeout: 10000 });
 check(await page.evaluate(() => !Object.keys(state.accounts).length), 'chats show before the bridges have answered');
@@ -1023,6 +1025,8 @@ const pointed = pointer();
 check(!pointed.wrong.length && pointed.kinds.length > 60, `over whatever can be clicked, ${pointed.kinds.length} kinds of it, the pointer is a hand` + pointed.wrong.map((x) => '\n     ' + x).join(''));
 check(!pointed.dull.length, 'and all of it changes its looks under the pointer' + pointed.dull.map((x) => '\n     ' + x).join(''));
 felt(feel(), check);
+const { wrong: unlike, kinds } = alike();
+check(!unlike.length && kinds > 40, `a message looks the same whether it is near or far, whatever is in it: ${unlike.join('; ') || kinds + ' kinds of parts'}`);
 check(errors.length === 0, 'no page errors' + (errors.length ? ': ' + errors.join('; ') : ''));
 
 await browser.close();

@@ -2,7 +2,8 @@
 // press.js), in headless WebKit with 300 made-up chats and 3,000 messages in the
 // open one, also while the server is silent, with all those messages loaded, and
 // while the index changes all the time. scripts/merge-gate.sh fails if it takes
-// longer than it may.
+// longer than it may. It ends with 1 then, and with 3 if the Mac was too busy to say
+// (yardstick.mjs): that is no yes either.
 //
 //   node tests/instant.mjs           TIMES=60: so many presses each (else 24)
 //   node tests/instant.mjs glide     only how things glide into their place (glide.mjs)
@@ -12,6 +13,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { webkit } from 'playwright-core';
 import { gliding } from './glide.mjs';
+import { yardstick, BUSY } from './yardstick.mjs';
 
 const TIMES = Number(process.env.TIMES || 24);
 
@@ -134,27 +136,44 @@ async function judge(all, how = {}) {
   const { ok, at_once, ...says } = await page.evaluate(([all, how]) => pressing.judge(all, how), [all, how]);
   return { ok, at_once, says: `${how.whole === 'bubble' ? 'shown' : 'in the next picture'} ${says.in_the_next_picture} of ${says.times} times, half within ${says.half_within_ms} ms, nine in ten within ${says.nine_in_ten_within_ms} ms${says.once_only ? `; once only: ${says.once_only}` : ''}` };
 }
-// Something else may keep the Mac busy for a moment: too slow is only what is so
-// twice. What isn't in the next picture has no excuse.
+// Something else may keep the Mac busy for a moment: too slow is only what is so twice.
+// Or for longer: then nobody can say, and it waits and measures again (yardstick.mjs). What
+// isn't in the next picture has no excuse.
+const PATIENCE = 6 * 60e3; // for all of them together
+const unsaid = [];
+let waited = 0;
+async function weigh(press, how = {}) {
+  const its = await beside(press), it = await judge(its.all, how);
+  return { says: it.says + (it.ok && its.half < BUSY ? '' : `. The Mac takes ${its.half.toFixed(1)} times as long for anything as at rest`), is: verdict(it, its, how.limit || LIMIT), at_once: it.at_once };
+}
 async function measure(name, press, how) {
-  let it = await judge(await press(), how);
-  if (!it.ok && it.at_once) { console.log(`     ${name}: ${it.says}. Once more`); it = await judge(await press(), how); }
-  return say(it.ok, `${name}: ${it.says}`);
+  let it = await weigh(press, how);
+  if (it.is === 'too slow' && it.at_once) { console.log(`     ${name}: ${it.says}. Once more`); it = await weigh(press, how); }
+  while (it.is === 'no result' && waited < PATIENCE) {
+    console.log(`     ${name}: ${it.says}. That says nothing. Again in 20 seconds`);
+    await pause(20e3);
+    waited += 20e3;
+    it = await weigh(press, how);
+  }
+  if (it.is !== 'no result') return say(it.is === 'ok', `${name}: ${it.says}`);
+  console.log(`NO RESULT ${name}: ${it.says}`);
+  unsaid.push(name);
 }
 
 async function finish() {
   say(!errors.length, 'no page errors' + (errors.length ? ': ' + [...new Set(errors)].join('; ') : ''));
   await browser.close();
   server.close();
-  console.log(bad.length ? `Too slow, or not at once: ${bad.length}` : 'What you do, you see at once.');
-  process.exit(bad.length ? 1 : 0);
+  console.log(bad.length ? `Too slow, or not at once: ${bad.length}` : unsaid.length ? `The Mac is too busy to say: ${unsaid.length}` : 'What you do, you see at once.');
+  process.exit(bad.length ? 1 : unsaid.length ? 3 : 0);
 }
 
 await gliding({ page, say, start, pause });
 if (process.argv[2] === 'glide') await finish();
 
 await start();
-const NOTICED = await page.evaluate(() => pressing.NOTICED);
+const { NOTICED, LIMIT } = await page.evaluate(() => ({ NOTICED: pressing.NOTICED, LIMIT: pressing.LIMIT }));
+const { beside, verdict } = await yardstick(browser);
 await presses(3); // WebKit compiles what runs often
 await measure('↩', () => presses());
 
@@ -188,9 +207,10 @@ say(order[0] === pressed && order[1] === pressed, `each of them stands there onc
 await start({ long: true });
 const loaded = async () => { await page.evaluate(() => openChat('!c0:x')); if ((await page.locator('.msg').count()) < 3000) throw new Error('the chat isn’t long'); await pause(200); };
 await presses(2, loaded);
-// Nobody scrolls back that far and then writes at once: here it may be noticed, just.
-await measure('↩ with 3,000 messages loaded', () => presses(TIMES / 2, loaded), { limit: NOTICED });
-await measure('scrolled up in those, then ↩', () => presses(TIMES / 2, async () => { await loaded(); await upwards(); }), { limit: NOTICED });
+// Hardly anybody scrolls back that far and then writes at once: here it may take longer. It takes 35 to 50.
+const LONG = 80;
+await measure('↩ with 3,000 messages loaded', () => presses(TIMES / 2, loaded), { limit: LONG });
+await measure('scrolled up in those, then ↩', () => presses(TIMES / 2, async () => { await loaded(); await upwards(); }), { limit: LONG });
 await pause(500);
 await page.evaluate(() => refreshMessages());
 await page.waitForFunction(() => document.querySelectorAll('.msg').length < 200);
@@ -389,10 +409,14 @@ await measure('locking a chat, leaving the locked ones', locked, { whole: 'seen'
 // It would notice: work that takes three pictures, and one that waits for an answer.
 await start();
 await page.evaluate(() => { const quick = sendNow; sendNow = (...a) => { const t = performance.now(); while (performance.now() - t < 50); quick(...a); }; });
-const heavy = await judge(await presses(8));
+const heavy = await weigh(() => presses(8));
 await start();
 await page.evaluate(() => { const quick = sendNow; sendNow = (...a) => { invoke('status').then(() => quick(...a)); }; });
-const waits = await judge(await presses(8));
-say(!heavy.ok && !waits.ok, `slow code fails: 50 ms of work (${heavy.says}), or waiting for an answer (${waits.says})`);
+const waits = await weigh(() => presses(8));
+say(heavy.is === 'too slow' && waits.is === 'too slow', `slow code fails: 50 ms of work (${heavy.says}), or waiting for an answer (${waits.says})`);
+
+// Also on a busy Mac, where a press that only took longer because of that says nothing.
+const on = (times, ms) => verdict({ ok: false, at_once: true }, { all: ms.map((ms) => ({ ms })), half: times, quick: times * 0.8 }, LIMIT);
+say(on(2, [30, 45, 60, 75]) === 'no result' && on(2, [80, 95, 110, 125]) === 'too slow' && on(1, [30, 45, 60, 75]) === 'too slow', 'a busy Mac is no excuse for slow code, and no yes either');
 
 await finish();

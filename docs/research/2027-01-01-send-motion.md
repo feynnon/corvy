@@ -58,36 +58,69 @@ Mac slept through, and all of it stands there at once. Whoever reads further up 
 ## How it is built
 
 `app/ui/glide.js`: before the chat is drawn anew it notes where the rows in sight are; afterwards, with everything in
-its final place and the chat at its end, each row sets out from there. Only `transform` changes, so nothing is laid out
-again on the way.
+its final place and the chat at its end, it sets out from there. Only `transform` changes, so nothing is laid out again
+on the way.
 
+- **All of it moves as one layer**, `.rows`, which is one all the time (`will-change`). A first version moved each row
+  by itself: WebKit then makes a layer of each and paints it again, pictures too, and in the built app that took 10 ms
+  of the first picture. Only a row that sets out from elsewhere than most still moves by itself.
 - **What the chat cuts off of your message** lies over the field as a copy until it has arrived. Nobody can click on it,
   and a screen reader doesn't see it.
-- **The real one takes the place of what you sent** in the middle of it: the new row goes on where the old one was, by
-  the same clock. After it nothing moves.
+- **The real one takes the place of what you sent** in the middle of it: the same glide goes on, by the same clock.
+  After it nothing moves.
+- **A layer on its way is at every moment somewhere else**, also while a script asks where: between two questions up to
+  12 px. So it stands still while the places are read, and then goes on from the same moment.
 - **In WebKit a row that is below its place makes the chat longer**, by as much as it is away, and it stays longer after
   the motion has ended: 1,386 px became 1,430, and the end of the chat was 44 px off. Inside a box with `overflow-y:
-  clip` the height stays right. That is what `.rows` is for.
+  clip` the height stays right. That is what `.cut` is for.
 - **The rows aren't in order of where you see them** while your message is ahead of the rest. Looking for the last one
   in sight by halves has to go by their places; before, one in fifteen messages from further up set out with the rest
   and wasn't in sight.
-- **With more than 1,000 rows loaded there is no motion.** WebKit starts it by going through all of them: 15 ms with
-  3,000, and the message would wait for that.
+- **With more than 1,000 rows loaded there is no motion.** With 3,000 it still takes 20 ms to start, and the message
+  would wait for that.
+
+## With 3,000 messages loaded
+
+The gate failed there again and again that day, also on main: 102 to 125 ms for half of the presses, with 100 allowed.
+`sample` showed where the time went: not into words, but into layers. Every message had six for its two buttons that
+nobody sees until the pointer is there, 20,000 in all, and WebKit goes through them for every layout, every tile it
+paints and every scroll. And 18 of 24 times all 3,000 rows were put in order anew within the same picture, because the
+answer of the app to ↩ came so quickly.
+
+- Only rows in sight, and a window more above and below, have those buttons (`drawNear` in `app.js`). The others are
+  plain boxes: no layer for the message itself, nor for the face beside it. `app/tests/near.mjs` runs along with
+  `ui-smoke.mjs` and compares every message drawn there, near and far: nothing in it may be elsewhere.
+- When something you sent is another now, only what comes after the last loaded message is drawn (`calm` in `app.js`).
+- Tried and left: `content-visibility` cuts off what stands beside a bubble, and needs the height of what it skips;
+  letting go of the old messages in the same press takes 250 ms.
+
+**Too slow, or is the Mac too busy to say?** While `instant.mjs` measures, a page of its own does the same piece of
+work over and over (`yardstick.mjs`): 11 ms on this Mac at rest. Over the limit while that takes less than 1.3 times as
+long is too slow, and so is a press where even the quickest quarter was over it by more than the Mac accounts for.
+Anything else over the limit is no result: it waits 20 s and measures again, for 6 minutes at most. If there is still
+none, it ends with code 3, which the merge gate takes for not ready, never for green. No limit went up for that. The
+50 ms put in on purpose came out as too slow at a load of 23 and at one of 77 to 105.
 
 ## Measured
 
-Half of 24 presses, in brackets nine in ten, in ms, from the key to the picture that shows the whole message:
+Half of the presses, in brackets nine in ten, in ms, from the key to the picture that shows the whole message. Before is
+main at 62eca56. Headless, both in turns, at a load of 15 to 35, on 2027-01-02:
 
 | | Before | Now |
 |---|---|---|
-| ↩ at the end of the chat | 14 to 16 (15 to 21) | 21 (24) |
-| first scrolled up, then ↩ | 17 (23) | 24 (32) |
-| someone else's, up to where its first line can be read | 32 (38) | 64 (73) |
-| ↩ with 3,000 messages loaded | 106 and 115 (121) | 102 and 103 (118) |
-| between two pictures while it glides | 17 (18) | 17 (18) |
+| ↩, one at a time | 13 to 15 (14 to 18) | 14 to 17 (15 to 21) |
+| ↩ while the one before still glides | 13 to 15 (13 to 16) | 16 to 19 (22 to 23) |
+| first scrolled up, then ↩ | 17 and 18 (20 and 23) | 21 and 24 (27 and 30) |
+| ↩ with 3,000 messages loaded | 84 to 100 (90 to 112) | 32 to 39 (33 to 42) |
+| scrolled up in those, then ↩ | 107 and 115 (113 and 120) | 49 and 50 (52 and 69) |
+| someone else's, up to where its first line can be read | 30 (35 and 36) | 50 and 53 (52 and 56) |
+| between two pictures while it glides | 17 (18) | 17 (19) |
 
-Starting it costs 4 to 6 ms of the 16.7 that a picture has. Nothing on main still held a message up: it was in the next
-picture every time, also after scrolling up, as an answer, with several lines and with a picture.
+In the built app, 16 presses within a second, so each while the one before still glides: 10 and 15 (26) before, 24 and
+28 (33 and 35) now. All 64 were in the next picture.
+
+Nothing on main still held a message up: it was in the next picture every time, also after scrolling up, as an answer,
+with several lines and with a picture.
 
 `app/tests/glide.mjs`, part of `instant.mjs`, holds all this: for every drawing it compares where each row is right
 before and right after. `press.js` takes a message for shown only if all of it can be read, whatever moves.

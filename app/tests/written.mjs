@@ -95,6 +95,7 @@ export async function hearing({ page, check, out, voice }) {
   // That is the end of the chat, so what came meanwhile is drawn now, and moves it a little. A
   // click that finds its button moving scrolls by itself, to where there is no room.
   await page.evaluate(() => refreshMessages());
+  await page.waitForFunction(() => !glide.isOn());
   const said = await voice.innerText(), was = await size();
   check(said.includes('- the agenda\n- the room') && !said.includes('Original') && (await page.locator('.msg').getByText('Save', { exact: true }).count()) === 0, 'what was said stands in the chat, tidied and with its list, and nothing else');
   check((await word('done').innerText()) === 'Thursday' && (await word('maybe').innerText()) === 'agenda', 'words put right and unsure ones are marked');

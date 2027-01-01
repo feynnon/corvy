@@ -11,7 +11,7 @@ failed=() unchecked=0
 run() {  # NAME COMMAND...
   local name="$1" out; shift
   printf '%-34s' "$name"
-  if out=$("$@" 2>&1); then echo ok; else echo FAIL; echo "$out" | grep -v '^ok ' | tail -25 | sed 's/^/  /'; failed+=("$name"); fi
+  if out=$("$@" 2>&1); then echo ok; else [[ $? == 3 ]] && echo "NO RESULT" || echo FAIL; echo "$out" | grep -v '^ok ' | tail -25 | sed 's/^/  /'; failed+=("$name"); fi
 }
 main_is_in() { git merge-base --is-ancestor "$base" HEAD || { echo "bring $base in first: git rebase $base"; return 1; }; }
 clean() { [[ -z "$(git status --porcelain)" ]] || { git status --short; return 1; }; }

@@ -54,8 +54,10 @@ const typing = (() => {
     await calmly(async () => {});
     drawList();
     if (!$('msgs') || state.shown !== chat || state.chat !== chat) return;
+    const was = glide.from();
     drawSent();
     stay();
+    glide.to(was);
   }
 
   function told({ chat_id: chat, people }) {

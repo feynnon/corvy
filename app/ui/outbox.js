@@ -357,7 +357,7 @@ function lookAgain(chat, outs) {
   for (const ms of [SOON, LONG]) setTimeout(() => { if (outs.some((o) => seenIn(chat).includes(o) && onItsWay(o) && (ms === LONG || prepares(o)))) redrawSent(chat); }, ms + 1);
 }
 function redrawSent(chat) {
-  if (here() === chat) { const was = glide.from(); drawMessages(); stay(); glide.to(was, true); }
+  if (here() === chat) { const was = glide.from(); drawSent(calm); textCard.follow(); frameQuoted(); stay(); glide.to(was, true); }
   drawList();
   if (settingsPage.isOpen()) programs.drawAnew(); // it says who left something here
 }

@@ -158,7 +158,7 @@ export async function sending({ page, check, out, sent, chats, open, calls }) {
     await page.waitForTimeout(30);
   }
   const seen = await page.evaluate(() => { window.looking = false; return [...new Set(window.seen)]; });
-  check(seen.length === 1 && !(await page.locator('.meta.going').count()) && (await page.evaluate(() => [...document.querySelectorAll('#msgs .msg')].slice(-4).every((b) => b.id.startsWith('m-$')))) && !(await page.evaluate(() => going.size)), `when it is there it takes the same place, and nothing twitches (${seen.length} different pictures)`);
+  check(seen.length === 1 && !(await page.locator('.meta.going').count()) && (await page.evaluate(() => [...document.querySelectorAll('#msgs .msg')].slice(-4).every((b) => b.id.startsWith('m-$')))) && !(await page.evaluate(() => going.size)), `when it is there it takes the same place, and nothing twitches ${seen.length > 1 ? seen.join(' then ') : ''}`);
   await page.locator('#msgs .msg').last().hover();
   check((await page.locator('#msgs .msg').last().locator('.answer, .react').count()) === 2, 'and now it can be answered');
   server.outs.clear();
