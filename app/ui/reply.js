@@ -187,8 +187,23 @@ function answerable(b, m) {
   if (!quotable(m)) return b;
   if (reactable(m)) b.append(reactButton(b, m));
   b.append(el('button', { type: 'button', class: 'answer', tabindex: '-1', 'aria-label': 'Reply to this message', title: 'Reply to this message', onclick: () => answerTo(m) }, el('span', { class: 'act' }, drawing('reply'))));
-  return b; // and Forward, once the pointer is on it (forward.js)
+  return b;
 }
+
+// Forward and "…", the menu of a right click, come once the pointer is on the message. There is
+// one of each, and they go with it: a button on each of 3,000 made every ↩ there a third slower.
+let besides = [];
+function standBeside(b) {
+  if (besides.some((x) => x.parentNode === b || (x.isConnected && x.ariaExpanded === 'true'))) return;
+  for (const x of besides) x.remove();
+  const m = messages.get(b);
+  besides = m && quotable(m) ? [forward.button(m), moreButton(m)].filter(Boolean) : [];
+  b.append(...besides);
+}
+const moreButton = (m) => el('button', { type: 'button', class: 'etc', tabindex: '-1', 'aria-label': 'More for this message', title: 'More', ...opens((e) => messageMenu(m, edgeOf(e.currentTarget.firstChild, m), forward.whole(m))) },
+  el('span', { class: 'act' }, drawing('dots')));
+// Also `pointermove`: a chat that is drawn again may put another bubble below a pointer that rests.
+for (const what of ['pointerover', 'pointermove']) addEventListener(what, (e) => { const b = e.target.closest?.('#msgs .msg'); if (b) standBeside(b); }, { passive: true });
 
 // Only the menu: also on each picture of an album.
 function asks(b, m) {
@@ -205,15 +220,20 @@ function asks(b, m) {
 }
 
 const copyable = (m) => PICTURES.includes(typeOf(m)) && !m.attachment.once;
-function messageMenu(m, at) {
+// `all`: an album as a whole. A right click is about the one picture below it.
+function messageMenu(m, at, all = [m]) {
+  const one = all.length === 1, words = all.map(wordsIn).filter(Boolean).join('\n'), files = all.filter((x) => x.attachment && !x.deleted);
+  const copy = (text) => () => navigator.clipboard.writeText(text).catch((x) => notice(String(x), true));
   menu(at, 'Message', [
     reactable(m) && emojiBar(m, at),
     { text: 'Reply', key: COMMANDS.reply.key, sign: 'reply', run: () => answerTo(m) },
-    ...forward.rows(m),
-    wordsIn(m) && { text: 'Copy text', key: '⌘C', sign: 'copy', run: () => navigator.clipboard.writeText(wordsIn(m)).catch((x) => notice(String(x), true)) },
-    m.picture_text && { text: 'Copy text in picture', key: wordsIn(m) ? null : '⌘C', sign: 'text', run: () => navigator.clipboard.writeText(m.picture_text).catch((x) => notice(String(x), true)) },
-    copyable(m) && { text: 'Copy picture', key: '⇧⌘C', sign: 'image', run: () => invoke('copy_picture', { messageId: m.id }).catch((x) => notice(String(x), true)) },
-    m.attachment && { text: 'Save', key: '⌘S', sign: 'save', run: async () => { try { await invoke('save_attachment', { messageId: m.id }); } catch (x) { notice(String(x), true); } } },
+    ...(one ? forward.rows(m) : forward.rows(m).slice(0, 1)),
+    words && { text: 'Copy text', key: '⌘C', sign: 'copy', run: copy(words) },
+    one && m.picture_text && { text: 'Copy text in picture', key: words ? null : '⌘C', sign: 'text', run: copy(m.picture_text) },
+    one && copyable(m) && { text: 'Copy picture', key: '⇧⌘C', sign: 'image', run: () => invoke('copy_picture', { messageId: m.id }).catch((x) => notice(String(x), true)) },
+    files.length && { text: one ? 'Save' : `Save all ${files.length}`, key: '⌘S', sign: 'save', run: async () => {
+      for (const { id } of files) try { await invoke('save_attachment', { messageId: id }); } catch (x) { notice(String(x), true); }
+    } },
   ].filter(Boolean));
 }
 

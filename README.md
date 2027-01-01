@@ -129,7 +129,8 @@ says so before you choose. What isn't on this Mac, a live location and what Sign
 only once stay where they are. (WhatsApp never hands over what is to be seen once; from
 Telegram it arrives like any other picture, and Corvy can't tell.)
 
-**Copy picture** (⇧⌘C in the same menu) is for other apps.
+**Copy picture** (⇧⌘C) is for other apps. It is in the menu of the message, with everything
+else you can do with it: behind the **…** beside it, or with a right click.
 
 ## Sending files
 

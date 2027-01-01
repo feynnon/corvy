@@ -10,6 +10,7 @@
 //   forward.open(all)     all: the message, or those of an album
 //   forward.whole(m)      the album a message is in, or it alone
 //   forward.rows(m)       its lines in the menu of a message
+//   forward.button(m)     the one beside it, or null if it can't go
 //   forward.dragged(at)   whether a picture from a chat is on the list (files.js)
 'use strict';
 
@@ -320,21 +321,8 @@ const forward = (() => {
     return [row(`Forward all ${n}…`, all, COMMANDS.forward.key), row(`Forward this ${m.kind === 'video' ? 'video' : 'photo'}…`, [m])];
   }
 
-  // The button beside a message. There is only one, and it goes to the message that has the
-  // pointer: one on each of 3,000 made every ↩ in that chat a third slower.
-  let beside = null;
-  function goesTo(b) {
-    if (beside?.parentNode === b) return;
-    beside?.remove();
-    beside = null;
-    const m = messages.get(b);
-    if (!m || !quotable(m) || goods([m]).not) return;
-    beside = el('button', { type: 'button', class: 'pass', tabindex: '-1', 'aria-label': 'Forward this message', title: `Forward this message (${COMMANDS.forward.key})`, 'aria-haspopup': 'dialog', onclick: () => open(whole(m)) },
-      el('span', { class: 'act' }, drawing('forward'), kbd(COMMANDS.forward.key, 'hold')));
-    b.append(beside);
-  }
-  // Also `pointermove`: a chat that is drawn again may put another bubble below a pointer that rests.
-  for (const what of ['pointerover', 'pointermove']) addEventListener(what, (e) => { const b = e.target.closest?.('#msgs .msg'); if (b) goesTo(b); }, { passive: true });
+  const button = (m) => (goods([m]).not ? null : el('button', { type: 'button', class: 'pass', tabindex: '-1', 'aria-label': 'Forward this message', title: `Forward this message (${COMMANDS.forward.key})`, 'aria-haspopup': 'dialog', onclick: () => open(whole(m)) },
+    el('span', { class: 'act' }, drawing('forward'), kbd(COMMANDS.forward.key, 'hold'))));
 
-  return { open, whole, knows, target, rows, dragged, name: (chat) => everyone?.find((c) => c.chat_id === chat)?.title, get box() { return box; } };
+  return { open, whole, knows, target, rows, button, dragged, name: (chat) => everyone?.find((c) => c.chat_id === chat)?.title, get box() { return box; } };
 })();

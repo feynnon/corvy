@@ -16,6 +16,7 @@ export const recordingWaits = (id, ready) => desk.here.set(id, { id, name: 'Voic
 export const passes = { files: new Map(), no: null, refuses: {}, slow: null };
 export const askedFor = (cmd) => desk.asked.filter((a) => a.cmd === cmd);
 export function attaching(cmd, args) {
+  if (cmd === 'save_attachment') desk.asked.push({ cmd, ...args });
   if (!['attach', 'make_ready', 'detach', 'forget_drop', 'pass_on', 'refusals', 'copy_picture'].includes(cmd)) return undefined;
   desk.asked.push({ cmd, ...args });
   switch (cmd) {

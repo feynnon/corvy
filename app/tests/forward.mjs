@@ -47,18 +47,18 @@ const quiet = (chat_id, title, network, kind, ago, last_message) => ({ chat_id, 
     await page.locator(`#m-\\${id}`).hover();
     await page.waitForTimeout(150);
     return page.evaluate((id) => {
-      const all = [...document.getElementById('m-' + id).closest('.msg').querySelectorAll('.react, .answer, .pass')].filter((b) => getComputedStyle(b).opacity === '1').map((b) => [b.className, b.firstChild.getBoundingClientRect()]).sort((a, b) => a[1].x - b[1].x);
+      const all = [...document.getElementById('m-' + id).closest('.msg').querySelectorAll('.react, .answer, .pass, .etc')].filter((b) => getComputedStyle(b).opacity === '1').map((b) => [b.className, b.firstChild.getBoundingClientRect()]).sort((a, b) => a[1].x - b[1].x);
       const pane = document.getElementById('msgs').getBoundingClientRect(), [first, last] = [all[0]?.[1], all.at(-1)?.[1]];
       const reached = all.every(([name, r]) => document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest('.' + name));
       return [all.map(([name]) => name).join(), all.slice(1).every(([, r], i) => r.x - all[i][1].x === 32 && r.y === first.y), !!first && reached && first.left >= pane.left && last.right <= pane.right].join(' ');
     }, id);
   };
-  check(await beside('$s1') === 'react,answer,pass true true' && await beside('$w1b') === 'pass,answer,react true true', 'beside a message there are a smiley, Reply and Forward, beside yours the other way round');
+  check(await beside('$s1') === 'react,answer,pass,etc true true' && await beside('$w1b') === 'etc,pass,answer,react true true', 'beside a message there are a smiley, Reply, Forward and the rest, beside yours the other way round');
   await page.setViewportSize({ width: 760, height: 600 });
   const long = 'A long message that is as wide as it can be, so that there is as little room beside it as there ever is.';
   await show(m('$w1', { text: long }), photo(1, { text: 'The boat <b>at</b> the lake' }), m('$w1b', { text: long }, 'me'));
   const narrow = [await beside('$w1'), await beside('$s1'), await beside('$w1b')].join('|');
-  check(narrow === 'react,answer,pass true true|react,answer,pass true true|pass,answer,react true true', 'also in the smallest window: ' + narrow);
+  check(narrow === 'react,answer,pass,etc true true|react,answer,pass,etc true true|etc,pass,answer,react true true', 'also in the smallest window: ' + narrow);
   await shot('p0-narrow.png');
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.locator('#m-\\$s1').hover();
@@ -80,6 +80,29 @@ const quiet = (chat_id, title, network, kind, ago, last_message) => ({ chat_id, 
   await page.waitForSelector('#m-\\$w1');
   await page.mouse.move(...await page.locator('#m-\\$w1').boundingBox().then((b) => [b.x + 21, b.y + 11]));
   check((await page.locator('#m-\\$w1 .pass').count()) === 1, 'also after the chat was drawn again under it');
+
+  // --- the rest, without a right click ---
+  const offers = async () => (await page.locator('.menu [role=menuitem] > span:not(.hint)').allInnerTexts()).join();
+  const etc = (id) => page.locator(`#m-\\${id} .etc`);
+  await show(m('$w1', { text: 'Who has a boat?' }), photo(1, { text: 'The boat <b>at</b> the lake' }), m('$w1b', { text: 'I do.' }, 'me'));
+  await page.waitForFunction(() => document.querySelector('#m-\\$s1 img')?.naturalWidth);
+  for (const id of ['$w1', '$s1', '$w1b']) {
+    await line(id, 'Reply');
+    const right = await offers();
+    await page.keyboard.press('Escape');
+    await page.locator(`#m-\\${id}`).hover();
+    await etc(id).click();
+    const [b, box] = [await etc(id).locator('.act').boundingBox(), await page.locator('.menu').boundingBox()];
+    const edge = id === '$w1b' ? b.x + b.width - box.x - box.width : b.x - box.x;
+    check(right.startsWith('Reply,Forward…,Copy text') && await offers() === right && (Math.abs(edge) <= 1 || box.x + box.width === 1272) && box.y >= b.y + b.height, `“…” has the menu of a right click, below it: ${right}, ${edge}`);
+    if (id === '$s1') await shot('p0-more.png');
+    await page.getByRole('menuitem', { name: 'Copy text' }).hover();
+    await page.locator('#m-\\$w1').evaluate((b) => b.dispatchEvent(new PointerEvent('pointermove', { bubbles: true }))); // on the way to the menu, over another message
+    check((await etc(id).getAttribute('aria-expanded')) === 'true' && (await etc(id).evaluate((b) => getComputedStyle(b).opacity)) === '1', 'it stays as long as that is open');
+    await page.locator(`#m-\\${id}`).hover({ position: { x: 4, y: 12 }, force: true });
+    await etc(id).click();
+    check(!(await page.locator('.menu').count()), 'and a second click closes it');
+  }
 
   // --- from the menu ---
   await show(m('$w1', { text: 'Who has a boat?' }), photo(1, { text: 'The boat <b>at</b> the lake' }));
@@ -215,8 +238,8 @@ const quiet = (chat_id, title, network, kind, ago, last_message) => ({ chat_id, 
   }
   check(no.join('|') === 'Forward… Not on this Mac true|Forward… Only to be seen once true|Forward… Only works in WhatsApp true|Forward… Can’t leave its chat true' && !(await box.isVisible()), 'what can’t go on says why, in the menu: ' + no.join('|'));
   const without = [];
-  for (const id of ['$n1', '$n2', '$n3', '$n4']) { await page.locator(`#m-\\${id}`).hover(); without.push(await page.locator('#msgs .answer').count(), await page.locator('#msgs .pass').count()); }
-  check(without.join() === '4,0,4,0,4,0,4,0', 'and has no button beside it for that: ' + without);
+  for (const id of ['$n1', '$n2', '$n3', '$n4']) { await page.locator(`#m-\\${id}`).hover(); without.push(await page.locator('#msgs .answer').count(), await page.locator('#msgs .pass').count(), await page.locator('#msgs .etc').count()); }
+  check(without.join() === '4,0,1,4,0,1,4,0,1,4,0,1', 'and has no button beside it for that, only the one for the rest: ' + without);
   await page.locator('#m-\\$n2').hover();
   await page.keyboard.press('Meta+l');
   check(plain(await page.locator('#notice').innerText()) === 'That was meant to be seen once, so it can’t be forwarded.' && !(await box.isVisible()), 'and with the key');
@@ -443,6 +466,15 @@ const quiet = (chat_id, title, network, kind, ago, last_message) => ({ chat_id, 
   await page.locator('#msgs .album .pass').click();
   check(await head() === '3 photos 720 KB With its words: “Our trip”', 'as does the button beside them');
   await shot('p6-album.png');
+  await page.keyboard.press('Escape');
+  await page.locator('#m-\\$s22').hover();
+  await page.locator('#msgs .album .etc').click();
+  const whole = (await page.locator('.menu [role=menuitem] > span:not(.hint)').allInnerTexts()).join();
+  check(whole === 'Reply,Forward all 3…,Copy text,Save all 3', '“…” is about the whole album: ' + whole);
+  await page.getByRole('menuitem', { name: 'Save all 3' }).click();
+  check(await comes(() => askedFor('save_attachment').map((a) => a.messageId).slice(-3).join() === '$s21,$s22,$s23'), 'and saves all of it: ' + askedFor('save_attachment').map((a) => a.messageId));
+  await page.locator('#m-\\$s22').hover();
+  await page.locator('#msgs .album .pass').click();
   await page.keyboard.type('club');
   await page.keyboard.press('Enter');
   await page.waitForFunction(() => document.querySelector('#chat .title')?.textContent === 'Book club' && document.querySelectorAll('#files .tile').length === 3);
