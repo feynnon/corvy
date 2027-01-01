@@ -18,9 +18,9 @@ function look(known) {
   const light = (c) => c.map((x) => x / 255).map((x) => (x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4)).reduce((sum, x, i) => sum + x * [0.2126, 0.7152, 0.0722][i], 0);
   const contrast = (a, b) => { const [x, y] = [light(a), light(b)].sort((m, n) => n - m); return (x + 0.05) / (y + 0.05); };
 
-  const CLICKS = 'button, a[href], summary, select, [role=button], [role=menuitem], [role=switch], mark[tabindex]';
+  const CLICKS = 'button, a[href], a[role=link], summary, select, [role=button], [role=menuitem], [role=switch], mark[tabindex]';
   const PICTURE = '.enlarge, .tile, .look, .ground';
-  const APART = 'mark, .switch, .read'; // inside, the ring would lie on the text or the knob
+  const APART = 'mark, a[data-opens], .switch, .read'; // inside, the ring would lie on the text or the knob
   const name = (e) => `${e.localName}${/^[a-z-]+$/i.test(e.id) ? '#' + e.id : ''}${[...e.classList].map((c) => '.' + c).join('')}`;
   const out = { kinds: [], small: [], silent: [], ringless: [], still: [], fades: [] };
   for (const e of document.querySelectorAll(CLICKS)) {
@@ -35,7 +35,7 @@ function look(known) {
     const off = e.disabled || e.ariaDisabled === 'true';
 
     // A word in a text is as high as the text. What is at the edge of what scrolls is cut off there.
-    const words = e.matches('mark'), fits = [[-11.5, 0], [11.5, 0], [0, -11.5], [0, 11.5]].every(([dx, dy]) => at(dx, dy));
+    const words = e.matches('mark, a[data-opens]'), fits = [[-11.5, 0], [11.5, 0], [0, -11.5], [0, 11.5]].every(([dx, dy]) => at(dx, dy));
     if (seen && !words && !fits && Math.min(r.width, r.height) < 24) out.small.push(`${kind}: ${Math.round(r.width)} × ${Math.round(r.height)}`);
 
     const own = [...e.childNodes].map((n) => (n.nodeName === 'KBD' ? '' : n.textContent)).join('').trim();

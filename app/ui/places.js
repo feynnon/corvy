@@ -167,9 +167,9 @@ function opens(open) {
     onclick: (e) => { if (!e.detail) go(e); },
   };
 }
-// Where a menu opens: below a button, or at the pointer.
+// Where a menu opens: below a button, or at the pointer, and the link that lies there.
 function spot(at) {
-  if (!(at instanceof Element)) return { left: at.clientX ?? at.left, top: at.clientY ?? at.top, right: at.right };
+  if (!(at instanceof Element)) return { left: at.clientX ?? at.left, top: at.clientY ?? at.top, right: at.right, link: at.target?.closest?.('a') };
   const r = at.getBoundingClientRect();
   return { right: r.right, top: r.bottom + 4 };
 }

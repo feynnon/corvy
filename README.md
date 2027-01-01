@@ -302,6 +302,16 @@ Some things never reach this Mac: photos your phone no longer had when you linke
 it, what can be seen only once, a location request. Corvy says what it was and
 whether your phone still has it. Agents get the same as `missing`.
 
+## Links
+
+A web address in a message opens in your browser, an e-mail address in your mail app; a
+right click copies it. That also works in the words below a picture, in the text that is
+written in one, and in a voice message that was written down.
+
+What you see is where it goes: an address with letters that only look like others, or with
+signs that hide a part of it, stays text. Corvy asks nothing of an address before you click
+it, so nobody learns that you have read their message, and there are no previews.
+
 ## Places
 
 A place someone sends shows on a map in the message, with its name and address. A click

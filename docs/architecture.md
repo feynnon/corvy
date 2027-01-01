@@ -504,7 +504,7 @@ Corvy's programs can be at it. In memory is only what couldn't be written down.
 **The window can be loaded anew** while Corvy runs: macOS ends the process of a page that
 crashed or took too much memory, and Tauri loads it again. The menu macOS shows on an
 empty spot of a page would do the same, with the line Reload, so it comes only where you
-write and on selected words, a player or a link (`reply.js`). What was being sent goes on
+write and on selected words or a player (`reply.js`). What was being sent goes on
 in Rust, and `outbox` tells the new page what is on its way. Tauri also repeats a command
 whose answer was cut off that way: a number that is known isn't taken twice. Only files
 that were still being fetched are lost with the page; their words are in the field again.

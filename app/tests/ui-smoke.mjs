@@ -27,6 +27,7 @@ import { drafting, reloading, restarting } from './drafts.mjs';
 import { forget, handedOver, posting, sending, server as outbox, withPosted } from './outbox.mjs';
 import { forwarding } from './forward.mjs';
 import { hearing, reading, tallOne, written } from './written.mjs';
+import { linked } from './links.mjs';
 import { filtering, letThrough, sorted, space, spacesOf } from './spaces.mjs';
 
 const ui = join(dirname(fileURLToPath(import.meta.url)), '..', 'ui');
@@ -208,7 +209,7 @@ const stub = `window.__TAURI__ = {
 const server = createServer(async (req, res) => {
   if (req.url === '/invoke') {
     let body = '';
-    for await (const c of req) body += c;
+    try { for await (const c of req) body += c; } catch { return; } // broken off: the page is loaded anew
     const { cmd, args } = JSON.parse(body);
     try { res.end(JSON.stringify(await answer(cmd, args))); } catch (e) { res.statusCode = 500; res.end(JSON.stringify({ error: String(e) })); }
     return;
@@ -260,7 +261,7 @@ outbox.page = page;
 const errors = [];
 // What a page still asked for when it is loaded anew is broken off. That is no error
 // of the window: WebKit only calls it one, by this name.
-const brokenOff = (e) => /\/invoke due to access control checks/.test(e);
+const brokenOff = (e) => /\/(invoke|media\/\S+) due to access control checks/.test(e);
 page.on('pageerror', (e) => { if (!brokenOff(e)) errors.push(String(e)); if (process.env.DEBUG) console.log(e); });
 const missing = [];
 page.on('response', (r) => { if (r.status() >= 400 && !r.url().includes('/media/')) missing.push(r.url()); });
@@ -745,6 +746,7 @@ if (!REAL) {
   await sharing({ page, check, out, sent, answers: slowly, family: CHATS[1], open });
   await things({ page, check, out, sent, answers: slowly, family: CHATS[1], open });
   await written({ page, check, out, answers: slowly, family: CHATS[1], open, find: (hits) => { found = hits; } });
+  await linked({ page, check, out, calls, latest, answers: slowly, family: CHATS[1], open });
   await sending({ page, check, out, sent, chats: CHATS, open, calls });
   await forwarding({ page, check, out, sent, answers: slowly, chats: CHATS, open });
 

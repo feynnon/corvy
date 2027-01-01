@@ -1,0 +1,8 @@
+/* Links in a text (links.js). They look the same wherever text is: in `--accent` on a light
+   ground, in your own bubble in its ink, and always with a line below. The address stands
+   there as it is, whichever way the signs around it turn the writing. */
+a[data-opens] { unicode-bidi: isolate; direction: ltr; color: var(--accent); text-decoration-line: underline; text-decoration-thickness: 1px; text-decoration-color: color-mix(in srgb, currentColor 45%, transparent); text-underline-offset: 3px; }
+.msg.me a[data-opens] { color: inherit; }
+a[data-opens]:hover { background: color-mix(in srgb, currentColor 12%, transparent); text-decoration-color: currentColor; }
+a[data-opens]:active { background: color-mix(in srgb, currentColor 20%, transparent); }
+a[data-opens]:focus-visible { outline-offset: 0 !important; border-radius: 2px; } /* it is part of a text */

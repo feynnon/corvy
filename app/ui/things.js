@@ -126,7 +126,7 @@ function contact(m) {
   const more = people.length > 1 && /^and \d+ more$/.test(people.at(-1)[0]) && people.pop()[0]; // of a whole address book
   return [
     ...people.map(([name, ...ways]) => el('div', { class: 'thing' }, drawing('contact'),
-      el('div', {}, el('div', { class: 'name', text: name }), ways.map((w) => el('div', { class: 'way', text: w }))))),
+      el('div', {}, el('div', { class: 'name', text: name }), ways.map((w) => el('div', { class: 'way' }, links.into(w)))))),
     more && el('div', { class: 'on', text: more }),
     el('div', { class: 'under' }, saveButton(m, 'small', people.length > 1 ? 'Save contacts' : 'Save contact')),
   ].filter(Boolean);

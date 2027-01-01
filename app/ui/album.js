@@ -96,7 +96,7 @@ function album(parts, goesOn, named) {
   const signs = tiles.map((t, i) => all[i].picture_text && !t.querySelector('.rest') && inCorner(asks(pictureSign(all[i], all), all[i]), i, tiles.length));
   b.append(el('div', { class: 'tiles', 'data-n': tiles.length }, tiles.map((t, i) => [t, signs[i]]).flat()));
   if (gone.length) b.append(el('div', { class: 'att' }, gone.map((m) => el('span', { id: 'm-' + m.id })), gone.length > 1 ? `${gone.length} deleted` : `${KINDS[gone[0].kind]} deleted`));
-  for (const m of texts) b.append(asks(el('div', { class: 'words', id: onlyText(m) ? 'm-' + m.id : null, text: wordsIn(m) }), m));
+  for (const m of texts) b.append(asks(el('div', { class: 'words', id: onlyText(m) ? 'm-' + m.id : null }, links.into(wordsIn(m))), m));
   b.append(reacts(...albums.get(b)), timeOf({ at: all.at(-1).at, edited: parts.some((m) => m.edited), out: all.map((m) => m.out).find((o) => o && isSlow(o)) }));
   return answerable(b, first);
 }

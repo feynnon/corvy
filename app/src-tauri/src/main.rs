@@ -277,6 +277,40 @@ fn open_place(message_id: String) -> Res {
     open(&["-b", "com.apple.Maps", &format!("maps://?ll={lat},{long}&q={name}")], "Maps could not be opened")
 }
 
+/// Opens a link that stands in a message: in the browser, or in the mail app. The window
+/// has looked at it (links.js), but a stranger wrote it, so it is looked at again here.
+#[tauri::command(async)]
+fn open_link(address: String) -> Res {
+    let trouble = "Your Mac couldn’t open this link. Right-click the link to copy it.";
+    // `-u`: as an address, also if there is a file of that name.
+    open(&["-u", &link(&address).ok_or(trouble)?], trouble)
+}
+
+/// The address as it is opened, if it is one for the browser or the mail app: http and https
+/// whose server is the one that stands there, without a name to log in with, or nothing but
+/// an e-mail address.
+fn link(address: &str) -> Option<String> {
+    // The window writes it out with %20 and xn--, so there is nothing else in it. Its text may
+    // have 4,096 characters, each at most nine long then.
+    if address.len() > 9 * 4096 || !address.bytes().all(|b| b.is_ascii_graphic()) {
+        return None;
+    }
+    if let Some((name, host)) = address.strip_prefix("mailto:").and_then(|a| a.split_once('@')) {
+        let plain = |s: &str, more: &str| s.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_') && s.chars().all(|c| c.is_ascii_alphanumeric() || more.contains(c));
+        return (plain(name, "._+'-") && plain(host, ".-") && host.contains('.')).then(|| address.to_string());
+    }
+    let url = tauri::Url::parse(address).ok()?;
+    let (host, says) = (url.host_str()?, address.split_once("://")?.1);
+    let opens = matches!(url.scheme(), "http" | "https") && url.username().is_empty() && url.password().is_none() && host.contains('.') && says.starts_with(host);
+    opens.then(|| url.into())
+}
+
+/// The window shows its own pages and never goes anywhere else, whatever a link, something
+/// dropped on it or a menu of the system would have it do.
+fn stays(url: &tauri::Url) -> bool {
+    url.scheme() == "tauri" || url.as_str() == "about:blank"
+}
+
 fn open(what: &[&str], trouble: &str) -> Res {
     // A test puts nothing in front of the user.
     let quiet: &[&str] = if std::env::var_os("LOCAL_INBOX_SELFTEST").is_some() { &["-g", "-j"] } else { &[] };
@@ -707,7 +741,11 @@ fn self_check(app: tauri::AppHandle) {
         include_str!("../../tests/press.js"),
         "pressing.run().catch((e) => ({ ok: false, error: String(e) })).then((r) => { window.pressed_ = r; }); 0"
     );
-    let js = "{ if (!window.voice?.plays) for (const a of document.querySelectorAll('.msg audio')) if (a.paused && !a.currentTime) { a.muted = true; a.play().catch(() => {}); } \
+    // And whether the window stays where it is when it is told to go to another page (one that is
+    // there, without the network), and the app opens no file for it: if it went, `linked` would be gone.
+    let js = "{ const linked = window.linked ||= { asked: 0 }; \
+              if (!linked.asked++) { location.href = 'media://localhost/'; invoke('open_link', { address: 'file:///etc/hosts' }).then(() => { linked.refused = false; }, () => { linked.refused = true; }); } \
+              if (!window.voice?.plays) for (const a of document.querySelectorAll('.msg audio')) if (a.paused && !a.currentTime) { a.muted = true; a.play().catch(() => {}); } \
               const said = !document.querySelector('.written.over') && document.querySelector('.said .textsign'); \
               if (said) { said.scrollIntoView({ block: 'center' }); said.click(); } \
               const film0 = () => { const f = document.querySelector('.film'); if (!f || window.filmTried) return window.filmTried; \
@@ -732,6 +770,7 @@ fn self_check(app: tauri::AppHandle) {
               sounds: [...document.querySelectorAll('audio')].map((a) => ({ seconds: Math.round(a.duration), played: a.currentTime > 0, error: a.error?.code })), \
               waves: [...document.querySelectorAll('.sound audio')].map((a) => wave(a.getAttribute('src')).bars?.length), \
               originals: document.querySelectorAll('.said .textsign').length, cards: document.querySelectorAll('.written.over').length, \
+              links: { ...linked, shown: document.querySelectorAll('a[data-opens]').length }, \
               files: document.querySelectorAll('.file').length, missing: document.querySelectorAll('.absent').length, contacts: document.querySelectorAll('.thing:has(.way)').length, \
               stickers: [...document.querySelectorAll('.sticks')].map((e) => e.naturalWidth || e.videoWidth), moving: [...document.querySelectorAll('.msg video')].map((v) => !v.paused && v.currentTime > 0), spaces: (state.status?.workspaces || []).map((s) => s.chats), chips: document.querySelectorAll('.chip').length, \
               networks: (state.status?.networks || []).map((n) => n.network + ' ' + n.chats), ended: document.querySelectorAll('#ended .notice').length, \
@@ -866,6 +905,7 @@ fn main() {
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri::plugin::Builder::<tauri::Wry, ()>::new("stays").on_navigation(|_, url| stays(url)).build())
         .invoke_handler(tauri::generate_handler![
             list_chats,
             read_chat,
@@ -891,6 +931,7 @@ fn main() {
             load_map,
             open_place,
             open_licence,
+            open_link,
             mark_read,
             react,
             reactions,
@@ -1032,6 +1073,36 @@ mod tests {
             let [sound, mine] = [sound, recording(&file, range).unwrap()].map(|r| (r.status(), r.headers().clone(), r.into_body()));
             assert_eq!(sound, mine);
             assert_eq!(mine.1["Access-Control-Allow-Origin"], "tauri://localhost");
+        }
+    }
+
+    /// Whatever the window hands over: only the browser and the mail app get something, and
+    /// never a file, an option of `open` or another app's address.
+    #[test]
+    fn only_web_and_mail_addresses_are_opened() {
+        for ok in ["https://example.org/", "http://example.org:8080/a?b=c#d", "https://xn--mller-kva.example/", "http://192.0.2.1/", "https://example.org/@ada", "https://example.org/?x=ada@example.org",
+            "mailto:ada.lovelace+boat@example.org", "mailto:_o'brien@xn--mller-kva.example"]
+        {
+            assert_eq!(link(ok).as_deref(), Some(ok));
+        }
+        let long = format!("https://example.org/{}", "a".repeat(40_000));
+        for no in ["", "example.org", "-a", "--args", "-a Calculator", "/Applications/Calculator.app", "//example.org", "file:///etc/passwd", "file://example.org/a", "javascript:alert(1)", "data:text/html,x",
+            "ftp://example.org/", "smb://example.org/a", "ssh://example.org", "x-apple.systempreferences:com.apple.preference", "maps://?q=a.b", "tauri://localhost/", "view-source:https://example.org/",
+            "https://", "https:///", "https://localhost/", "http://2130706433.", "https://ada@example.org/", "https://ada:pw@example.org/", "https://:pw@example.org/", "https:example.org",
+            "https://example.org/a b", " https://example.org/", "https://example.org/\n-a", "https://example.org/\u{202e}gpj", "https://m\u{fc}ller.example/",
+            "mailto:", "mailto:ada", "mailto:@example.org", "mailto:ada@", "mailto:ada@localhost", "mailto:ada@example.org?attach=/etc/passwd", "mailto:ada@example.org?subject=a", "mailto:ada@example.org,bob@example.org",
+            "mailto:ada%0Abcc:bob@example.org", "mailto:-ada@example.org", "mailto:ada@-example.org", "MAILTO:ada@example.org", &long]
+        {
+            assert_eq!(link(no), None, "{no}");
+        }
+    }
+
+    #[test]
+    fn the_window_goes_nowhere_else() {
+        let goes = |url: &str| stays(&tauri::Url::parse(url).unwrap());
+        assert!(goes("tauri://localhost") && goes("tauri://localhost/index.html") && goes("about:blank"));
+        for no in ["https://example.org/", "http://localhost/", "file:///etc/passwd", "media://localhost/x", "data:text/html,x", "about:srcdoc", "javascript:alert(1)"] {
+            assert!(!goes(no), "{no}");
         }
     }
 

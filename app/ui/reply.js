@@ -172,14 +172,14 @@ let selected = '';
 addEventListener('pointerdown', () => { selected = String(getSelection()).trim(); }, true);
 
 // The system's own menu (Copy, Look Up, Paste) comes where you write, on
-// selected words, a player and a link. Everywhere else it has one line, Reload,
+// selected words and a player. Everywhere else it has one line, Reload,
 // and that would load the window anew in the middle of what you do.
 function onSelected(e) {
   const all = getSelection(), on = (r) => e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
   return !!all.rangeCount && !!String(all).trim() && [...all.getRangeAt(0).getClientRects()].some(on);
 }
 addEventListener('contextmenu', (e) => {
-  if (!e.target.closest?.('textarea:enabled, input[type=text], input[type=search], audio, a') && !onSelected(e)) e.preventDefault();
+  if (!e.target.closest?.('textarea:enabled, input[type=text], input[type=search], audio') && !onSelected(e)) e.preventDefault();
 });
 
 function answerable(b, m) {
@@ -211,7 +211,7 @@ function asks(b, m) {
   if (!quotable(m) && !m.out) return b;
   if (b.id && menuAbout?.id === b.id) b.classList.add(...menuAbout.look);
   b.addEventListener('contextmenu', (e) => {
-    if ((selected && onSelected(e)) || e.defaultPrevented || e.target.closest('audio, a')) return; // the system's own menu
+    if ((selected && onSelected(e)) || e.defaultPrevented || e.target.closest('audio')) return; // the system's own menu
     e.preventDefault();
     getSelection().removeAllRanges();
     (m.out ? sentMenu : messageMenu)(m, spot(e));
@@ -228,6 +228,7 @@ function messageMenu(m, at, all = [m]) {
     reactable(m) && emojiBar(m, at),
     { text: 'Reply', key: COMMANDS.reply.key, sign: 'reply', run: () => answerTo(m) },
     ...(one ? forward.rows(m) : forward.rows(m).slice(0, 1)),
+    at.link && links.row(at.link),
     words && { text: 'Copy text', key: '⌘C', sign: 'copy', run: copy(words) },
     one && m.picture_text && { text: 'Copy text in picture', key: words ? null : '⌘C', sign: 'text', run: copy(m.picture_text) },
     one && copyable(m) && { text: 'Copy picture', key: '⇧⌘C', sign: 'image', run: () => invoke('copy_picture', { messageId: m.id }).catch((x) => notice(String(x), true)) },

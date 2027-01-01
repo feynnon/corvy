@@ -46,7 +46,7 @@ const viewer = (() => {
   function slide(m, text) {
     const said = wordsIn(m);
     const room = el('div', { class: 'room', onclick: (e) => { if (e.target === room) box.close(); } });
-    return { m, room, fit: 1, scale: 1, box: el('div', { class: 'slide' }, room, m.picture_text ? written(m.picture_text, textIn(m)) : null, said || text ? el('div', { class: 'words', text: said || text }) : null) };
+    return { m, room, fit: 1, scale: 1, box: el('div', { class: 'slide' }, room, m.picture_text ? written(m.picture_text, textIn(m)) : null, said || text ? el('div', { class: 'words' }, links.into(said || text)) : null) };
   }
 
   // Only the one that shows and the two beside it are loaded.

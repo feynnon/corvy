@@ -89,7 +89,7 @@ const scrolls = (text) => text.length > 400 || text.split('\n').length > 12;
 function written(text, name, { props, words, more, button } = {}) {
   return el('div', { class: 'written', role: 'group', 'aria-label': name, ...props },
     el('div', { class: 'head' }, el('span', { 'aria-hidden': 'true', text: name }), button),
-    el('div', { class: 'read', tabindex: scrolls(text) ? '0' : null }, words?.length ? lit(text, words) : text), more);
+    el('div', { class: 'read', tabindex: scrolls(text) ? '0' : null }, links.into(text, words)), more);
 }
 
 const signKey = (m) => `${m.id} sign`;
@@ -202,7 +202,7 @@ async function showHeard(m, at, { fix, keyboard } = {}) {
     notice(String(e), true);
     return;
   } finally { clearTimeout(late); }
-  read.replaceChildren(text);
+  read.replaceChildren(...links.into(text));
   read.ariaBusy = null;
   if (scrolls(text)) read.tabIndex = 0; else if (read !== document.activeElement) read.removeAttribute('tabindex');
   copy.replaceWith(copyButton(text));
@@ -232,7 +232,7 @@ function transcript(m) {
   for (const { from, to, f, fix } of spots) {
     const key = `${m.id} ${fix} ${spots.filter((s) => s.fix === fix && s.from < from).length}`;
     const open = (keyboard) => { if (textCard.isAt(key)) textCard.close(); else showHeard(m, key, { fix, keyboard }); };
-    out.push(text.slice(at, from), el('mark', { class: f.state, 'data-card': key, role: 'button', tabindex: '0', 'aria-haspopup': 'dialog', 'aria-expanded': String(textCard.isAt(key)), title: { done: `Heard: ${f.heard}`, maybe: `Maybe: ${f.meant}`, undone: `Taken back: ${f.meant}` }[f.state], text: text.slice(from, to), onclick: (e) => { if (e.detail) e.currentTarget.blur(); open(!e.detail); }, onkeydown: (e) => {
+    out.push(...links.into(text, null, at, from), el('mark', { class: f.state, 'data-card': key, role: 'button', tabindex: '0', 'aria-haspopup': 'dialog', 'aria-expanded': String(textCard.isAt(key)), title: { done: `Heard: ${f.heard}`, maybe: `Maybe: ${f.meant}`, undone: `Taken back: ${f.meant}` }[f.state], text: text.slice(from, to), onclick: (e) => { if (e.detail) e.currentTarget.blur(); open(!e.detail); }, onkeydown: (e) => {
       if (e.key !== 'Enter' && e.key !== ' ') return;
       e.preventDefault();
       e.stopPropagation();
@@ -240,5 +240,5 @@ function transcript(m) {
     } }));
     at = to;
   }
-  return el('div', { class: 'transcript' }, ...out.filter(Boolean), text.slice(at));
+  return el('div', { class: 'transcript' }, ...out, ...links.into(text, null, at));
 }

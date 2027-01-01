@@ -174,6 +174,7 @@ const DRAWINGS = {
   more: 'M8 3.2v9.6M3.2 8h9.6',
   copy: 'M6 5.6h6.4a1 1 0 0 1 1 1V13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6.6a1 1 0 0 1 1-1zM3.6 10.6H3.4a1 1 0 0 1-1-1V3.2a1 1 0 0 1 1-1h6.4a1 1 0 0 1 1 1v.2',
   copied: 'M3.2 8.6l3.1 3.1 6.5-7',
+  link: 'M6.6 9.4a2.6 2.6 0 0 0 3.8.2l2.3-2.3a2.6 2.6 0 0 0-3.7-3.7L8 4.6M9.4 6.6a2.6 2.6 0 0 0-3.8-.2L3.3 8.7A2.6 2.6 0 0 0 7 12.4l1-1',
   text: 'M2.2 5V3.2a1 1 0 0 1 1-1H5M11 2.2h1.8a1 1 0 0 1 1 1V5M13.8 11v1.8a1 1 0 0 1-1 1H11M5 13.8H3.2a1 1 0 0 1-1-1V11M5 5.8h6M5 8h6M5 10.2h3.4',
   save: 'M8 2.4v7.4M4.9 6.9L8 10l3.1-3.1M2.8 13.2h10.4',
   play: 'M5.4 3.4v9.2L12.8 8z',
@@ -576,7 +577,7 @@ function bubble(m, goesOn, named, all = [m]) {
   else if (m.attachment) b.append(withSign(m, attachment(m)));
   if (m.place) b.append(...locations.parts(m));
   else if (text && m.transcript) b.append(transcript(m));
-  else if (text) b.append(m.attachment || absent(m) ? el('div', { text }) : document.createTextNode(text));
+  else if (text) b.append(...(m.attachment || absent(m) ? [el('div', {}, links.into(text))] : links.into(text)));
   const unheard = { pending: 'Transcribing…', failed: 'No transcript' }[m.transcript];
   if (unheard) b.append(el('div', { class: 'att', text: unheard }));
   b.append(reacts(m), timeOf(m));

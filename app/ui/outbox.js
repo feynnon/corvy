@@ -395,6 +395,7 @@ function belowSent(parts) {
 
 const sentMenu = (m, at) => menu(at, 'Message', [
   m.out.failed && !m.out.lost && { text: anew(m.out), sign: 'front', run: () => tryAgain(state.shown, [m.out]) },
+  at.link && links.row(at.link),
   m.text && { text: 'Copy text', key: '⌘C', sign: 'copy', run: () => navigator.clipboard.writeText(m.text).catch((x) => notice(String(x), true)) },
   m.out.failed ? { text: 'Delete', sign: 'close', run: () => takeBack(state.shown, [m]) }
     : onItsWay(m.out) && { text: 'Don’t send', sign: 'close', run: () => takeBack(state.shown, [m], true) },

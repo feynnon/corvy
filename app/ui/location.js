@@ -63,7 +63,7 @@ const locations = (() => {
   // What a message with a place has instead of its text. Without a map it looks
   // like a file or a contact (things.js).
   function parts(m) {
-    const p = m.place, below = line(m), words = p.words && el('div', { text: p.words });
+    const p = m.place, below = line(m), words = p.words && el('div', {}, links.into(p.words));
     if (!p.at || !on()) {
       const what = [drawing('location'), el('span', {}, el('span', { class: 'name', text: title(m) }), below && el('span', { class: 'how', text: below }))];
       return [p.at ? el('button', { type: 'button', class: 'thing', ...opens((e) => choices(m, e.currentTarget)) }, what) : el('div', { class: 'thing' }, what), words].filter(Boolean);

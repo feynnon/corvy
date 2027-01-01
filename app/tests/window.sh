@@ -44,6 +44,7 @@ if [[ "${OPEN:-}" != settings ]]; then
 fi
 # How much there is to see on the first picture of each video; 0 is an empty one.
 jq -e '.page | ((.films // []) | all(. > 0)) and .film_click != false' "$out" >/dev/null || { echo "FAIL: a video shows no picture, or a click doesn't play it: $(jq -c '.page | [.films, .film_click]' "$out")" >&2; exit 1; }
+jq -e '.page.links | .refused and .asked > 1' "$out" >/dev/null || { echo "FAIL: the window went to another page, or a link opened a file: $(jq -c .page.links "$out")" >&2; exit 1; }
 if [[ -n "${MICROPHONE:-}" ]]; then
   jq -e '.page.voice | .words > 0 and .undone' "$out" >/dev/null || { echo "FAIL: dictating brings no words, or they can’t be taken back: $(jq -c .page.voice "$out")" >&2; exit 1; }
 fi

@@ -28,7 +28,7 @@ function look([own, known]) {
     const rules = [...document.styleSheets].flatMap((s) => [...s.cssRules]).filter((r) => r.selectorText?.includes(':hover')).map((r) => r.cssText.replaceAll(':hover', '[data-under]'));
     document.head.append(Object.assign(document.createElement('style'), { id: 'under', textContent: `${rules.join('\n')}\n[data-under], [data-under] * { transition: none !important; }` }));
   }
-  const CLICKS = 'button, a[href], summary, select, input:is([type=range], [type=checkbox], [type=radio], [type=button], [type=submit]), [role=button], [role=menuitem], [role=switch], [role=tab], mark[tabindex]';
+  const CLICKS = 'button, a[href], a[role=link], summary, select, input:is([type=range], [type=checkbox], [type=radio], [type=button], [type=submit]), [role=button], [role=menuitem], [role=switch], [role=tab], mark[tabindex]';
   const name = (e) => `${e.localName}${/^[a-z-]+$/i.test(e.id) ? '#' + e.id : ''}${[...e.classList].map((c) => '.' + c).join('')}`;
   const looks = (e) => ['', '::after'].map((part) => { const s = getComputedStyle(e, part); return [s.content, s.backgroundColor, s.color, s.opacity, s.textDecorationLine, s.borderColor, s.boxShadow, s.filter, s.stroke].join(); }).join();
   const wrong = [], kinds = [], dull = [];
