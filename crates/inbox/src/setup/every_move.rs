@@ -1094,3 +1094,10 @@ fn a_server_that_does_not_come_is_not_waited_for_long() {
         assert!(took < Duration::from_secs(seconds), "{mood}: {took:?}");
     }
 }
+
+/// An update whose server made the data useless, two weeks after the move: the copy from
+/// before went all the same, and it was the last that a server opens.
+#[test]
+fn the_copy_stays_after_two_weeks_if_no_server_answers() {
+    goes_well("B.server=breaks", &[(Act::Open, &[]), (Act::New("B"), &[]), (Act::Days, &[])]);
+}

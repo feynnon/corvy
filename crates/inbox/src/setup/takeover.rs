@@ -421,7 +421,8 @@ pub(super) fn clear_old_copy() {
         return;
     }
     let Some(_alone) = alone_now() else { return };
-    if old() {
+    // It may have run then, and not any more since an update.
+    if old() && server_answers() {
         delete(&[copy(), copy_again(), replaced()]);
     }
 }
