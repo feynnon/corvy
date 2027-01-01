@@ -9,6 +9,7 @@ use inbox::outbox::{Out, Outbox, Packed, Way, PACE};
 use inbox::programs::checksum;
 use inbox::shelf::Shelf;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::process::Stdio;
 use std::sync::mpsc::{channel, Receiver};
@@ -24,6 +25,8 @@ struct Door {
     lines: Receiver<Value>,
     /// What came by itself while it waited for an answer.
     news: Vec<Value>,
+    /// The newest state that came of each.
+    newest: BTreeMap<String, i64>,
     n: u64,
 }
 
@@ -33,7 +36,7 @@ impl Door {
         let (tell, lines) = channel();
         let out = BufReader::new(program.stdout.take().unwrap());
         std::thread::spawn(move || out.lines().map_while(Result::ok).all(|line| tell.send(serde_json::from_str(&line).expect("each line is JSON")).is_ok()));
-        Door { program: Program(program), lines, news: vec![], n: 0 }
+        Door { program: Program(program), lines, news: vec![], newest: BTreeMap::new(), n: 0 }
     }
 
     /// With a key that may write. Says what it hears first, too.
@@ -54,7 +57,12 @@ impl Door {
     }
 
     fn hears(&mut self) -> Value {
-        self.lines.recv_timeout(Duration::from_secs(30)).expect("it says something")
+        let heard = self.lines.recv_timeout(Duration::from_secs(30)).expect("it says something");
+        if let (true, Some(id), Some(v)) = (heard["n"].is_null(), heard["is"]["id"].as_str(), heard["is"]["v"].as_i64()) {
+            let before = self.newest.insert(id.into(), v);
+            assert!(before.is_none_or(|before| before < v), "each state comes once by itself: {heard}");
+        }
+        heard
     }
 
     /// Nothing more comes: it has ended by itself.

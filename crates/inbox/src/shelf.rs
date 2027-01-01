@@ -863,6 +863,15 @@ pub mod tests {
         assert!(!shelf.has_trouble() && shelf.trouble().is_none() && service.trouble().is_none(), "once");
         assert!(std::fs::read_to_string(&at).unwrap().starts_with("This is no"), "it stays as it was");
         assert_eq!((there(&shelf), there(&service)), (vec!["!ada:x Hi | ".to_string()], vec!["!ada:x Hi | ".to_string()]));
+        // What is written down while somebody finds it broken says no, and is in neither.
+        let good = Shelf::new(dir.path().join("good.sqlite"));
+        let late = good.change(ADA, &[], |lies| {
+            std::fs::File::create(dir.path().join("good-2.sqlite")).unwrap();
+            lies.outs.push(out("1"));
+        });
+        assert!(late.is_err() && there(&good).is_empty());
+        good.change(ADA, &[], |lies| lies.outs.push(out("1"))).unwrap();
+        assert_eq!(there(&good), ["!ada:x  | 1"]);
         // A copy that somebody has made by hand is none of them, whatever its name.
         std::fs::copy(&at, dir.path().join("outbox-20261231.sqlite")).unwrap();
         assert_eq!(there(&Shelf::new(at.clone())), ["!ada:x Hi | "]);
@@ -1028,13 +1037,15 @@ pub mod tests {
 
         // The network refuses it after all: once, and not what was never sent.
         assert_eq!(shelf.sent_for_others().unwrap(), [("1".to_string(), "$1".to_string())]);
-        let no = json!({ "state": "failed", "code": "refused" });
+        let no = json!({ "state": "failed", "code": "refused", "event_id": "$1" });
         for id in ["1", "1", "2", "the users"] {
             shelf.refused(id, &no).unwrap();
         }
         assert_eq!((hears(), shelf.sent_for_others().unwrap()), (vec!["1 4 failed".to_string()], vec![]));
-        // It was sent once, but that isn't what counts now.
-        shelf.change(ADA, &["1"], |_| ()).unwrap();
+        // It was sent once, but that isn't what counts now, also if a program says so again.
+        let sent = shelf.change(ADA, &["1"], |lies| lies.went.clone()).unwrap();
+        shelf.within(|db| Ok(db.execute("UPDATE outs SET over = 0 WHERE id = '1'", [])?)).unwrap();
+        shelf.change(ADA, &[], |lies| lies.went = sent).unwrap();
         assert_eq!(hears(), ["1 4 failed"]);
         assert_eq!(shelf.leaving().unwrap(), []);
         shelf.change_for("k", ADA, "1", |lies, _| lies.heard.get_mut("1").unwrap().leaves = Some("$1".into())).unwrap();
