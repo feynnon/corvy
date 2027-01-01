@@ -40,19 +40,22 @@ pub struct Switch {
 /// What the window says after a command turned something on that protects the
 /// user while it is off.
 struct Guard {
+    /// What it costs, in a few words beside its title.
+    tag: &'static str,
     now: &'static str,
     /// If it was turned off again before they saw it.
     then: &'static str,
     means: &'static str,
 }
 
+const LEAVES: &str = "Leaves this Mac";
 const MESSAGES: &str = "Voice messages and pictures";
 const CHATS: &str = "Chats";
 const ACCOUNTS: &str = "Accounts";
 const APP: &str = "This app";
 
 /// What applies to all of Corvy. `agents.NETWORK` comes on top, for each network.
-pub const SWITCHES: [Switch; 7] = [
+pub const SWITCHES: [Switch; 8] = [
     Switch {
         name: "voice-text",
         part: MESSAGES,
@@ -68,6 +71,7 @@ pub const SWITCHES: [Switch; 7] = [
         about: "Corrects misheard words. The text of voice messages, the names in the chat and the words in Sokki’s dictionary go to Anthropic, and names are looked up on the web. Chats kept from agents are left out.",
         field: |s| &mut s.ask_claude,
         guard: Some(Guard {
+            tag: LEAVES,
             now: "Voice messages are now checked with Claude",
             then: "Voice messages were checked with Claude",
             means: "Their text leaves this Mac.",
@@ -104,9 +108,23 @@ pub const SWITCHES: [Switch; 7] = [
         about: "Loads the map from OpenFreeMap, a free service, when you look at a place. It learns your internet address and the area, 4 to 20 km across, but not the place, the chat or who sent it. Who sent the place can find out that you looked, and near which large city. Turning this off deletes the maps on this Mac.",
         field: |s| &mut s.maps,
         guard: Some(Guard {
+            tag: LEAVES,
             now: "Places are now shown on a map",
             then: "Places were shown on a map",
             means: "OpenFreeMap learns their area and your internet address.",
+        }),
+    },
+    Switch {
+        name: "whatsapp-online",
+        part: CHATS,
+        title: "Show who is typing on WhatsApp",
+        about: "While you look at a WhatsApp chat here, others see you online and your phone gets no WhatsApp notifications.",
+        field: |s| &mut s.whatsapp_online,
+        guard: Some(Guard {
+            tag: "Others see you online",
+            now: "Corvy now shows who is typing on WhatsApp",
+            then: "Corvy showed who was typing on WhatsApp",
+            means: "While you look at a WhatsApp chat here, others see you online and your phone gets no WhatsApp notifications.",
         }),
     },
     Switch {
@@ -486,7 +504,8 @@ pub fn list(r: &Reader) -> Result<(Vec<Value>, Vec<String>)> {
     match Settings::load_strictly() {
         Err(e) => trouble.push(format!("{e:#}. Until then voice messages and pictures aren’t read, new chats aren’t sorted, and places have no map.")),
         Ok(mut settings) => {
-            for s in &SWITCHES {
+            let whatsapp = networks(r, &AgentAccess::default())?.iter().any(|n| n == crate::viewing::NETWORK);
+            for s in SWITCHES.iter().filter(|s| s.name != "whatsapp-online" || whatsapp) {
                 let waits = waits(s.name, r.store);
                 let note = noted(&What::Switch(s))?;
                 out.push(json!({
@@ -497,6 +516,7 @@ pub fn list(r: &Reader) -> Result<(Vec<Value>, Vec<String>)> {
                     "about": s.about,
                     "part": s.part,
                     "protects_you": s.guard.is_some(),
+                    "tag": s.guard.as_ref().map(|g| g.tag),
                     "waits": waits.as_ref().map(|(why, _)| why),
                     "helps": waits.as_ref().map(|(_, helps)| helps).filter(|h| !h.is_empty()),
                     "changed": note.as_ref().map(|n| time(n.at)),
@@ -576,7 +596,7 @@ mod tests {
     fn of_what_leaves_the_mac_only_maps_are_on_from_the_start() {
         let mut usual = Settings::default();
         let guarded: Vec<_> = SWITCHES.iter().filter(|s| s.guard.is_some()).map(|s| (s.name, *(s.field)(&mut usual))).collect();
-        assert_eq!(guarded, [("voice-check", false), ("maps", true)]);
+        assert_eq!(guarded, [("voice-check", false), ("maps", true), ("whatsapp-online", false)]);
     }
 
     #[test]

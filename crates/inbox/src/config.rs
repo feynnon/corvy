@@ -151,13 +151,17 @@ pub struct Settings {
     /// the place. On unless the user turns it off: without it a place is only
     /// a name.
     pub maps: bool,
+    /// Tells WhatsApp which chat is open here, so that it says who is typing
+    /// (viewing.rs). The user is online there then and their phone gets no
+    /// notifications, so it is off unless they turn it on.
+    pub whatsapp_online: bool,
     /// Asks GitHub once a day whether there is a new version.
     pub look_for_updates: bool,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { voice_text: true, ask_claude: false, record_voice: false, picture_text: true, sort_chats: true, maps: true, look_for_updates: true }
+        Settings { voice_text: true, ask_claude: false, record_voice: false, picture_text: true, sort_chats: true, maps: true, whatsapp_online: false, look_for_updates: true }
     }
 }
 
@@ -169,7 +173,7 @@ impl Settings {
     /// What is set. If the file can't be read, all of it is off: nobody knows
     /// then what the user turned off, so that waits until it can be.
     pub fn load() -> Settings {
-        let off = Settings { voice_text: false, ask_claude: false, record_voice: false, picture_text: false, sort_chats: false, maps: false, look_for_updates: false };
+        let off = Settings { voice_text: false, ask_claude: false, record_voice: false, picture_text: false, sort_chats: false, maps: false, whatsapp_online: false, look_for_updates: false };
         Self::load_strictly().unwrap_or(off)
     }
 

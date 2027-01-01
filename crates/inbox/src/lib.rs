@@ -50,6 +50,7 @@ pub mod terminal;
 mod turns;
 pub mod typing;
 pub mod video;
+pub mod viewing;
 pub mod voice;
 /// Built on kqueue, and only the window needs it.
 #[cfg(target_os = "macos")]

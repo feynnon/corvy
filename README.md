@@ -383,6 +383,7 @@ corvy settings --json               # for programs
 | `picture-text` | Read the text in pictures | on |
 | `sort-chats` | Sort new chats into Work and Private | on |
 | `maps` | Show places on a map; OpenFreeMap then learns their area | on |
+| `whatsapp-online` | Show who is typing on WhatsApp; while you look at a chat there, others see you online and your phone gets no WhatsApp notifications | off |
 | `updates` | Look for a new version every day | on |
 | `agents.NETWORK` | Agents may read this network, for example `agents.signal` | on |
 

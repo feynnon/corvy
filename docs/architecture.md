@@ -188,6 +188,19 @@ themselves, WhatsApp only while the user counts as online there. The bridges tak
 after 15 seconds at the latest, but the server passes that on only with the next thing
 that happens, so the window forgets it by itself after 18.
 
+**WhatsApp** tells who is typing only to somebody who is online. So there is a switch for
+it (`whatsapp-online`), off at first, because of what it costs: others see the user online,
+and their phone gets no notifications meanwhile. `viewing.rs` has the bridge told
+(`viewing_chat`) only while a WhatsApp chat is open in a window with the keyboard, and
+somebody is there: no key and no mouse for a minute, a locked or dark screen, and sleep end
+it. It is said again every 40 seconds; if Corvy is gone all at once, the bridge ends it a
+minute after the last time it answered. If the bridge takes longer than 3 seconds to close
+the chat, it may break off and not tell WhatsApp, and it ignores being told the same again.
+So then the chat is opened and closed anew until there is an answer, also while Corvy
+quits. A chat that is open for less than a second isn't told at all, because the bridge
+asks WhatsApp for the picture and the members of each one. After a new connection to
+WhatsApp, the bridge has the user offline until another chat is opened, or this one anew.
+
 **Contacts** (`contacts.rs`) are worked out when asked for, from the members and
 messages in the index and from the address books in the WhatsApp and Signal bridges'
 databases, which are only opened for reading. Nothing of it is stored, and no network

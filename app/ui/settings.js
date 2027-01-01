@@ -81,7 +81,7 @@ const settingsPage = (() => {
     // here, it only says so: the last section has the button, once for all.
     const helps = !s.protects_you && s.on && s.helps, without = helps === 'get-sokki';
     return row(s.name, {
-      title: s.title, tag: s.protects_you ? 'Leaves this Mac' : without && 'With Sokki', changed: s.changed, by: s.by, note: s.note,
+      title: s.title, tag: s.tag || without && 'With Sokki', changed: s.changed, by: s.by, note: s.note,
       about: s.waits && !s.protects_you && !without ? s.waits : s.about,
       more: s.protects_you && s.waits,
       controls: helps && !without && { key: helps, make: () => showSokki('Open Sokki', false) },

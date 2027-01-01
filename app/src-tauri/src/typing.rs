@@ -10,14 +10,16 @@ use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::Duration;
 use tauri::Emitter;
 
-use crate::Res;
+use crate::{viewing, Res};
 
 static SEEN: Mutex<bool> = Mutex::new(true);
 static SEEN_AGAIN: Condvar = Condvar::new();
 
-/// Whether any of the window can be seen.
-#[tauri::command(async)]
-pub fn in_sight(on: bool) -> Res {
+/// Whether any of the window can be seen, and the chat in it while it has the keyboard.
+/// Not `async`: then one could overtake the one before it, and what came last has to count.
+#[tauri::command]
+pub fn in_sight(on: bool, chat: Option<String>) -> Res {
+    viewing::shows(chat);
     *SEEN.lock().unwrap_or_else(PoisonError::into_inner) = on;
     SEEN_AGAIN.notify_all();
     Ok(Value::Null)

@@ -259,6 +259,12 @@ impl Drop for Played {
     }
 }
 
+/// The Mac is locked, or another user has the screen; also if macOS doesn't say.
+#[cfg(target_os = "macos")]
+pub fn nobody_at_the_screen() -> bool {
+    os::session().is_none_or(os::locked)
+}
+
 #[cfg(target_os = "macos")]
 mod os {
     use super::Microphone;

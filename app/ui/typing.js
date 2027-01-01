@@ -61,8 +61,22 @@ const typing = (() => {
     if (!same || !over) draw(chat);
   }
 
-  // What nobody sees needn't be asked for.
-  const seen = () => invoke('in_sight', { on: !document.hidden }).catch(() => {});
-  document.addEventListener('visibilitychange', seen);
-  return { line, dots, told, seen };
+  // What nobody sees needn't be asked for. `chat`: the one that is open while you could
+  // write in it. WhatsApp says who is typing only to who has one open, and is told so if
+  // you want that (src-tauri/src/viewing.rs).
+  let sight = null;
+  function seen() {
+    const on = !document.hidden, chat = on && document.hasFocus() && $('msgs') && state.chat === state.shown ? state.shown : null, now = `${on} ${chat}`;
+    if (sight === now) return;
+    sight = now;
+    invoke('in_sight', { on, chat }).catch(() => {});
+  }
+  // Once everything else is there.
+  function watch() {
+    document.addEventListener('visibilitychange', seen);
+    for (const e of ['focus', 'blur']) addEventListener(e, seen);
+    new MutationObserver(seen).observe($('chat'), { childList: true }); // another chat, or the settings
+    seen();
+  }
+  return { line, dots, told, watch };
 })();

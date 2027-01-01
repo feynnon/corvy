@@ -918,7 +918,7 @@ function rested() {
 document.addEventListener('visibilitychange', () => { if (!document.hidden) rested(); });
 listen('index-changed', changed);
 listen('typing', ({ payload }) => typing.told(payload));
-typing.seen();
+typing.watch();
 listen('programs', programs.load);
 programs.load();
 startKeys();

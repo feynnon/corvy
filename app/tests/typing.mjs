@@ -2,7 +2,7 @@
 // stands there moves, and that the message comes where the dots were.
 import { join } from 'node:path';
 
-export async function typed({ page, check, out, calls, answers, chats, open }) {
+export async function typed({ page, check, out, calls, latest, answers, chats, open }) {
   const family = chats.find((c) => c.chat_id === '!fam:x'), lea = chats.find((c) => c.chat_id === '!lea:x');
   // All of it is from today, also just after midnight: a line with the day would come between.
   const since = Math.min(50 * 60e3, Date.now() - new Date().setHours(0, 0, 0, 0)), start = Date.now() - since, messages = { [family.chat_id]: [], [lea.chat_id]: [] }, was = [family, lea].map((c) => ({ ...c }));
@@ -22,7 +22,24 @@ export async function typed({ page, check, out, calls, answers, chats, open }) {
   const stands = () => page.evaluate(() => JSON.stringify([...document.querySelectorAll('.crumb > *, .crumb .title, #chats .row, #chats .name, .compose, #reply')].map((e) => { const r = e.getBoundingClientRect(); return [e.className || e.id, r.left, r.top, r.width, r.height]; })));
   const atEnd = () => page.evaluate(() => { const m = $('msgs'); return Math.round(m.scrollHeight - m.scrollTop - m.clientHeight); });
 
-  check(calls.includes('in_sight'), 'the app knows whether anybody can see who is typing');
+  // --- what the app knows of you: whether you can see it, and the chat in front of you
+  const told = async (chat) => { for (let i = 0; i < 50 && latest.in_sight.chat !== chat; i++) await page.waitForTimeout(20); return latest.in_sight.on && latest.in_sight.chat === chat; };
+  await open('Family');
+  const first = await told(family.chat_id);
+  await open('Lea');
+  check(first && await told(lea.chat_id), 'the app knows which chat is open');
+  await page.evaluate(() => { document.hasFocus = () => false; dispatchEvent(new Event('blur')); });
+  const away = await told(null);
+  await page.evaluate(() => { delete document.hasFocus; dispatchEvent(new Event('focus')); });
+  const back = await told(lea.chat_id);
+  await page.evaluate(() => settingsPage.open());
+  const inSettings = await told(null);
+  await page.evaluate(() => settingsPage.close());
+  check(away && back && inSettings && await told(lea.chat_id), 'and that none is while another app or the settings are in front');
+  const times = calls.filter((c) => c === 'in_sight').length;
+  await page.evaluate(() => refresh());
+  await frames(3);
+  check(calls.filter((c) => c === 'in_sight').length === times, 'it is told once, not with every change');
 
   // --- one person
   await open('Lea');

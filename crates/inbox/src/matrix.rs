@@ -1,5 +1,6 @@
 //! The few Matrix client-server calls the indexer needs, as the owner.
 
+use crate::viewing::Heard;
 use anyhow::{anyhow, Result};
 use serde_json::Value;
 use std::io::Read;
@@ -426,20 +427,38 @@ pub fn bridge_logout(port: u16, secret: &str, owner: &str) -> Result<Value> {
     bridge(port, secret, owner, "POST", "logout/all")
 }
 
+/// Tells a bridge that a chat is open here, or no longer is (viewing.rs). It forgets that
+/// by itself after a minute.
+pub fn bridge_viewing(port: u16, secret: &str, owner: &str, chat: &str, open: bool) -> Heard {
+    let method = if open { "POST" } else { "DELETE" };
+    // Corvy may be about to quit, or the Mac to sleep.
+    match bridge_asked(3, port, secret, owner, method, &format!("v3/viewing_chat/{}?device_id=corvy", encode(chat))) {
+        Ok(_) => Heard::Yes,
+        // It refused, or nobody is there. Past that it may have got halfway.
+        Err(ureq::Error::Status(..500, _)) => Heard::No,
+        Err(e) if e.kind() == ureq::ErrorKind::ConnectionFailed => Heard::No,
+        Err(_) => Heard::Maybe,
+    }
+}
+
 fn bridge(port: u16, secret: &str, owner: &str, method: &str, path: &str) -> Result<Value> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(8))
-        .build();
-    let r = agent
-        .request(method, &format!("http://127.0.0.1:{port}/_matrix/provision/v3/{path}"))
-        .query("user_id", owner)
-        .set("Authorization", &format!("Bearer {secret}"))
-        .call();
-    match r {
+    match bridge_asked(8, port, secret, owner, method, &format!("v3/{path}")) {
         Ok(r) => Ok(r.into_json()?),
         Err(ureq::Error::Status(code, _)) => Err(anyhow!("bridge answered {code}")),
         Err(_) => Err(anyhow!("bridge not answering")),
     }
+}
+
+#[allow(clippy::result_large_err)] // ureq's own
+fn bridge_asked(seconds: u64, port: u16, secret: &str, owner: &str, method: &str, path: &str) -> Result<ureq::Response, ureq::Error> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(seconds))
+        .build();
+    agent
+        .request(method, &format!("http://127.0.0.1:{port}/_matrix/provision/{path}"))
+        .query("user_id", owner)
+        .set("Authorization", &format!("Bearer {secret}"))
+        .call()
 }
 
 #[cfg(test)]

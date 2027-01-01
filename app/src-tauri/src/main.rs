@@ -17,6 +17,7 @@ use tauri::{Emitter, Manager};
 
 mod settings;
 mod updates;
+mod viewing;
 
 use inbox::config::{self, AgentAccess, Owner};
 use inbox::kinds;
@@ -1002,6 +1003,7 @@ fn main() {
             outbox::start(app.handle());
             programs::watch(app.handle());
             typing::watch(app.handle());
+            viewing::watch();
             // After Corvy was moved, or deleted and installed again, its services
             // have to be started from where it is now.
             // The services built from source move to the app the same way.
@@ -1055,11 +1057,13 @@ fn main() {
         .expect("the inbox window failed to start")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
+                let offline = viewing::quit();
                 recorder::leave();
                 outbox::finish();
                 setup::stop_between();
                 attach::leave();
                 inbox::map::stop();
+                let _ = offline.join();
             }
             if let tauri::RunEvent::Reopen { has_visible_windows: false, .. } = event
                 && let Some(w) = app.get_webview_window("main")
