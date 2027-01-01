@@ -7,19 +7,8 @@ const programs = (() => {
   // `list`: as the app knows them. `sent`: what they sent, null while nobody looks.
   // `chosen`: what was just clicked, until the app has it. `lines`: those that are drawn.
   const now = { list: [], sent: null, read: false, more: false, wrong: '', lines: null, chosen: new Map(), card: null, asked: 0, page: null };
-  // What comes by itself, or is moved by something else, stands where something else to click
-  // was a moment ago: what is clicked before you can have read it doesn't count, nor does
-  // the second click of a double one if the first met something else. In the settings that
-  // is so for all of the page.
-  const READ = 700, NEVER = -READ;
-  const moved = { card: NEVER, page: NEVER };
-  const meant = (e, where) => first === e.currentTarget && performance.now() - moved[where] >= READ;
-  // Of clicks right after each other: the button the first one met, or null. A click that only
-  // brought the window to the front never gets here, so the one after it is the first.
-  let first;
-  addEventListener('blur', () => { first = undefined; });
-  document.addEventListener('click', (e) => { if (e.detail < 2 || first === undefined) first = e.target.closest?.('button') ?? null; }, true);
-  const placeOf = (x) => { const { left, top, width } = x.getBoundingClientRect(); return [left, top, width].map(Math.round).join(); };
+  // Only what you meant counts (meant.js), in the settings on all of the page.
+  const card = meant.cards('asks'), page = meant.place();
 
   const shown = () => now.list.map((p) => ({ ...p, ...now.chosen.get(p.key) }));
 
@@ -31,7 +20,7 @@ const programs = (() => {
     const before = standing();
     draw();
     const after = standing();
-    if (before && [...after].some(([id, place]) => before.get(id) !== place)) moved.page = performance.now();
+    if (before && [...after].some(([id, place]) => before.get(id) !== place)) page.moves();
   }
   // Where the rows of the settings stand on their page, however far that is scrolled.
   function standing() {
@@ -39,10 +28,7 @@ const programs = (() => {
     const from = now.page.getBoundingClientRect().top - now.page.scrollTop;
     return new Map([...now.page.querySelectorAll('.srow')].map((r) => [r.dataset.id, Math.round(r.getBoundingClientRect().top - from)]));
   }
-  function justMoved(e) {
-    if (performance.now() - moved.page < READ && e.target.closest?.('.srow')) e.stopPropagation();
-  }
-  document.addEventListener('click', justMoved, true);
+  document.addEventListener('click', (e) => { if (page.justMoved() && e.target.closest?.('.srow')) e.stopPropagation(); }, true);
 
   // At once in the picture; if it didn't work it is as before, and says so.
   async function answer(p, may, how) {
@@ -64,16 +50,6 @@ const programs = (() => {
 
   // --- the question -----------------------------------------------------------------
 
-  // Something above or below it has another size now.
-  let place;
-  function looksWhere() {
-    const at = $('asks').firstChild && placeOf($('asks').firstChild);
-    if (at !== place) moved.card = performance.now();
-    place = at;
-  }
-  const sizes = new ResizeObserver(looksWhere);
-  addEventListener('resize', looksWhere); // it may move and keep its size
-
   let over;
   function drawQuestion() {
     const p = shown().find((p) => p.may === 'asks' && p.until > Date.now());
@@ -82,22 +58,18 @@ const programs = (() => {
     const key = p ? [p.key, p.name, p.instead].join() : null;
     if (key === now.card) return;
     now.card = key;
-    sizes.disconnect();
-    if (!p) return $('asks').replaceChildren();
-    const does = (text, yes) => el('button', { type: 'button', class: 'btn', onclick: (e) => { looksWhere(); if (meant(e, 'card')) decide(p, yes); } }, text);
-    $('asks').replaceChildren(el('div', { class: 'told' }, el('b', { text: `“${p.name}” wants to write in your name` }),
-      el('span', { text: 'It can then send in all your chats without asking you each time, mark them as read and change settings. Allow it only if you are setting it up right now.' + (p.instead ? ` The “${p.name}” that may write until now stops then.` : '') }),
-      el('div', {}, does('Allow', true), does('Don’t allow', false))));
-    moved.card = performance.now();
-    place = placeOf($('asks').firstChild);
-    for (const x of [$('chats'), ...$('asks').parentElement.children]) sizes.observe(x);
+    const does = (text, yes) => el('button', { type: 'button', class: 'btn', onclick: (e) => { if (card.by(e)) decide(p, yes); } }, text);
+    $('asks').replaceChildren(...(p ? [el('div', { class: 'told' }, el('b', { text: `“${p.name}” wants to write in your name` }),
+      el('span', { text: 'It can then send in all your chats without asking you each time, mark them as read, fetch pictures and files from them and change settings. Allow it only if you are setting it up right now.' + (p.instead ? ` The “${p.name}” that may write until now stops then.` : '') }),
+      el('div', {}, does('Allow', true), does('Don’t allow', false)))] : []));
+    card.drawn();
   }
 
   // --- in the settings ----------------------------------------------------------------
 
   const ABOUT = {
     asks: (p) => `Wants to write in your name. It asked ${dayAndTime(p.at)}.`,
-    yes: (p) => `May write in your name, in all your chats, and change settings. You allowed it ${dayAndTime(p.at)}.`,
+    yes: (p) => `May write in your name in all your chats, fetch pictures and files from them and change settings. You allowed it ${dayAndTime(p.at)}.`,
     no: (p) => `May not write in your name. You said no ${dayAndTime(p.at)}.`,
     ended: (p) => `Stopped ${dayAndTime(p.at)}. What still waited stays in its chat, for you to send or delete. To write again it has to ask anew.`,
   };
@@ -106,7 +78,7 @@ const programs = (() => {
   function rows(row, button) {
     const all = shown();
     if (!all.length) return [];
-    const does = (text, run, more) => button(text, (e) => { if (meant(e, 'page')) run(); }, more);
+    const does = (text, run, more) => button(text, (e) => { if (page.by(e)) run(); }, more);
     const can = {
       asks: (p) => [does('Allow', () => decide(p, true)), does('Don’t allow', () => decide(p, false))],
       yes: (p) => [does('Stop', () => stop(p), { 'aria-label': `Stop ${p.name}` })],
@@ -179,8 +151,8 @@ const programs = (() => {
     settingsPage.draw();
   }
   // The settings are, on this page.
-  function opened(page) {
-    Object.assign(now, { sent: null, more: false, wrong: '', read: false, lines: new Drawn(), page });
+  function opened(where) {
+    Object.assign(now, { sent: null, more: false, wrong: '', read: false, lines: new Drawn(), page: where });
   }
 
   return { load, rows, refresh: () => refresh(), opened };

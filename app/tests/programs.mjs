@@ -25,6 +25,17 @@ export function programming(cmd, args) {
   }
 }
 
+// Before that a click doesn't count, nor right after something has moved.
+export const calmDown = (page) => page.evaluate(() => new Promise((done) => {
+  let last, since;
+  const look = () => {
+    const now = [...document.querySelectorAll('.told, .srow')].map((x) => { const { left, top, width } = x.getBoundingClientRect(); return [left, top, width].join(); }).join(' ');
+    if (now !== last) [last, since] = [now, performance.now()];
+    if (performance.now() - since > 800) done(); else requestAnimationFrame(look);
+  };
+  look();
+}));
+
 export async function programsAsk({ page, check, out, calls }) {
   const card = page.locator('#asks .told'), box = page.getByRole('region', { name: 'Settings' });
   const says = page.locator('#notice');
@@ -32,16 +43,7 @@ export async function programsAsk({ page, check, out, calls }) {
   const until = async (is) => { for (let i = 0; i < 100 && !(await is()); i++) await page.waitForTimeout(20); return is(); };
   const changes = async (change) => { change(); await page.evaluate(() => window.__heard.programs()); };
   const program = (key, name, may, more = {}) => ({ key, name, may, at: Date.now() - 60e3, until: may === 'asks' ? Date.now() + 600e3 : null, instead: false, ...more });
-  // Before that a click doesn't count, nor right after something has moved.
-  const calm = () => page.evaluate(() => new Promise((done) => {
-    let last, since;
-    const look = () => {
-      const now = [...document.querySelectorAll('#asks .told, .srow')].map((x) => { const { left, top, width } = x.getBoundingClientRect(); return [left, top, width].join(); }).join(' ');
-      if (now !== last) [last, since] = [now, performance.now()];
-      if (performance.now() - since > 800) done(); else requestAnimationFrame(look);
-    };
-    look();
-  }));
+  const calm = () => calmDown(page);
 
   await page.locator('#chats .row', { hasText: 'Lea' }).locator('.main').click();
   await page.locator('#chat .title', { hasText: 'Lea Krause' }).waitFor();
@@ -141,7 +143,7 @@ export async function programsAsk({ page, check, out, calls }) {
   await page.keyboard.press('Meta+,');
   await row('k1').waitFor();
   const words = async () => (await others.innerText()).replace(/\s+/g, ' ');
-  check(/Watch Wants to write in your name\. It asked at .+ Allow Don’t allow Phone May write in your name, in all your chats, and change settings\. You allowed it at .+ Stop Tablet May not write in your name\. You said no at .+ Allow What they sent .+ Show Only you can change this/.test(await words()), 'there each program says what it may, and since when');
+  check(/Watch Wants to write in your name\. It asked at .+ Allow Don’t allow Phone May write in your name in all your chats, fetch pictures and files from them and change settings\. You allowed it at .+ Stop Tablet May not write in your name\. You said no at .+ Allow What they sent .+ Show Only you can change this/.test(await words()), 'there each program says what it may, and since when');
   await page.screenshot({ path: join(out, '4-programs.png') });
   await button('Allow', row('k4')).click();
   check((await button('Stop Tablet', row('k4')).count()) === 1 && (await until(() => it.list[2].may === 'yes')), 'after a no you can still say yes');

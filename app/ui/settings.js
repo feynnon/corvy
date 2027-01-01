@@ -13,11 +13,12 @@ const settingsPage = (() => {
   const button = (text, onclick, more = {}) => el('button', { type: 'button', class: 'btn', onclick, ...more }, text);
   const link = (text, onclick) => el('button', { type: 'button', class: 'link', onclick, text });
 
-  // Puts new things into a box only if they are others than before.
+  // Puts new things into a box only if they are others than before, and says so.
   function fill(box, key, make) {
-    if (box.dataset.key === key) return;
+    if (box.dataset.key === key) return false;
     box.dataset.key = key;
     box.replaceChildren(...[make()].flat(2).filter(Boolean));
+    return true;
   }
 
   // Moving an element would take the keyboard from it, so only when it must be.
@@ -279,12 +280,16 @@ const settingsPage = (() => {
     refreshHead();
   }
 
-  // Below the list until the user has answered, also after a restart.
+  // Below the list until the user has answered, also after a restart. If one goes, another may
+  // stand in its place.
+  const notices = meant.cards('told');
   function drawNotices(all) {
+    const does = (text, n, undo) => button(text, (e) => { if (notices.by(e)) answer(n.key, n.note, undo); });
     const by = (n) => (n.by ? `by “${n.by}”.` : 'on the command line, by an agent or by you.');
-    fill($('told'), JSON.stringify(all), () => all.map((n) => el('div', { class: 'told' }, el('b', { text: n.title }),
+    const anew = fill($('told'), JSON.stringify(all), () => all.map((n) => el('div', { class: 'told' }, el('b', { text: n.title }),
       el('span', { text: [n.means, n.until ? `From ${clock(n.at)} to ${clock(n.until)}. Changed ${by(n)}` : `Changed ${dayAndTime(n.at)} ${by(n)}`].filter(Boolean).join(' ') }),
-      el('div', {}, ...(n.until ? [button('OK', () => answer(n.key, n.note, false))] : [button('Undo', () => answer(n.key, n.note, true)), button(n.key.startsWith('space:') ? 'OK' : 'Keep it', () => answer(n.key, n.note, false))])))));
+      el('div', {}, ...(n.until ? [does('OK', n, false)] : [does('Undo', n, true), does(n.key.startsWith('space:') ? 'OK' : 'Keep it', n, false)])))));
+    if (anew) notices.drawn();
   }
   const clock = (iso) => (new Date(iso).toDateString() === new Date().toDateString() ? '' : dated(new Date(iso), { day: 'numeric', month: 'long' }) + ', ') + dated(new Date(iso), CLOCK);
 

@@ -3,6 +3,7 @@
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { calmDown } from './programs.mjs';
 
 // The real list, read from the code: what is added there has to show here too.
 const code = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../../crates/inbox/src/settings.rs'), 'utf8');
@@ -220,7 +221,12 @@ export async function settingUp({ page, check, out, calls, latest, accounts, kep
   check(await told.first().isVisible(), 'also without the column');
   await page.keyboard.press('Meta+b');
   await told.nth(1).getByRole('button', { name: 'OK' }).click();
+  await page.waitForTimeout(100);
+  check(it.told.length === 2, 'a click that was meant for what stood there before doesn’t count');
+  await calmDown(page);
+  await told.nth(1).getByRole('button', { name: 'OK' }).click();
   await page.waitForFunction(() => document.querySelectorAll('.told').length === 1);
+  await calmDown(page);
   // A command was faster than the click: that is a change they haven't seen.
   it.told = [{ ...it.told[0], title: 'Voice messages were checked with Claude', until: at, note: '6' }];
   Object.assign(find('voice-check'), { on: false, changed: null, note: null });
@@ -231,13 +237,32 @@ export async function settingUp({ page, check, out, calls, latest, accounts, kep
     Object.assign(find('voice-check'), { on: true, changed: at, note: '7' });
     it.told = [{ ...it.told[0], title: 'Voice messages are now checked with Claude', until: null, note: '7' }];
   });
+  await calmDown(page);
   await told.getByRole('button', { name: 'Undo' }).click();
   await page.waitForFunction(() => !document.querySelector('.told'));
   check(!find('voice-check').on, 'it is taken back with one click');
+  // A double click answers one of them: then another stands where it stood.
+  const [title, rows] = await page.evaluate(() => [document.querySelector('#chat').innerText, document.querySelectorAll('#chats .row').length]);
+  for (const [name, which, all] of [['Keep it', 0, '123'], ['Undo', 1, '123'], ['Keep it', 0, '1'], ['Undo', 0, '1']]) {
+    await byCommand(() => { it.told = [...all].map((n) => ({ key: `made-up.${n}`, title: `Agents can now read chat ${n}`, means: '', at, until: null, note: n })); });
+    await told.nth(all.length - 1).waitFor();
+    await calmDown(page);
+    const spot = await told.nth(which).getByRole('button', { name }).boundingBox(), [x, y] = [spot.x + 9, spot.y + spot.height / 2];
+    const gone = it.told[which].note;
+    await page.mouse.click(x, y);
+    await page.waitForFunction((left) => document.querySelectorAll('.told').length === left, all.length - 1);
+    const under = await page.evaluate(([x, y]) => { const x0 = document.elementFromPoint(x, y)?.closest('.told .btn, .row, button'); return x0?.className || x0?.tagName; }, [x, y]);
+    await page.mouse.move(x, y); await page.mouse.down({ clickCount: 2 }); await page.mouse.up({ clickCount: 2 });
+    await page.waitForTimeout(150);
+    const now = await page.evaluate(() => [document.querySelector('#chat').innerText, document.querySelectorAll('#chats .row').length]);
+    check(it.told.length === all.length - 1 && !it.told.some((n) => n.note === gone) && now.join() === [title, rows].join(), `a double click on ${name} is for that one alone, not for what then stands there: ${under}`);
+  }
+  await byCommand(() => { it.told = []; });
   await byCommand(() => { it.told = [{ key: 'space:climbing', title: '“Climbing” was deleted', means: 'Its chats are in Private now.', at, until: null, note: '8' }]; });
   await told.getByText('“Climbing” was deleted').waitFor();
   check((await told.getByRole('button').allInnerTexts()).join() === 'Undo,OK' && /Its chats are in Private now\. Changed at/.test(await told.innerText()), 'so is a space that a command deleted');
   await page.screenshot({ path: join(out, '4-told-space.png') });
+  await calmDown(page);
   await told.getByRole('button', { name: 'Undo' }).click();
   await page.waitForFunction(() => !document.querySelector('.told'));
   const { key, note, undo } = latest.answer_change;
