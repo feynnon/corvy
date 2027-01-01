@@ -141,6 +141,14 @@ impl Record {
         self.version = app;
     }
 
+    /// Another app has taken its place meanwhile. Nobody knows which of the two started
+    /// what has moved, so that is met anew, whichever is there at the next start.
+    fn forget_if_replaced(&mut self) {
+        if self.version != this_app() {
+            (self.version, self.answered) = (String::new(), false);
+        }
+    }
+
     fn enter(&mut self, stage: Stage) -> Result<()> {
         (self.stage, self.at) = (stage, now());
         self.save()
@@ -614,6 +622,7 @@ fn meet_this_app(record: &mut Record) -> Result<()> {
         record.answered = true;
     }
     record.version = app;
+    record.forget_if_replaced();
     record.save()
 }
 
@@ -629,6 +638,7 @@ fn go_on(record: &mut Record, start: &[&str], say: &dyn Fn(Step)) -> Result<()> 
     if answered.get() {
         delete(&[copy_again()]);
         record.answered = true;
+        record.forget_if_replaced();
         if let Err(e) = record.save() {
             eprintln!("{e:#}");
         }

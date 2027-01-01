@@ -985,6 +985,26 @@ fn what_one_app_has_answered_does_not_count_for_the_next() {
     goes_well("A.whatsapp=end B.whatsapp=end", &[(Act::Open, &[("start index", Comes(Trouble::Meanwhile(Act::New("B"))))])]);
 }
 
+/// Once more, and the one from before came back. The answer of the server in between
+/// counted for it.
+#[test]
+fn what_another_app_has_answered_does_not_count_either() {
+    goes_well("B.server=later", &[
+        (Act::New("B"), &[]),
+        (Act::Open, &[("make before-app/stage.json.new", Comes(Trouble::Meanwhile(Act::New("C"))))]),
+        (Act::New("B"), &[]),
+    ]);
+    goes_well("B.server=later", &[
+        (Act::Open, &[("start tuwunel", ThePowerGoes)]),
+        (Act::New("B"), &[]),
+        (Act::Open, &[
+            ("stop tuwunel", Comes(Trouble::Meanwhile(Act::New("C")))),
+            ("move before-app/stage.json.new → before-app/stage.json", ThePowerGoes),
+        ]),
+        (Act::New("B"), &[]),
+    ]);
+}
+
 /// The app went to the Trash while it took over: everything went on as before, but it
 /// was written down that all had moved.
 #[test]
