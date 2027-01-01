@@ -253,9 +253,22 @@ export async function recording({ page, check, out, sent, open }) {
   await press();
   await listens();
   const chatWas = await said();
+  // It is still said once Rust has taken the message back.
+  const leftWith = async (why) => {
+    const gone = await until(() => server.taken.includes(last()));
+    await page.waitForTimeout(100);
+    return gone && (await wrong()).startsWith(why) && (await said()) === chatWas && !(await below()) && !(await page.locator('.toast').count()) && !(await page.locator('#files > *').count());
+  };
   await page.keyboard.press('Enter');
-  check(await until(async () => (await wrong()).startsWith('Too short.')) && (await said()) === chatWas && !(await below()), 'and with ↩ it leaves the chat again');
+  check(await leftWith('Too short.'), 'and with ↩ it leaves the chat again, and that stays there to be read');
   mic.short = false;
+  const [breaks, broke] = waits();
+  mic.slow = breaks.then(() => { throw 'recording-gone'; });
+  await record();
+  await page.keyboard.press('Enter');
+  broke();
+  check(await leftWith('The recording is gone.'), 'so does one that can’t be made into a message');
+  mic.slow = null;
 
   // Elsewhere meanwhile.
   await record();

@@ -294,20 +294,22 @@ async function takeBack(chat, all, keep) {
   let maybe = outs.some((o) => o.unsure);
   const heardSo = mayStillGo; // then that is what has to be read, and not this
   const say = () => mayStillGo === heardSo && notice(words('maybe-gone'));
+  // A broken one is no more to be had back, and why is being said (`spoiled`).
+  const discard = (o) => { if (isRecording(o.file) && !o.lost && !o.file.broken) throwAway(chat, o.file); };
   for (const o of outs) {
     o.late?.forEach((one) => one.callOff());
     if (keep && known(o)) {
       let it;
       try { it = await ask(o); } catch (e) { o.leaves = false; notice(e, true); continue; } // it is out already
       maybe ||= !!it?.unsure;
-    } else if (known(o)) ask(o).then((it) => { if (it?.unsure && !maybe) say(); if (isRecording(o.file) && !o.lost) throwAway(chat, o.file); }, (e) => comesBack(chat, o, e));
+    } else if (known(o)) ask(o).then((it) => { if (it?.unsure && !maybe) say(); discard(o); }, (e) => comesBack(chat, o, e));
     const { text, to } = seen.get(o);
     setGoing(chat, goingIn(chat).filter((x) => x.id !== o.id && !(text && x.id === `${o.id}-text`)));
     if (o.place) { // the others there still wait for theirs
       o.place.shown = o.place.shown.filter((x) => x !== o);
       if (!o.place.shown.length) giveUp(chat, o.place);
     }
-    if (!keep && !known(o) && isRecording(o.file) && !o.lost) throwAway(chat, o.file);
+    if (!keep && !known(o)) discard(o);
     if (!keep) continue;
     const now = drafts.get(chat) || '', cards = (isRecording(o.file) ? [o.file] : o.cards || []).filter((f) => !f.broken);
     if (text) drafts.set(chat, now.trim() ? `${text}\n${now}` : text);
