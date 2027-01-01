@@ -992,6 +992,20 @@ fn nothing_has_moved_to_an_app_that_is_gone() {
     goes_well("", &[(Act::Open, &[("make login.lock", Comes(Trouble::Meanwhile(Act::Gone)))])]);
 }
 
+/// A network that came with the app rests while the programs from before run. It
+/// stayed that way when the app took over again, also if the disk was full when all had
+/// gone back and nobody wrote that down.
+#[test]
+fn a_network_that_rested_comes_back_with_the_app() {
+    goes_well("", &[(Act::Open, &[]), (Act::Connect, &[]), (Act::Undo, &[]), (Act::Setup, &[])]);
+    goes_well("", &[
+        (Act::Open, &[]),
+        (Act::Connect, &[]),
+        (Act::Undo, &[("move before-app/stage.json.new → before-app/stage.json", ThePowerGoes)]),
+        (Act::Setup, &[("write agents/index.plist.new", Comes(Trouble::FullOnce))]),
+    ]);
+}
+
 /// The power went while the app took over once more, right after it had made its second
 /// copy. The server from before ran again, and messages came. The next app gave its server
 /// the data all the same, and kept the copy that lacked them.

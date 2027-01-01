@@ -547,6 +547,11 @@ pub(super) const PATIENCE: Duration = Duration::from_secs(60);
 pub(super) fn take_over(start: &[&str], say: &dyn Fn(Step)) -> Result<()> {
     let _nobody = nobody_connects()?;
     let mut start = start.to_vec();
+    if is_at(Stage::Back) || is_going_back() {
+        // What came with the app rested while the programs from before ran again. On a
+        // full disk nobody may have written down that they do.
+        start.extend(used_bridges());
+    }
     let (mut record, fits) = match Record::load().filter(|r| r.stage == Stage::Moving) {
         Some(mut r) => {
             let fits = put_data_back().and_then(|()| {
