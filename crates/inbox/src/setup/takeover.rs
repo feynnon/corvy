@@ -635,6 +635,10 @@ fn go_on(record: &mut Record, start: &[&str], say: &dyn Fn(Step)) -> Result<()> 
     if !late.is_empty() {
         bail!(did_not_start(&late));
     }
+    if config::app_bundle().is_none() {
+        // Somebody has put it into the Trash meanwhile, and what runs is from before.
+        bail!("the app is gone");
+    }
     record.made = Vec::new();
     (record.asked, record.only_on) = (false, false);
     record.note(Stage::Moved);

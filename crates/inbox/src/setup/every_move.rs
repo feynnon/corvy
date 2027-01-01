@@ -985,6 +985,13 @@ fn what_one_app_has_answered_does_not_count_for_the_next() {
     goes_well("A.whatsapp=end B.whatsapp=end", &[(Act::Open, &[("start index", Comes(Trouble::Meanwhile(Act::New("B"))))])]);
 }
 
+/// The app went to the Trash while it took over: everything went on as before, but it
+/// was written down that all had moved.
+#[test]
+fn nothing_has_moved_to_an_app_that_is_gone() {
+    goes_well("", &[(Act::Open, &[("make login.lock", Comes(Trouble::Meanwhile(Act::Gone)))])]);
+}
+
 /// The power went while the app took over once more, right after it had made its second
 /// copy. The server from before ran again, and messages came. The next app gave its server
 /// the data all the same, and kept the copy that lacked them.
