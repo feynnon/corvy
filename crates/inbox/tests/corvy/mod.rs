@@ -41,6 +41,12 @@ pub struct Seen {
     pub read: Vec<(String, String)>,
     /// What lies there, by its address without `mxc://`.
     pub files: Vec<(String, Vec<u8>)>,
+    /// It gives and takes no file, and answers with this.
+    pub no_files: Option<&'static str>,
+    /// As long as this is there, it takes its time with this file.
+    pub slow: Option<Vec<u8>>,
+    /// Nobody hears what happened since.
+    pub quiet: bool,
 }
 
 impl Seen {
@@ -100,6 +106,12 @@ impl Server {
         self.seen.1.notify_all();
     }
 
+    /// It takes its time with this file, or not any more.
+    pub fn is_slow(&self, with: Option<&[u8]>) {
+        self.seen().slow = with.map(<[u8]>::to_vec);
+        self.seen.1.notify_all();
+    }
+
     pub fn got(&self) -> Vec<String> {
         self.seen().got().into_iter().map(|(_, text, _)| text.into()).collect()
     }
@@ -136,8 +148,8 @@ impl Server {
         let parts: Vec<String> = asked.split('/').map(|part| part.replace("%21", "!").replace("%3A", ":").replace("%24", "$")).collect();
         let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
         if let Some((_, file)) = asked.split_once("/media/download/") {
-            let file = self.seen().files.iter().find(|(at, _)| at == file).map(|(_, bytes)| bytes.clone());
-            let (status, bytes) = file.map_or(("404 Not Found", vec![]), |bytes| ("200 OK", bytes));
+            let (no, file) = { let seen = self.seen(); (seen.no_files, seen.files.iter().find(|(at, _)| at == file).map(|(_, bytes)| bytes.clone())) };
+            let (status, bytes) = no.map(|no| (no, vec![])).or(file.map(|bytes| ("200 OK", bytes))).unwrap_or(("404 Not Found", vec![]));
             let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len()).and_then(|()| stream.write_all(&bytes));
             return;
         }
@@ -146,18 +158,21 @@ impl Server {
             [.., "rooms", chat, "redact", event, number] => self.takes(&by, chat, "m.room.redaction", number, json!({ "redacts": event })),
             [.., "media", "v3", "upload"] => {
                 let mut seen = self.seen();
-                if seen.hangs {
-                    seen = self.seen.1.wait_while(seen, |seen| seen.hangs).unwrap();
+                seen = self.seen.1.wait_while(seen, |seen| seen.hangs || seen.slow.as_ref() == Some(&body)).unwrap();
+                match seen.no_files {
+                    Some(no) => (no, json!({ "error": "made up" })),
+                    None => {
+                        let at = format!("x/up{}", seen.files.len());
+                        seen.files.push((at.clone(), body.clone()));
+                        ("200 OK", json!({ "content_uri": format!("mxc://{at}") }))
+                    }
                 }
-                let at = format!("x/up{}", seen.files.len());
-                seen.files.push((at.clone(), body.clone()));
-                ("200 OK", json!({ "content_uri": format!("mxc://{at}") }))
             }
             [.., "rooms", chat, "read_markers"] => {
                 self.seen().read.push((chat.to_string(), content()["m.read"].as_str().unwrap().into()));
                 ("200 OK", json!({}))
             }
-            _ if asked.contains("/sync?") => ("200 OK", self.has_new(&asked)),
+            _ if asked.contains("/sync?") => ("200 OK", self.has_new(&by, &asked)),
             _ if asked.contains("/whoami") => match self.seen().login {
                 Some(state) => ("200 OK", json!({ "logins": [{ "name": "+00 made up", "state": { "state_event": state } }] })),
                 None => ("503 Service Unavailable", json!({})),
@@ -186,14 +201,20 @@ impl Server {
         ("200 OK", json!({ "event_id": event }))
     }
 
-    /// What this program hears of what was sent, by its own number.
-    fn has_new(&self, asked: &str) -> Value {
+    /// What this login hears of what was sent, by its own number. Another login's numbers it
+    /// doesn't hear.
+    fn has_new(&self, by: &str, asked: &str) -> Value {
         let since = asked.split_once("since=").map(|(_, since)| since.split('&').next().unwrap().parse::<usize>().unwrap());
         std::thread::sleep(Duration::from_millis(if since.is_none() { 0 } else { 200 }));
-        let events = &self.seen().events;
+        let seen = self.seen();
+        let up_to = since.filter(|_| seen.quiet).unwrap_or(seen.events.len());
+        let events = &seen.events[..up_to];
         let mut chats = json!({});
         for (chat, bridge, each) in [(ADA, "whatsapp", 1), (BEN, "signal", 0)] {
-            let new: Vec<&Value> = events.iter().skip(since.unwrap_or(0)).filter(|(of, _)| of == chat).map(|(_, event)| event).collect();
+            let is_its = |event: &Value| seen.known.iter().any(|(whose, _, id)| whose == by && event["event_id"] == **id);
+            let without = |event: &Value| { let mut event = event.clone(); event.as_object_mut().unwrap().remove("unsigned"); event };
+            let new = events.iter().skip(since.unwrap_or(0)).filter(|(of, _)| of == chat).map(|(_, event)| if is_its(event) { event.clone() } else { without(event) });
+            let new: Vec<Value> = new.collect();
             chats[chat] = json!({ "timeline": { "events": new } });
             if since.is_none() {
                 chats[chat]["state"] = json!({ "events": [
@@ -245,7 +266,8 @@ impl Corvy {
             program.env(format!("LOCAL_INBOX_{var}"), self.dir.path());
         }
         program.env("LOCAL_INBOX_LABELS", "org.local-inbox-none").env("HOME", self.dir.path()).env("LOCAL_INBOX_TRANSCRIBER", "/usr/bin/true");
-        program.stderr(Stdio::null());
+        // CORVY_SAYS=FILE: what the programs of a test say goes there.
+        program.stderr(std::env::var_os("CORVY_SAYS").map_or(Stdio::null(), |at| std::fs::OpenOptions::new().append(true).create(true).open(at).unwrap().into()));
         program
     }
 
@@ -265,6 +287,7 @@ impl Corvy {
     }
 }
 
+#[track_caller]
 pub fn until(what: &str, is: impl Fn() -> bool) {
     let start = Instant::now();
     while !is() {

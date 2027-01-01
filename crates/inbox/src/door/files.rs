@@ -4,10 +4,13 @@
 //! it in can delete its own. Or it names a message, and that one's file goes on into another
 //! chat, as the window passes it on (passing.rs). It may take a while, for a video above
 //! all: what comes for the same chat meanwhile waits behind it (`Talk`), and nothing else does.
+//!
+//! A file holds its place if something is in the way only for now: the server, the disk, the
+//! index (`why_not`). What stands behind it would overtake it otherwise.
 
-use super::{later, no, Event, No, NO_MESSAGE};
+use super::{later, no, not_given, Event, No, NO_MESSAGE};
 use crate::config::{index_path, Owner};
-use crate::files::{glance, Packing, Preparing, Ready, Taken};
+use crate::files::{glance, Packing, Preparing, Ready, Taken, Unread};
 use crate::matrix::{passes, reason, refusal, Client};
 use crate::outbox::{File, Out};
 use crate::passing::Passing;
@@ -19,11 +22,13 @@ use anyhow::Context;
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::os::unix::fs::DirBuilderExt;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Sender};
+use std::sync::{Arc, Mutex};
 
 /// If the server doesn't say how much it takes: as much as Corvy sets up.
 const SERVER: u64 = 200 << 20;
@@ -37,17 +42,43 @@ pub(super) struct Job {
     pub known: bool,
 }
 
-/// Makes them ready, one after the other. What became of each comes back as an event.
-pub(super) fn worker(tell: Sender<Event>) -> Sender<Job> {
+/// So many chats get theirs ready at the same time: a long video in one doesn't hold up a
+/// photo in another, and ten of them don't take the whole Mac.
+const AT_ONCE: usize = 3;
+
+/// Makes them ready. Of one chat there is never more than one here (`Talk::busy`). What
+/// became of each comes back as an event.
+pub(super) fn workers(tell: &Sender<Event>) -> Sender<Job> {
     let (jobs, asked) = channel::<Job>();
-    std::thread::spawn(move || for job in asked {
-        let Job { line, chat, out, known } = job;
-        let done = ready(&chat, out, &line, known).unwrap_or_else(|e| if passes(&e) { later(&e) } else { no("not_here", reason(&e)) });
-        if tell.send(Event::Ready(line, chat, done.map(Box::new))).is_err() {
-            return;
-        }
-    });
+    let asked = Arc::new(Mutex::new(asked));
+    for _ in 0..AT_ONCE {
+        let (tell, asked) = (tell.clone(), asked.clone());
+        std::thread::spawn(move || loop {
+            let next = asked.lock().unwrap_or_else(|broken| broken.into_inner()).recv();
+            let Ok(Job { line, chat, out, known }) = next else { return };
+            // Without an answer its chat would wait for good.
+            let done = catch_unwind(AssertUnwindSafe(|| ready(&chat, out, &line, known).unwrap_or_else(|e| why_not(&e))));
+            let done = done.unwrap_or_else(|_| no("other", "Corvy couldn’t make this file ready."));
+            if tell.send(Event::Ready(line, chat, done.map(Box::new))).is_err() {
+                return;
+            }
+        });
+    }
     jobs
+}
+
+/// What the chat or the file is to blame for stays so. The rest passes, or is a mistake.
+fn why_not<T>(e: &anyhow::Error) -> Result<T, No> {
+    let full = |e: &std::io::Error| matches!(e.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded | ErrorKind::ReadOnlyFilesystem);
+    // What macOS says has a number, what a broken file says has none.
+    let by_the_mac = e.chain().any(|e| e.is::<rusqlite::Error>() || e.downcast_ref::<std::io::Error>().is_some_and(|e| e.raw_os_error().is_some()));
+    match e.downcast_ref::<Unread>() {
+        Some(unread) if !full(&unread.1) => no("no_file", reason(e)),
+        Some(_) => later(e),
+        None if passes(e) || by_the_mac => later(e),
+        None if refusal(e).is_some() => no("other", reason(e)),
+        None => no("not_here", reason(e)),
+    }
 }
 
 fn ready(chat: &str, mut out: Out, line: &Value, known: bool) -> anyhow::Result<Result<Out, No>> {
@@ -61,16 +92,23 @@ fn ready(chat: &str, mut out: Out, line: &Value, known: bool) -> anyhow::Result<
             Err(_) if known => return Ok(Ok(out)),
             Err(e) => return Ok(no("no_file", reason(&e))),
         };
-        json!(["file", chat, sum_of(path)?, name, out.text, out.reply_to, voice])
+        let sum = match sum_of(path) {
+            Ok(sum) => sum,
+            Err(_) if known => return Ok(Ok(out)),
+            Err(e) => return Ok(no("no_file", format!("“{name}” can’t be read: {e}."))),
+        };
+        json!(["file", chat, sum, name, out.text, out.reply_to, voice])
     };
     out.sum = checksum(&what.to_string());
     if known {
         return Ok(Ok(out));
     }
-    let folder = Folder::new()?;
-    let (owner, store) = (Owner::load()?, Store::open_read(&index_path())?);
+    let needs = || -> anyhow::Result<_> { Ok((Folder::new()?, Owner::load()?, Store::open_read(&index_path())?, std::env::current_exe()?)) };
+    let (folder, owner, store, program) = match needs() {
+        Ok(all) => all,
+        Err(e) => return Ok(later(&e)),
+    };
     let client = Client::new(&owner.homeserver, &owner.access_token);
-    let program = std::env::current_exe()?;
     let server = || Ok::<_, anyhow::Error>(client.upload_limit()?.unwrap_or(SERVER));
     let prepared = |from: &Path| {
         let taken = Taken::of(&store, chat)?.context("This chat takes no files.")?;
@@ -126,9 +164,7 @@ fn fetched(store: &Store, client: &Client, chat: &str, message: &str, server: u6
     }
     Ok(match client.download(&passed.url) {
         Ok(bytes) => Ok((passed, bytes)),
-        // The server may just be starting, or doesn't have it yet.
-        Err(e) if refusal(&e).is_none_or(|code| matches!(code, 429 | 502..=504)) => later(&e),
-        Err(e) => no("not_here", reason(&e)),
+        Err(e) => not_given(&e, "not_here"),
     })
 }
 
@@ -153,10 +189,16 @@ fn shown(file: &Ready) -> File {
 /// window clears away when it starts, like its own (attach.rs).
 struct Folder(PathBuf);
 
+/// The folder they are all in goes with the last one, and not while another is being made.
+static FOLDERS: Mutex<()> = Mutex::new(());
+
 impl Folder {
     fn new() -> std::io::Result<Folder> {
-        let at = std::env::temp_dir().join("corvy-files").join(std::process::id().to_string());
-        let _ = std::fs::remove_dir_all(&at); // one at a time
+        static LAST: AtomicU64 = AtomicU64::new(0);
+        let mine = std::env::temp_dir().join("corvy-files").join(std::process::id().to_string());
+        let at = mine.join(LAST.fetch_add(1, Ordering::Relaxed).to_string());
+        let _alone = FOLDERS.lock().unwrap_or_else(|broken| broken.into_inner());
+        let _ = std::fs::remove_dir_all(&at); // from another one that had this number
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&at)?;
         Ok(Folder(at))
     }
@@ -165,5 +207,7 @@ impl Folder {
 impl Drop for Folder {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+        let _alone = FOLDERS.lock().unwrap_or_else(|broken| broken.into_inner());
+        let _ = self.0.parent().map(std::fs::remove_dir); // only if nothing is in it
     }
 }

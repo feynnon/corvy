@@ -27,21 +27,33 @@ struct Door {
     news: Vec<Value>,
     /// The newest state that came of each.
     newest: BTreeMap<String, i64>,
+    /// All of it, for when a test fails.
+    all: Vec<String>,
     n: u64,
 }
 
 impl Door {
     fn of(corvy: &Corvy) -> Door {
-        let mut program = corvy.program("door").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        Door::from(corvy.program("door"))
+    }
+
+    fn from(mut program: std::process::Command) -> Door {
+        let mut program = program.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let (tell, lines) = channel();
         let out = BufReader::new(program.stdout.take().unwrap());
         std::thread::spawn(move || out.lines().map_while(Result::ok).all(|line| tell.send(serde_json::from_str(&line).expect("each line is JSON")).is_ok()));
-        Door { program: Program(program), lines, news: vec![], newest: BTreeMap::new(), n: 0 }
+        Door { program: Program(program), lines, news: vec![], newest: BTreeMap::new(), all: vec![], n: 0 }
     }
 
     /// With a key that may write. Says what it hears first, too.
+    #[track_caller]
     fn with(corvy: &Corvy, key: &str) -> Door {
-        let mut door = Door::of(corvy);
+        Door::of(corvy).enters(key)
+    }
+
+    #[track_caller]
+    fn enters(self, key: &str) -> Door {
+        let mut door = self;
         door.says(json!({ "hello": 1, "key": key }));
         let hello = door.hears();
         assert_eq!(hello["agent"], false, "{hello}");
@@ -56,8 +68,10 @@ impl Door {
         writeln!(self.program.0.stdin.as_mut().unwrap(), "{line}").unwrap();
     }
 
+    #[track_caller]
     fn hears(&mut self) -> Value {
-        let heard = self.lines.recv_timeout(Duration::from_secs(30)).expect("it says something");
+        let Ok(heard) = self.lines.recv_timeout(Duration::from_secs(30)) else { panic!("it says nothing more after\n{}", self.all.join("\n")) };
+        self.all.push(heard.to_string());
         if let (true, Some(id), Some(v)) = (heard["n"].is_null(), heard["is"]["id"].as_str(), heard["is"]["v"].as_i64()) {
             let before = self.newest.insert(id.into(), v);
             assert!(before.is_none_or(|before| before < v), "each state comes once by itself: {heard}");
@@ -66,11 +80,13 @@ impl Door {
     }
 
     /// Nothing more comes: it has ended by itself.
+    #[track_caller]
     fn is_over(&mut self) {
         assert_eq!(self.lines.recv_timeout(Duration::from_secs(30)), Err(std::sync::mpsc::RecvTimeoutError::Disconnected));
         assert!(self.program.0.wait().unwrap().success());
     }
 
+    #[track_caller]
     fn asks(&mut self, mut line: Value) -> Value {
         self.n += 1;
         line["n"] = self.n.into();
@@ -86,12 +102,14 @@ impl Door {
         }
     }
 
+    #[track_caller]
     fn is(&mut self, line: Value) -> Value {
         let heard = self.asks(line);
         assert!(heard["is"].is_object(), "{heard}");
         heard["is"].clone()
     }
 
+    #[track_caller]
     fn no(&mut self, line: Value) -> String {
         let heard = self.asks(line);
         assert!(heard["why"].as_str().is_some_and(|why| why.ends_with('.') && !why.contains('\n')), "a whole sentence: {heard}");
@@ -99,6 +117,7 @@ impl Door {
     }
 
     /// What comes by itself about this one, until it is that.
+    #[track_caller]
     fn until(&mut self, id: &str, state: &str) -> Value {
         loop {
             let news = if self.news.is_empty() { self.hears() } else { self.news.remove(0) };
@@ -321,10 +340,10 @@ fn if_the_file_breaks_the_program_hands_in_again_and_nothing_arrives_twice() {
         let size = std::fs::metadata(&file).map_or(0, |is| is.len());
         std::fs::write(file, "broken! ".repeat(size as usize / 8)).unwrap();
     }
-    door.says(json!({ "hello": 1 })); // whatever it says, the door finds out now
+    // What the door has read already it may still know. Who starts now finds out in any case.
+    let _service = corvy.service();
     while door.hears()["no"] != "key" {}
     door.is_over();
-    let _service = corvy.service();
     let mut door = Door::of(&corvy);
     door.says(json!({ "hello": 1, "key": KEY }));
     assert_eq!(door.hears()["no"], "key");
@@ -517,6 +536,12 @@ fn what_waits_says_why_and_can_be_taken_back() {
     let out = corvy.shelf.all().unwrap().into_iter().find(|(chat, _)| chat == BEN).unwrap().1.outs.remove(0);
     assert!(out.came.is_some_and(|came| (now() - came) < 60_000) && out.here.is_none());
     door.is(of("take_back", "0"));
+    // When that was isn't for its program to say.
+    let mut line = text("00", BEN);
+    line["came"] = json!([now() - 9_000_000, { "boot": 0, "up": 0 }]);
+    door.is(line);
+    assert!(waiting(&corvy, BEN)[0].came.is_some_and(|came| (now() - came).abs() < 60_000));
+    door.is(of("take_back", "00"));
     let service = corvy.service();
     // Not in the very moment in which it is tried.
     let gone = loop {
@@ -839,9 +864,10 @@ fn pictures_and_files_are_handed_out_into_a_folder_of_the_program() {
         let mut seen = corvy.server.seen();
         seen.files = vec![("x/picture".into(), png.to_vec()), ("x/paper".into(), b"%PDF-1.7 made up".to_vec()), ("x/broken".into(), b"not a picture".to_vec())];
         seen.events.extend([sent("$picture", "m.image", "image/png", Some("picture")), sent("$paper", "m.file", "application/pdf", Some("paper")),
-            sent("$broken", "m.image", "image/png", Some("broken")), sent("$gone", "m.image", "image/png", Some("gone"))]);
+            sent("$broken", "m.image", "image/png", Some("broken")), sent("$gone", "m.image", "image/png", Some("gone")), sent("$film", "m.video", "video/mp4", Some("film"))]);
     }
     assert!(corvy.program("index").arg("--once").status().unwrap().success());
+    inbox::store::Store::open(&corvy.folder().join("index.sqlite")).unwrap().keep_still("$film", png, None).unwrap();
     let folder = tempfile::tempdir().unwrap();
     let get = |event: &str, longest: Value| json!({ "do": "get", "event_id": event, "longest": longest, "into": folder.path() });
     let took = |heard: &Value| std::fs::read(heard["ok"]["path"].as_str().unwrap_or_else(|| panic!("{heard}"))).unwrap();
@@ -856,10 +882,12 @@ fn pictures_and_files_are_handed_out_into_a_folder_of_the_program() {
     assert_ne!(small["ok"]["path"], whole["ok"]["path"]);
     assert_eq!(door.asks(get("$picture", 32.into())), small, "the same again");
     assert_eq!(took(&door.asks(get("$paper", Value::Null))), b"%PDF-1.7 made up");
+    let still = took(&door.asks(get("$film", 32.into())));
+    assert_eq!(u32::from_be_bytes(still[16..20].try_into().unwrap()), 32, "of a video its first picture, no larger than that");
 
     // What is in the folder is all there and only for the user, and no stranger named it.
     let all: Vec<_> = std::fs::read_dir(folder.path()).unwrap().flatten().collect();
-    assert_eq!(all.len(), 3);
+    assert_eq!(all.len(), 4);
     for file in all {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
@@ -872,6 +900,11 @@ fn pictures_and_files_are_handed_out_into_a_folder_of_the_program() {
         (json!({ "do": "get", "event_id": "$picture", "into": "/there/is/none" }), "bad"),
     ] {
         assert_eq!(door.no(line.clone()), why, "{line}");
+    }
+    // The server has no time right now, or a trouble of its own: that says nothing about the file.
+    for (answer, why) in [("429 Too Many Requests", "later"), ("503 Service Unavailable", "later"), ("504 Gateway Timeout", "later"), ("500 Internal Server Error", "other")] {
+        corvy.server.seen().no_files = Some(answer);
+        assert_eq!(door.no(get("$picture", Value::Null)), why, "{answer}");
     }
 }
 
@@ -966,6 +999,114 @@ fn what_cant_go_as_a_file_says_why() {
     assert_eq!(door.hears()["n"], 60);
     door.is_over();
     assert_eq!(waiting(&corvy, ADA).len(), 2);
+}
+
+/// What is in the way for now holds its place, and what stays in the way doesn't.
+#[test]
+fn a_file_says_what_is_in_its_way() {
+    use std::os::unix::fs::PermissionsExt;
+    let (corvy, mut door) = with_phone();
+    let paper = corvy.folder().join("plan.pdf");
+    std::fs::write(&paper, b"%PDF-1.7 made up").unwrap();
+    // It, and a text after it.
+    let both = |door: &mut Door, n: u32| {
+        let (first, next) = (format!("{n}-a"), format!("{n}-b"));
+        let said = [file(&first, ADA, &paper, ""), text(&next, ADA)].map(|line| door.asks(line));
+        for one in [&first, &next] {
+            door.asks(of("take_back", one));
+        }
+        said.map(|heard| heard["no"].as_str().or(heard["is"]["state"].as_str()).unwrap().to_string())
+    };
+    for (n, answer, said) in [(1, "503 Service Unavailable", ["later", "later"]), (2, "500 Internal Server Error", ["other", "waits"])] {
+        corvy.server.seen().no_files = Some(answer);
+        assert_eq!(both(&mut door, n), said, "{answer}");
+    }
+    corvy.server.seen().no_files = None;
+    // Corvy's login can't be read right now.
+    let (owner, away) = (corvy.folder().join("owner.json"), corvy.folder().join("owner.away"));
+    std::fs::rename(&owner, &away).unwrap();
+    assert_eq!(both(&mut door, 3), ["later", "later"]);
+    std::fs::rename(&away, &owner).unwrap();
+    // The caller's file can't be.
+    let may = |mode: u32| std::fs::set_permissions(&paper, std::fs::Permissions::from_mode(mode)).unwrap();
+    may(0);
+    let said = door.asks(file("3", ADA, &paper, ""));
+    assert_eq!((said["no"].as_str(), said["why"].as_str()), (Some("no_file"), Some("“plan.pdf” can’t be read: Permission denied (os error 13).")), "{said}");
+    may(0o600);
+    // There is no room for a copy of it.
+    let mut program = corvy.program("door");
+    let full = corvy.folder().join("full");
+    std::fs::create_dir(&full).unwrap();
+    std::fs::set_permissions(&full, std::fs::Permissions::from_mode(0o500)).unwrap();
+    program.env("TMPDIR", &full);
+    let mut elsewhere = Door::from(program).enters(KEY);
+    assert_eq!(both(&mut elsewhere, 4), ["later", "later"]);
+    std::fs::set_permissions(&full, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(door.is(file("5", ADA, &paper, ""))["state"], "waits");
+}
+
+#[test]
+fn a_slow_file_holds_up_its_own_chat_only() {
+    let (corvy, mut door) = with_phone();
+    let [slow, paper] = ["slow.pdf", "plan.pdf"].map(|name| corvy.folder().join(name));
+    std::fs::write(&slow, b"%PDF-1.7 a long one").unwrap();
+    std::fs::write(&paper, b"%PDF-1.7 made up").unwrap();
+    corvy.server.is_slow(Some(b"%PDF-1.7 a long one"));
+    door.says(with_n(file("1", ADA, &slow, ""), 11));
+    door.says(with_n(text("2", ADA), 12));
+    door.says(with_n(file("3", BEN, &paper, ""), 13));
+    door.says(with_n(text("4", BEN), 14));
+    assert_eq!([door.hears()["n"].clone(), door.hears()["n"].clone()], [json!(13), json!(14)]);
+    corvy.server.is_slow(None);
+    assert_eq!([door.hears()["n"].clone(), door.hears()["n"].clone()], [json!(11), json!(12)]);
+}
+
+/// It was killed: nobody hears any answer, and all it had asked for is done.
+#[test]
+fn what_was_asked_for_is_done_also_if_nobody_listens_any_more() {
+    let (corvy, door) = with_phone();
+    drop(door);
+    let paper = corvy.folder().join("plan.pdf");
+    std::fs::write(&paper, b"%PDF-1.7 made up").unwrap();
+    let mut program = Program(corvy.program("door").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap());
+    let (mut to, mut from) = (program.0.stdin.take().unwrap(), BufReader::new(program.0.stdout.take().unwrap()));
+    writeln!(to, "{}", json!({ "hello": 1, "key": KEY })).unwrap();
+    let mut hello = String::new();
+    from.read_line(&mut hello).unwrap();
+    assert!(hello.contains("\"hello\":1"), "{hello}");
+    drop(from);
+    let set = |name: &str| json!({ "do": "set", "name": name, "on": false });
+    for (n, line) in [set("maps"), set("picture-text"), json!({ "do": "put", "chat_id": ADA, "how": "pin" }), file("1", ADA, &paper, ""), text("2", ADA), text("3", BEN)].into_iter().enumerate() {
+        writeln!(to, "{}", with_n(line, n as u64)).unwrap();
+    }
+    drop(to);
+    assert!(program.0.wait().unwrap().success());
+    assert_eq!((setting(&corvy, "maps")["on"].clone(), setting(&corvy, "picture-text")["on"].clone()), (false.into(), false.into()));
+    let chat = corvy.program("chat").arg(ADA).output().unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&chat.stdout).unwrap()["state"], "pinned");
+    assert_eq!((waiting(&corvy, ADA).len(), waiting(&corvy, BEN).len()), (2, 1));
+}
+
+/// The index hears of a message a moment after its program does.
+#[test]
+fn what_was_sent_just_now_counts_as_the_newest_message() {
+    let (corvy, mut door) = with_phone();
+    let _service = corvy.service();
+    door.is(text("1", ADA));
+    door.until(&number("1"), "sent");
+    until("the index has it", || String::from_utf8_lossy(&corvy.program("read").arg(ADA).output().unwrap().stdout).contains("Hi 1"));
+    corvy.server.seen().quiet = true;
+    door.is(text("2", ADA));
+    let event = door.until(&number("2"), "sent")["event_id"].clone();
+    let put = json!({ "do": "put", "chat_id": ADA, "how": "settle", "event_id": event });
+    assert_eq!(door.no(put.clone()), "later", "not that there is no such message");
+    door.says(with_n(put, 70));
+    door.says(with_n(json!({ "do": "read", "chat_id": ADA, "event_id": event }), 71));
+    std::thread::sleep(Duration::from_millis(300));
+    corvy.server.seen().quiet = false;
+    for n in [70, 71] {
+        assert_eq!(door.hears(), json!({ "n": n, "ok": {} }));
+    }
 }
 
 /// The caller names a message: its file never leaves the Mac for that.

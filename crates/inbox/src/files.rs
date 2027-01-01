@@ -216,6 +216,18 @@ fn composed(name: &str) -> String {
     name.into()
 }
 
+/// A file that can't be read, or there was no room for a copy of it.
+#[derive(Debug)]
+pub struct Unread(String, pub std::io::Error);
+
+impl std::fmt::Display for Unread {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "“{}” can’t be read: {}.", self.0, self.1)
+    }
+}
+
+impl std::error::Error for Unread {}
+
 /// Making files ready for one chat.
 pub struct Preparing<'a> {
     pub taken: &'a Taken,
@@ -235,7 +247,7 @@ pub struct Preparing<'a> {
 impl Preparing<'_> {
     pub fn ready(&self, original: &Path) -> Result<Ready> {
         let (name, size) = glance(original)?;
-        let unread = |e: std::io::Error| anyhow!("“{name}” can’t be read: {e}.");
+        let unread = |e: std::io::Error| Unread(name.clone(), e);
         let mime = kind_of(original, &name).map_err(unread)?;
         if let ("application/octet-stream", Some(what)) = (mime, kinds::named_like(&name)) {
             bail!("{}", unreadable(&name, what));

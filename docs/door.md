@@ -62,7 +62,8 @@ or `no`. What happens later comes by itself, as `is` without `n`.
   index. A reaction has one too, and so has taking it back (`on: false`).
 - **`at`**: when the user pressed send, in milliseconds. For display only. Whether a
   message has become too old is counted from the moment the door has it. A time that can't
-  be, in the future or before 2020, counts as now.
+  be, in the future or before 2020, counts as now. The time it takes to make a file ready
+  makes neither it nor what stands behind it older, only the time in which the Mac slept.
 - **`most.text`**: the longest text in bytes of UTF-8. That fits through the
   server; a network may take less, then it is `refused`. Read it, don't build it in.
 - **Unknown fields** and unknown lines without `n` are skipped by both sides. An
@@ -112,8 +113,10 @@ or `no`. What happens later comes by itself, as `is` without `n`.
 **`settings`, `set`, `put`, `read`, `get` and `accounts` are done beside the rest**: they need the
 index, the server or a bridge, which may take a while, and nothing that is sent waits for that. So
 their answers can come later than those to what was asked after them. Among each other they keep
-their order, only `accounts` waits by itself. What was asked for before the caller goes is still
-done.
+their order, only `accounts` waits by itself.
+
+**What was asked for before the caller goes is still done**, all of it and also if nobody hears the
+answers any more. Then the door ends.
 
 ## Files
 
@@ -126,14 +129,18 @@ in the format the network takes as one.
 - **The answer comes once Corvy's server has the file**: for a long video that may take minutes.
   From then on the caller's file isn't needed any more, and the message is like any other. What
   is handed in for the same chat meanwhile waits behind it, and so do `again` and `take_back` for
-  one of those. Other chats don't.
+  one of those. Other chats don't: three of them get a file ready at the same time, and texts need
+  none of that.
 - **The same again** after an answer that never came is right here, too. What is in the file counts, and its name,
   not where it lies. Of one that has a number already the file may be gone.
 - `no: apart`: this network takes no words with such a file, or not so many. Send them before it,
   as a message of their own. A voice message never has any.
 - `no: not_here`: this chat doesn't take it, `why` says what is in the way. `no: no_file`: there is no
   file at that place, or it can't be read.
-- `no: later`: Corvy's server isn't there. As with a text, what is written after it stands behind it.
+- `no: later`: Corvy's server isn't there, the disk is full, or Corvy's login or index can't be read
+  right now. As with a text, what is written after it stands behind it.
+- `no: other`: the server has a trouble of its own with it, or Corvy has. The same again is no use,
+  and what comes after it goes.
 
 **`of`** instead of `path` passes on what a message has: a picture, a video, a voice message or a
 file, from any chat into any other. The caller needn't have it. There is either a `path` or an
@@ -147,7 +154,7 @@ file, from any chat into any other. The caller needn't have it. There is either 
 - `no: not_here`: it can't go, and `why` says so: it was meant to be seen once, this chat takes nothing
   like it or nothing that large, or it isn't on this Mac (then it is only in the network's own app, and
   doesn't come by itself). `no: no_message`: it isn't there any more, or the caller may not see it.
-  `no: no_file`: there is no file in it.
+  `no: no_file`: there is no file in it. `no: other` as with `path`.
 - As with `path` the answer comes once the server has the new file, and what is handed in for that chat
   meanwhile waits behind it. `later`: the server isn't there, or doesn't have the file yet.
 - **The same again** is right also when the message has gone meanwhile. What counts is which message it is of.
@@ -161,7 +168,10 @@ read. The door gives it a name; the same again gives the same path.
   that can reach nothing, so this one is safe to show. Without `longest` it is the file **as a
   stranger sent it**: something to show or to keep, never to run.
 - `mime` is what the message says of its file, except with `longest`.
-- `no: no_file`: there is none, or no picture of it, or it isn't on this Mac.
+- `no: no_file`: there is none, or no picture of it, or it isn't on this Mac. `later`: the server has
+  no time right now, or isn't there. `other`: it has a trouble of its own.
+- What was meant to be seen once is given out as well, as the window shows it: it isn't on this Mac
+  any more when that is over. Passing it on is `not_here`.
 
 ## Where a chat stands, and what was read
 
@@ -177,7 +187,9 @@ read. The door gives it a name; the same again gives the same path.
 
 - **`event_id`** is the newest message the caller showed. If something newer has come from
   someone else by the time the door has it, the chat comes back at once and doesn't disappear
-  with a message the user never saw. Without it, all that is here counts as seen.
+  with a message the user never saw. Without it, all that is here counts as seen. The `event_id`
+  of a message that was `sent` just now is right, too: the index hears of it in a moment, and the
+  answer waits for that. `later`: it hasn't for 5 seconds.
 - `read` says that the user has read up to this message. **The other side can see that**, so it is
   only for what was on the user's screen. The server then counts everything in the chat as read,
   also what came later. So if something newer from someone else is here, the answer is

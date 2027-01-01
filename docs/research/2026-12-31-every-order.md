@@ -218,6 +218,24 @@ and was cleaning up, a program that started in that moment got a log that was de
 Three threads that open and close it, and a door that hands in a message meanwhile: 65 of 1600 times nobody could read the
 message, and 0 of 1600 since a file that is there isn't opened by hand any more. A test asks macOS who has the file locked.
 
+### And at the door
+
+On 2027-01-01 another one read what came since and tried it with the real programs: files, settings, pictures. No message
+went twice or was lost, and no program could do more than [the door](../door.md) says. But it didn't do all that it says:
+
+- What stands behind a file got its age only once that was ready. A Mac that slept for hours in the middle of a video would
+  have sent all of it, instead of asking.
+- A full disk, or a server with a trouble of its own, was called the chat's fault. So nobody tried the file again, and the
+  next text overtook it.
+- A program that was killed had asked for three things, and one of them was done.
+- A long video in one chat held up the photos in all others.
+- A chat couldn't be settled with the message that had just been sent: the index didn't know it yet.
+
+Each has a test that failed before. The one for the sleeping Mac checks how the age is counted, not a Mac that sleeps.
+
+Reading 80 messages takes 0.06 ms in an index of 300,000, 60,000 of them lines of a bridge, and a search that finds
+everything 160 ms (0.04 and 80 before): what a bridge says about a deleted message is left out while reading.
+
 ## Does it find mistakes?
 
 Built in one at a time, tests run, taken out again:

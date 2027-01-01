@@ -8,7 +8,8 @@
 //! and what becomes of it. So it may end at any time.
 
 use crate::config::{index_path, Owner};
-use crate::matrix::{passes, reason, Client};
+use crate::matrix::{passes, reason, refusal, Client};
+use crate::moment::Moment;
 use crate::outbox::{gone, now, tries_again, Out, Reacts};
 use crate::programs::{asks, checksum, ends, is_name, who, Asked, May};
 use crate::query::A_CHAT_SQL;
@@ -55,13 +56,30 @@ fn later<T>(e: &anyhow::Error) -> Result<T, No> {
 
 const NO_MESSAGE: &str = "There is no such message.";
 
+/// Why the server didn't give a file. Nobody there or no time: that passes. `gone`: what
+/// it is called that there is none.
+fn not_given<T>(e: &anyhow::Error, gone: &'static str) -> Result<T, No> {
+    match refusal(e) {
+        None | Some(429 | 502..=504) => later(e),
+        Some(500..) => no("other", reason(e)),
+        Some(_) => no(gone, reason(e)),
+    }
+}
+
+/// When this line came, as if of the time since only that counted in which the Mac slept:
+/// what stands behind a long video isn't too old because that took so long.
+fn came(line: &Value) -> Option<i64> {
+    let (at, since): (i64, Moment) = serde_json::from_value(line["came"].clone()).ok()?;
+    Some(at.saturating_add(since.elapsed().as_millis() as i64))
+}
+
 // --- each of these is one step -------------------------------------------------------
 
 /// Puts this behind all that waits in the chat. The same again changes nothing.
 pub fn hands_in(shelf: &Shelf, key: &str, chat: &str, out: Out) -> Result<Heard, No> {
     let (id, sum) = (out.id.clone(), out.sum.clone());
-    // From this moment it gets older, however long it takes to write it down.
-    let came = Some(now());
+    // From when it came it gets older, however long it takes to write it down.
+    let came = out.came.or_else(|| Some(now()));
     let done = shelf.change_for(key, chat, &id, |lies, program| {
         if !lies.known.contains_key(&id) {
             lies.outs.push(Out { by: Some(program.name.clone()), came, ..out });
@@ -164,10 +182,19 @@ fn says_no(n: Option<&Value>, No(what, why): No) -> std::io::Result<()> {
     say(&line)
 }
 
+fn tells_no(n: Option<&Value>) -> impl Fn(No) + '_ {
+    move |why| drop(says_no(n, why))
+}
+
 fn shown(id: &str, heard: &Heard) -> Value {
     let mut is = heard.is.clone();
     (is["id"], is["v"]) = (id.into(), heard.v.into());
     is
+}
+
+/// Says something to a program that may have gone. What it asked for is done all the same.
+fn tells(line: &Value) {
+    let _ = say(line);
 }
 
 /// Comes back when the conversation is over.
@@ -193,7 +220,7 @@ pub fn serve() -> anyhow::Result<()> {
     let Some(key) = key.as_str().filter(digits).map(checksum) else {
         return Ok(says_no(None, No("bad", "A key is 64 hexadecimal digits.".into()))?);
     };
-    let files = files::worker(tell.clone());
+    let files = files::workers(&tell);
     std::thread::spawn(move || {
         let shelf = Shelf::new(Shelf::path());
         loop {
@@ -215,7 +242,8 @@ pub fn serve() -> anyhow::Result<()> {
     let can: Vec<&str> = CAN.into_iter().chain(beside::CAN).collect();
     say(&json!({ "hello": 1, "as": name, "agent": false, "can": can, "most": { "text": MOST } }))?;
     let beside = Beside::new(&key);
-    Ok(Talk { shelf, key, beside, files, told: BTreeMap::new(), held: BTreeMap::new(), busy: BTreeMap::new() }.goes_on(&events)?)
+    Talk { shelf, key, beside, files, told: BTreeMap::new(), held: BTreeMap::new(), busy: BTreeMap::new() }.goes_on(&events);
+    Ok(())
 }
 
 fn reads(tell: &Sender<Event>) {
@@ -233,7 +261,9 @@ fn reads(tell: &Sender<Event>) {
         if line.trim_ascii().is_empty() {
             continue;
         }
-        let line = whole.then(|| serde_json::from_slice(&line).ok()).flatten().filter(Value::is_object);
+        let mut line: Option<Value> = whole.then(|| serde_json::from_slice(&line).ok()).flatten().filter(Value::is_object);
+        // It may wait behind a file, and gets older meanwhile.
+        line.iter_mut().for_each(|line| line["came"] = json!([now(), Moment::now()]));
         if tell.send(Event::Line(line)).is_err() {
             return;
         }
@@ -317,7 +347,7 @@ struct Talk {
 }
 
 impl Talk {
-    fn goes_on(mut self, events: &Receiver<Event>) -> std::io::Result<()> {
+    fn goes_on(mut self, events: &Receiver<Event>) {
         let mut over = false;
         loop {
             // What became of the others, too, which may have changed with this one.
@@ -325,24 +355,23 @@ impl Talk {
                 Ok(Some(news)) => for (id, heard) in news {
                     if self.told.get(&id).is_none_or(|told| *told < heard.v) {
                         self.told.insert(id.clone(), heard.v);
-                        say(&json!({ "is": shown(&id, &heard) }))?;
+                        tells(&json!({ "is": shown(&id, &heard) }));
                     }
                 },
-                Ok(None) => return ended().or_else(|why| says_no(None, why)),
+                Ok(None) => return ended().unwrap_or_else(tells_no(None)),
                 Err(e) => eprintln!("inbox door: {e:#}"), // it looks again now and then
             }
             // The caller has gone. What it asked for is still done.
             if over && self.busy.is_empty() {
-                self.beside.ends();
-                return Ok(());
+                return self.beside.ends();
             }
             let goes_on = match events.recv() {
-                Ok(Event::Line(Some(line))) => self.hears(line)?,
+                Ok(Event::Line(Some(line))) => self.hears(line),
                 Ok(Event::Line(None)) => {
-                    says_no(None, No("bad", "This line can’t be read.".into()))?;
+                    tells_no(None)(No("bad", "This line can’t be read.".into()));
                     true
                 }
-                Ok(Event::Ready(line, chat, done)) => self.is_ready(&line, &chat, done)?,
+                Ok(Event::Ready(line, chat, done)) => self.is_ready(&line, &chat, done),
                 Ok(Event::Changed) => true,
                 Ok(Event::Over) => {
                     over = true;
@@ -351,18 +380,18 @@ impl Talk {
                 Err(_) => false,
             };
             if !goes_on {
-                return Ok(());
+                return;
             }
         }
     }
 
     /// One line, or that it waits. False: the conversation is over.
-    fn hears(&mut self, line: Value) -> std::io::Result<bool> {
-        let Some(n) = line.get("n").cloned() else { return Ok(true) };
+    fn hears(&mut self, line: Value) -> bool {
+        let Some(n) = line.get("n").cloned() else { return true };
         let what = line["do"].as_str().unwrap_or_default();
         if beside::CAN.contains(&what) {
             self.beside.takes(line);
-            return Ok(true);
+            return true;
         }
         let is_behind = |chat: &str, file: &str, lines: &VecDeque<Value>| match what {
             "send" | "react" | "file" => line["chat_id"] == chat,
@@ -371,46 +400,37 @@ impl Talk {
         };
         if let Some((_, (_, lines))) = self.busy.iter_mut().find(|(chat, (file, lines))| is_behind(chat, file, lines)) {
             lines.push_back(line);
-            return Ok(true);
+            return true;
         }
         let done = self.does(&line);
         self.answers(&n, done)
     }
 
-    fn answers(&mut self, n: &Value, done: Result<Done, No>) -> std::io::Result<bool> {
+    fn answers(&mut self, n: &Value, done: Result<Done, No>) -> bool {
+        let (is_key, is_over) = (matches!(done, Err(No("key", _))), matches!(done, Ok(Done::Over)));
         match done {
             Ok(Done::Is(id, heard)) => {
                 self.told.insert(id.clone(), heard.v);
-                say(&json!({ "n": n, "is": shown(&id, &heard) }))?;
+                tells(&json!({ "n": n, "is": shown(&id, &heard) }));
             }
-            Ok(Done::Ok) => say(&json!({ "n": n, "ok": {} }))?,
+            Ok(Done::Ok | Done::Over) => tells(&json!({ "n": n, "ok": {} })),
             Ok(Done::Later) => {}
-            Ok(Done::Over) => return say(&json!({ "n": n, "ok": {} })).map(|()| false),
-            Err(No("key", why)) => return says_no(None, No("key", why)).map(|()| false),
-            Err(why) => says_no(Some(n), why)?,
+            Err(why) => tells_no((!is_key).then_some(n))(why),
         }
-        Ok(true)
+        !is_key && !is_over
     }
 
     /// A file is ready, or can't go. Then it is the turn of what came behind it.
-    fn is_ready(&mut self, line: &Value, chat: &str, done: Result<Box<Out>, No>) -> std::io::Result<bool> {
+    fn is_ready(&mut self, line: &Value, chat: &str, done: Result<Box<Out>, No>) -> bool {
         let id = line["id"].as_str().unwrap_or_default();
         let done = done.and_then(|out| match out.sum.is_empty() {
-            false => self.takes(chat, *out),
+            false => self.takes(line, chat, *out),
             // Its number is known, and its file is gone.
             true => changes(&self.shelf, &self.key, id, |_| Ok(())).or_else(|why| if why.0 == "no_message" { is_taken() } else { Err(why) }),
         });
         let done = self.settles(chat, id, done);
         let behind = self.busy.remove(chat).map(|(_, lines)| lines).unwrap_or_default();
-        if !self.answers(&line["n"], done)? {
-            return Ok(false);
-        }
-        for line in behind {
-            if !self.hears(line)? {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        self.answers(&line["n"], done) && behind.into_iter().all(|line| self.hears(line))
     }
 
     fn does(&mut self, line: &Value) -> Result<Done, No> {
@@ -477,7 +497,7 @@ impl Talk {
             let _ = self.files.send(Job { line: line.clone(), chat, out, known });
             return Ok(Done::Later);
         }
-        let done = self.takes(&chat, out);
+        let done = self.takes(line, &chat, out);
         self.settles(&chat, &id, done)
     }
 
@@ -508,9 +528,9 @@ impl Talk {
     }
 
     /// A number that is known already only hears how it stands with it.
-    fn takes(&self, chat: &str, out: Out) -> Result<Heard, No> {
+    fn takes(&self, line: &Value, chat: &str, out: Out) -> Result<Heard, No> {
         self.is_new(chat, &out)?;
-        hands_in(&self.shelf, &self.key, chat, out)
+        hands_in(&self.shelf, &self.key, chat, Out { came: came(line), ..out })
     }
 
     /// Whether the chat is there, what it answers, and takes that.
@@ -604,4 +624,22 @@ fn clears_now(shelf: &Shelf) -> anyhow::Result<()> {
         shelf.has_left(&id)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What waited behind a long video while the Mac slept is as old as that. If it was
+    /// awake all the time, it isn't.
+    #[test]
+    fn a_line_gets_older_while_the_mac_sleeps() {
+        const HOURS: i64 = 3 * 3_600_000;
+        let slept = json!({ "came": [now() - HOURS, Moment::now()] });
+        assert!((now() - HOURS - came(&slept).unwrap()).abs() < 1000);
+        let awake = json!({ "came": [5, Moment::now()] });
+        std::thread::sleep(Duration::from_millis(60));
+        assert!((65..1000).contains(&came(&awake).unwrap()));
+        assert_eq!((came(&json!({})), came(&json!({ "came": "yesterday" }))), (None, None));
+    }
 }

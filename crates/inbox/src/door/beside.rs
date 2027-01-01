@@ -4,9 +4,9 @@
 //! a bridge, and they may take their time: so it is done beside the conversation, one after
 //! the other, and what the user writes meanwhile waits for none of it.
 
-use super::{ended, later, no, say, says_no, No, NO_MESSAGE};
+use super::{ended, later, no, not_given, tells, tells_no, No, NO_MESSAGE};
 use crate::config::{index_path, AgentAccess, Owner};
-use crate::matrix::{passes, reason, refusal, Client};
+use crate::matrix::{passes, reason, Client};
 use crate::outbox::now;
 use crate::picture::made_ready;
 use crate::programs::{checksum, May, Program};
@@ -18,9 +18,11 @@ use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Sender};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 pub(super) const CAN: [&str; 6] = ["settings", "set", "put", "read", "get", "accounts"];
 
@@ -38,11 +40,16 @@ impl Beside {
         let (jobs, lines) = channel::<Value>();
         let (shelf, key) = (Shelf::new(Shelf::path()), key.to_string());
         let works = std::thread::spawn(move || {
-            let answers = |line: &Value| match as_program(&shelf, &key, |by| does(by, line)) {
-                Ok(what) => say(&json!({ "n": line["n"], "ok": what })).is_ok(),
-                // The conversation says it, and is over.
-                Err(No("key", _)) => false,
-                Err(why) => says_no(Some(&line["n"]), why).is_ok(),
+            // Whether the next one may be done: also if nobody listens any more.
+            let answers = |line: &Value| {
+                let done = catch_unwind(AssertUnwindSafe(|| as_program(&shelf, &key, |by| does(&shelf, by, line))));
+                match done.unwrap_or_else(|_| no("other", "Corvy couldn’t do that.")) {
+                    Ok(what) => tells(&json!({ "n": line["n"], "ok": what })),
+                    // The conversation says it, and is over.
+                    Err(No("key", _)) => return false,
+                    Err(why) => tells_no(Some(&line["n"]))(why),
+                }
+                true
             };
             std::thread::scope(|all| for line in lines {
                 if line["do"] == "accounts" {
@@ -78,12 +85,12 @@ fn as_program(shelf: &Shelf, key: &str, does: impl FnOnce(&str) -> Answer) -> Re
     }
 }
 
-fn does(by: &str, line: &Value) -> Answer {
+fn does(shelf: &Shelf, by: &str, line: &Value) -> Answer {
     match line["do"].as_str() {
         Some("settings") => settings().map(Ok),
         Some("set") => set(by, line),
-        Some("put") => put(line),
-        Some("read") => read(line),
+        Some("put") => put(shelf, line),
+        Some("read") => read(shelf, line),
         Some("get") => get(line),
         _ => accounts().map(Ok),
     }
@@ -153,19 +160,33 @@ fn changes() -> anyhow::Result<Store> {
     Store::open(&index_path())
 }
 
+/// For so long it waits for the index to hear of a message that was sent just now.
+const SOON: Duration = Duration::from_secs(5);
+
 /// When the message `event` came in this chat.
-fn came(store: &Store, chat: &str, event: Option<&str>) -> anyhow::Result<Result<Option<i64>, No>> {
+fn came(shelf: &Shelf, store: &Store, chat: &str, event: Option<&str>) -> anyhow::Result<Result<Option<i64>, No>> {
     let is_chat = format!("SELECT EXISTS (SELECT 1 FROM rooms r WHERE r.room_id = ?1 AND {A_CHAT_SQL})");
     if !store.db.query_row(&is_chat, [chat], |r| r.get(0))? {
         return Ok(no("no_chat", "There is no such chat."));
     }
     let Some(event) = event else { return Ok(Ok(None)) };
-    let ts = store.db.query_row("SELECT ts FROM events WHERE event_id = ?1 AND room_id = ?2", [event, chat], |r| r.get(0)).optional()?;
-    Ok(if ts.is_some() { Ok(ts) } else { no("no_message", NO_MESSAGE) })
+    let asked = Instant::now();
+    loop {
+        let ts = store.db.query_row("SELECT ts FROM events WHERE event_id = ?1 AND room_id = ?2", [event, chat], |r| r.get(0)).optional()?;
+        return Ok(match ts {
+            Some(_) => Ok(ts),
+            None if !shelf.has_event(chat, event)? => no("no_message", NO_MESSAGE),
+            None if asked.elapsed() > SOON => later(&anyhow::anyhow!("what was sent isn't in the index yet")),
+            None => {
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+        });
+    }
 }
 
 /// Pins, mutes, settles or snoozes a chat, or takes that back.
-fn put(line: &Value) -> Answer {
+fn put(shelf: &Shelf, line: &Value) -> Answer {
     let how = match (line["how"].as_str(), line["until"].as_i64()) {
         (Some("settle"), _) => Put::Settle,
         (Some("snooze"), Some(until)) => Put::Snooze { until },
@@ -178,7 +199,7 @@ fn put(line: &Value) -> Answer {
     };
     let Some(chat) = line["chat_id"].as_str() else { return Ok(no("bad", "It doesn’t say which chat.")) };
     let store = changes()?;
-    match came(&store, chat, line["event_id"].as_str())? {
+    match came(shelf, &store, chat, line["event_id"].as_str())? {
         Err(why) => Ok(Err(why)),
         Ok(seen) => {
             store.put_seen(&[chat.into()], how, seen, now())?;
@@ -189,12 +210,12 @@ fn put(line: &Value) -> Answer {
 
 /// The user has read this chat up to there. The server then counts nothing in it as
 /// unread, also what has come since. So it is only told about the newest.
-fn read(line: &Value) -> Answer {
+fn read(shelf: &Shelf, line: &Value) -> Answer {
     let (Some(chat), Some(event)) = (line["chat_id"].as_str(), line["event_id"].as_str()) else {
         return Ok(no("bad", "It doesn’t say up to which message."));
     };
     let (owner, store) = (Owner::load()?, Store::open_read(&index_path())?);
-    let seen = match came(&store, chat, Some(event))? {
+    let seen = match came(shelf, &store, chat, Some(event))? {
         Err(why) => return Ok(Err(why)),
         Ok(seen) => seen,
     };
@@ -230,19 +251,19 @@ fn get(line: &Value) -> Answer {
     let Some((url, mime, kind)) = has.optional()? else { return Ok(no("no_message", NO_MESSAGE)) };
     let Some(url) = url else { return Ok(no("no_file", "There is no file in this message.")) };
     let whole = || Client::new(&owner.homeserver, &owner.access_token).download(&url);
+    let drawn = |bytes: Vec<u8>, longest| {
+        made_ready(&std::env::current_exe()?, &bytes, true, longest).map(|made| (made.bytes, made.about.mime)).map_err(|e| e.context(NoPicture))
+    };
     let found = match (longest, kind.as_str()) {
         (None, _) => whole().map(|bytes| (bytes, mime)),
-        (Some(longest), "image" | "sticker") => whole().and_then(|bytes| {
-            made_ready(&std::env::current_exe()?, &bytes, true, longest).map(|made| (made.bytes, made.about.mime)).map_err(|e| e.context(NoPicture))
-        }),
-        (Some(_), "video") => store.still(event)?.map(|still| (still, "image/jpeg".to_string())).ok_or_else(|| NoPicture.into()),
+        (Some(longest), "image" | "sticker") => whole().and_then(|bytes| drawn(bytes, longest)),
+        (Some(longest), "video") => store.still(event)?.ok_or_else(|| NoPicture.into()).and_then(|still| drawn(still, longest)),
         _ => Err(NoPicture.into()),
     };
     let (bytes, mime) = match found {
         Ok(found) => found,
         Err(e) if e.is::<NoPicture>() => return Ok(no("no_file", "There is no picture of this.")),
-        Err(e) if refusal(&e).is_some() => return Ok(no("no_file", reason(&e))),
-        Err(e) => return Err(e),
+        Err(e) => return Ok(not_given(&e, "no_file")),
     };
     let name = checksum(&json!([event, longest]).to_string());
     let path = writes(into, &name[..32], &bytes)?;
