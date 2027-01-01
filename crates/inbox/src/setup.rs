@@ -530,7 +530,9 @@ pub fn resume(moving: &dyn Fn()) -> Result<()> {
         return update::went_well();
     }
     can_run()?;
-    if_there(|| run_alone(&[], &|_| {}))
+    if_there(|| run_alone(&[], &|_| {}))?;
+    // It may be another version than the one that ran here.
+    update::went_well()
 }
 
 /// Those of the app's bridges that have run here: they have a database.
