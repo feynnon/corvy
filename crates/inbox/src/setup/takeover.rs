@@ -254,8 +254,9 @@ pub(super) fn keep_copy(service: &str) -> Result<()> {
     let Some(r) = Record::load().filter(|r| r.stage == Stage::Moving && runs_from_source(service)) else { return Ok(()) };
     // One that is there already is from an attempt that was cut off here, and the
     // program has been running again since then. But once the app has had the data,
-    // it is the one from before all this, and stays.
-    let stays = r.only_on && data_of(service).iter().any(|p| copy().join(p).exists());
+    // it is the one from before all this, and stays. The server's does anyway:
+    // `look_whether_copy_is_old` has taken it away if it may go.
+    let stays = (r.only_on || service == SERVER) && data_of(service).iter().any(|p| copy().join(p).exists());
     match service {
         SERVER if stays => copy_data(service, &copy_again()),
         _ if stays => Ok(()),
@@ -526,7 +527,10 @@ pub(super) fn take_over(start: &[&str], say: &dyn Fn(Step)) -> Result<()> {
     let mut start = start.to_vec();
     let (mut record, fits) = match Record::load().filter(|r| r.stage == Stage::Moving) {
         Some(mut r) => {
-            let fits = put_data_back().and_then(|()| meet_this_app(&mut r));
+            let fits = put_data_back().and_then(|()| {
+                look_whether_copy_is_old(&r);
+                meet_this_app(&mut r)
+            });
             // One that came with the app may have been stopped on the way back.
             start.extend(used_bridges());
             (r, fits)
@@ -548,6 +552,20 @@ pub(super) fn take_over(start: &[&str], say: &dyn Fn(Step)) -> Result<()> {
         Ok(Now::AsBefore) => Err(failed(&format!("{why:#}"))),
         Ok(Now::FromTheApp { but, .. }) => but.map_or(Ok(()), Err),
         Err(e) => bail!("The app could not take over what runs on this Mac ({why:#}), nor put it back: {e:#}{}", where_the_copy_is()),
+    }
+}
+
+/// The copy of the server's data is from a run that was cut off. If the server has
+/// answered since, something may have come that it lacks, and a new one is made when
+/// it stops. If not, it may be all there is. It may only just have started, with the
+/// Mac for instance; but a newer version doesn't wait long for one that keeps ending, or
+/// hangs.
+fn look_whether_copy_is_old(r: &Record) {
+    let answers = || wait_for_server_with(|lives| if lives { 120 } else { 0 }).is_ok();
+    // Once the app has had the data, it is for the user.
+    let is_there = !r.only_on && runs_from_source(SERVER) && copy().join("tuwunel").exists();
+    if is_there && loaded(SERVER).unwrap_or(true) && answers() {
+        delete(&data_of(SERVER).iter().map(|p| copy().join(p)).collect::<Vec<_>>());
     }
 }
 
