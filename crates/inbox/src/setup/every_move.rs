@@ -1037,6 +1037,13 @@ fn a_second_copy_is_made_anew_when_messages_have_come() {
     ]);
 }
 
+/// It had stayed with an app whose Signal doesn't run. That went to the Trash, its services
+/// with it, and the next version came. Its server got the data without a second copy.
+#[test]
+fn a_second_copy_is_made_also_when_the_app_was_gone() {
+    goes_well("A.signal=breaks B.server=breaks", &[(Act::Open, &[]), (Act::Gone, &[]), (Act::New("B"), &[])]);
+}
+
 /// The power went while the server from before got the copy. It ran with that, or with
 /// what it had before, but nobody had told it about the bridges.
 #[test]
