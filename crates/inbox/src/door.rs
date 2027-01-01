@@ -9,7 +9,6 @@
 
 use crate::config::{index_path, Owner};
 use crate::matrix::{passes, reason, Client};
-use crate::moment::Moment;
 use crate::outbox::{gone, now, tries_again, Out, Reacts};
 use crate::programs::{asks, checksum, ends, is_name, who, Asked, May};
 use crate::query::A_CHAT_SQL;
@@ -57,10 +56,10 @@ const NO_MESSAGE: &str = "There is no such message.";
 pub fn hands_in(shelf: &Shelf, key: &str, chat: &str, out: Out) -> Result<Heard, No> {
     let (id, sum) = (out.id.clone(), out.sum.clone());
     // From this moment it gets older, however long it takes to write it down.
-    let (came, here) = (Some(now()), Some(Moment::now()));
+    let came = Some(now());
     let done = shelf.change_for(key, chat, &id, |lies, program| {
         if !lies.known.contains_key(&id) {
-            lies.outs.push(Out { by: Some(program.name.clone()), came, since: here, here, ..out });
+            lies.outs.push(Out { by: Some(program.name.clone()), came, ..out });
         }
         who(&program.name)
     });

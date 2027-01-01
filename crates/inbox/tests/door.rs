@@ -468,6 +468,13 @@ fn what_waits_says_why_and_can_be_taken_back() {
         if is["code"] == "away" { break is["why"].as_str().unwrap().to_string() }
     };
     assert!(why.ends_with('.'), "{why}");
+    // As long as nobody is there who can send it, it gets older.
+    drop(service);
+    door.is(text("0", BEN));
+    let out = corvy.shelf.all().unwrap().into_iter().find(|(chat, _)| chat == BEN).unwrap().1.outs.remove(0);
+    assert!(out.came.is_some_and(|came| (now() - came) < 60_000) && out.here.is_none());
+    door.is(of("take_back", "0"));
+    let service = corvy.service();
     // Not in the very moment in which it is tried.
     let gone = loop {
         let heard = door.asks(of("take_back", "1"));
