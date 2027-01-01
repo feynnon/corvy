@@ -682,6 +682,11 @@ fn begin() -> Result<Record> {
     }
 
     private(&kept())?;
+    // On a full disk nobody may have written down that it has gone back. Without what
+    // is kept, going back once more would stop everything.
+    if let Some(mut r) = Record::load().filter(|r| r.stage == Stage::GoingBack) {
+        r.enter(Stage::Back)?;
+    }
     delete(&[copy(), copy_again()]);
     let link = config::data_dir().join("bin/inbox");
     if services().iter().all(|s| installed_program(s).is_none_or(|p| config::bundle_of(&p).is_none())) {
