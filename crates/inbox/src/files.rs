@@ -9,7 +9,7 @@
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde_json::{json, Map, Value};
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -207,7 +207,7 @@ pub fn glance(file: &Path) -> Result<(String, u64)> {
     let name = name_of(file);
     let about = match std::fs::metadata(file) {
         Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => bail!("macOS doesn’t let Corvy read “{name}”."),
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => bail!("macOS doesn’t let Corvy read “{name}”."),
         Err(_) => bail!("“{name}” isn’t there any more."),
     };
     ensure!(!about.is_dir(), "“{name}” is a folder. Compress it first, then send that file.");
@@ -235,7 +235,7 @@ fn composed(name: &str) -> String {
 
 /// A file that can't be read, or there was no room for a copy of it.
 #[derive(Debug)]
-pub struct Unread(String, pub std::io::Error);
+pub struct Unread(pub(crate) String, pub std::io::Error);
 
 impl std::fmt::Display for Unread {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -244,6 +244,41 @@ impl std::fmt::Display for Unread {
 }
 
 impl std::error::Error for Unread {}
+
+/// What a program of Corvy's or macOS's should have done in a sandbox didn't even begin.
+#[derive(Debug)]
+struct NotBegun;
+
+impl std::fmt::Display for NotBegun {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "the sandbox didn't start")
+    }
+}
+
+impl std::error::Error for NotBegun {}
+
+/// sandbox-exec ends with numbers of its own if it can't start, or can't start the program
+/// in it (sysexits.h). None of those programs uses them.
+pub(crate) fn has_begun(ended: std::process::ExitStatus) -> Result<()> {
+    if matches!(ended.code(), Some(64..=78)) { Err(NotBegun.into()) } else { Ok(()) }
+}
+
+/// It was the Mac: the disk, or a program that is being updated. That says nothing about the
+/// file, and passes. What macOS says has a number, what a broken file says has none.
+pub(crate) fn by_the_mac(e: &anyhow::Error) -> bool {
+    let has_number = |e: &std::io::Error| e.raw_os_error().is_some();
+    e.chain().any(|e| e.is::<rusqlite::Error>() || e.is::<NotBegun>() || e.downcast_ref().is_some_and(has_number))
+}
+
+pub(crate) fn is_full(e: &std::io::Error) -> bool {
+    matches!(e.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded | ErrorKind::ReadOnlyFilesystem)
+}
+
+/// Why something can't be made of this file: it is to blame, or the Mac.
+fn blames(name: &str, what: &str) -> impl Fn(anyhow::Error) -> anyhow::Error {
+    let why = unreadable(name, what);
+    move |e| if by_the_mac(&e) { e } else { anyhow!("{why}") }
+}
 
 /// Making files ready for one chat.
 pub struct Preparing<'a> {
@@ -264,10 +299,26 @@ pub struct Preparing<'a> {
 impl Preparing<'_> {
     pub fn ready(&self, original: &Path) -> Result<Ready> {
         let (name, size) = glance(original)?;
-        let unread = |e: std::io::Error| Unread(name.clone(), e);
-        let mime = kind_of(original, &name).map_err(unread)?;
-        if let ("application/octet-stream", Some(what)) = (mime, kinds::named_like(&name)) {
-            bail!("{}", unreadable(&name, what));
+        self.made(original, &name, size).map_err(|e| {
+            if e.is::<Unread>() || !by_the_mac(&e) {
+                return e;
+            }
+            let full = e.chain().any(|e| e.downcast_ref().is_some_and(is_full));
+            e.context(if full { format!("There isn’t enough room on this Mac to make “{name}” ready.") } else { format!("Corvy couldn’t make “{name}” ready just now. Try it again.") })
+        })
+    }
+
+    /// Says no to what can't go, or is too large, before more of it is read than its beginning.
+    pub fn takes(&self, original: &Path) -> Result<()> {
+        let (name, size) = glance(original)?;
+        self.kind(original, &name, size).map(drop)
+    }
+
+    /// What it is, and how large it may be.
+    fn kind(&self, original: &Path, name: &str, size: u64) -> Result<(&'static str, u64)> {
+        let mime = kind_of(original, name).map_err(|e| Unread(name.into(), e))?;
+        if let ("application/octet-stream", Some(what)) = (mime, kinds::named_like(name)) {
+            bail!("{}", unreadable(name, what));
         }
         let most = match mime {
             "image/jpeg" | "image/png" | "image/webp" | "image/heic" | "image/tiff" | "image/bmp" | "image/avif" | "image/gif" | "image/jxl"
@@ -275,7 +326,13 @@ impl Preparing<'_> {
             "video/mp4" | "video/quicktime" | "video/3gpp" => MOST_VIDEO,
             _ => self.taken.most(FILE, self.server).max(self.taken.most(SOUND, self.server)),
         };
-        ensure!(size <= most, too_large(&name, size, most));
+        ensure!(size <= most, too_large(name, size, most));
+        Ok((mime, most))
+    }
+
+    fn made(&self, original: &Path, name: &str, size: u64) -> Result<Ready> {
+        let (mime, most) = self.kind(original, name, size)?;
+        let unread = |e: std::io::Error| Unread(name.into(), e);
         // A copy, so that what is sent is what was chosen, also if the original
         // changes or goes. On the same disk it takes no room. avconvert goes by
         // the ending.
@@ -286,10 +343,10 @@ impl Preparing<'_> {
         });
         std::fs::copy(original, &path).map_err(unread)?;
         unlock(&path);
-        let file = Ready::file(&name, mime, path);
+        let file = Ready::file(name, mime, path);
         // From here on only the copy counts: the original may have been saved
         // anew, or swapped, while it was made.
-        ensure!(file.size <= most && kind_of(&file.path, &name).map_err(unread)? == mime, "“{name}” was changed just now. Add it again.");
+        ensure!(file.size <= most && kind_of(&file.path, name).map_err(unread)? == mime, "“{name}” was changed just now. Add it again.");
         match mime {
             "image/gif" => self.gif(file),
             _ if most == MOST_PICTURE => self.picture(file),
@@ -330,10 +387,7 @@ impl Preparing<'_> {
     fn picture(&self, file: Ready) -> Result<Ready> {
         let original = std::fs::read(&file.path)?;
         let png = self.taken.level(PICTURE, "image/png") > 1;
-        let draw = |png| {
-            picture::made_ready(self.program, &original, png, LONGEST)
-                .map_err(|_| anyhow!(unreadable(&file.name, "picture")))
-        };
+        let draw = |png| picture::made_ready(self.program, &original, png, LONGEST).map_err(blames(&file.name, "picture"));
         let mut made = draw(png)?;
         // Drawn anew, one of its pages would be left; and each can say where it
         // was taken.
@@ -357,13 +411,13 @@ impl Preparing<'_> {
 
     fn gif(&self, file: Ready) -> Result<Ready> {
         let original = std::fs::read(&file.path)?;
-        let made = picture::made_ready(self.program, &original, true, LONGEST).map_err(|_| anyhow!(unreadable(&file.name, "picture")))?;
+        let made = picture::made_ready(self.program, &original, true, LONGEST).map_err(blames(&file.name, "picture"))?;
         if made.about.frames < 2 { self.picture(file) } else { self.moving(file, &original, &made) }
     }
 
     /// Its pictures go as they are, and nothing that is written beside them.
     fn moving(&self, file: Ready, original: &[u8], made: &picture::Made) -> Result<Ready> {
-        let bare = moving::bare(original).map_err(|_| anyhow!(unreadable(&file.name, "picture")))?;
+        let bare = moving::bare(original).map_err(blames(&file.name, "picture"))?;
         // Not over the copy: that is read-only if the original is.
         let path = self.folder.join("ready");
         std::fs::write(&path, &bare)?;
@@ -375,7 +429,7 @@ impl Preparing<'_> {
         let kind = if self.taken.level(VIDEO, "video/mp4") > 0 { VIDEO } else { FILE };
         let most = self.taken.most(kind, self.server);
         let (path, film) = video::made_ready(&file.path, self.folder, most, self.percent, self.stop)
-            .map_err(|_| anyhow!(unreadable(&file.name, "video")))?
+            .map_err(blames(&file.name, "video"))?
             .with_context(|| format!("“{}” is too long: even made small, it is larger than {}.", file.name, megabytes(most)))?;
         // While the Mac is very busy there is sometimes none. Without it the
         // video goes all the same, but shows nothing until it is played.
@@ -442,7 +496,7 @@ fn too_large(name: &str, size: u64, most: u64) -> String {
     format!("“{name}” is too large: {}, and this chat takes {}.", megabytes(size), megabytes(most))
 }
 
-fn megabytes(size: u64) -> String {
+pub(crate) fn megabytes(size: u64) -> String {
     match size {
         0..1_000_000 => format!("{} KB", size.div_ceil(1000)),
         1_000_000..10_000_000 => format!("{:.1} MB", size as f64 / 1e6),
@@ -503,6 +557,7 @@ pub(crate) fn within(patience: Duration, command: &mut Command) -> Result<Vec<u8
             None => std::thread::sleep(Duration::from_millis(10)),
         }
     };
+    has_begun(ended)?;
     ensure!(ended.success(), "it didn't work ({ended})");
     let mut said = Vec::new();
     child.stdout.take().context("no stdout")?.take(64 << 10).read_to_end(&mut said)?;

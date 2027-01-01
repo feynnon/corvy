@@ -109,6 +109,7 @@ pub(crate) fn ask(mut sandbox: Command, args: &[&str], file: &[u8], most: u64) -
                 None => std::thread::sleep(Duration::from_millis(20)),
             }
         };
+        crate::files::has_begun(ended)?;
         ensure!(ended.success(), "it can't be read ({ended})");
         Ok(answer.join().map_err(|_| anyhow::anyhow!("reading stopped"))??)
     })

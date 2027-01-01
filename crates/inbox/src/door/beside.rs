@@ -6,6 +6,7 @@
 
 use super::{ended, later, no, not_given, tells, tells_no, No, NO_MESSAGE};
 use crate::config::{index_path, AgentAccess, Owner};
+use crate::files::by_the_mac;
 use crate::matrix::{passes, reason, Client};
 use crate::outbox::now;
 use crate::picture::made_ready;
@@ -252,7 +253,7 @@ fn get(line: &Value) -> Answer {
     let Some(url) = url else { return Ok(no("no_file", "There is no file in this message.")) };
     let whole = || Client::new(&owner.homeserver, &owner.access_token).download(&url);
     let drawn = |bytes: Vec<u8>, longest| {
-        made_ready(&std::env::current_exe()?, &bytes, true, longest).map(|made| (made.bytes, made.about.mime)).map_err(|e| e.context(NoPicture))
+        made_ready(&std::env::current_exe()?, &bytes, true, longest).map(|made| (made.bytes, made.about.mime)).map_err(|e| if by_the_mac(&e) { e } else { e.context(NoPicture) })
     };
     let found = match (longest, kind.as_str()) {
         (None, _) => whole().map(|bytes| (bytes, mime)),

@@ -301,6 +301,43 @@ impl Corvy {
     }
 }
 
+/// A disk with so many MB, which nobody sees in the Finder.
+pub struct SmallDisk(tempfile::TempDir);
+
+impl SmallDisk {
+    pub fn new(mb: u32) -> SmallDisk {
+        let dir = tempfile::tempdir().unwrap();
+        let (image, at) = (dir.path().join("image.dmg"), dir.path().join("disk"));
+        std::fs::create_dir(&at).unwrap();
+        let hdiutil = |args: &[&str], last: &Path| {
+            let done = Command::new("/usr/bin/hdiutil").args(args).arg(last).output().unwrap();
+            assert!(done.status.success(), "{done:?}");
+        };
+        hdiutil(&["create", "-size", &format!("{mb}m"), "-fs", "HFS+", "-volname", "made-up"], &image);
+        hdiutil(&["attach", "-nobrowse", "-noautoopen", "-mountpoint", at.to_str().unwrap()], &image);
+        SmallDisk(dir)
+    }
+
+    pub fn at(&self) -> std::path::PathBuf {
+        self.0.path().join("disk")
+    }
+
+    /// Only so many bytes have room there from now on.
+    pub fn has_room_for(&self, bytes: u64) {
+        let fill = self.at().join("fill");
+        let _ = std::fs::remove_file(&fill);
+        let free = Command::new("/bin/df").arg("-k").arg(self.at()).output().unwrap();
+        let free: u64 = String::from_utf8_lossy(&free.stdout).lines().nth(1).unwrap().split_whitespace().nth(3).unwrap().parse().unwrap();
+        std::fs::write(fill, vec![1; (free * 1024).saturating_sub(bytes) as usize]).unwrap();
+    }
+}
+
+impl Drop for SmallDisk {
+    fn drop(&mut self) {
+        let _ = Command::new("/usr/bin/hdiutil").args(["detach", "-force"]).arg(self.at()).output();
+    }
+}
+
 #[track_caller]
 pub fn until(what: &str, is: impl Fn() -> bool) {
     let start = Instant::now();

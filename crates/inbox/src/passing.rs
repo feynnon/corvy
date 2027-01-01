@@ -12,7 +12,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use crate::files::{Ready, Taken};
+use crate::files::{by_the_mac, Ready, Taken};
 use crate::kinds;
 use crate::store::Store;
 use crate::voice;
@@ -76,7 +76,10 @@ impl Passing {
     /// `from`: where it lies.
     pub fn spoken(&self, store: &Store, chat: &str, program: &Path, from: &Path, folder: &Path) -> Result<Option<Ready>> {
         let way = if self.voice { voice::Way::of(store, chat)? } else { None };
-        Ok(way.and_then(|way| way.pass_on(program, from, folder, self.seconds).ok()))
+        match way.map(|way| way.pass_on(program, from, folder, self.seconds)) {
+            Some(Err(e)) if by_the_mac(&e) => Err(e.context("Corvy couldn’t make this voice message ready just now. Try it again.")),
+            made => Ok(made.and_then(Result::ok)),
+        }
     }
 }
 

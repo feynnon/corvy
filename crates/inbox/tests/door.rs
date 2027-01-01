@@ -4,7 +4,7 @@
 
 mod corvy;
 
-use corvy::{until, Corvy, Program, ADA, BEN, HELLO};
+use corvy::{until, Corvy, Program, SmallDisk, ADA, BEN, HELLO};
 use inbox::outbox::{Out, Outbox, Packed, Way, PACE};
 use inbox::programs::checksum;
 use inbox::shelf::Shelf;
@@ -988,6 +988,19 @@ fn what_cant_go_as_a_file_says_why() {
     ] {
         assert_eq!(door.no(line.clone()), why, "{line}");
     }
+    let why = |door: &mut Door, line: Value| {
+        let heard = door.asks(line);
+        assert_eq!(heard["no"], "not_here", "{heard}");
+        heard["why"].as_str().unwrap().to_string()
+    };
+    assert_eq!(why(&mut door, voice("1", ADA, &paper, "")), "It can’t be read as a sound.");
+    // What can't go anyway isn't read as a whole first: that took minutes, or all of the memory.
+    let large = folder.path().join("large.zip");
+    std::fs::File::create(&large).unwrap().set_len(20 << 30).unwrap(); // it takes no room on the disk
+    let asked = std::time::Instant::now();
+    assert_eq!(why(&mut door, file("1", ADA, &large, "")), "“large.zip” is too large: 21.5 GB, and this chat takes 209 MB.");
+    assert_eq!(why(&mut door, voice("1", ADA, &large, "")), "It is too large to become a voice message: 21.5 GB, and 200 MB is the most.");
+    assert!(asked.elapsed() < Duration::from_secs(5), "{:?}", asked.elapsed());
     assert!(waiting(&corvy, ADA).is_empty() && corvy.server.seen().files.is_empty());
     // Nothing of that holds up what comes next.
     assert_eq!(door.is(voice("1", ADA, &sound, ""))["state"], "waits");
@@ -1043,6 +1056,74 @@ fn a_file_says_what_is_in_its_way() {
     assert_eq!(both(&mut elsewhere, 4), ["later", "later"]);
     std::fs::set_permissions(&full, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(door.is(file("5", ADA, &paper, ""))["state"], "waits");
+}
+
+const FILM: &[u8] = include_bytes!("film-hevc.mov");
+
+/// A video has its copy, and there is no room for what is made of it. Else the words would go
+/// without the video.
+#[test]
+fn a_video_waits_for_room_on_the_disk() {
+    let (corvy, _) = with_phone();
+    let (disk, film) = (SmallDisk::new(30), corvy.folder().join("film.mov"));
+    std::fs::write(&film, FILM).unwrap();
+    let mut program = corvy.program("door");
+    program.env("TMPDIR", disk.at());
+    let mut door = Door::from(program).enters(KEY);
+    disk.has_room_for(FILM.len() as u64 + 8_000);
+    assert_eq!((door.no(file("1", ADA, &film, "")), door.no(text("2", ADA))), ("later".into(), "later".into()));
+    // One that nobody can read stays so, with room.
+    disk.has_room_for(25_000_000);
+    assert_eq!(door.is(file("1", ADA, &film, ""))["state"], "waits");
+    assert_eq!(door.is(text("2", ADA))["state"], "waits");
+    let broken = corvy.folder().join("broken.mov");
+    std::fs::write(&broken, &FILM[..FILM.len() / 3]).unwrap();
+    assert_eq!(door.no(file("3", ADA, &broken, "")), "not_here");
+}
+
+/// While Corvy is updated its programs are gone for a moment, and nothing that a stranger may
+/// have made can be opened. That is no fault of the picture.
+#[test]
+fn without_the_sandbox_a_picture_waits() {
+    use std::os::unix::fs::PermissionsExt;
+    let (corvy, _) = with_phone();
+    let (program, away) = (corvy.folder().join("inbox"), corvy.folder().join("inbox.away"));
+    std::fs::copy(env!("CARGO_BIN_EXE_inbox"), &program).unwrap();
+    let mut its_own = corvy.within(std::process::Command::new(&program));
+    its_own.arg("door");
+    let mut door = Door::from(its_own).enters(KEY);
+    let (photo, moves, sound) = (corvy.folder().join("photo.png"), corvy.folder().join("moves.gif"), corvy.folder().join("sound.wav"));
+    std::fs::write(&photo, include_bytes!("../../../app/src-tauri/icons/128x128.png")).unwrap();
+    std::fs::write(&moves, b"GIF89a\x02\0\x01\0\x80\0\0\0\0\0\xff\0\0!\xf9\x04\x01\0\0\0\0,\0\0\0\0\x02\0\x01\0\0\x02\x02D\n\0;").unwrap();
+    std::fs::write(&sound, inbox::sound::wav(&vec![0.1; inbox::sound::RATE as usize * 2])).unwrap();
+    let mut said = file("3", ADA, &sound, "");
+    said["voice"] = true.into();
+    let passed = json!({ "do": "file", "id": number("4"), "chat_id": ADA, "of": "$said" });
+    let lines = [file("1", ADA, &photo, ""), file("2", ADA, &moves, ""), said, passed];
+    let picture = json!({ "do": "get", "event_id": "$picture", "into": corvy.folder(), "longest": 64 });
+    for (event, mut content, bytes) in [
+        ("$picture", json!({ "msgtype": "m.image", "body": "photo.png", "info": { "mimetype": "image/png" } }), &photo),
+        ("$said", json!({ "msgtype": "m.audio", "body": "said.wav", "org.matrix.msc3245.voice": {}, "info": { "mimetype": "audio/wav", "duration": 2000 } }), &sound),
+    ] {
+        content["url"] = format!("mxc://x/{}", &event[1..]).into();
+        corvy.server.seen().files.push((format!("x/{}", &event[1..]), std::fs::read(bytes).unwrap()));
+        corvy.server.seen().events.push((ADA.into(), json!({ "type": "m.room.message", "event_id": event, "sender": "@ada:x", "origin_server_ts": now(), "content": content })));
+    }
+    assert!(corvy.program("index").arg("--once").status().unwrap().success());
+    for cant_start in [true, false] {
+        if cant_start {
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o400)).unwrap();
+        } else {
+            std::fs::rename(&program, &away).unwrap();
+        }
+        assert_eq!(lines.clone().map(|line| door.no(line)), ["later"; 4], "{cant_start}");
+        assert_eq!(door.no(picture.clone()), "later");
+    }
+    std::fs::rename(&away, &program).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(lines.map(|line| door.is(line)["state"].clone()), ["waits"; 4]);
+    assert_eq!(waiting(&corvy, ADA).pop().unwrap().file.unwrap().looks, "voice");
+    assert_eq!(door.asks(picture)["ok"]["mime"], "image/png");
 }
 
 #[test]

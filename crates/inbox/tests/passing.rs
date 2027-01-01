@@ -57,7 +57,7 @@ fn what_is_too_long_or_no_sound_says_so() {
     let why = |file: &Path| slack.pass_on(Path::new(INBOX), file, dir.path(), 0).unwrap_err().to_string();
     assert_eq!(why(&long), "it is too long for this chat");
     for (name, bytes) in [("a.ogg", &b"OggS and nothing"[..]), ("b.ogg", &[0; 4096]), ("c.ogg", b"<script>")] {
-        assert!(why(&put(name, bytes)).contains("can't be read"));
+        assert_eq!(why(&put(name, bytes)), "it can’t be read as a sound");
     }
     assert!(!dir.path().join("sound.wav").exists());
 }

@@ -10,7 +10,7 @@
 
 use super::{later, no, not_given, Event, No, NO_MESSAGE};
 use crate::config::{index_path, Owner};
-use crate::files::{copies, glance, Packing, Preparing, Ready, Stops, Taken, Unread};
+use crate::files::{by_the_mac, copies, is_full, glance, Packing, Preparing, Ready, Stops, Taken, Unread};
 use crate::matrix::{passes, reason, refusal, Client};
 use crate::outbox::{File, Out};
 use crate::passing::Passing;
@@ -22,7 +22,7 @@ use anyhow::Context;
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::io::{ErrorKind, Read};
+use std::io::Read;
 use std::os::unix::fs::DirBuilderExt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -99,41 +99,27 @@ impl Workers {
 
 /// What the chat or the file is to blame for stays so. The rest passes, or is a mistake.
 fn why_not<T>(e: &anyhow::Error) -> Result<T, No> {
-    let full = |e: &std::io::Error| matches!(e.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded | ErrorKind::ReadOnlyFilesystem);
-    // What macOS says has a number, what a broken file says has none.
-    let by_the_mac = e.chain().any(|e| e.is::<rusqlite::Error>() || e.downcast_ref::<std::io::Error>().is_some_and(|e| e.raw_os_error().is_some()));
     match e.downcast_ref::<Unread>() {
-        Some(unread) if !full(&unread.1) => no("no_file", reason(e)),
+        Some(unread) if !is_full(&unread.1) => no("no_file", reason(e)),
         Some(_) => later(e),
-        None if passes(e) || by_the_mac => later(e),
+        None if passes(e) || by_the_mac(e) => later(e),
         None if refusal(e).is_some() => no("other", reason(e)),
         None => no("not_here", reason(e)),
     }
 }
 
-fn ready(Job { line, chat, out, known, stop, .. }: &Job) -> anyhow::Result<Result<Out, No>> {
-    let (chat, known, mut out) = (chat.as_str(), *known, out.clone());
+fn ready(job: &Job) -> anyhow::Result<Result<Out, No>> {
+    let Job { line, chat, stop, .. } = job;
+    let (chat, mut out) = (chat.as_str(), job.out.clone());
     anyhow::ensure!(!stop.load(Ordering::Relaxed), "it was taken back");
-    let (path, voice) = (Path::new(line["path"].as_str().unwrap_or_default()), line["voice"] == true);
-    let what = if let Some(message) = line["of"].as_str() {
-        json!(["of", chat, message, out.text, out.reply_to])
-    } else {
-        let (name, _) = match glance(path) {
-            Ok(there) => there,
-            // It may delete its file once this has a number. What is in it then nobody can compare.
-            Err(_) if known => return Ok(Ok(out)),
-            Err(e) => return Ok(no("no_file", reason(&e))),
-        };
-        let sum = match sum_of(path, stop) {
-            Ok(sum) => sum,
-            Err(_) if known => return Ok(Ok(out)),
-            Err(e) => return Ok(no("no_file", format!("“{name}” can’t be read: {e}."))),
-        };
-        json!(["file", chat, sum, name, out.text, out.reply_to, voice])
-    };
-    out.sum = checksum(&what.to_string());
-    if known {
+    if job.known {
+        // It may delete its file once this has a number. What was in it then nobody can compare.
+        out.sum = sum_of(job).unwrap_or_default();
         return Ok(Ok(out));
+    }
+    let (message, path) = (line["of"].as_str(), Path::new(line["path"].as_str().unwrap_or_default()));
+    if message.is_none() && let Err(e) = glance(path) {
+        return Ok(no("no_file", reason(&e)));
     }
     let needs = || -> anyhow::Result<_> { Ok((Folder::new()?, Owner::load()?, Store::open_read(&index_path())?, std::env::current_exe()?)) };
     let (folder, owner, store, program) = match needs() {
@@ -141,14 +127,20 @@ fn ready(Job { line, chat, out, known, stop, .. }: &Job) -> anyhow::Result<Resul
         Err(e) => return Ok(later(&e)),
     };
     let client = Client::new(&owner.homeserver, &owner.access_token);
-    let server = || Ok::<_, anyhow::Error>(client.upload_limit()?.unwrap_or(SERVER));
-    let prepared = |from: &Path| {
-        let taken = Taken::of(&store, chat)?.context("This chat takes no files.")?;
-        Preparing { taken: &taken, server: server()?, program: &program, folder: &folder.0, percent: &|_| {}, stop }.ready(from)
-    };
-    let file = if let Some(message) = line["of"].as_str() {
+    let Some(taken) = Taken::of(&store, chat)? else { return Ok(no("not_here", "This chat takes no files.")) };
+    let server = client.upload_limit()?.unwrap_or(SERVER);
+    let preparing = Preparing { taken: &taken, server, program: &program, folder: &folder.0, percent: &|_| {}, stop };
+    let way = || Way::of(&store, chat)?.context("This chat takes no voice messages.");
+    // What is too large is refused before all of it is read.
+    match (message, is_voice(line)) {
+        (Some(_), _) => {}
+        (None, true) => way()?.takes(path)?,
+        (None, false) => preparing.takes(path)?,
+    }
+    out.sum = sum_of(job)?;
+    let file = if let Some(message) = message {
         let from = folder.0.join("passed");
-        let passed = match fetched(&store, &client, chat, message, server()?)? {
+        let passed = match fetched(&store, &client, &taken, message, server)? {
             Ok((passed, bytes)) => {
                 std::fs::create_dir(&from)?;
                 std::fs::write(from.join(&passed.name), bytes)?;
@@ -159,13 +151,13 @@ fn ready(Job { line, chat, out, known, stop, .. }: &Job) -> anyhow::Result<Resul
         let from = from.join(&passed.name);
         match passed.spoken(&store, chat, &program, &from, &folder.0)? {
             Some(ready) => ready,
-            None => prepared(&from)?,
+            None => preparing.ready(&from)?,
         }
-    } else if voice {
+    } else if is_voice(line) {
         // From a program like from a stranger: it is read where it can do no harm.
-        Way::of(&store, chat)?.context("This chat takes no voice messages.")?.pass_on(&program, path, &folder.0, 0)?
+        way()?.pass_on(&program, path, &folder.0, 0)?
     } else {
-        prepared(path)?
+        preparing.ready(path)?
     };
     // Whether the network is there counts when it goes, as with a text.
     let packing = Packing { store: &store, client: &client, ready: &|_| Ok(()), stop };
@@ -177,8 +169,25 @@ fn ready(Job { line, chat, out, known, stop, .. }: &Job) -> anyhow::Result<Resul
     Ok(Ok(out))
 }
 
+fn is_voice(line: &Value) -> bool {
+    line["voice"] == true
+}
+
+/// Of what this message says: two with the same number are the same if this is.
+fn sum_of(Job { line, chat, out, stop, .. }: &Job) -> anyhow::Result<String> {
+    let what = if let Some(message) = line["of"].as_str() {
+        json!(["of", chat, message, out.text, out.reply_to])
+    } else {
+        let path = Path::new(line["path"].as_str().unwrap_or_default());
+        let (name, _) = glance(path)?;
+        let sum = read_through(path, stop).map_err(|e| Unread(name.clone(), e))?;
+        json!(["file", chat, sum, name, out.text, out.reply_to, is_voice(line)])
+    };
+    Ok(checksum(&what.to_string()))
+}
+
 /// The file of a message that is to go on into this chat, or why it can't.
-fn fetched(store: &Store, client: &Client, chat: &str, message: &str, server: u64) -> anyhow::Result<Result<(Passing, Vec<u8>), No>> {
+fn fetched(store: &Store, client: &Client, taken: &Taken, message: &str, server: u64) -> anyhow::Result<Result<(Passing, Vec<u8>), No>> {
     let has = "SELECT media_url IS NOT NULL OR missing IS NOT NULL OR kind IN ('image', 'sticker', 'video', 'audio', 'file') FROM events e JOIN rooms r USING (room_id)
         WHERE event_id = ?1 AND redacted = 0 AND ";
     match store.db.query_row(&format!("{has}{A_CHAT_SQL}"), [message], |r| r.get(0)).optional()? {
@@ -190,8 +199,7 @@ fn fetched(store: &Store, client: &Client, chat: &str, message: &str, server: u6
         Err(e) if !e.is::<rusqlite::Error>() => return Ok(no("not_here", e.to_string())),
         passed => passed?,
     };
-    let Some(taken) = Taken::of(store, chat)? else { return Ok(no("not_here", "This chat takes no files.")) };
-    if let Some(why) = passed.refused(&taken, server) {
+    if let Some(why) = passed.refused(taken, server) {
         return Ok(no("not_here", format!("This chat {}{}.", why[..1].to_lowercase(), &why[1..])));
     }
     Ok(match client.download(&passed.url) {
@@ -200,8 +208,8 @@ fn fetched(store: &Store, client: &Client, chat: &str, message: &str, server: u6
     })
 }
 
-/// A video may be large, so it isn't read as a whole.
-fn sum_of(file: &Path, stop: &AtomicBool) -> std::io::Result<String> {
+/// The checksum of a file. A video may be large, so it isn't read as a whole.
+fn read_through(file: &Path, stop: &AtomicBool) -> std::io::Result<String> {
     let (mut file, mut sum, mut part) = (Stops(std::fs::File::open(file)?, stop), Sha256::new(), vec![0; 1 << 20]);
     loop {
         match file.read(&mut part)? {

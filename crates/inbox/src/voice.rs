@@ -4,15 +4,17 @@
 //! what is said in it is only written down here, like in those that come in.
 //! What each network does with it: docs/research/2026-12-28-sending-voice-messages.md.
 
-use anyhow::{ensure, Result};
+use anyhow::{anyhow, ensure, Result};
 use std::path::Path;
 
-use crate::files::{Ready, Taken};
+use crate::files::{by_the_mac, megabytes, Ready, Taken};
 use crate::sound::{self, Format};
 use crate::store::Store;
 
 /// The longest recording: an hour, less a little. Signal takes no longer ones.
 const LONGEST: u32 = 3590;
+/// The largest sound that is read, in bytes: it is in the memory as a whole then.
+const MOST: u64 = 200_000_000;
 /// Shorter than this, in seconds, is a slip of the finger.
 pub const SHORTEST: f64 = 0.7;
 
@@ -56,13 +58,23 @@ impl Way {
         Ok(ready)
     }
 
+    /// Says no to a sound that is so large that the Mac would have no memory for other things
+    /// while it is read.
+    pub fn takes(&self, sound: &Path) -> Result<()> {
+        let size = std::fs::metadata(sound)?.len();
+        ensure!(size <= MOST, "it is too large to become a voice message: {}, and {} is the most", megabytes(size), megabytes(MOST));
+        Ok(())
+    }
+
     /// The same with a voice message from another chat. That one comes from
     /// someone else, so it is read where it can do no harm. `lasts`: how many seconds its
     /// message says; 0: it doesn't. If the file is damaged, only what is before that can be
     /// read, and nobody would notice that the rest is missing.
     pub fn pass_on(&self, program: &Path, original: &Path, folder: &Path, lasts: u64) -> Result<Ready> {
+        self.takes(original)?;
         let recording = folder.join("sound.wav");
-        let made = sound::plain(program, &std::fs::read(original)?).and_then(|wav| {
+        let no_sound = |e| if by_the_mac(&e) { e } else { anyhow!("it can’t be read as a sound") };
+        let made = sound::plain(program, &std::fs::read(original)?).map_err(no_sound).and_then(|wav| {
             // Two bytes a sample.
             let seconds = wav.len() as u64 / 2 / sound::RATE as u64;
             ensure!(seconds <= self.longest as u64, "it is too long for this chat");

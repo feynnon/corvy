@@ -3,13 +3,15 @@
 //! formats that WhatsApp and Signal refuse, and note where they were.
 
 use anyhow::{bail, ensure, Context, Result};
+use std::ffi::CString;
 use std::io::{Read, Seek, SeekFrom};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::files::{confined, within};
+use crate::files::{confined, has_begun, within};
 
 /// What an MP4 or a MOV says about itself.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -40,13 +42,16 @@ pub fn made_ready(video: &Path, folder: &Path, most: u64, percent: &dyn Fn(u8), 
     let same = film.everywhere.then_some("PresetPassthrough");
     let mut noted = false;
     // The smallest one is tried even if it looks too long for it.
-    let fitting = SIZES.iter().enumerate().filter(|(i, (_, rate))| i + 1 == SIZES.len() || rate.saturating_mul(seconds) <= most);
-    for preset in same.into_iter().chain(fitting.map(|(_, (preset, _))| *preset)) {
+    let size = std::fs::metadata(video)?.len();
+    let sizes = SIZES.iter().enumerate().map(|(i, (preset, rate))| (i + 1 == SIZES.len(), *preset, rate.saturating_mul(seconds)));
+    let fitting = sizes.filter(|(is_smallest, _, size)| *is_smallest || *size <= most).map(|(_, preset, size)| (preset, size));
+    for (preset, size) in same.map(|same| (same, size)).into_iter().chain(fitting) {
         // Only without its pictures being touched is the size known before.
-        if preset == "PresetPassthrough" && std::fs::metadata(video)?.len() > most.saturating_add(most / 10) {
+        if preset == "PresetPassthrough" && size > most.saturating_add(most / 10) {
             continue;
         }
-        convert(video, preset, folder, &out, percent, stop)?;
+        let full = || std::io::Error::from_raw_os_error(libc::ENOSPC).into();
+        convert(video, preset, folder, &out, percent, stop).map_err(|e| if has_room(folder, size) { e } else { full() })?;
         // What comes out is looked at, not believed.
         let film = look(&out)?.filter(|f| f.everywhere && f.width > 0).context("the video can't be converted")?;
         noted = film.more;
@@ -56,6 +61,17 @@ pub fn made_ready(video: &Path, folder: &Path, most: u64, percent: &dyn Fn(u8), 
     }
     ensure!(!noted, "it keeps what the camera noted");
     Ok(None)
+}
+
+/// avconvert doesn't say that the disk was full, and deletes what it had written. So it was
+/// if what it makes, which is no larger than `size`, has no room there.
+fn has_room(folder: &Path, size: u64) -> bool {
+    const SPARE: u64 = 10 << 20;
+    let Ok(at) = CString::new(folder.as_os_str().as_bytes()) else { return true };
+    // SAFETY: it is filled by the call, and only read if that says so.
+    let mut disk = unsafe { std::mem::zeroed::<libc::statvfs>() };
+    let asked = unsafe { libc::statvfs(at.as_ptr(), &mut disk) };
+    asked != 0 || disk.f_bavail as u64 * disk.f_frsize as u64 >= size.saturating_add(SPARE)
 }
 
 /// So long it may get no further, not by a hundredth of a percent.
@@ -105,6 +121,7 @@ fn convert(video: &Path, preset: &str, folder: &Path, out: &Path, percent: &dyn 
                 std::thread::sleep(Duration::from_millis(20));
             }
         };
+        has_begun(ended)?;
         ensure!(ended.success(), "the video can't be converted ({ended})");
         Ok(())
     })
