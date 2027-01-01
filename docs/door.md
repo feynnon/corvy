@@ -145,7 +145,7 @@ in the format the network takes as one.
   there is no file at that place, or it can't be read.
 - `no: later`: Corvy's server isn't there, the disk is full or has no room to make a video smaller,
   Corvy is being updated, or its login or index can't be read right now. As with a text, what is written
-  after it stands behind it.
+  after it stands behind it, and `why` says so if it is the disk.
 - `no: other`: the server has a trouble of its own with it, or Corvy has. The same again is no use,
   and what comes after it goes.
 
@@ -249,7 +249,7 @@ and while the user hasn't decided about the key. A `no` to `hello` ends the door
 | `denied` | The user said no to this program. |
 | `asked` | The user hasn't answered yet: this program's question, or another one's, is still open. |
 | `nobody` | The user said nothing for ten minutes. That isn't a no: the question stays open. |
-| `later` | The door can't write anything down right now: disk full, another version of Corvy starting. The same again, later. |
+| `later` | The door can't write anything down right now: disk full, which `why` says, or another version of Corvy starting. The same again, later. |
 | `taken` | This number is another message already: other chat, text or answer, or from another program. |
 | `no_chat`, `no_message` | It isn't there, or this caller may not see it. |
 | `not_here` | This chat takes no messages, no reactions or not this one, or agents may not write in it. |

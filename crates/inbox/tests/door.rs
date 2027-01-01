@@ -1076,7 +1076,7 @@ fn a_file_says_what_is_in_its_way() {
     let may = |mode: u32| std::fs::set_permissions(&paper, std::fs::Permissions::from_mode(mode)).unwrap();
     may(0);
     let said = door.asks(file("3", ADA, &paper, ""));
-    assert_eq!((said["no"].as_str(), said["why"].as_str()), (Some("no_file"), Some("“plan.pdf” can’t be read: Permission denied (os error 13).")), "{said}");
+    assert_eq!((said["no"].as_str(), said["why"].as_str()), (Some("no_file"), Some("macOS doesn’t let Corvy read “plan.pdf”.")), "{said}");
     may(0o600);
     // There is no room for a copy of it.
     let mut program = corvy.program("door");
@@ -1102,8 +1102,14 @@ fn a_video_waits_for_room_on_the_disk() {
     let mut program = corvy.program("door");
     program.env("TMPDIR", disk.at());
     let mut door = Door::from(program).enters(KEY);
+    let full = json!({ "no": "later", "why": "Your Mac’s disk is full." });
+    let says = |said: Value| json!({ "no": said["no"], "why": said["why"] });
     disk.has_room_for(FILM.len() as u64 + 8_000);
-    assert_eq!((door.no(file("1", ADA, &film, "")), door.no(text("2", ADA))), ("later".into(), "later".into()));
+    assert_eq!((says(door.asks(file("1", ADA, &film, ""))), door.no(text("2", ADA))), (full.clone(), "later".into()));
+    // Nor is there any for the copy.
+    let paper = corvy.folder().join("plan.pdf");
+    std::fs::write(&paper, vec![b'x'; 300_000]).unwrap();
+    assert_eq!(says(door.asks(file("4", BEN, &paper, ""))), full);
     // One that nobody can read stays so, with room.
     disk.has_room_for(25_000_000);
     assert_eq!(door.is(file("1", ADA, &film, ""))["state"], "waits");

@@ -8,6 +8,7 @@
 //! and what becomes of it. So it may end at any time.
 
 use crate::config::{index_path, Owner};
+use crate::files::no_room;
 use crate::matrix::{passes, reason, refusal, Client};
 use crate::moment::Moment;
 use crate::outbox::{gone, now, tries_again, Out, Reacts};
@@ -53,7 +54,7 @@ fn later<T>(e: &anyhow::Error) -> Result<T, No> {
     if cfg!(not(test)) {
         eprintln!("inbox door: {e:#}");
     }
-    no("later", "Corvy can’t read or write anything right now.")
+    no("later", if no_room(e) { "Your Mac’s disk is full." } else { "Corvy can’t read or write anything right now." })
 }
 
 const NO_MESSAGE: &str = "There is no such message.";

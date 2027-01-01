@@ -235,7 +235,11 @@ pub fn reason(e: &anyhow::Error) -> String {
     } else {
         format!("{e:#}")
     };
-    let mut letters = why.trim_end_matches('.').chars();
+    let why = why.trim_end_matches('.');
+    if why.starts_with("macOS") {
+        return format!("{why}."); // its name is small at the beginning of a sentence too
+    }
+    let mut letters = why.chars();
     let first = letters.next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
     format!("{first}{}.", letters.as_str())
 }

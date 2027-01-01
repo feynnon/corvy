@@ -207,7 +207,7 @@ pub fn glance(file: &Path) -> Result<(String, u64)> {
     let name = name_of(file);
     let about = match std::fs::metadata(file) {
         Ok(m) => m,
-        Err(e) if e.kind() == ErrorKind::PermissionDenied => bail!("macOS doesn’t let Corvy read “{name}”."),
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => bail!("{}", kept_from_us(&name)),
         Err(_) => bail!("“{name}” isn’t there any more."),
     };
     ensure!(!about.is_dir(), "“{name}” is a folder. Compress it first, then send that file.");
@@ -239,7 +239,12 @@ pub struct Unread(pub(crate) String, pub std::io::Error);
 
 impl std::fmt::Display for Unread {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "“{}” can’t be read: {}.", self.0, self.1)
+        let Unread(name, e) = self;
+        match e.kind() {
+            _ if is_full(e) => write!(f, "{}", no_room_for(name)),
+            ErrorKind::PermissionDenied => write!(f, "{}", kept_from_us(name)),
+            _ => write!(f, "“{name}” can’t be read: {e}."),
+        }
     }
 }
 
@@ -274,6 +279,23 @@ pub(crate) fn is_full(e: &std::io::Error) -> bool {
     matches!(e.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded | ErrorKind::ReadOnlyFilesystem)
 }
 
+/// There was no room for something: in a folder, in a database, or for a copy of a file.
+pub(crate) fn no_room(e: &anyhow::Error) -> bool {
+    e.chain().any(|e| {
+        e.downcast_ref().is_some_and(is_full)
+            || e.downcast_ref().is_some_and(|Unread(_, e)| is_full(e))
+            || e.downcast_ref::<rusqlite::Error>().is_some_and(|e| e.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull))
+    })
+}
+
+fn no_room_for(name: &str) -> String {
+    format!("“{name}” can’t be sent: this Mac’s disk is full.")
+}
+
+fn kept_from_us(name: &str) -> String {
+    format!("macOS doesn’t let Corvy read “{name}”.")
+}
+
 /// Why something can't be made of this file: it is to blame, or the Mac.
 fn blames(name: &str, what: &str) -> impl Fn(anyhow::Error) -> anyhow::Error {
     let why = unreadable(name, what);
@@ -303,8 +325,8 @@ impl Preparing<'_> {
             if e.is::<Unread>() || !by_the_mac(&e) {
                 return e;
             }
-            let full = e.chain().any(|e| e.downcast_ref().is_some_and(is_full));
-            e.context(if full { format!("“{name}” can’t be sent: this Mac’s disk is full.") } else { format!("“{name}” couldn’t be added. Try again.") })
+            let why = if no_room(&e) { no_room_for(&name) } else { format!("“{name}” couldn’t be added. Try again.") };
+            e.context(why)
         })
     }
 
@@ -652,6 +674,19 @@ mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn a_full_disk_and_a_file_that_is_kept_from_corvy_are_said_in_plain_words() {
+        let said = |number| {
+            let e = anyhow::Error::from(Unread("plan.pdf".into(), std::io::Error::from_raw_os_error(number)));
+            (e.to_string(), no_room(&e.context("more")))
+        };
+        assert_eq!(said(libc::ENOSPC), ("“plan.pdf” can’t be sent: this Mac’s disk is full.".into(), true));
+        assert_eq!(said(libc::EACCES), ("macOS doesn’t let Corvy read “plan.pdf”.".into(), false));
+        assert_eq!(said(libc::EPERM), ("macOS doesn’t let Corvy read “plan.pdf”.".into(), false));
+        assert!(no_room(&anyhow::Error::from(std::io::Error::from_raw_os_error(libc::ENOSPC)).context("more")));
+        assert!(!no_room(&anyhow::anyhow!("something else")));
+    }
 
     /// Takes files and says how large they may be.
     fn server() -> (String, Arc<Mutex<Vec<(String, Vec<u8>)>>>) {
