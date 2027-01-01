@@ -356,4 +356,11 @@ fn the_real_server_has_each_number_once() {
     let texts: Vec<&str> = there["chunk"].as_array().unwrap().iter().filter_map(|m| m["content"]["body"].as_str()).collect();
     let once: Vec<String> = ["1", "1"].into_iter().map(String::from).chain(numbers).map(|n| format!("Hi {n}")).collect();
     assert_eq!(texts, once, "each once and in their order; the first also from the other login");
+
+    // Whether it has more than a sync told: that is asked before a chat counts as read.
+    let client = Client::new(&server.at, &token);
+    let since = client.sync(None, 0, inbox::sync::FILTER).unwrap()["next_batch"].as_str().unwrap().to_string();
+    assert!(!client.has_more(&room, &since).unwrap(), "all of it was told");
+    sends(&server, &token, "20");
+    assert!(client.has_more(&room, &since).unwrap());
 }

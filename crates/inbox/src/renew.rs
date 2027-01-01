@@ -702,6 +702,21 @@ mod tests {
     }
 
     #[test]
+    fn an_old_line_of_the_same_second_wakes_no_chat_and_a_new_message_does() {
+        let mut o = old();
+        let then = jiff::Timestamp::now().as_millisecond() - 100_000;
+        o.chat("!a:x");
+        o.add("!a:x", "$t", then, json!({ "msgtype": "m.text", "body": "Hello" }));
+        o.st.put(&["!a:x".into()], Put::Settle, then + 1000).unwrap();
+        o.line("!a:x", "$p", then, OLD_PHOTO);
+        o.renew(&server(o.has.clone()).0, 9).unwrap();
+        let state = |o: &Old| o.list()[0]["state"].clone();
+        assert_eq!((o.is("$p").0.as_str(), state(&o)), ("image", json!("settled")));
+        o.add("!a:x", "$new", then, json!({ "msgtype": "m.text", "body": "Are you there?" }));
+        assert_eq!(state(&o), "active");
+    }
+
+    #[test]
     fn pictures_that_never_came_dont_have_a_chat_sorted_again() {
         let mut o = old();
         o.chat("!a:x");

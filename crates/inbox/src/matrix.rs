@@ -76,10 +76,19 @@ impl Client {
 
     /// One page of a room's history, newest first, starting at `from`.
     pub fn messages(&self, room: &str, from: &str, limit: u32) -> Result<Value> {
+        self.page(room, "b", from, limit)
+    }
+
+    /// Whether anything has happened in a room since a sync that ended at `since`.
+    pub fn has_more(&self, room: &str, since: &str) -> Result<bool> {
+        Ok(self.page(room, "f", since, 1)?["chunk"].as_array().is_some_and(|more| !more.is_empty()))
+    }
+
+    fn page(&self, room: &str, way: &str, from: &str, limit: u32) -> Result<Value> {
         let req = self
             .agent
             .get(&format!("{}/_matrix/client/v3/rooms/{}/messages", self.hs, encode(room)))
-            .query("dir", "b")
+            .query("dir", way)
             .query("from", from)
             .query("limit", &limit.to_string());
         self.call(req, None)

@@ -831,6 +831,19 @@ fn a_chat_is_put_away_up_to_what_was_seen() {
     assert_eq!(door.asks(read("$newer")), json!({ "ok": {} }));
     assert_eq!(corvy.server.seen().read, [(ADA.into(), "$newer".into())]);
 
+    // WhatsApp counts in seconds: two of them have the same time.
+    for (event, text) in [("$first", "Are you there?"), ("$second", "Hello?")] {
+        corvy.server.seen().events.push((ADA.into(), json!({ "type": "m.room.message", "event_id": event, "sender": "@ada:x", "origin_server_ts": (now() / 1000 + 5) * 1000,
+            "content": { "msgtype": "m.text", "body": text } })));
+    }
+    assert!(corvy.program("index").arg("--once").status().unwrap().success());
+    assert_eq!(door.asks(up_to(put("settle"), "$first")), json!({ "ok": {} }));
+    assert_eq!(stands(), "active", "the second one wasn't seen");
+    assert_eq!(door.no(read("$first")), "too_late");
+    assert_eq!(door.asks(up_to(put("settle"), "$second")), json!({ "ok": {} }));
+    assert_eq!(stands(), "settled");
+    assert_eq!(door.asks(read("$second")), json!({ "ok": {} }));
+
     for (line, why) in [
         (put("away"), "bad"), (put("snooze"), "bad"), (json!({ "do": "put", "how": "pin" }), "bad"), (json!({ "do": "put", "chat_id": "!none:x", "how": "pin" }), "no_chat"),
         (up_to(put("settle"), "$none"), "no_message"), (json!({ "do": "read", "chat_id": ADA }), "bad"), (read("$none"), "no_message"),
@@ -843,6 +856,25 @@ fn a_chat_is_put_away_up_to_what_was_seen() {
     drop(door.program.0.stdin.take());
     assert_eq!(door.hears(), json!({ "n": 50, "ok": {} }));
     door.is_over();
+}
+
+#[test]
+fn what_the_index_has_not_heard_of_yet_is_not_read() {
+    let (corvy, mut door) = with_phone();
+    let _service = corvy.service();
+    let writes = |event: &str| corvy.server.seen().events.push((ADA.into(), json!({ "type": "m.room.message", "event_id": event, "sender": "@ada:x", "origin_server_ts": now(),
+        "content": { "msgtype": "m.text", "body": "One more thing" } })));
+    let read = |event: &str| json!({ "do": "read", "chat_id": ADA, "event_id": event });
+    assert_eq!(door.asks(read(HELLO)), json!({ "ok": {} }));
+    corvy.server.seen().quiet = true;
+    writes("$late");
+    assert_eq!(door.no(read(HELLO)), "later");
+    door.says(json!({ "n": 70, "do": "read", "chat_id": ADA, "event_id": HELLO }));
+    std::thread::sleep(Duration::from_millis(500));
+    corvy.server.seen().quiet = false;
+    assert_eq!(door.hears()["no"], "too_late", "it waits for the index");
+    assert_eq!(door.asks(read("$late")), json!({ "ok": {} }));
+    assert_eq!(corvy.server.seen().read, [(ADA.to_string(), HELLO.to_string()), (ADA.into(), "$late".into())]);
 }
 
 #[test]

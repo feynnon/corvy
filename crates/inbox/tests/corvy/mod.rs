@@ -185,6 +185,11 @@ impl Server {
                     }
                 }
             }
+            [.., "rooms", chat, more] if more.starts_with("messages?dir=f") => {
+                let from: usize = more.split_once("from=").unwrap().1.split('&').next().unwrap().parse().unwrap();
+                let more: Vec<Value> = self.seen().events[from..].iter().filter(|(of, _)| of == chat).map(|(_, event)| event.clone()).collect();
+                ("200 OK", json!({ "chunk": more }))
+            }
             [.., "rooms", chat, "read_markers"] => {
                 self.seen().read.push((chat.to_string(), content()["m.read"].as_str().unwrap().into()));
                 ("200 OK", json!({}))

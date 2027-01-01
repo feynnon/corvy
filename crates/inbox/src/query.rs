@@ -1357,6 +1357,18 @@ pub(crate) mod tests {
         write("@a:x", "text", now - 3000);
         assert_eq!(state(), "active");
 
+        // WhatsApp counts in seconds: another one of the same time.
+        let before = st.put(&room(), Put::Settle, now).unwrap();
+        assert_eq!(state(), "settled");
+        let asleep = st.put(&room(), Put::Settle, now).unwrap();
+        write("@a:x", "text", now - 3000);
+        assert_eq!(state(), "active");
+        st.put(&room(), Put::Settle, now).unwrap();
+        assert_eq!(state(), "settled", "now it was seen");
+        st.put_back(&asleep).unwrap();
+        assert_eq!(state(), "active", "as it was before that one came");
+        st.put_back(&before).unwrap();
+
         st.put(&room(), Put::Snooze { until: now + 60_000 }, now).unwrap();
         assert_eq!(state(), "snoozed");
         assert!(r.chat_info("!wa:x").unwrap()["snoozed_until"].is_string());

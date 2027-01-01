@@ -14,7 +14,8 @@ use crate::programs::{checksum, May, Program};
 use crate::query::{Reader, A_CHAT_SQL};
 use crate::settings::{self, By, What};
 use crate::shelf::Shelf;
-use crate::store::{Put, Store, NEWS_SQL};
+use crate::store::{Put, Seen, Store, NEWS_SQL};
+use anyhow::Context;
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 use std::io::Write;
@@ -161,11 +162,11 @@ fn changes() -> anyhow::Result<Store> {
     Store::open(&index_path())
 }
 
-/// For so long it waits for the index to hear of a message that was sent just now.
+/// For so long it waits for the index to hear of what the server has.
 const SOON: Duration = Duration::from_secs(5);
 
-/// When the message `event` came in this chat.
-fn came(shelf: &Shelf, store: &Store, chat: &str, event: Option<&str>) -> anyhow::Result<Result<Option<i64>, No>> {
+/// Where the message `event` stands in this chat.
+fn came(shelf: &Shelf, store: &Store, chat: &str, event: Option<&str>) -> anyhow::Result<Result<Option<Seen>, No>> {
     let is_chat = format!("SELECT EXISTS (SELECT 1 FROM rooms r WHERE r.room_id = ?1 AND {A_CHAT_SQL})");
     if !store.db.query_row(&is_chat, [chat], |r| r.get(0))? {
         return Ok(no("no_chat", "There is no such chat."));
@@ -173,9 +174,10 @@ fn came(shelf: &Shelf, store: &Store, chat: &str, event: Option<&str>) -> anyhow
     let Some(event) = event else { return Ok(Ok(None)) };
     let asked = Instant::now();
     loop {
-        let ts = store.db.query_row("SELECT ts FROM events WHERE event_id = ?1 AND room_id = ?2", [event, chat], |r| r.get(0)).optional()?;
-        return Ok(match ts {
-            Some(_) => Ok(ts),
+        let seen = "SELECT ts, rowid FROM events WHERE event_id = ?1 AND room_id = ?2";
+        let seen = store.db.query_row(seen, [event, chat], |r| Ok(Seen { ts: r.get(0)?, row: r.get(1)? })).optional()?;
+        return Ok(match seen {
+            Some(_) => Ok(seen),
             None if !shelf.has_event(chat, event)? => no("no_message", NO_MESSAGE),
             None if asked.elapsed() > SOON => later(&anyhow::anyhow!("what was sent isn't in the index yet")),
             None => {
@@ -209,8 +211,26 @@ fn put(shelf: &Shelf, line: &Value) -> Answer {
     }
 }
 
+/// Waits for the index to have all that the server has of this chat. False: it takes longer.
+fn is_all_here(client: &Client, store: &Store, chat: &str) -> anyhow::Result<bool> {
+    let asked = Instant::now();
+    while let Some(since) = store.get_state("next_batch")? {
+        if !client.has_more(chat, &since)? {
+            return Ok(true);
+        }
+        while store.get_state("next_batch")?.as_ref() == Some(&since) {
+            if asked.elapsed() > SOON {
+                return Ok(false);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    Ok(false)
+}
+
 /// The user has read this chat up to there. The server then counts nothing in it as
-/// unread, also what has come since. So it is only told about the newest.
+/// unread, also what has come since. So it is only told about the newest, and what is newer
+/// the index has to know first.
 fn read(shelf: &Shelf, line: &Value) -> Answer {
     let (Some(chat), Some(event)) = (line["chat_id"].as_str(), line["event_id"].as_str()) else {
         return Ok(no("bad", "It doesn’t say up to which message."));
@@ -218,13 +238,17 @@ fn read(shelf: &Shelf, line: &Value) -> Answer {
     let (owner, store) = (Owner::load()?, Store::open_read(&index_path())?);
     let seen = match came(shelf, &store, chat, Some(event))? {
         Err(why) => return Ok(Err(why)),
-        Ok(seen) => seen,
+        Ok(seen) => seen.context("it isn't there")?,
     };
-    let news = format!("SELECT {NEWS_SQL} FROM rooms r, (SELECT ?3 AS seen) p WHERE r.room_id = ?2");
-    if store.db.query_row(&news, (&owner.user_id, chat, seen), |r| r.get(0))? {
+    let client = Client::new(&owner.homeserver, &owner.access_token);
+    if !is_all_here(&client, &store, chat)? {
+        return Ok(later(&anyhow::anyhow!("what came last isn't in the index yet")));
+    }
+    let news = format!("SELECT {NEWS_SQL} FROM rooms r, (SELECT ?3 AS seen, ?4 AS seen_row) p WHERE r.room_id = ?2");
+    if store.db.query_row(&news, (&owner.user_id, chat, seen.ts, seen.row), |r| r.get(0))? {
         return Ok(no("too_late", "Something newer has come in this chat."));
     }
-    match Client::new(&owner.homeserver, &owner.access_token).mark_read(chat, event) {
+    match client.mark_read(chat, event) {
         Ok(_) => done(),
         Err(e) => Ok(no(if passes(&e) { "later" } else { "other" }, reason(&e))),
     }

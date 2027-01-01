@@ -199,7 +199,10 @@ CREATE TABLE IF NOT EXISTS places (
   at INTEGER NOT NULL,
   -- The chat's newest message then. A later one from someone else brings a
   -- snoozed or settled chat back.
-  seen INTEGER NOT NULL
+  seen INTEGER NOT NULL,
+  -- Of several with the same time the row of the last of them: WhatsApp counts in
+  -- seconds. NULL: all of them.
+  seen_row INTEGER
 );
 
 CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
@@ -281,8 +284,8 @@ pub struct Allowed {
 
 /// Whether something new is in a chat since it was put away: a message from
 /// someone else, not a notice. Needs `rooms r` and `places p`, the owner as ?1.
-pub(crate) const NEWS_SQL: &str = "EXISTS (SELECT 1 FROM events n WHERE n.room_id = r.room_id AND n.ts > p.seen
-    AND n.sender != ?1 AND n.sender != COALESCE(r.bridge_bot, '') AND n.kind != 'notice'
+pub(crate) const NEWS_SQL: &str = "EXISTS (SELECT 1 FROM events n WHERE n.room_id = r.room_id
+    AND n.ts >= p.seen AND (n.ts > p.seen OR n.rowid > p.seen_row) AND n.sender != ?1 AND n.sender != COALESCE(r.bridge_bot, '') AND n.kind != 'notice'
     AND n.replaces IS NULL AND n.redacted = 0)";
 
 /// How a bridge starts a notice about something that wasn't sent.
@@ -354,6 +357,7 @@ fn add_missing(db: &Connection) -> Result<()> {
         && has_in(db, "events", "info")?
         && has_in(db, "events", "geo")?
         && has_in(db, "events", "txn")?
+        && has_in(db, "places", "seen_row")?
     {
         return Ok(());
     }
@@ -400,6 +404,9 @@ fn add_missing(db: &Connection) -> Result<()> {
     }
     if !has_in(&tx, "events", "txn")? {
         tx.execute_batch("ALTER TABLE events ADD COLUMN txn TEXT;")?;
+    }
+    if !has_in(&tx, "places", "seen_row")? {
+        tx.execute_batch("ALTER TABLE places ADD COLUMN seen_row INTEGER;")?;
     }
     // Not in SCHEMA, because the first two belong into it once.
     if !has_in(&tx, "spaces", "id")? {
@@ -686,10 +693,12 @@ impl Store {
         // Only as far as what changed: a message that history still brings has
         // to wake its chat.
         tx.execute(
-            "UPDATE places SET seen = MAX(seen, c.ts) FROM (
-               SELECT f.room_id, MAX(f.ts) AS ts FROM json_each(?1) j JOIN events e ON e.event_id = j.value
-               JOIN events f ON f.event_id = COALESCE(e.replaces, e.event_id) GROUP BY f.room_id) c
-             WHERE places.room_id = c.room_id AND places.room_id IN (SELECT value FROM json_each(?2))",
+            "UPDATE places SET seen = c.ts, seen_row = c.row FROM (
+               SELECT f.room_id, f.ts, f.rowid AS row, row_number() OVER (PARTITION BY f.room_id ORDER BY f.ts DESC, f.rowid DESC) AS nth
+               FROM json_each(?1) j JOIN events e ON e.event_id = j.value
+               JOIN events f ON f.event_id = COALESCE(e.replaces, e.event_id)) c
+             WHERE nth = 1 AND places.room_id = c.room_id AND places.room_id IN (SELECT value FROM json_each(?2))
+               AND (c.ts > seen OR (c.ts = seen AND c.row > seen_row))",
             [serde_json::to_string(&changed)?, serde_json::to_string(&asleep)?],
         )?;
         tx.commit()?;
@@ -1396,8 +1405,8 @@ impl Store {
     fn place(&self, room: &str) -> Result<Option<Place>> {
         Ok(self
             .db
-            .query_row("SELECT muted, pinned, place, until, at, seen FROM places WHERE room_id = ?1", [room], |r| {
-                Ok(Place { muted: r.get(0)?, pinned: r.get(1)?, place: r.get(2)?, until: r.get(3)?, at: r.get(4)?, seen: r.get(5)? })
+            .query_row("SELECT muted, pinned, place, until, at, seen, seen_row FROM places WHERE room_id = ?1", [room], |r| {
+                Ok(Place { muted: r.get(0)?, pinned: r.get(1)?, place: r.get(2)?, until: r.get(3)?, at: r.get(4)?, seen: r.get(5)?, seen_row: r.get(6)? })
             })
             .optional()?)
     }
@@ -1408,9 +1417,9 @@ impl Store {
             return Ok(());
         };
         self.db.execute(
-            "INSERT OR REPLACE INTO places (room_id, muted, pinned, place, until, at, seen)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![room, p.muted, p.pinned, p.place, p.until, p.at, p.seen],
+            "INSERT OR REPLACE INTO places (room_id, muted, pinned, place, until, at, seen, seen_row)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![room, p.muted, p.pinned, p.place, p.until, p.at, p.seen, p.seen_row],
         )?;
         Ok(())
     }
@@ -1421,15 +1430,18 @@ impl Store {
         self.put_seen(rooms, how, None, now)
     }
 
-    /// `seen`: when the last message came that the user had before them. What is newer
-    /// brings the chat back at once. None: all that is here.
-    pub fn put_seen(&self, rooms: &[String], how: Put, seen: Option<i64>, now: i64) -> Result<Vec<Before>> {
+    /// `seen`: the last message that the user had before them. What is newer brings the chat
+    /// back at once. None: all that is here.
+    pub fn put_seen(&self, rooms: &[String], how: Put, seen: Option<Seen>, now: i64) -> Result<Vec<Before>> {
         // As in `set_fix`.
         let tx = rusqlite::Transaction::new_unchecked(&self.db, rusqlite::TransactionBehavior::Immediate)?;
         let mut before = Vec::new();
         for room in rooms {
-            let last: Option<i64> =
-                tx.query_row("SELECT last_ts FROM rooms WHERE room_id = ?1", [room], |r| r.get(0))?;
+            let last = tx.query_row(
+                "SELECT COALESCE(last_ts, 0), (SELECT MAX(e.rowid) FROM events e WHERE e.room_id = r.room_id AND e.ts = r.last_ts) FROM rooms r WHERE room_id = ?1",
+                [room],
+                |r| Ok(Seen { ts: r.get(0)?, row: r.get(1)? }),
+            )?;
             let was = self.place(room)?;
             let mut p = was.clone().unwrap_or_else(|| Place { place: "active".into(), ..Default::default() });
             match how {
@@ -1448,7 +1460,8 @@ impl Store {
             if let Some((place, until)) = place {
                 p.place = place.into();
                 p.until = until;
-                p.seen = seen.or(last).unwrap_or(0);
+                let Seen { ts, row } = seen.unwrap_or(last);
+                (p.seen, p.seen_row) = (ts, row);
             }
             p.at = now;
             self.set_place(room, Some(&p))?;
@@ -1495,6 +1508,13 @@ pub enum Put {
     Unpin,
 }
 
+/// Up to which message: when it came, and its row in `events`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Seen {
+    pub ts: i64,
+    pub row: Option<i64>,
+}
+
 /// A row of `places`.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Place {
@@ -1504,6 +1524,8 @@ pub struct Place {
     until: Option<i64>,
     at: i64,
     seen: i64,
+    #[serde(default)]
+    seen_row: Option<i64>,
 }
 
 /// Where a chat was before it was put somewhere else.
@@ -2053,6 +2075,23 @@ mod tests {
                 .unwrap();
             assert_eq!(row(&st, id).3, None);
         }
+    }
+
+    #[test]
+    fn what_was_put_away_by_an_older_corvy_stays_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("i.sqlite");
+        let writes = |st: &Store, id: &str, ts| st.insert_event(&Event { event_id: id.into(), room_id: "!r:x".into(), sender: "@a:x".into(), kind: "text".into(), ts, ..Default::default() }).unwrap();
+        let st = Store::open(&path).unwrap();
+        st.ensure_room("!r:x", "join").unwrap();
+        writes(&st, "$1", 5000);
+        writes(&st, "$2", 5000);
+        st.db.execute_batch("ALTER TABLE places DROP COLUMN seen_row; INSERT INTO places (room_id, muted, pinned, place, until, at, seen) VALUES ('!r:x', 0, 0, 'settled', NULL, 6000, 5000);").unwrap();
+        let st = Store::open(&path).unwrap();
+        let news = || st.db.query_row(&format!("SELECT {NEWS_SQL} FROM rooms r JOIN places p ON p.room_id = r.room_id"), ["@owner:x"], |r| r.get::<_, bool>(0)).unwrap();
+        assert!(!news(), "it only said up to when");
+        writes(&st, "$3", 6000);
+        assert!(news());
     }
 
     #[test]
