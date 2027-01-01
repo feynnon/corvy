@@ -174,19 +174,23 @@ export async function recording({ page, check, out, sent, open }) {
   await page.keyboard.press('Enter');
   check(await until(() => server.there.get('!lea:x').some((m) => m.txn === last())) && (await said()).startsWith('sound') && !(await page.locator(card).count()), 'and can go after all');
 
-  // It didn't go.
+  // It didn't go. What the app made of it comes in the same moment as the no, and draws its
+  // bubble anew: a click in between meets no button.
+  const refused = () => until(() => page.evaluate((id) => goingIn(here()).some((o) => o.id === id && o.failed && o.file.ready) && !!document.querySelector('.unsent.bad'), last()));
   server.mood = 'refuses';
   await record();
   await page.keyboard.press('Enter');
-  await page.locator('.unsent.bad').waitFor();
+  await refused();
   check((await below()).startsWith('Not sent.') && (await said()).startsWith('sound'), 'one that couldn’t be sent stands there, with the reason, and can be heard');
   server.mood = 'takes';
+  const posts = posted(), inChat = server.there.get('!lea:x').length, tries = () => server.asked.filter((cmd) => cmd === 'again').length, tried = tries();
   await page.locator('.unsent').getByRole('button', { name: 'Try again' }).click();
-  check(await until(async () => !(await below())) && went(last()).length === 1 && server.there.get('!lea:x').filter((m) => m.txn === last()).length === 1, 'another try sends the same one, not a second');
+  await until(() => server.there.get('!lea:x').some((m) => m.txn === last()));
+  check(await until(async () => !(await below())) && tries() === tried + 1 && posted() === posts && went(last()).length === 1 && server.there.get('!lea:x').length === inChat + 1, 'another try sends the same one, not a second');
   server.mood = 'refuses';
   await record();
   await page.keyboard.press('Enter');
-  await page.locator('.unsent.bad').waitFor();
+  await refused();
   server.mood = 'takes';
   await page.locator('.unsent').getByText('Delete').click();
   check((await there('.toast')) && !(await below()) && await until(() => discarded(last())), 'deleted there it is as if you discard it');
