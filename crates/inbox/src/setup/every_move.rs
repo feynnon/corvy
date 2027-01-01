@@ -1059,6 +1059,13 @@ fn what_moved_before_an_update_moves_once_more() {
     ]);
 }
 
+/// The app went to the Trash right before `bin/inbox` became a link to the one in it. It
+/// became one to itself, and agents and scripts that call `inbox` found nothing there.
+#[test]
+fn the_link_never_leads_to_itself() {
+    goes_well("", &[(Act::Open, &[("start index", Comes(Trouble::Meanwhile(Act::Gone)))])]);
+}
+
 /// The copies wait for a server that has just started. One that ends again and again, or
 /// hangs, kept the next version waiting for minutes before it began.
 #[test]
