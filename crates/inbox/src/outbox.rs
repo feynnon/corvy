@@ -1261,6 +1261,12 @@ mod tests {
             &mut Arc::get_mut(&mut self.outbox).expect("nobody is at it").pace
         }
 
+        /// After a try that met nobody the next one is a long way off: until then it isn't out.
+        fn pauses_long(&mut self) {
+            let long = Duration::from_secs(60);
+            (self.pace().pause, self.pace().most, self.pace().patience) = (long, long, 2 * long);
+        }
+
         /// Nobody answers, and nobody waits any longer.
         fn patience(&mut self, patience: Duration) {
             self.pace().patience = patience;
@@ -1470,8 +1476,7 @@ mod tests {
     #[test]
     fn what_another_program_hands_in_ends_the_pause() {
         let mut c = Corvy::new();
-        let long = Duration::from_secs(60);
-        (c.pace().pause, c.pace().most, c.pace().patience) = (long, long, 2 * long);
+        c.pauses_long();
         c.server.moods(&[Gone]);
         c.post("1", "One");
         until("it waits", || c.outbox.lock()[CHAT].tries == 1);
@@ -1501,13 +1506,13 @@ mod tests {
                 assert!(c.outbox.look());
                 assert_eq!(c.written().iter().map(|o| (o.id.as_str(), o.asks)).collect::<Vec<_>>(), [("1", false), ("2", false), ("3", true)]);
             }
-            c.outbox.take_back(CHAT, "1", "One").unwrap();
+            until("it isn’t out in this very moment", || c.outbox.take_back(CHAT, "1", "One").is_ok());
             assert!(c.outbox.look());
             let known = ["0", "1", "2", "9"].map(|id| c.outbox.shelf.knows_of(id).unwrap());
             assert_eq!(known, [Some(Known::Went("$0".into())), Some(Known::Back), Some(Known::Waits), Some(Known::Went("$9".into()))], "{first}");
             c.server.away.store(false, Ordering::Relaxed);
             until("the user's goes", || c.server.got() == ["Zero", "Nine", "Two"]);
-            assert!(c.written()[0].asks, "{first}");
+            assert!(c.written().iter().any(|o| o.id == "3" && o.asks), "{first}");
             c.outbox.again("!cora:x", "3", false);
             until("the other one, if the user wants it", || c.server.got() == ["Zero", "Nine", "Two", "Three"]);
         }
@@ -1550,9 +1555,11 @@ mod tests {
     /// written down. So nothing is taken back that isn't there too.
     #[test]
     fn while_another_program_sends_it_is_not_taken_back_on_a_full_disk() {
-        let c = Corvy::new();
+        let mut c = Corvy::new();
+        c.pauses_long();
         c.server.away.store(true, Ordering::Relaxed);
         c.post("1", "One");
+        until("the first try is over", || c.outbox.lock()[CHAT].tries > 0);
         let window = Corvy::opened(&c.dir, &c.server);
         let full = Full::new(&c);
         assert!(window.take_back(CHAT, "1", "One").is_err());
@@ -1596,6 +1603,24 @@ mod tests {
         assert!(c.written().is_empty());
         c.outbox.look();
         assert!(c.stand().is_empty());
+    }
+
+    /// Nobody knew whether a picture had arrived, and the program that keeps the index finds
+    /// it there: the window lets go of its copy, as if it had seen so itself.
+    #[test]
+    fn the_copy_of_a_file_goes_when_others_find_that_it_went() {
+        let mut c = Corvy::new();
+        let index = Corvy::opened(&c.dir, &c.server);
+        c.patience(Duration::ZERO);
+        c.server.moods(&[Silent]);
+        c.outbox.post(CHAT, vec![file("1", "a.jpg", "picture", "")], None, Field::Emptied);
+        all_done(&c);
+        assert_eq!(c.stand().len(), 1);
+        index.finds(|chat, id| (chat == CHAT && id == "1").then(|| "$1".into()));
+        c.server.done.lock().unwrap().clear(); // the other program's own copies, which it has none of
+        c.outbox.look();
+        assert!(c.stand().is_empty());
+        assert_eq!(*c.server.done.lock().unwrap(), [("f-1".to_string(), true)]);
     }
 
     /// Taken back while it is made ready, and sent again without the quote: what
@@ -1674,7 +1699,7 @@ mod tests {
     fn what_is_taken_back_says_if_it_may_have_arrived() {
         for (mood, unsure) in [(Silent, true), (Deaf, true), (Gone, false)] {
             let mut c = Corvy::new();
-            (c.pace().pause, c.pace().most) = (Duration::from_secs(60), Duration::from_secs(60));
+            c.pauses_long();
             c.server.moods(&[mood]);
             c.post("1", "See you at 7");
             until("the first try is over", || c.outbox.lock()[CHAT].tries == 1);
@@ -1905,7 +1930,8 @@ mod tests {
     /// start. What goes on without it, or never outlasts Corvy, is no reason to say so.
     #[test]
     fn it_says_so_if_nobody_can_look_whether_what_was_taken_back_is_gone() {
-        let c = Corvy::new();
+        let mut c = Corvy::new();
+        c.pauses_long();
         c.server.moods(&[Gone; 100]);
         c.post("1", "One");
         until("the first try is over", || c.outbox.lock()[CHAT].tries > 0);

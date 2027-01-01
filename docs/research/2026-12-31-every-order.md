@@ -262,7 +262,7 @@ Each of the eleven repairs was taken out again as well: its own test fails.
 
 Date: 2027-01-01. The same for everything that came since: 72 mistakes were built in, one at a time (40 into `outbox.rs`,
 8 into `sender.rs`, 13 into `door.rs`, 8 into `shelf.rs`, 3 into `programs.rs`), and each time all tests of these files ran, with
-those that use real programs (`tests/door.rs`, `tests/sending.rs`). 56 were found at once; with one of them a test never
+those that use real programs (`tests/door.rs`, `tests/sending.rs`). 56 were found at once; with two of them a test never
 ends, which counts. 16 weren't:
 
 | Built in | Now |
@@ -287,6 +287,10 @@ ends, which counts. 16 weren't:
 Ten more went into the repairs of that day (`spoils`, and who waits behind a voice message). Two weren't found at first: a
 chat in which everything had gone already didn't get into the next file, and who waited behind a voice message that is ready
 by now still heard that it isn't. Both have a test.
+
+Three tests failed now and then without any mistake, when several ran at once (3 of 15 runs): they looked while something was
+out for a moment. They don't any more (360 runs), and the mistakes that only they had found were built in once more. One had
+been found by luck: the window's copy of a file stays when others find that it went. It has a test now.
 
 ## What it doesn't see
 
