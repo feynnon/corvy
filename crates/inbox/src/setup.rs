@@ -437,7 +437,8 @@ fn set_up(start: &[&str], say: &dyn Fn(Step)) -> Result<()> {
     }
     say(Step::Index);
     all = all.and(service(INDEX, &["index"], &data).map(drop));
-    if with_app {
+    // If it has gone to the Trash meanwhile, the link would lead to itself.
+    if config::app_bundle().is_some() {
         all = all.and(link_program());
     }
     all
