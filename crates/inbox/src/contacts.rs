@@ -16,6 +16,7 @@ use std::path::Path;
 use crate::config::AgentAccess;
 use crate::kinds::in_a_line;
 use crate::query::{time, Reader, Sort, A_CHAT_SQL, WORKSPACE_SQL};
+use crate::store::admins_from;
 
 /// An account: its network, and its id there as in `@network_id:server`.
 type Account = (String, String);
@@ -174,6 +175,8 @@ struct Chat {
     workspace: String,
     hidden: bool,
     history_complete: bool,
+    /// Who runs a group, as Matrix ids.
+    admins: HashSet<String>,
     mine: Tally,
 }
 
@@ -182,6 +185,8 @@ struct Place {
     chat: usize,
     /// Still in it.
     here: bool,
+    /// Runs the group.
+    admin: bool,
     theirs: Tally,
 }
 
@@ -298,15 +303,15 @@ impl<'a> Contacts<'a> {
         let db = &reader.store.db;
         let mut chats: Vec<Chat> = Vec::new();
         let mut st = db.prepare(&format!(
-            "SELECT r.room_id, r.network, r.is_dm, {WORKSPACE_SQL}, r.history_complete
+            "SELECT r.room_id, r.network, r.is_dm, {WORKSPACE_SQL}, r.history_complete, CASE r.is_dm WHEN 0 THEN r.admins END
              FROM rooms r LEFT JOIN workspaces w ON w.room_id = r.room_id WHERE {A_CHAT_SQL}"
         ))?;
-        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?;
         for row in rows {
-            let (id, network, direct, workspace, history_complete) = row?;
+            let (id, network, direct, workspace, history_complete, admins) = row?;
             // Locked ones aren't here at all.
             let hidden = reader.blocked.hides(&id, Some(&network));
-            chats.push(Chat { id, network, direct, workspace, hidden, history_complete, mine: Tally::default() });
+            chats.push(Chat { id, network, direct, workspace, hidden, history_complete, admins: admins_from(admins), mine: Tally::default() });
         }
         let at: HashMap<String, usize> = chats.iter().enumerate().map(|(i, c)| (c.id.clone(), i)).collect();
 
@@ -361,7 +366,7 @@ impl<'a> Contacts<'a> {
             if !chats[i].hidden {
                 p.own = shown.or(p.own.take());
             }
-            p.places.push(Place { chat: i, here, theirs });
+            p.places.push(Place { chat: i, here, admin: here && chats[i].admins.contains(&user), theirs });
         }
         for (who, e) in std::mem::take(&mut books.entries) {
             if books.me.contains(&who) || e.phone.as_ref().is_some_and(|p| mine.contains(p)) {
@@ -489,29 +494,35 @@ impl<'a> Contacts<'a> {
         let Some((at, chat)) = self.chats.iter().enumerate().find(|(_, c)| c.id == room) else {
             bail!("{room:?} is no chat with people, or the user has left it");
         };
-        let mut members: Vec<(&Contact, bool, Tally)> =
-            self.all.iter().filter_map(|c| c.places.iter().find(|p| p.chat == at).map(|p| (c, p.here, p.theirs))).collect();
-        members.sort_by_cached_key(|(c, _, t)| (std::cmp::Reverse(t.count), c.name().to_lowercase()));
+        let mut members: Vec<(&Contact, &Place)> =
+            self.all.iter().filter_map(|c| c.places.iter().find(|p| p.chat == at).map(|p| (c, p))).collect();
+        members.sort_by_cached_key(|(c, p)| (std::cmp::Reverse(p.theirs.count), c.name().to_lowercase()));
         let mut sum = chat.mine;
-        members.iter().for_each(|(_, _, t)| sum.add(*t));
+        members.iter().for_each(|(_, p)| sum.add(p.theirs));
         let end = |which: fn(&Tally) -> Option<i64>| -> Value {
             let Some(ts) = which(&sum) else { return Value::Null };
-            let who = members.iter().find(|(_, _, t)| which(t) == Some(ts)).map_or("me".into(), |(c, ..)| c.name());
+            let who = members.iter().find(|(_, p)| which(&p.theirs) == Some(ts)).map_or("me".into(), |(c, ..)| c.name());
             json!({ "at": time(ts), "from": who })
         };
         out["first_message"] = end(|t| t.first);
         out["last_message"] = end(|t| t.last);
         out["messages"] = json!({ "total": sum.count, "from_me": chat.mine.count });
         // With the user.
-        out["member_count"] = json!(members.iter().filter(|(_, here, _)| *here).count() + 1);
+        out["member_count"] = json!(members.iter().filter(|(_, p)| p.here).count() + 1);
+        if !chat.direct {
+            out["user_is_admin"] = json!(chat.admins.contains(&self.reader.owner));
+        }
         let limit = limit.max(1) as usize;
         if members.len() > limit {
             out["members_not_listed"] = json!(members.len() - limit);
         }
-        let listed = members.iter().take(limit).map(|(c, here, t)| {
-            let mut m = json!({ "contact_id": c.id, "name": c.name(), "messages": t.count, "last_message_at": t.last.map(time) });
-            if !here {
+        let listed = members.iter().take(limit).map(|(c, p)| {
+            let mut m = json!({ "contact_id": c.id, "name": c.name(), "messages": p.theirs.count, "last_message_at": p.theirs.last.map(time) });
+            if !p.here {
                 m["left"] = json!(true);
+            }
+            if p.admin {
+                m["admin"] = json!(true);
             }
             m
         });
@@ -684,7 +695,7 @@ impl<'a> Contacts<'a> {
 
 /// Everyone but the user, a bridge's bot and Meta's AI. Needs `members m`
 /// joined to `rooms r`, and the owner as ?1.
-const SOMEBODY_SQL: &str = "m.user_id != ?1 AND m.user_id != COALESCE(r.bridge_bot, '')
+pub(crate) const SOMEBODY_SQL: &str = "m.user_id != ?1 AND m.user_id != COALESCE(r.bridge_bot, '')
     AND m.user_id NOT LIKE '@whatsapp\\_bot-%' ESCAPE '\\'";
 
 /// Finds who is in the hidden chats. Where it isn't sure whether one is with a
@@ -781,6 +792,7 @@ fn one_for_each_chat(accounts: &mut [Identity]) -> Vec<Place> {
         match all.iter_mut().find(|q| q.chat == p.chat) {
             Some(q) => {
                 q.here |= p.here;
+                q.admin |= p.admin;
                 q.theirs.add(p.theirs);
             }
             None => all.push(p),
@@ -1042,6 +1054,11 @@ mod tests {
         assert_eq!(c["last_message"], json!({ "at": time(6 * DAY), "from": "me" }), "written on the phone");
         assert_eq!((&c["agents_may_read"], &c["history_complete"], &c["reactions"]), (&json!(true), &json!(false), &Value::Null));
         assert_eq!(c["workspace_chosen"]["by"], "nobody");
+        assert_eq!((&c["user_is_admin"], c["members"].as_array().unwrap().iter().any(|m| m["admin"] == true)), (&json!(false), false));
+        m.store.set_room_field("!group:x", "admins", Some(r#"["@whatsapp_lid-1:x","@whatsapp_lid-7:x","@owner:x"]"#)).unwrap();
+        let c = chat(open());
+        let admins: Vec<&Value> = c["members"].as_array().unwrap().iter().filter(|m| m["admin"] == true).map(|m| &m["name"]).collect();
+        assert_eq!((&c["user_is_admin"], admins), (&json!(true), vec![&json!("Ada L.")]), "whoever has left runs nothing");
 
         let label = Label { workspace: WORK.into(), by_you: false, reason: Some("about the club".into()), sure: false, seen: None };
         m.store.set_workspace("!group:x", &label).unwrap();

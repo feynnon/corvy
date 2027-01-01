@@ -82,7 +82,8 @@ them take one page with a high --limit.",
         does: "One chat: its people, how much each wrote, how it is sorted",
         options: &[("limit", "N", "How many members to list, those who wrote most first; 100 if not given"), HIDDEN],
         answer: "\
-members: everyone but the user; left: true for someone who wrote and is gone.
+members: everyone but the user; left: true for someone who wrote and is gone;
+admin: true for who runs the group, user_is_admin if the user does.
 messages: from_me is what the user wrote. Notices of the network and what its
 bots write don't count.
 history_complete: false means older messages are still being loaded: counts and

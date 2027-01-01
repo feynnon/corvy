@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::bridged::{self, split_header};
+use crate::contacts::SOMEBODY_SQL;
 use crate::files::Taken;
 use crate::kinds::file_name;
 use crate::links::{self, LINK_SQL};
@@ -537,13 +538,13 @@ impl<'a> Reader<'a> {
 
     pub fn chat_info(&self, room: &str) -> Result<Value> {
         let now = now();
-        let row: Option<(Value, Option<String>, Option<String>)> = self
+        let row: Option<(Value, Option<String>)> = self
             .store
             .db
             .query_row(
                 &format!(
                     "SELECT {TITLE_SQL}, r.network, r.is_dm, r.unread, r.history_complete, r.topic, {WORKSPACE_SQL},
-                       r.avatar, {}, p.until, r.last_ts, r.bridge_bot
+                       r.avatar, {}, p.until, r.last_ts
                      FROM rooms r LEFT JOIN workspaces w ON w.room_id = r.room_id LEFT JOIN places p ON p.room_id = r.room_id
                      WHERE r.room_id = ?2",
                     state_sql(now)
@@ -565,20 +566,16 @@ impl<'a> Reader<'a> {
                     if let (true, Some(p)) = (self.pictures, r.get::<_, Option<String>>(7)?) {
                         info["picture"] = json!(p);
                     }
-                    Ok((info, network, r.get(11)?))
+                    Ok((info, network))
                 },
             )
             .optional()?;
-        let Some((mut info, network, bot)) = row else { bail!(self.no_chat(room)) };
+        let Some((mut info, network)) = row else { bail!(self.no_chat(room)) };
         if self.hides(room, network.as_deref())? {
             bail!(self.no_chat(room));
         }
-        let mut members: Vec<String> = self
-            .members(room)?
-            .into_iter()
-            .filter(|(id, _)| *id != self.owner && Some(id) != bot.as_ref())
-            .map(|(_, m)| m.name)
-            .collect();
+        let mut members: Vec<String> = self.others(room)?.into_iter().map(|(_, m)| m.name).collect();
+        info["member_count"] = json!(members.len() + 1); // with the user
         members.sort();
         members.truncate(50);
         info["members"] = json!(members);
@@ -597,6 +594,31 @@ impl<'a> Reader<'a> {
             info["votes"] = json!(network.is_some_and(|n| takes_votes(&n)));
         }
         Ok(info)
+    }
+
+    /// Who is in a chat now, without the user and what belongs to the bridge. A chat with one
+    /// person has them, also once they are gone.
+    fn others(&self, room: &str) -> Result<Vec<(String, Member)>> {
+        let mut st = self.store.db.prepare_cached(&format!(
+            "SELECT m.user_id, COALESCE(m.display_name, m.user_id), m.avatar FROM members m JOIN rooms r ON r.room_id = m.room_id
+             WHERE m.room_id = ?2 AND (r.is_dm = 1 OR m.membership = 'join') AND {SOMEBODY_SQL}"
+        ))?;
+        let rows = st.query_map([&self.owner, room], |r| Ok((r.get(0)?, Member { name: called(r.get(1)?), picture: r.get(2)? })))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// What WhatsApp and Signal show about a group: what it is about, and who is in it. For
+    /// the window; the user comes first, then whoever runs it, then the others by name.
+    pub fn group(&self, room: &str) -> Result<Value> {
+        let info = self.chat_info(room)?; // also refuses what is hidden
+        let (admins, mine) = (self.store.admins(room)?, self.members(room)?.remove(&self.owner));
+        let mut others = self.others(room)?;
+        others.sort_by_cached_key(|(id, m)| {
+            (!admins.contains(id), !m.name.starts_with(char::is_alphabetic), m.name.to_lowercase())
+        });
+        let me = (self.owner.clone(), Member { name: "me".into(), picture: mine.and_then(|m| m.picture) });
+        let people = [me].into_iter().chain(others).map(|(id, m)| json!({ "name": m.name, "picture": m.picture, "admin": admins.contains(&id) }));
+        Ok(json!({ "topic": info["topic"], "member_count": info["member_count"], "people": people.collect::<Vec<_>>() }))
     }
 
     /// Messages of a chat, oldest first. `before`/`after` are epoch ms;
@@ -1338,6 +1360,36 @@ pub(crate) mod tests {
         r.blocked = Default::default();
         assert!(r.read_chat("!li:x", 10, None, None, None).unwrap().to_string().contains("passt"));
         assert_eq!(r.search("donnerstag", &SearchFilter { limit: 10, ..Default::default() }).unwrap().as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_group_says_what_it_is_about_and_who_runs_it() {
+        let (_d, st) = filled();
+        st.ensure_room("!club:x", "join").unwrap();
+        for (field, value) in [("network", "whatsapp"), ("name", "Chess club"), ("bridge_bot", "@bot:x"), ("topic", "Every Tuesday\nhttps://example.com"), ("admins", r#"["@bot:x","@ben:x","@owner:x","@gone:x"]"#)] {
+            st.set_room_field("!club:x", field, Some(value)).unwrap();
+        }
+        let many: Vec<String> = (0..60).map(|i| format!("Member {i:02}")).collect();
+        for (i, name) in many.iter().enumerate() {
+            st.set_member("!club:x", &format!("@m{i}:x"), Some(name), Some("join"), None).unwrap();
+        }
+        for (user, name, is) in [("@owner:x", "Me", "join"), ("@bot:x", "Bridge", "join"), ("@zoe:x", "+1 202 555 0103", "join"), ("@ben:x", "Ben", "join"), ("@ada:x", "ada", "join"), ("@me:x", "me", "join"), ("@gone:x", "Gone", "leave"), ("@asked:x", "Asked", "invite")] {
+            st.set_member("!club:x", user, Some(name), Some(is), (user == "@ben:x").then_some("mxc://x/ben")).unwrap();
+        }
+        let r = Reader { store: &st, owner: "@owner:x".into(), blocked: Default::default(), pictures: true };
+        let is = r.group("!club:x").unwrap();
+        assert_eq!((&is["topic"], &is["member_count"]), (&json!("Every Tuesday\nhttps://example.com"), &json!(65)), "without the bridge, and without those who left");
+        let people = is["people"].as_array().unwrap();
+        assert_eq!(people.len(), 65);
+        assert_eq!(people[0], json!({ "name": "me", "picture": null, "admin": true }));
+        assert_eq!(people[1], json!({ "name": "Ben", "picture": "mxc://x/ben", "admin": true }));
+        assert_eq!((&people[2]["name"], &people[63]["name"]), (&json!("ada"), &json!("+1 202 555 0103")), "numbers after names");
+        assert_eq!(people.iter().filter(|p| p["name"] == "me").count(), 1, "nobody else is called that");
+        let info = r.chat_info("!club:x").unwrap();
+        assert_eq!((&info["member_count"], info["members"].as_array().unwrap().len()), (&json!(65), 50));
+        // A chat that is kept from someone has no people either.
+        let r = Reader { blocked: crate::config::AgentAccess { chats: vec!["!club:x".into()], networks: vec![] }, ..r };
+        assert!(r.group("!club:x").is_err());
     }
 
     #[test]

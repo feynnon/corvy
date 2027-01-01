@@ -30,6 +30,7 @@ import { hearing, reading, tallOne, written } from './written.mjs';
 import { linked } from './links.mjs';
 import { typed } from './typing.mjs';
 import { polling, voting } from './polls.mjs';
+import { grouping, groups, known } from './group.mjs';
 import { asLocked, inSight, lockable, locking, shut } from './locks.mjs';
 import { filtering, letThrough, sorted, space, spacesOf } from './spaces.mjs';
 
@@ -101,7 +102,7 @@ function made(cmd, args) {
     case 'set_workspace': { const c = CHATS.find((x) => x.chat_id === args.chatId); c.workspace = args.workspace; delete c.sorted_by_agent; return null; }
     case 'confirm_workspaces': args.chatIds.forEach((id) => { delete CHATS.find((x) => x.chat_id === id).sorted_by_agent; }); return null;
     case 'list_chats': return letThrough(inSight(CHATS, args), args).filter((c) => !args.query || c.title.toLowerCase().includes(args.query.toLowerCase()));
-    case 'chat': return lockable(cmd, args) ?? { ...asLocked(sorted(CHATS.find((c) => c.chat_id === args.chatId))), members: ['Jonas Weber'] };
+    case 'chat': return lockable(cmd, args) ?? known(args.chatId) ?? { ...asLocked(sorted(CHATS.find((c) => c.chat_id === args.chatId))), member_count: 2, members: ['Jonas Weber'] };
     case 'put': return args.chatIds.map((id) => {
       const c = CHATS.find((x) => x.chat_id === id), { state, snoozed_until } = c;
       c.state = { settle: 'settled', snooze: 'snoozed', mute: 'muted', pin: 'pinned' }[args.how.do] || 'active';
@@ -109,7 +110,7 @@ function made(cmd, args) {
       return { chat_id: id, was: { state, snoozed_until } };
     });
     case 'put_back': args.before.forEach((b) => { const c = CHATS.find((x) => x.chat_id === b.chat_id); c.state = b.was.state; c.snoozed_until = b.was.snoozed_until; }); return null;
-    case 'read_chat': return lockable(cmd, args) ?? slowly.get(args.chatId)?.(args) ?? { chat: { ...asLocked(sorted(CHATS.find((c) => c.chat_id === args.chatId))), members: ['Jonas Weber'] }, messages: withPosted(args.chatId, args.chatId === '!fam:x' ? GROUP : MESSAGES), more_before: false };
+    case 'read_chat': return lockable(cmd, args) ?? slowly.get(args.chatId)?.(args) ?? { chat: { ...asLocked(sorted(CHATS.find((c) => c.chat_id === args.chatId))), member_count: 2, members: ['Jonas Weber'] }, messages: withPosted(args.chatId, args.chatId === '!fam:x' ? GROUP : MESSAGES), more_before: false };
     case 'search': return found || [{ chat_id: '!jonas:x', message_id: '$3', chat: 'Jonas Weber', network: 'linkedin', from: 'Jonas Weber', at: ago(5), text: 'an invite for «Thursday» 15:00' },
       { chat_id: '!jonas:x', message_id: '$note', chat: 'Jonas Weber', network: 'linkedin', from: 'Jonas Weber', at: ago(19), text: 'open until «Thursday»', in_picture: true }]
       .filter((h) => h.text.replace(/[«»]/g, '').toLowerCase().includes(args.query.toLowerCase()) && letThrough(inSight(CHATS, args), args).some((c) => c.chat_id === h.chat_id));
@@ -132,7 +133,7 @@ function made(cmd, args) {
     case 'newest_version': return { version: first.newest, this: '0.1.0' };
     case 'connect': return first.connect(args.bridge);
     case 'react': case 'reactions': return reactor(cmd, args, GROUP);
-    default: return drafting(cmd, args) ?? posting(cmd, args, sent) ?? programming(cmd, args) ?? setting(cmd, args) ?? locating(cmd, args) ?? attaching(cmd, args) ?? recorder(cmd, args) ?? keeping(cmd, args) ?? space(cmd, args, CHATS) ?? lockable(cmd, args) ?? voting(cmd, args) ?? {};
+    default: return drafting(cmd, args) ?? posting(cmd, args, sent) ?? programming(cmd, args) ?? setting(cmd, args) ?? locating(cmd, args) ?? attaching(cmd, args) ?? recorder(cmd, args) ?? keeping(cmd, args) ?? space(cmd, args, CHATS) ?? lockable(cmd, args) ?? voting(cmd, args) ?? groups(cmd, args) ?? {};
   }
 }
 const REAL = process.env.REAL === '1';
@@ -698,7 +699,7 @@ if (!REAL) {
     await click('Lea');
     await title('Lea');
     let now;
-    slowly.set('!fam:x', () => new Promise((done, no) => { now = () => (how === 'fails' ? no('Too late') : done({ chat: { ...CHATS[1], members: [] }, messages: GROUP, more_before: false })); }));
+    slowly.set('!fam:x', () => new Promise((done, no) => { now = () => (how === 'fails' ? no('Too late') : done({ chat: { ...CHATS[1], member_count: 1, members: [] }, messages: GROUP, more_before: false })); }));
     await click('Family');
     while (!now) await page.waitForTimeout(10);
     // What is still to be seen is Lea's: an answer to it stays with her.
@@ -717,7 +718,7 @@ if (!REAL) {
     await title('Family');
     check(!(await page.locator('#quoted .quote').count()), 'nor does it have an answer to someone else’s message');
     // News for a chat you have just left.
-    slowly.set('!fam:x', () => new Promise((done) => { now = () => done({ chat: { ...CHATS[1], members: [] }, messages: GROUP, more_before: false }); }));
+    slowly.set('!fam:x', () => new Promise((done) => { now = () => done({ chat: { ...CHATS[1], member_count: 1, members: [] }, messages: GROUP, more_before: false }); }));
     now = null;
     await page.evaluate(() => { refreshMessages(); });
     while (!now) await page.waitForTimeout(10);
@@ -758,6 +759,7 @@ if (!REAL) {
   await linked({ page, check, out, calls, latest, answers: slowly, family: CHATS[1], open });
   await typed({ page, check, out, calls, latest, answers: slowly, chats: CHATS, open });
   await polling({ page, check, out, answers: slowly, family: CHATS[1], open });
+  await grouping({ page, check, out, answers: slowly, family: CHATS[1], open });
   await sending({ page, check, out, sent, chats: CHATS, open, calls });
   await forwarding({ page, check, out, sent, answers: slowly, chats: CHATS, open });
 

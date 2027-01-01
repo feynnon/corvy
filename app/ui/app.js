@@ -149,6 +149,7 @@ const DRAWINGS = {
   file: 'M4 1.8h5L12.2 5v9.2H4zM9 1.8V5h3.2',
   phone: 'M5 1.8h6a1 1 0 0 1 1 1v10.4a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V2.8a1 1 0 0 1 1-1zM7.2 12h1.6',
   contact: 'M8 2.6a2.6 2.6 0 1 0 0 5.2 2.6 2.6 0 0 0 0-5.2zM3 13.6a5 5 0 0 1 10 0',
+  people: 'M6 3a2.3 2.3 0 1 0 0 4.6A2.3 2.3 0 0 0 6 3zM1.8 13a4.2 4.2 0 0 1 8.4 0M10.4 3.2a2.3 2.3 0 0 1 0 4.2M11.8 9.3A4.2 4.2 0 0 1 14.2 13',
   // What can be done with a chat, see places.js.
   settle: 'M8 1.8a6.2 6.2 0 1 0 0 12.4A6.2 6.2 0 0 0 8 1.8zM5.3 8.2l1.9 1.9 3.6-4',
   going: 'M8 1.8a6.2 6.2 0 1 0 0 12.4A6.2 6.2 0 0 0 8 1.8zM8 4.4V8h2.6',
@@ -727,7 +728,7 @@ async function openChat(id, focus, words) {
   $('chat').replaceChildren(
     el('header', { 'data-tauri-drag-region': 'deep', oncontextmenu: (e) => chatMenu(state.info, e) },
       el('div', { class: 'crumb' }, logo(c.network), el('span', { class: 'on', text: netName(c.network) }), el('span', { class: 'slash', text: '/', 'aria-hidden': 'true' }),
-        el('span', { class: 'named' }, el('span', { class: 'title', title: c.title, text: c.title }), el('span', { id: 'now' })), el('span', { id: 'marks' }), el('span', { id: 'sub' })),
+        el('span', { class: 'named' }, el('span', { class: 'title', title: c.title, text: c.title }), el('span', { id: 'now' })), el('span', { id: 'marks' }), c.kind === 'group' && el('button', { type: 'button', id: 'sub', title: `Group info (${COMMANDS.group.key})`, ...opens((e) => groupInfo.open(state.info, e.currentTarget)) })),
       el('button', { type: 'button', id: 'more', class: 'act', 'aria-label': 'More for this chat', title: 'More', ...opens((e) => chatMenu(state.info, e.currentTarget)) }, drawing('dots'))),
     msgs, el('div', { id: 'toend' }), composer(c));
   Object.assign(state, { messages: data.messages, more: data.more_before });

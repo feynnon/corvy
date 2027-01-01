@@ -400,6 +400,11 @@ and it says so (`votes_missing`): Signal's bridge has none, and WhatsApp's bring
 history only with `extev_polls: true`, which makes polls another kind of event. That is off
 here, and wouldn't help chats that are copied already.
 
+Who **runs a group** is in the power levels of its room: the bridges give an admin 50 or more
+(WhatsApp's creator 75), anyone else 0, and their own bot 9001. `rooms.admins` keeps the ids,
+read once for the rooms that are there (`fill_features`) and then from what changes.
+`Reader::group` gives the window the description and the people (`app/ui/group.js`).
+
 The **map** behind it asks someone outside, unless the user turns the setting `maps` off
 (`map.rs`). The window says which place it shows; Rust
 works out the block of 12 × 12 squares of a fixed grid it is in and loads all of it,

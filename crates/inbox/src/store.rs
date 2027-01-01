@@ -5,6 +5,7 @@
 
 use anyhow::{bail, Result};
 use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::HashSet;
 use std::path::Path;
 
 use crate::bridged;
@@ -46,7 +47,9 @@ CREATE TABLE IF NOT EXISTS rooms (
   -- while it hasn't said.
   files_taken TEXT,
   -- When the bridge made the chat here (ms). What is older came with the history.
-  created INTEGER
+  created INTEGER,
+  -- Who runs a group: their Matrix ids (JSON); NULL while nobody has said.
+  admins TEXT
 );
 
 CREATE TABLE IF NOT EXISTS members (
@@ -377,6 +380,11 @@ fn find_word<'a>(text: &'a str, word: &'a str) -> impl Iterator<Item = usize> + 
     })
 }
 
+/// What `rooms.admins` says.
+pub(crate) fn admins_from(kept: Option<String>) -> HashSet<String> {
+    kept.and_then(|k| serde_json::from_str(&k).ok()).unwrap_or_default()
+}
+
 /// The spaces, and columns that came after the first release of a table.
 fn add_missing(db: &Connection) -> Result<()> {
     let has_in = |db: &Connection, table: &str, column: &str| -> rusqlite::Result<bool> {
@@ -396,6 +404,7 @@ fn add_missing(db: &Connection) -> Result<()> {
         && has_in(db, "rooms", "reactions_only")?
         && has_in(db, "rooms", "files_taken")?
         && has_in(db, "rooms", "created")?
+        && has_in(db, "rooms", "admins")?
         && has_in(db, "workspaces", "space_at")?
         && has_in(db, "spaces", "id")?
         && has_in(db, "events", "missing")?
@@ -445,6 +454,9 @@ fn add_missing(db: &Connection) -> Result<()> {
     }
     if !has_in(&tx, "rooms", "created")? {
         tx.execute_batch("ALTER TABLE rooms ADD COLUMN created INTEGER;")?;
+    }
+    if !has_in(&tx, "rooms", "admins")? {
+        tx.execute_batch("ALTER TABLE rooms ADD COLUMN admins TEXT;")?;
     }
     if !has_in(&tx, "workspaces", "space_at")? {
         tx.execute_batch("ALTER TABLE workspaces ADD COLUMN space TEXT; ALTER TABLE workspaces ADD COLUMN space_at INTEGER;")?;
@@ -560,7 +572,7 @@ impl Store {
         // `field` is never user input: one of a fixed set of column names.
         debug_assert!(matches!(
             field,
-            "name" | "topic" | "avatar" | "network" | "bridge_bot" | "history_token"
+            "name" | "topic" | "avatar" | "network" | "bridge_bot" | "history_token" | "admins"
         ));
         self.db.execute(
             &format!("UPDATE rooms SET {field} = ?2 WHERE room_id = ?1"),
@@ -1190,6 +1202,12 @@ impl Store {
     pub fn files_taken(&self, room: &str) -> Result<Option<String>> {
         let row = self.db.query_row("SELECT files_taken FROM rooms WHERE room_id = ?1", [room], |r| r.get(0)).optional()?;
         Ok(row.flatten())
+    }
+
+    /// Who runs a group, as Matrix ids.
+    pub fn admins(&self, room: &str) -> Result<HashSet<String>> {
+        let row = self.db.query_row("SELECT admins FROM rooms WHERE room_id = ?1", [room], |r| r.get(0)).optional()?;
+        Ok(admins_from(row.flatten()))
     }
 
     /// Stores a reaction. One that is already over stays that way: the app and
@@ -1881,6 +1899,9 @@ mod tests {
         }
         Store::open(&path).unwrap().db.execute_batch("ALTER TABLE rooms DROP COLUMN created").unwrap();
         Store::open(&path).unwrap().set_room_flag("!r:x", "created", 1).unwrap();
+        Store::open(&path).unwrap().db.execute_batch("ALTER TABLE rooms DROP COLUMN admins").unwrap();
+        Store::open(&path).unwrap().set_room_field("!r:x", "admins", Some(r#"["@a:x"]"#)).unwrap();
+        assert!(Store::open(&path).unwrap().admins("!r:x").unwrap().contains("@a:x"));
         // Index from the version before, with reactions already.
         Store::open(&path).unwrap().db.execute_batch("ALTER TABLE rooms DROP COLUMN files_taken").unwrap();
         assert_eq!(Store::open(&path).unwrap().files_taken("!r:x").unwrap(), None);

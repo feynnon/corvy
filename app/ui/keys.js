@@ -33,6 +33,7 @@ const COMMANDS = {
   attach: { key: '⌘O', menu: 'Attach Files…', can: () => takesFiles(), run: () => attach(here(), 'pick') },
   dictate: { key: '⌘D', menu: 'Dictate', can: () => !!here(), run: () => record(true) },
   voice: { key: '⇧⌘D', menu: 'Record Voice Message', can: () => takesVoice(), run: () => record(false) },
+  group: { key: '⌘I', menu: 'Group Info', can: () => chat()?.kind === 'group', run: () => groupInfo.open(chat(), $('sub')?.checkVisibility() ? $('sub') : $('more')) },
   settle: { key: '⌘E', menu: 'Settle', ...onChat('⌘E') },
   snooze: { key: '⌘S', menu: 'Snooze…', ...onChat('⌘S') },
   mute: { key: '⇧⌘M', menu: 'Mute', ...onChat('⇧⌘M') },
@@ -174,7 +175,7 @@ async function menuBar() {
     sub('File', 'CloseWindow'),
     sub('Edit', 'Undo', 'Redo', 'Separator', 'Cut', 'Copy', 'Paste', 'SelectAll', 'Separator', 'search'),
     sub('View', 'all', 'toreply', 'unread', 'official', 'filter', 'Separator', 'space-all', ...spaces().slice(0, 8).map((_, i) => `space-${i + 1}`), 'Separator', 'sidebar', 'Fullscreen'),
-    sub('Chat', 'reply', 'react', 'forward', 'earlier', 'later', 'attach', 'dictate', ...(recordsVoice() ? ['voice'] : []), 'Separator', 'settle', 'snooze', 'mute', 'pin', 'move', 'lock', 'agents', 'Separator', 'next', 'previous'),
+    sub('Chat', 'reply', 'react', 'forward', 'earlier', 'later', 'attach', 'dictate', ...(recordsVoice() ? ['voice'] : []), 'Separator', 'group', 'settle', 'snooze', 'mute', 'pin', 'move', 'lock', 'agents', 'Separator', 'next', 'previous'),
     windows,
   ]) });
   await bar.setAsAppMenu();
@@ -196,6 +197,7 @@ function menuFor(c) {
   say('lock', c?.locked ? 'Unlock Chat' : 'Lock Chat');
   say('agents', c && kept(c) ? 'Let Agents Read It' : 'Keep from Agents');
   inMenu.agents?.setEnabled(COMMANDS.agents.can());
+  inMenu.group?.setEnabled(c?.kind === 'group');
   for (const id of ['reply', 'forward', 'earlier', 'later']) inMenu[id]?.setEnabled(!!c);
   inMenu.dictate?.setEnabled(!!c || !!live);
   inMenu.react?.setEnabled(!!c?.reactions);

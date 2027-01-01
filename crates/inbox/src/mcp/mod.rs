@@ -231,8 +231,8 @@ impl protocol::Tools for Tools {
                     "offset": { "type": "integer", "default": 0 },
                 }), &[]),
             tool("chat_info", "About a chat",
-                "One chat without its messages: members and how much each wrote, first and last message, who sorted it \
-                 and why, whether it is pinned or muted, which reactions it takes. history_complete false: older messages \
+                "One chat without its messages: what a group is about (topic), members, how much each wrote and who is an admin, \
+                 first and last message, who sorted it and why, whether it is pinned or muted, which reactions it takes. history_complete false: older messages \
                  are still being loaded, so counts will change.",
                 json!({
                     "chat_id": { "type": "string" },

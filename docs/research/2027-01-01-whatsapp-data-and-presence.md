@@ -51,8 +51,8 @@ the note on sent, delivered and read. "–" means nothing to do.
 | Messages, replies, reactions, edits, deletions, voice messages, new files | yes | yes | yes | – |
 | Messages from before linking | about a year if asked, 3 months if not; not every chat is complete ([help](https://faq.whatsapp.com/653480766448040)) | yes | asks for the year, up to 5,000 a chat | – |
 | Old files | no, see below | no | says what is missing | can't be done |
-| Votes in a poll | yes | yes | no | read and show them |
-| Link previews | yes | yes (`com.beeper.linkpreviews`) | no | show them |
+| Votes in a poll | yes, old ones too | new ones; old ones only while the history is copied, and only with `extev_polls: true` (`convertHistorySyncPollVotes`), which is off: none came | new ones, since this note; an old poll says that its votes are on the phone | – |
+| Link previews | yes | yes (`com.beeper.linkpreviews`) | yes, since this note | – |
 | View once | not to web-class devices since November 2026 ([Baileys #2930](https://github.com/WhiskeySockets/Baileys/issues/2930)) | a line | a line | can't be done |
 | Disappearing messages | yes | deletes them in time | they go; the timer isn't shown | show the timer |
 | Live location | only the start | only the start | only the start | can't be done |
@@ -62,12 +62,12 @@ the note on sent, delivered and read. "–" means nothing to do.
 | Muted chats | yes | yes | yes | – |
 | Pinned chats, marked as unread | yes | yes | no, pins of its own | read them |
 | Archived chats | yes | off (`archive_tag`) | no | a setting and some code |
-| **Chats locked with a code** | yes, with a mark (`lock`) | the chat, **not the mark** | **like any other chat, for agents too** | keep agents out by hand |
+| **Chats locked with a code** | yes, with a mark (`lock`) | the chat, **not the mark** | since this note it can lock chats itself; one locked on the phone is **like any other, for agents too** | pass the mark on from a start program of our own |
 | Restricted chats | phone only ([help](https://faq.whatsapp.com/715385484388016)) | a notice | a notice | can't be done |
 | Names, profile pictures | yes, if visible | yes | yes | – |
 | About text, a business's address and hours | yes (`GetUserInfo`, `GetBusinessProfile`) | no | no | change the bridge |
 | Group members | yes | yes | yes | – |
-| Group description, admins | yes | yes | description for agents only | show them |
+| Group description, admins | yes | yes | yes, since this note | – |
 | Communities | yes | yes | their groups and comments | – |
 | Channels | yes | yes | left out on purpose (`is_feed`) | – |
 | Status | yes | off in our config | no | a setting and a view |
@@ -86,7 +86,7 @@ WhatsApp Web fails on the same pictures
 ## What there is: Signal
 
 Messages, reactions, edits, deletions, files, stickers and polls (without the votes) as above; files only from about the last 45 days
-before linking; calls as notices; members of groups, admins not shown.
+before linking; calls as notices; members of groups and who runs them.
 
 - **Typing arrives without any side effect**, if both sides have it turned on
   ([help](https://support.signal.org/hc/articles/360020798451-Typing-Indicators)). The bridge passes it on

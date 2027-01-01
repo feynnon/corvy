@@ -30,8 +30,8 @@ function app() {
   const boat = chats[0];
   const answers = {
     list_chats: () => [9, () => world.chats.map((c) => ({ ...c }))],
-    read_chat: () => [20, () => ({ chat: { ...boat, members: people }, messages: world.messages.slice(world.long ? 0 : -80).map((m) => ({ ...m })), more_before: !world.long })],
-    chat: () => [4, () => ({ ...boat, members: people })],
+    read_chat: () => [20, () => ({ chat: { ...boat, member_count: 5, members: people }, messages: world.messages.slice(world.long ? 0 : -80).map((m) => ({ ...m })), more_before: !world.long })],
+    chat: () => [4, () => ({ ...boat, member_count: 5, members: people })],
     status: () => [4, () => ({ networks: [{ network: 'whatsapp', chats: 300, unread: 9, chats_still_loading_history: 3 }], workspaces: [], to_review: 0, last_sync: iso(Date.now()), agent_access: { networks: [], chats: [] }, notices: [], records_voice: true })],
     reactions: () => [4, () => ({ reactions: {}, failed: [] })],
     react: ({ emoji }) => [40, () => [{ emoji, from: 'me' }]],
@@ -226,6 +226,22 @@ const voted = async () => {
   return all;
 };
 await measure('a vote, while the index says nothing', voted, { whole: 'vote' });
+
+// What a group is about, while nothing answers.
+await start();
+await page.evaluate(() => { world.silent = true; });
+const told = async () => {
+  const all = [];
+  for (let i = 0; i < TIMES; i++) {
+    await page.evaluate(() => { window.next = pressing.next('mousedown', () => (document.querySelector('.groupinfo .name') ? 'group' : '')); });
+    await pause(20 + Math.random() * 60);
+    await page.locator('#sub').click();
+    all.push(await page.evaluate(() => window.next));
+    await page.keyboard.press('Escape');
+  }
+  return all;
+};
+await measure('what a group is about, while the index says nothing', told, { whole: 'group' });
 
 // The card of a voice message, and a word taken back on it, while nothing answers.
 await start();

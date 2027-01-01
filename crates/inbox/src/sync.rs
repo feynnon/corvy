@@ -165,6 +165,13 @@ fn reactions_in(features: &Value) -> (i64, Option<Vec<String>>) {
     (features["reaction_count"].as_i64().filter(|n| *n > 0).unwrap_or(99), only)
 }
 
+/// Who runs a group, from who may do what in its room: the bridges give an admin 50 or more
+/// and everyone else 0. Their own bot has more than anyone; whoever reads this leaves it out.
+fn admins_in(levels: &Value) -> String {
+    let users = levels["users"].as_object().into_iter().flatten();
+    serde_json::json!(users.filter(|(_, level)| level.as_i64().is_some_and(|l| l >= 50)).map(|(user, _)| user).collect::<Vec<_>>()).to_string()
+}
+
 impl<'a> Indexer<'a> {
     /// Applies a state event (from `state` or the timeline).
     pub(crate) fn apply_state(&self, room: &str, ev: &Value) -> Result<()> {
@@ -203,6 +210,7 @@ impl<'a> Indexer<'a> {
                     self.store.is_chat(room, chat, s(&c["channel"]["fi.mau.receiver"]))?;
                 }
             }
+            "m.room.power_levels" => self.store.set_room_field(room, "admins", Some(&admins_in(c)))?,
             "com.beeper.room_features" => {
                 let (each, only) = reactions_in(c);
                 self.store.set_reactions_allowed(room, each, only.as_deref())?;
@@ -493,22 +501,23 @@ impl<'a> Indexer<'a> {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Which chat of its network each room is, when it was made here, and which reactions, files
-    /// and voice messages it takes, once (`voice_taken` was that without the first two): after
-    /// that only changes are sent. All rooms together take about a second.
+    /// Which chat of its network each room is, when it was made here, who runs it, and which
+    /// reactions, files and voice messages it takes, once (`voice_taken` and `created_known` were
+    /// that without some of it): after that only changes are sent. All rooms together take about
+    /// a second.
     fn fill_features(&self, client: &Client) -> Result<()> {
-        if self.store.get_state("created_known")?.is_some() {
+        if self.store.get_state("admins_known")?.is_some() {
             return Ok(());
         }
-        self.each_chat("the reactions and files", self.all_chats()?, |room| {
+        self.each_chat("the reactions, files and admins", self.all_chats()?, |room| {
             for ev in client.state(room)?.as_array().into_iter().flatten() {
-                if matches!(s(&ev["type"]), Some("m.bridge" | "com.beeper.room_features" | "m.room.create")) {
+                if matches!(s(&ev["type"]), Some("m.bridge" | "com.beeper.room_features" | "m.room.create" | "m.room.power_levels")) {
                     self.apply_state(room, ev)?;
                 }
             }
             Ok(())
         })?;
-        self.store.set_state("created_known", "1")
+        self.store.set_state("admins_known", "1")
     }
 
     /// Which chats are muted, once: after that only changes are sent.
@@ -886,7 +895,8 @@ mod tests {
                     ("200 OK", r#"{"joined":{"@b:x":{"display_name":"Ada","avatar_url":"mxc://x/1"}}}"#)
                 } else {
                     ("200 OK", r#"[{"type":"com.beeper.room_features","state_key":"y","content":{"reaction":2,"reaction_count":1,"file":{"m.file":{"mime_types":{"*/*":2}}}}},
-                        {"type":"m.room.create","state_key":"","origin_server_ts":500,"content":{}}]"#)
+                        {"type":"m.room.create","state_key":"","origin_server_ts":500,"content":{}},
+                        {"type":"m.room.power_levels","state_key":"","content":{"users":{"@bot:x":9001,"@b:x":75,"@c:x":50,"@d:x":0},"events_default":50}}]"#)
                 };
                 write!(conn.get_mut(), "HTTP/1.1 {code}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             }
@@ -900,7 +910,7 @@ mod tests {
 
         let gone = Client::new("http://127.0.0.1:1", "token");
         assert!(ix.fill_features(&gone).is_err() && ix.fill_pictures(&gone).is_err());
-        assert_eq!((st.get_state("created_known").unwrap(), st.get_state("member_pictures").unwrap()), (None, None), "again in the next round");
+        assert_eq!((st.get_state("admins_known").unwrap(), st.get_state("member_pictures").unwrap()), (None, None), "again in the next round");
 
         ix.fill_features(&client).unwrap();
         ix.fill_pictures(&client).unwrap();
@@ -908,9 +918,10 @@ mod tests {
         assert_eq!((st.files_taken("!a:x").unwrap(), st.files_taken("!b:x").unwrap().is_some()), (None, true));
         let made: Option<i64> = st.db.query_row("SELECT created FROM rooms WHERE room_id = '!b:x'", [], |r| r.get(0)).unwrap();
         assert_eq!(made, Some(500));
+        assert_eq!(st.admins("!b:x").unwrap(), ["@bot:x", "@b:x", "@c:x"].map(String::from).into(), "who runs it");
         let faces: i64 = st.db.query_row("SELECT count(*) FROM members WHERE room_id = '!b:x' AND avatar IS NOT NULL", [], |r| r.get(0)).unwrap();
         assert_eq!(faces, 1);
-        assert!(st.get_state("created_known").unwrap().is_some() && st.get_state("member_pictures").unwrap().is_some());
+        assert!(st.get_state("admins_known").unwrap().is_some() && st.get_state("member_pictures").unwrap().is_some());
     }
 
     /// The server tells a chat's history backwards; pictures sent together,

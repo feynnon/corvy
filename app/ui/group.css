@@ -1,0 +1,16 @@
+/* What a group is about and who is in it (group.js), as in WhatsApp's "Group info". */
+.groupinfo { width: 312px; max-height: min(560px, 100vh - 32px); padding: 16px 12px 8px; overflow: hidden auto; outline: none; user-select: text; }
+.groupinfo .top { display: flex; flex-direction: column; align-items: center; text-align: center; }
+.groupinfo .top .avatar { width: 72px; height: 72px; margin-bottom: 10px; font-size: var(--size-count); }
+.groupinfo .top .name { max-width: 100%; font-size: var(--size-title); font-weight: 600; line-height: 20px; overflow-wrap: anywhere; }
+.groupinfo .how { color: var(--muted); font-size: var(--size-small); line-height: 18px; }
+.groupinfo .about:not(:empty) { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.groupinfo .words { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 18px; }
+.groupinfo .words.cut { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+.groupinfo .rest { all: unset; height: 24px; color: var(--accent); font-weight: 500; line-height: 24px; }
+.groupinfo .rest[hidden] { display: none; }
+.groupinfo .rest:hover { text-decoration: underline; text-underline-offset: 3px; }
+.groupinfo .people { box-sizing: content-box; margin-top: 12px; padding-top: 6px; border-top: 1px solid var(--line); }
+.groupinfo .person { display: flex; align-items: center; gap: 10px; height: 40px; }
+.groupinfo .person .avatar { width: 28px; height: 28px; font-size: var(--size-tiny); }
+.groupinfo .person .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

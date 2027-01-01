@@ -234,16 +234,19 @@ kbd.hold { display: none; }
 .app.narrow .chat header { padding-left: 128px; }
 .crumb { display: flex; align-items: center; gap: 8px; min-width: 0; white-space: nowrap; }
 .crumb .network { width: 20px; height: 20px; font-size: var(--size-small); }
-.crumb .on, .crumb #sub { flex-shrink: 0; color: var(--muted); }
+.crumb .on { flex-shrink: 0; color: var(--muted); }
 .crumb .slash { color: var(--edge); }
 .crumb .title { overflow: hidden; text-overflow: ellipsis; font-size: var(--size-title); font-weight: 600; }
-.crumb #sub { font-size: var(--size-small); }
+/* The people of a group: a click says who they are (group.js). */
+.crumb button { all: unset; flex-shrink: 0; height: 24px; color: var(--muted); font-size: var(--size-small); line-height: 24px; }
+.crumb button:empty { display: none; }
+.crumb button:hover { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
 .crumb .tag { max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
 /* What is not as usual about this chat (drawHead). */
 #marks { flex-shrink: 0; display: flex; align-items: center; gap: 8px; color: var(--muted); }
 #marks:empty { display: none; }
 #marks .mark { display: flex; align-items: center; gap: 4px; font-size: var(--size-small); }
-@container chat (max-width: 560px) { .crumb #sub, #marks .time { display: none; } }
+@container chat (max-width: 560px) { .crumb button, #marks .time { display: none; } }
 @container chat (max-width: 480px) { .crumb :is(.on, .slash) { display: none; } }
 /* One column in the middle. What scrolls away fades out below the header. */
 .msgs { --room: max(20px, calc((100% - 696px) / 2)); flex: 1; overflow-y: auto; padding: 20px var(--room) 16px; display: flex; flex-direction: column; -webkit-mask-image: linear-gradient(transparent, #000 20px); mask-image: linear-gradient(transparent, #000 20px); }

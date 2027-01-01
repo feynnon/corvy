@@ -243,7 +243,8 @@ function chatMenu(c, at) {
   at.preventDefault?.();
   const from = spot(at);
   const now = { unpin: 'Pinned', unmute: 'Muted', front: upper(c.snoozed_until ? until(c.snoozed_until) : standing(c)) };
-  const rows = ALL[standing(c)].map((what) => ({ text: label(what, c), hint: now[what], about: PUTS[what].about, key: PUTS[what].key, sign: what, run: () => act(what, c, from) }));
+  const rows = c.kind === 'group' ? [{ text: 'Group info', hint: c.member_count > 1 ? groupInfo.count(c) : null, key: COMMANDS.group.key, sign: 'people', run: () => groupInfo.open(c, from) }, null] : [];
+  rows.push(...ALL[standing(c)].map((what) => ({ text: label(what, c), hint: now[what], about: PUTS[what].about, key: PUTS[what].key, sign: what, run: () => act(what, c, from) })));
   rows.push(null, { text: 'Move to…', hint: `In ${spaceName(c.workspace)}`, key: COMMANDS.move.key, sign: 'move', run: () => moveMenu(c, from) });
   rows.push({ text: c.locked ? 'Unlock chat' : 'Lock chat', sign: c.locked ? 'unlock' : 'lock', about: words(c.locked ? 'about-unlock' : 'about-lock').text, run: () => locks.put(c, !c.locked) });
   // A network that is kept from agents as a whole is not changed for one chat.
@@ -393,14 +394,14 @@ const rowOfChat = (id) => document.querySelector(`#chats .row[data-id="${CSS.esc
 // Everything else, and every change, is in the menu.
 function drawHead(c) {
   const where = standing(c), all = access().networks.includes(c.network);
-  const people = c.kind === 'group' && c.members.length ? `${c.members.length + 1} people` : '';
+  const people = c.member_count > 1 ? groupInfo.count(c) : '';
   const drawn = [people, where, c.snoozed_until, spaceName(c.workspace), kept(c), all, !!c.locked, !!c.reactions, !!c.files, !!c.voice && recordsVoice()].join();
   const same = state.info?.chat_id === c.chat_id && $('marks').dataset.drawn === drawn;
   state.info = c;
   drawToEnd();
   if (same) return;
   $('marks').dataset.drawn = drawn;
-  $('sub').textContent = people;
+  if ($('sub')) $('sub').textContent = people; // only a group has it
   const mark = (sign, name, about, text) => el('span', { class: 'mark', role: 'img', 'aria-label': name, title: about ? `${name}\n${about}` : name }, drawing(sign), text && el('span', { class: 'time', text }));
   $('marks').replaceChildren(...[
     c.workspace !== 'private' && el('span', { class: 'tag', text: spaceName(c.workspace), title: `In ${spaceName(c.workspace)}` }),

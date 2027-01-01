@@ -169,6 +169,12 @@ fn chat(chat_id: String) -> Res {
     with_reader(|r| if r.hides(&chat_id, None)? { Ok(json!({ "shut": true })) } else { r.chat_info(&chat_id) })
 }
 
+/// What a group is about and who is in it (`Reader::group`).
+#[tauri::command(async)]
+fn group(chat_id: String) -> Res {
+    with_reader(|r| r.group(&chat_id))
+}
+
 /// Settles, snoozes, mutes or pins chats, or takes that back. Returns where
 /// they were, for `put_back`.
 #[tauri::command(async)]
@@ -996,6 +1002,7 @@ fn main() {
             react,
             reactions,
             vote,
+            group,
             set_agent_access,
             locked::open_locked,
             locked::close_locked,

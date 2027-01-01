@@ -90,6 +90,7 @@ numbers of the first nine chats.
 | All chats, Needs reply, Unread, Official mail | ⇧⌘A, ⇧⌘R, ⇧⌘U, ⇧⌘O |
 | Filter: these four, a space and a network, also together | ⇧⌘F |
 | All spaces, or one: the first, the second, up to the eighth | ⌥⌘1, ⌥⌘2 to ⌥⌘9 |
+| What the open group is about, and who is in it | ⌘I |
 | Move the open chat to another space | ⌥⌘M, then its number, or N for a new one |
 | Show or hide the sidebar | ⌘B |
 | Settings | ⌘, |
@@ -342,6 +343,12 @@ Signal you vote with a click and take your vote back with another. **View votes*
 who chose what. A vote is a message in your name, so only you can give one; agents read
 the poll and its votes as `poll`. Asking one yourself needs your phone, and so does seeing
 who had voted before your chats were copied here.
+
+## Groups
+
+A click on the people beside a group's name, or **Group info** in its menu (⌘I), shows what
+somebody wrote about the group and who is in it: you first, then the admins, then the others.
+Agents get the same from `chat_info`. Changing any of it needs your phone.
 
 ## Places
 
