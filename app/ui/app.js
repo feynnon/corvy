@@ -375,7 +375,7 @@ function chatRow(c, anywhere) {
   // In a group, who wrote it; the notices of a bridge have no author.
   const from = c.unsent ? c.unsent : last.kind === 'notice' || !text ? '' : last.from === 'me' ? 'You: ' : c.kind === 'group' && last.from ? firstName(last.from) + ': ' : '';
   const away = anywhere && { snoozed: 'snooze', muted: 'mute', settled: 'settle' }[c.state];
-  const unread = c.unread && c.state !== 'muted';
+  const unread = c.unread && c.state !== 'muted', typed = !anywhere && typing.line(c);
   return el('div', { class: 'row' + (unread ? ' unread' : ''), 'aria-current': state.chat === c.chat_id, 'data-id': c.chat_id, 'data-state': c.state || 'active', oncontextmenu: (e) => chatMenu(c, e) },
     el('button', { class: 'main', type: 'button', onclick: () => openChat(c.chat_id) },
       el('div', { class: 'portrait' }, face('row ' + c.chat_id, c.title, c.picture), logo(c.network)),
@@ -385,7 +385,7 @@ function chatRow(c, anywhere) {
           !state.space && c.workspace !== 'private' ? el('span', { class: 'tag', text: spaceName(c.workspace) }) : null,
           away || c.state === 'pinned' ? drawing(away || 'pin') : null,
           el('span', { class: 'time', text: c.snoozed_until ? until(c.snoozed_until, true) : when(c.woke_at || c.last_activity) })),
-        el('div', { class: 'prev' }, from ? el('span', { class: c.unsent ? 'from bad' : 'from', text: from }) : null, drawing(last.kind), el('span', { class: 'text', text }),
+        el('div', { class: 'prev' }, ...(typed ? [el('span', { class: 'typed', text: typed })] : [from ? el('span', { class: c.unsent ? 'from bad' : 'from', text: from }) : null, drawing(last.kind), el('span', { class: 'text', text })]),
           unread ? el('span', { class: 'fresh' }, el('span', { class: 'eye' }), `${c.unread} new`) : null))),
     rowActs(c));
 }
@@ -393,7 +393,7 @@ function chatRow(c, anywhere) {
 // What the row of a chat was, if nothing on it is another.
 function rowOf(c) {
   const id = 'row ' + c.chat_id, on = String(state.chat === c.chat_id);
-  const row = chatRows.get(id, [signOf(c), when(c.woke_at || c.last_activity), state.space, spaceName(c.workspace), faceFailed(id)].join(), () => chatRow(c));
+  const row = chatRows.get(id, [signOf(c), when(c.woke_at || c.last_activity), state.space, spaceName(c.workspace), faceFailed(id), typing.line(c)].join(), () => chatRow(c));
   if (row.getAttribute('aria-current') !== on) row.setAttribute('aria-current', on);
   return row;
 }
@@ -656,7 +656,7 @@ function drawMessages() {
   end = null;
   $('msgs').classList.toggle('faces', !onlyWriter(state.messages));
   const more = state.more && bubbles.get('more', '', () => el('div', { class: 'more' }, el('button', { class: 'btn', type: 'button', text: 'Older messages', onclick: loadOlder })));
-  bubbles.put($('msgs'), [...(more ? [more] : []), ...withDays(withSent(state.messages))]);
+  bubbles.put($('msgs'), [...(more ? [more] : []), ...withDays(withSent(state.messages)), ...typing.dots()]);
   textCard.follow();
   frameQuoted();
 }
@@ -664,7 +664,7 @@ function drawMessages() {
 function drawSent() {
   if (end?.of !== state.messages) { drawMessages(); return; }
   const { node } = end;
-  bubbles.put($('msgs'), withDays(withSent(state.messages), end), node);
+  bubbles.put($('msgs'), [...withDays(withSent(state.messages), end), ...typing.dots()], node);
 }
 
 const grip = () => el('div', { class: 'grip', 'data-tauri-drag-region': true });
@@ -698,7 +698,7 @@ async function openChat(id, focus, words) {
   $('chat').replaceChildren(
     el('header', { 'data-tauri-drag-region': 'deep', oncontextmenu: (e) => chatMenu(state.info, e) },
       el('div', { class: 'crumb' }, logo(c.network), el('span', { class: 'on', text: netName(c.network) }), el('span', { class: 'slash', text: '/', 'aria-hidden': 'true' }),
-        el('span', { class: 'title', title: c.title, text: c.title }), el('span', { id: 'marks' }), el('span', { id: 'sub' })),
+        el('span', { class: 'named' }, el('span', { class: 'title', title: c.title, text: c.title }), el('span', { id: 'now' })), el('span', { id: 'marks' }), el('span', { id: 'sub' })),
       el('button', { type: 'button', id: 'more', class: 'act', 'aria-label': 'More for this chat', title: 'More', ...opens((e) => chatMenu(state.info, e.currentTarget)) }, drawing('dots'))),
     msgs, el('div', { id: 'toend' }), composer(c));
   Object.assign(state, { messages: data.messages, more: data.more_before });
@@ -917,6 +917,8 @@ function rested() {
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) rested(); });
 listen('index-changed', changed);
+listen('typing', ({ payload }) => typing.told(payload));
+typing.seen();
 listen('programs', programs.load);
 programs.load();
 startKeys();

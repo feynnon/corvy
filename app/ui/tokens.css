@@ -36,6 +36,7 @@
   --new-ink: light-dark(#805800, #ffd257);   /* "2 new" in the list */
   --new-line: light-dark(#a87400, #ffd257);  /* the line above new messages */
   --new-text: #171a30;                       /* on it, and the ring around it */
+  --now: light-dark(#19703f, #6fd39a);       /* right now: somebody is typing */
   --alert: light-dark(#b3372a, #ff9c8c);     /* something went wrong */
   --hit: light-dark(#d5dbff, #414c9c);       /* a word that was found */
   --shade: rgb(0 0 0 / .55);                 /* on a picture, below white */

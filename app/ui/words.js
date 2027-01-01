@@ -250,6 +250,12 @@ const WORDS = {
   'command-failed': ['you clicked Set up', 'click Try again', 'The command corvy couldn’t be set up.'],
   'command-there': ['the page doesn’t know yet', 'nothing', 'Your agents can change {what} too, with the command corvy.'],
 
+  // --- who is typing, below the name of the chat and in the list (typing.js) ---
+  'typing': ['somebody is typing, in a chat with one person or nobody knows who', 'wait for what they write', 'typing…'],
+  'typing-one': ['somebody is typing in a group', 'wait for what they write', '{who} is typing…'],
+  'typing-two': ['two are typing in a group', 'wait for what they write', '{one} and {other} are typing…'],
+  'typing-more': ['more than two are typing in a group', 'wait for what they write', '{n} people are typing…'],
+
   // --- in the chat (things.js, map.js, viewer.js, location.js) ---
   'map-failed': ['a map couldn’t be loaded', 'check the connection', 'The map couldn’t be loaded.'],
   'map-loading': ['a map is being loaded', 'wait', 'Loading the map…'],

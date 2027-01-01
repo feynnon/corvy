@@ -48,6 +48,7 @@ pub mod sync;
 pub mod terminal;
 #[cfg(test)]
 mod turns;
+pub mod typing;
 pub mod video;
 pub mod voice;
 /// Built on kqueue, and only the window needs it.

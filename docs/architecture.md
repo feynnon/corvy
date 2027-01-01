@@ -180,6 +180,14 @@ corrections you take back in a voice message and your own reactions, and the
 commands below what the app would. If the
 indexer is not running, `inbox mcp` runs one sync pass itself before answering.
 
+**Who is typing** (`typing.rs`, in the app `src-tauri/src/typing.rs`) isn't in the index
+and agents don't hear of it: it is over in seconds. While the window can be seen, the app
+long-polls `/sync` itself with a filter that lets only `m.typing` through, and tells the
+window who it is. This asks no network for anything. The networks send it by
+themselves, WhatsApp only while the user counts as online there. The bridges take it back
+after 15 seconds at the latest, but the server passes that on only with the next thing
+that happens, so the window forgets it by itself after 18.
+
 **Contacts** (`contacts.rs`) are worked out when asked for, from the members and
 messages in the index and from the address books in the WhatsApp and Signal bridges'
 databases, which are only opened for reading. Nothing of it is stored, and no network

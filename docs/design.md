@@ -34,7 +34,8 @@ rule.
 - Quieter text takes `--soft` or `--muted`, not `opacity`: the times in your own
   messages had 3.1 to 1 that way.
 - One meaning each: `--new` new, `--accent` can be clicked or has the keyboard,
-  `--alert` went wrong, `--hit` found.
+  `--alert` went wrong, `--hit` found, `--now` is going on right now: somebody is
+  typing. It is a green, as in WhatsApp, and only words have it.
 
 ✓ the golden eye and "2 new" in a row, a blue Send
 ✗ a gold Send, a red pill for unread
@@ -114,6 +115,7 @@ decision, 2026-12-29). Colours, gold, signs, icon and logos stay Corvy's.
 | buttons of a row | their words, without keys: ⌘E is for the open chat, and its menu shows it. A click beside them opens the chat |
 | header | logo and network, a slash, the chat's name, what is not as usual about it, the people; at the right "…". No other button and no keys |
 | what is not as usual | beside the name in the header, in `--muted`, without a frame: the tag of its space, a pin, a crossed bell, a clock with the time, a tick, a crossed robot (kept from agents), the first five as in the list. Each has its name in a hint and for VoiceOver. An active chat in Private that agents may read has none |
+| who is typing | below the chat's name, in 11 and `--now`: "typing…", in a group "Ben is typing…", "Ben and Paula are typing…", "3 people are typing…". In the list the same words stand where the last message was. In the chat a bubble as high as a message of one line, with three dots of 6 in `--muted`, in a group with the face beside it. As in WhatsApp, and the same on every network. The name stays in its place, no row moves, and the message comes where the dots were, in the same frame (`app/ui/typing.js`) |
 | messages | each in a bubble with corners of 16, at most three quarters wide, the time in the lower right corner: theirs at the left on `--bubble` with a `--line`, yours at the right on `--me`. The first of a few has a corner of 4 towards the one who wrote it; the next one of the same person follows 3 below, however much later, until somebody else writes or a day begins: then 12 |
 | link in a text | the address as it stands there, in `--accent`, in your own bubble in its ink, with a thin line below it at 45 % of that; the same below a picture, on the card and in the large picture. It breaks wherever the line ends and makes no bubble wider. Only what is certain is one: an address with letters that look like others stays text. No preview. A right click copies it, in the menu of the message |
 | who wrote it | where several people write: a face of 30 beside the first bubble, the name at the top in it. With one person neither, the header says it; what the network itself says has its name |
@@ -332,6 +334,9 @@ Something moves only as the answer to a click, to show where a thing went: a
 button that comes back from a press in `--quick`, a row that leaves in `--leave`.
 Opening a chat has no effect, and grounds and colours change at once.
 With reduced motion both are 0 and nothing gives way (`tokens.css` does that).
+
+One thing moves by itself, because it stands for something that is going on: the three
+dots while somebody is typing. They stand still with reduced motion.
 
 ✓ a settled row slides out, the rows below close up
 ✗ messages that fade in, a badge that pulses, a ground that comes slowly

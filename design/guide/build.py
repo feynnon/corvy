@@ -73,7 +73,7 @@ ABOUT = re.findall(r'^  --([\w-]+): (?:light-dark\(#|#)[^;]+;(?:\s*/\* (.+?) \*/
 GERMAN = {'side': 'Spalte mit den Chats', 'bg': 'Knöpfe mit Rand', 'pane': 'der offene Chat', 'bubble': 'Antwortfeld, Sprachnachricht', 'float': 'Menüs', 'float-line': 'Rand von Menüs', 'new-ink': '„2 new“ in der Liste', 'me': 'was du schreibst, der eine blaue Knopf', 'me-over': 'dieser Knopf unter dem Zeiger', 'hover': 'unter dem Zeiger',
           'active': 'der offene Chat', 'chip': 'Schildchen, Knopfgruppen', 'chip-on': 'der gedrückte Knopf darin', 'text': 'Namen, Nachrichten', 'soft': 'zweite Zeile, Zeichen', 'muted': 'Uhrzeiten, Zahlen, Hinweise', 'me-text': 'deine Nachrichten',
           'me-soft': 'Uhrzeit in deinen Nachrichten', 'line': 'zwischen Flächen', 'edge': 'Rand von Feldern in Menüs, ausgeschalteter Schalter', 'accent': 'was man anklicken kann, Tastatur-Ring', 'new': 'neu für dich, sonst nichts',
-          'new-line': 'Linie über neuen Nachrichten', 'new-text': 'Zahl auf Gold', 'alert': 'etwas ging schief', 'hit': 'gefundenes Wort',
+          'new-line': 'Linie über neuen Nachrichten', 'new-text': 'Zahl auf Gold', 'now': 'gerade jetzt: jemand schreibt', 'alert': 'etwas ging schief', 'hit': 'gefundenes Wort',
           'map-land': 'Land', 'map-green': 'Wald, Park', 'map-plaza': 'Platz', 'map-water': 'Wasser', 'map-house': 'Haus', 'map-road': 'Straße', 'map-main': 'große Straße', 'map-edge': 'Rand der Straßen',
           'map-rail': 'Bahn', 'map-border': 'Grenze', 'map-ink': 'Namen auf der Karte', 'map-ink-green': 'Name eines Parks', 'map-ink-water': 'Name eines Gewässers'}
 sw = lambda c: f'<span class="sw-in"><span class="sw" style="--c: {c}"></span></span><code>{c}</code>'
