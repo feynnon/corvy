@@ -27,18 +27,33 @@ window.pressing = (() => {
   // Timers of a window nobody sees go off once a second.
   const pause = (ms) => new Promise((r) => { const end = performance.now() + ms, look = () => (performance.now() < end ? soon(look) : r()); if (document.hidden) look(); else setTimeout(r, ms); });
 
+  // All of a message can be read: nothing of it is see-through, and what the end of the
+  // chat cuts off of it lies over the field, in the same place (glide.js). Of one higher
+  // than the chat you see the end.
+  const inSight = (bubble) => {
+    const msgs = document.getElementById('msgs').getBoundingClientRect(), { top, bottom, left, height } = bubble.getBoundingClientRect();
+    for (let e = bubble; e; e = e.parentElement) { const s = getComputedStyle(e); if (s.opacity !== '1' || s.visibility !== 'visible') return false; }
+    if (top < msgs.top - 1 && height <= msgs.height) return false;
+    if (bottom <= msgs.bottom + 1) return true;
+    return bottom <= innerHeight && [...document.querySelectorAll('.lifted > *')].some((e) => {
+      const r = e.getBoundingClientRect();
+      return Math.abs(r.top - top) < 1 && Math.abs(r.bottom - bottom) < 1 && Math.abs(r.left - left) < 1 && bubble.textContent.startsWith(e.textContent) && getComputedStyle(e).opacity === '1';
+    });
+  };
+
   // After ↩ the message is the last in the chat and in sight, the field is empty,
   // and the chat shows it in the list, on top unless others are pinned there. A chat
   // you muted, snoozed or settled stays in its group, whatever you write: while that is
   // closed it has no row, before or after. One that settled by itself comes back.
+  const flat = (t) => t.replace(/\s+/g, ' ');
   const shows = (chat, text) => {
     const its = () => document.querySelector(`#chats .row[data-id="${CSS.escape(chat)}"]`);
     const inList = !!its() || !!state.chats?.find((c) => c.chat_id === chat)?.settled_itself;
     return () => {
-      const box = document.getElementById('reply'), last = [...document.querySelectorAll('#msgs .msg')].at(-1), msgs = document.getElementById('msgs').getBoundingClientRect();
+      const box = document.getElementById('reply'), last = [...document.querySelectorAll('#msgs .msg')].at(-1);
       const row = its(), first = document.querySelector('#chats .row:not([data-state=pinned])');
-      return [last?.textContent.includes(text) && 'bubble', last?.getBoundingClientRect().bottom <= msgs.bottom + 1 && 'in sight', !box.value && !box.disabled && 'empty field',
-        (inList ? row?.textContent.includes(text) && (row === first || row.dataset.state !== 'active') : !row) && 'list'].filter(Boolean).join(', ');
+      return [last?.textContent.includes(text) && 'bubble', last && inSight(last) && 'in sight', !box.value && !box.disabled && 'empty field',
+        (inList ? flat(row?.textContent || '').includes(flat(text)) && (row === first || row.dataset.state !== 'active') : !row) && 'list'].filter(Boolean).join(', ');
     };
   };
 
@@ -82,5 +97,5 @@ window.pressing = (() => {
     }
     return { ...says, ...(hidden ? { not_drawn: 'the screen is locked' } : {}) };
   }
-  return { LIMIT, NOTICED, next, shows, write, judge, run };
+  return { LIMIT, NOTICED, next, inSight, shows, write, judge, run };
 })();

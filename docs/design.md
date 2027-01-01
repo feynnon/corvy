@@ -341,12 +341,22 @@ the rest.
 Something moves only as the answer to a click, to show where a thing went: a
 button that comes back from a press in `--quick`, a row that leaves in `--leave`.
 Opening a chat has no effect, and grounds and colours change at once.
-With reduced motion both are 0 and nothing gives way (`tokens.css` does that).
+With reduced motion all of them are 0 and nothing gives way (`tokens.css` does that).
+
+One thing else moves: the end of a chat, when something comes there, so that what you were
+reading doesn't jump away. Everything is in its place at once, and each row glides there
+from where you saw it, 120 to 200 ms (`--glide`; `app/ui/glide.js`,
+[why](research/2027-01-01-send-motion.md)). What you sent is there as a whole in the first
+picture, over the field you wrote it in; what others write comes from below the field and
+never covers it. Nothing waits for that, whoever scrolls ends it, and many at once, or old
+ones, stand there without it.
 
 One thing moves by itself, because it stands for something that is going on: the three
 dots while somebody is typing. They stand still with reduced motion.
 
 ✓ a settled row slides out, the rows below close up
+✓ ↩, and the message goes up from the field while the chat makes room for it
+✗ a message you have to wait for because it is still moving
 ✗ messages that fade in, a badge that pulses, a ground that comes slowly
 
 ## Words

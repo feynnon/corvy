@@ -673,7 +673,7 @@ function drawMessages() {
   end = null;
   $('msgs').classList.toggle('faces', !onlyWriter(state.messages));
   const more = state.more && bubbles.get('more', '', () => el('div', { class: 'more' }, el('button', { class: 'btn', type: 'button', text: 'Older messages', onclick: loadOlder })));
-  bubbles.put($('msgs'), [...(more ? [more] : []), ...withDays(withSent(state.messages)), ...typing.dots()]);
+  bubbles.put($('rows'), [...(more ? [more] : []), ...withDays(withSent(state.messages)), ...typing.dots()]);
   textCard.follow();
   frameQuoted();
   polls.drawn();
@@ -682,7 +682,7 @@ function drawMessages() {
 function drawSent() {
   if (end?.of !== state.messages) { drawMessages(); return; }
   const { node } = end;
-  bubbles.put($('msgs'), [...withDays(withSent(state.messages), end), ...typing.dots()], node);
+  bubbles.put($('rows'), [...withDays(withSent(state.messages), end), ...typing.dots()], node);
 }
 
 // Nothing is open, and nothing of what was is kept.
@@ -724,7 +724,8 @@ async function openChat(id, focus, words) {
   state.shown = id;
   areThere(id, data.messages);
   bubbles.clear();
-  const msgs = el('div', { class: 'msgs', id: 'msgs' });
+  glide.land();
+  const msgs = el('div', { class: 'msgs', id: 'msgs' }, el('div', { class: 'rows', id: 'rows' }));
   $('chat').replaceChildren(
     el('header', { 'data-tauri-drag-region': 'deep', oncontextmenu: (e) => chatMenu(state.info, e) },
       el('div', { class: 'crumb' }, logo(c.network), el('span', { class: 'on', text: netName(c.network) }), el('span', { class: 'slash', text: '/', 'aria-hidden': 'true' }),
@@ -778,7 +779,7 @@ function drawToEnd() {
   const away = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight, sign = state.stick || away < (news ? 40 : FAR) ? '' : `at ${news}`;
   if ((box.dataset.sign || '') === sign) return;
   box.dataset.sign = sign;
-  box.replaceChildren(...(sign ? [el('button', { type: 'button', class: 'btn', onmousedown: (e) => e.preventDefault(), onclick: () => { state.fresh = false; msgs.scrollTop = msgs.scrollHeight; $('reply')?.focus({ preventScroll: true }); } },
+  box.replaceChildren(...(sign ? [el('button', { type: 'button', class: 'btn', onmousedown: (e) => e.preventDefault(), onclick: () => { const was = glide.from(); state.fresh = false; msgs.scrollTop = msgs.scrollHeight; glide.to(was); $('reply')?.focus({ preventScroll: true }); } },
     drawing('down'), 'To the end', news ? el('span', { class: 'fresh' }, el('span', { class: 'eye' }), `${news} new`) : null)] : []));
 }
 
@@ -798,6 +799,7 @@ async function refreshMessages() {
   if (!atBottom() && (msgs.scrollTop < from || !state.stick)) return later();
   // What arrives while you look elsewhere is new; what you watch arrive isn't.
   if (data.chat.unread && !document.hasFocus()) state.newFrom = firstNew(data.messages, data.chat.unread);
+  const was = glide.from();
   areThere(id, data.messages);
   // What was loaded further up stays for now, if nothing is missing in between.
   const first = state.messages.length > data.messages.length ? state.messages.findIndex((m) => m.id === data.messages[0]?.id) : 0;
@@ -807,6 +809,7 @@ async function refreshMessages() {
   notAbove(id);
   cutBack();
   msgs.scrollTop = msgs.scrollHeight;
+  glide.to(was);
   const last = data.messages[data.messages.length - 1];
   if (last && last.from !== 'me' && last.id !== state.seen && document.hasFocus()) {
     state.seen = last.id; // once, not with every change of the index

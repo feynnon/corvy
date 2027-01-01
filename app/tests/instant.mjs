@@ -5,11 +5,13 @@
 // longer than it may.
 //
 //   node tests/instant.mjs           TIMES=60: so many presses each (else 24)
+//   node tests/instant.mjs glide     only how things glide into their place (glide.mjs)
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { webkit } from 'playwright-core';
+import { gliding } from './glide.mjs';
 
 const TIMES = Number(process.env.TIMES || 24);
 
@@ -48,17 +50,27 @@ function app() {
     }) },
     event: { listen: async (name, f) => { (heard[name] ||= []).push(f); return () => {}; } },
   };
-  // Somebody writes in the open chat: from the moment the index has it to the
-  // picture that shows it.
+  // Somebody writes in the open chat: from the moment the index has it to the picture
+  // in which its first line can be read. It comes from below the field (glide.js).
   world.arrives = () => new Promise((done) => {
     const t = Date.now(), from = performance.now(), text = `Hello ${world.n} ${Math.random().toString(36).slice(2, 8)}`;
     world.messages.push({ id: `$new${world.n++}`, from: people[1], at: iso(t), ts: t, text });
-    const eye = new MutationObserver(() => {
-      if (![...document.querySelectorAll('#msgs .msg.them')].some((b) => b.textContent.includes(text))) return;
-      eye.disconnect();
-      requestAnimationFrame(() => { const c = new MessageChannel(); c.port1.onmessage = () => done({ seen: 'bubble', ms: performance.now() - from }); c.port2.postMessage(0); });
-    });
-    eye.observe(document.getElementById('msgs'), { childList: true, subtree: true });
+    const firstLine = () => {
+      const b = [...document.querySelectorAll('#msgs .msg.them')].findLast((b) => b.textContent.includes(text)), words = b && document.createTreeWalker(b, NodeFilter.SHOW_TEXT, (n) => (n.data.includes(text) ? 1 : 3)).nextNode();
+      if (!words) return null;
+      const range = document.createRange();
+      range.selectNode(words);
+      return range.getClientRects()[0];
+    };
+    const look = () => {
+      if (performance.now() - from > 9e3) return;
+      const line = firstLine();
+      if (!line || line.bottom > document.getElementById('msgs').getBoundingClientRect().bottom) { requestAnimationFrame(look); return; }
+      const c = new MessageChannel();
+      c.port1.onmessage = () => done({ seen: 'bubble', ms: performance.now() - from });
+      c.port2.postMessage(0);
+    };
+    requestAnimationFrame(look);
     setTimeout(() => done({ seen: 'nothing', ms: 10e3 }), 10e3);
     heard['index-changed'].forEach((f) => f({}));
   });
@@ -130,10 +142,26 @@ async function measure(name, press, how) {
   return say(it.ok, `${name}: ${it.says}`);
 }
 
+async function finish() {
+  say(!errors.length, 'no page errors' + (errors.length ? ': ' + [...new Set(errors)].join('; ') : ''));
+  await browser.close();
+  server.close();
+  console.log(bad.length ? `Too slow, or not at once: ${bad.length}` : 'What you do, you see at once.');
+  process.exit(bad.length ? 1 : 0);
+}
+
+await gliding({ page, say, start, pause });
+if (process.argv[2] === 'glide') await finish();
+
 await start();
 const NOTICED = await page.evaluate(() => pressing.NOTICED);
 await presses(3); // WebKit compiles what runs often
 await measure('↩', () => presses());
+
+// From further up it goes down to the end, a little or all the way. Each ↩ comes while the
+// window may still be busy with that.
+const upwards = () => page.evaluate(() => { const m = document.getElementById('msgs'), all = m.scrollHeight - m.clientHeight; m.scrollTop = Math.random() < 0.3 ? 0 : all - 100 - Math.random() * 900; });
+await measure('first scrolled up, then ↩', () => presses(TIMES, upwards));
 
 // A chat that settled by itself comes back into the list with the ↩. One you settled
 // stays in its group, which is closed: its row can't show anything.
@@ -162,6 +190,7 @@ const loaded = async () => { await page.evaluate(() => openChat('!c0:x')); if ((
 await presses(2, loaded);
 // Nobody scrolls back that far and then writes at once: here it may be noticed, just.
 await measure('↩ with 3,000 messages loaded', () => presses(TIMES / 2, loaded), { limit: NOTICED });
+await measure('scrolled up in those, then ↩', () => presses(TIMES / 2, async () => { await loaded(); await upwards(); }), { limit: NOTICED });
 await pause(500);
 await page.evaluate(() => refreshMessages());
 await page.waitForFunction(() => document.querySelectorAll('.msg').length < 200);
@@ -366,8 +395,4 @@ await page.evaluate(() => { const quick = sendNow; sendNow = (...a) => { invoke(
 const waits = await judge(await presses(8));
 say(!heavy.ok && !waits.ok, `slow code fails: 50 ms of work (${heavy.says}), or waiting for an answer (${waits.says})`);
 
-say(!errors.length, 'no page errors' + (errors.length ? ': ' + [...new Set(errors)].join('; ') : ''));
-await browser.close();
-server.close();
-console.log(bad.length ? `Too slow, or not at once: ${bad.length}` : 'What you do, you see at once.');
-process.exit(bad.length ? 1 : 0);
+await finish();

@@ -79,8 +79,11 @@
   --quick: 120ms;       /* a button comes back from a press */
   --press: .97;         /* so large it is while it is pressed */
   --leave: 180ms;       /* a row leaves the list */
+  --glide: 120ms;       /* a message of one line comes into the chat; four times as far takes twice as long */
+  --glide-most: 200ms;  /* and that is the longest (glide.js) */
+  --glide-ease: cubic-bezier(.4, 0, 0, 1);  /* as T3 Code scrolls */
   --ease: cubic-bezier(.2, .8, .3, 1);
 }
 @media (prefers-reduced-motion: reduce) {
-  :root { --quick: 0ms; --leave: 0ms; --press: 1; }
+  :root { --quick: 0ms; --leave: 0ms; --glide: 0ms; --press: 1; }
 }

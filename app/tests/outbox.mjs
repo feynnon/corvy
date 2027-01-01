@@ -124,7 +124,7 @@ export async function sending({ page, check, out, sent, chats, open, calls }) {
     const said = document.querySelector('#quoted .quote span').textContent.trim();
     document.getElementById('reply').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     const b = [...document.querySelectorAll('#msgs .msg')].at(-1), msgs = document.getElementById('msgs'), row = document.querySelector('#chats .row');
-    return [b.textContent.includes('Is the kettle on?') && b.className, b.querySelector('.quote').textContent.includes(said), document.getElementById('reply').value + document.getElementById('quoted').textContent, document.getElementById('reply').disabled,
+    return [b.textContent.includes('Is the kettle on?') && b.className.replace(' above', ''), b.querySelector('.quote').textContent.includes(said), document.getElementById('reply').value + document.getElementById('quoted').textContent, document.getElementById('reply').disabled,
       msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 2, row.dataset.id, row.querySelector('.prev').textContent, document.querySelectorAll('.unsent, .meta.going').length].join();
   });
   check(at_once === 'msg me,true,,false,true,!lea:x,You: Is the kettle on?,0', '↩: the message stands in the chat, the field is empty and the chat on top, before anyone answers ' + at_once);
@@ -136,6 +136,7 @@ export async function sending({ page, check, out, sent, chats, open, calls }) {
 
   // It takes longer: a clock where the time is, and nothing moves for it.
   const places = () => page.evaluate(() => JSON.stringify([...document.querySelectorAll('#msgs .msg')].map((b) => { const r = b.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round); })));
+  await page.waitForFunction(() => !glide.isOn());
   const was = await places();
   await page.locator('.meta.going').nth(3).waitFor();
   check((await places()) === was && (await page.locator('.meta.going').count()) === 4 && (await page.locator('.meta.going').first().getAttribute('aria-label')) === 'On its way', 'if it takes longer, a clock says so, and nothing moves');

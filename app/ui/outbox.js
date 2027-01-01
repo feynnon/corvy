@@ -52,6 +52,7 @@ function sendNow(chat, typed) {
   const text = typed.trim(), cards = inOrder(cardsOf(chat)), late = coming.get(chat) || [], to = quoted.get(chat) || null;
   if (!text && !cards.length && !late.length) return;
   const at = Date.now(), press = pressNumber(at);
+  const was = here() === chat && glide.from(); // before anything of it changes
   // The place for files that aren't here yet: Photos may fetch one first.
   const outs = late.length ? [{ id: press, at, text, to, cards, late, waits: true }] : inParts(press, at, text, cards, to);
   for (const f of cards) f.img = document.querySelector(`#files [data-id="${f.id}"] img`);
@@ -69,7 +70,7 @@ function sendNow(chat, typed) {
     if ($('quoted').firstChild) drawQuoted();
     if ($('files').firstChild) drawFiles();
     if (troubles.has(chat)) trouble(chat);
-    drawAtEnd();
+    drawAtEnd(was);
   }
   drawList();
 
@@ -78,12 +79,14 @@ function sendNow(chat, typed) {
   if (late.length) withThem(chat, outs[0], () => inParts(press, at, text, inOrder(outs[0].cards), to));
 }
 
-function drawAtEnd() {
+// It is there and in sight; only how the chat gets there is soft (glide.js).
+function drawAtEnd(was) {
   drawSent();
   fit();
   state.fresh = false;
   state.stick = true;
   $('msgs').scrollTop = $('msgs').scrollHeight;
+  glide.to(was, true);
 }
 
 // Into several chats at once, past their fields (forward.js): what is written or waits
@@ -101,7 +104,7 @@ function sendPast(chats, text, soon) {
     lastSent.set(chat, shown.at(-1));
     return { chat, press, cards, place, outs, shown };
   });
-  if (chats.includes(here())) drawAtEnd();
+  if (chats.includes(here())) drawAtEnd(glide.from());
   drawList();
   for (const { chat, press, cards, place, outs, shown } of all) {
     hand(chat, outs, null, true);
@@ -229,6 +232,7 @@ function areThere(chat, all) {
     if (!m) return !o.went || !all.length || sentAt(all.at(-1)) < o.went + 60e3;
     arrived.add(o.id);
     inherit(asMessage(o), m);
+    glide.became('out-' + o.id, m.id);
     return false;
   }));
 }
@@ -353,7 +357,7 @@ function lookAgain(chat, outs) {
   for (const ms of [SOON, LONG]) setTimeout(() => { if (outs.some((o) => seenIn(chat).includes(o) && onItsWay(o) && (ms === LONG || prepares(o)))) redrawSent(chat); }, ms + 1);
 }
 function redrawSent(chat) {
-  if (here() === chat) { drawMessages(); stay(); }
+  if (here() === chat) { const was = glide.from(); drawMessages(); stay(); glide.to(was, true); }
   drawList();
   if (settingsPage.isOpen()) programs.drawAnew(); // it says who left something here
 }

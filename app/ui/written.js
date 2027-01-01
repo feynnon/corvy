@@ -44,7 +44,7 @@ const textCard = (() => {
     seen.observe(at);
     grown?.disconnect();
     grown = new ResizeObserver(place); // a picture above it has come
-    for (const e of $('msgs').children) grown.observe(e);
+    for (const e of $('rows').children) grown.observe(e);
     if (opener()) opener().ariaExpanded = 'true';
     return place();
   }

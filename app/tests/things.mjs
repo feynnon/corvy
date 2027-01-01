@@ -95,7 +95,7 @@ export async function things({ page, check, out, sent, answers, family, open }) 
   await page.screenshot({ path: join(out, 't4-album.png') });
   const room = await page.evaluate(() => {
     const what = el('img', { class: 'sticks' }), b = el('div', { class: 'msg them' }, what);
-    $('msgs').append(b);
+    $('rows').append(b);
     roomFor({ attachment: { w: 3000, h: 4000 } }, what);
     const size = [what.offsetWidth, what.offsetHeight].join();
     what.dispatchEvent(new Event('load'));
@@ -107,7 +107,7 @@ export async function things({ page, check, out, sent, answers, family, open }) 
   const tall = await page.evaluate(() => ['image', 'video', 'gif', 'sticker'].map((kind) => {
     const name = { image: 'a.jpg', sticker: 'a.webp' }[kind] || 'a.mp4', type = { image: 'image/jpeg', sticker: 'image/webp' }[kind] || 'video/mp4';
     const b = bubble({ id: '$tall' + kind, from: 'me', at: new Date().toISOString(), kind: kind === 'gif' ? 'video' : kind, attachment: { name, type, w: 1, h: 1e5, gif: kind === 'gif' } });
-    $('msgs').append(b);
+    $('rows').append(b);
     const height = b.offsetHeight;
     b.remove();
     return height;
