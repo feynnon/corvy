@@ -398,7 +398,7 @@ fn use_copy(copy: &Path) -> Result<()> {
 
 /// `use_copy` was cut off: the server's data is set aside, and nothing is in its
 /// place. It comes back. Without this, everything would start empty.
-fn put_data_back() -> Result<()> {
+pub(super) fn put_data_back() -> Result<()> {
     let is_there = |p: &PathBuf| p.symlink_metadata().is_ok();
     for part in data_of(SERVER) {
         let data = config::data_dir().join(&part);
