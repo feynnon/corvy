@@ -47,8 +47,10 @@ pub struct Seen {
     pub slow: Option<Vec<u8>>,
     /// It takes files in sips: for 100 KB it needs 20 ms.
     pub sips: bool,
-    /// How many files began to come, and how many of their bytes did if the rest never came.
+    /// How many files began to come, how many came as a whole, and how many of their bytes did
+    /// if the rest never came.
     pub begun: usize,
+    pub whole: usize,
     pub broken_off: Vec<usize>,
     /// Nobody hears what happened since.
     pub quiet: bool,
@@ -172,6 +174,7 @@ impl Server {
             [.., "rooms", chat, "redact", event, number] => self.takes(&by, chat, "m.room.redaction", number, json!({ "redacts": event })),
             [.., "media", "v3", "upload"] => {
                 let mut seen = self.seen();
+                seen.whole += 1;
                 seen = self.seen.1.wait_while(seen, |seen| seen.hangs || seen.slow.as_ref() == Some(&body)).unwrap();
                 match seen.no_files {
                     Some(no) => (no, json!({ "error": "made up" })),

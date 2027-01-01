@@ -1126,6 +1126,72 @@ fn without_the_sandbox_a_picture_waits() {
     assert_eq!(door.asks(picture)["ok"]["mime"], "image/png");
 }
 
+/// Corvy makes copies of files, and deletes them also if a door ends in the middle of one.
+#[test]
+fn no_copy_of_a_file_stays() {
+    let (corvy, _) = with_phone();
+    let temp = tempfile::tempdir().unwrap();
+    let copies = temp.path().join("corvy-files");
+    let in_there = || std::fs::read_dir(&copies).into_iter().flatten().map(|one| one.unwrap().file_name().into_string().unwrap()).collect::<std::collections::BTreeSet<_>>();
+    // A window that is open, and what Corvy knows nothing of.
+    let ours = std::process::id().to_string();
+    std::fs::create_dir_all(copies.join(&ours)).unwrap();
+    std::fs::create_dir_all(copies.join("notes")).unwrap();
+    let stays: std::collections::BTreeSet<_> = [ours, "notes".to_string()].into();
+    let long = corvy.folder().join("long.pdf");
+    let bytes = [b"%PDF-1.7 a long one".as_slice(), &vec![b'x'; 40_000_000]].concat();
+    std::fs::write(&long, &bytes).unwrap();
+    let opens = || { let mut program = corvy.program("door"); program.env("TMPDIR", temp.path()); Door::from(program) };
+    let is_at_it = |door: &mut Door| {
+        let (begun, whole, sips) = { let seen = corvy.server.seen(); (seen.begun, seen.whole, seen.sips) };
+        door.says(with_n(file("1", ADA, &long, ""), 11));
+        until("it goes to the server", || if sips { corvy.server.seen().begun > begun } else { corvy.server.seen().whole > whole });
+        assert!(in_there().contains(&door.program.0.id().to_string()));
+    };
+    // The key ends, in the window or here: while the server takes the file, or has it and says nothing.
+    for (revokes, sips) in [(false, true), (true, false)] {
+        corvy.server.seen().sips = sips;
+        corvy.server.is_slow((!sips).then_some(&bytes));
+        let mut door = opens().enters(KEY);
+        is_at_it(&mut door);
+        let asked = std::time::Instant::now();
+        if revokes { door.says(json!({ "n": 12, "do": "revoke" })) } else { assert!(corvy.shelf.ends(&checksum(KEY)).unwrap()) }
+        assert!(if revokes { door.hears()["ok"] == json!({}) } else { door.hears()["no"] == "key" });
+        door.is_over();
+        assert!(asked.elapsed() < Duration::from_secs(3), "{:?}", asked.elapsed());
+        assert_eq!(in_there(), stays, "{revokes}");
+        corvy.shelf.programs(|all| all.clear()).unwrap();
+        lets_in(&corvy, KEY, "Phone");
+    }
+    corvy.server.is_slow(None);
+    // And while macOS makes a video smaller for it: that program ends, too.
+    let film = corvy.folder().join("film.mov");
+    std::fs::write(&film, FILM).unwrap();
+    let at_work = || std::process::Command::new("/usr/bin/pgrep").arg("-f").arg(temp.path().file_name().unwrap()).output().unwrap().status.success();
+    let mut door = opens().enters(KEY);
+    door.says(with_n(file("2", ADA, &film, ""), 11));
+    until("it is made smaller", at_work);
+    door.says(json!({ "n": 12, "do": "revoke" }));
+    assert_eq!(door.hears()["ok"], json!({}));
+    door.is_over();
+    assert!(!at_work());
+    assert_eq!(in_there(), stays);
+    corvy.shelf.programs(|all| all.clear()).unwrap();
+    lets_in(&corvy, KEY, "Phone");
+
+    corvy.server.seen().sips = true;
+    // It is killed: whoever starts next clears it away, a door or the program that always runs.
+    for service in [false, true] {
+        let mut door = opens().enters(KEY);
+        is_at_it(&mut door);
+        drop(door);
+        assert_eq!(in_there().len(), 3);
+        let _next = if service { Program(corvy.program("index").env("TMPDIR", temp.path()).spawn().unwrap()) } else { opens().enters(KEY).program };
+        until("it is cleared away", || in_there().len() == 2);
+        assert_eq!(in_there(), stays);
+    }
+}
+
 #[test]
 fn a_slow_file_holds_up_its_own_chat_only() {
     let (corvy, mut door) = with_phone();
