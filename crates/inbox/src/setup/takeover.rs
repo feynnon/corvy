@@ -239,11 +239,12 @@ fn replaced() -> PathBuf {
     kept().join("replaced")
 }
 
-/// What a service writes to, in the data folder.
+/// What a service writes to, in the data folder. The server's store comes last: without
+/// it no server starts, so none ever runs with a store and without knowing its bridges.
 fn data_of(service: &str) -> Vec<PathBuf> {
     match service.strip_prefix("mautrix-") {
         Some(bridge) => vec![Path::new("bridges").join(bridge)],
-        None if service == SERVER => vec!["tuwunel".into(), "appservices".into()],
+        None if service == SERVER => vec!["appservices".into(), "tuwunel".into()],
         None => ["index.sqlite", "index.sqlite-wal", "settings.json", "agent-access.json"].map(PathBuf::from).to_vec(),
     }
 }
@@ -341,18 +342,19 @@ fn use_copy(copy: &Path) -> Result<()> {
         done.push((from, to));
         Ok(())
     };
+    let parts: Vec<PathBuf> = data_of(SERVER).into_iter().filter(|p| copy.join(p).exists()).collect();
     let mut all = || {
-        for part in data_of(SERVER) {
-            let (data, copied, aside) = (config::data_dir().join(&part), copy.join(&part), this_time.join(&part));
-            if !copied.exists() {
-                continue;
-            }
+        // The store goes first, and comes last.
+        for part in parts.iter().rev() {
+            let (data, aside) = (config::data_dir().join(part), this_time.join(part));
             if data.exists() {
                 private(&replaced())?;
                 fs::create_dir_all(aside.parent().context("no folder")?)?;
-                put(data.clone(), aside)?;
+                put(data, aside)?;
             }
-            put(copied, data)?;
+        }
+        for part in &parts {
+            put(copy.join(part), config::data_dir().join(part))?;
         }
         Ok(())
     };
