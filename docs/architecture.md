@@ -374,6 +374,12 @@ as `place` wherever they may read the chat. WhatsApp's bridge says only where a 
 location began, never where it went, so the window says "was here at", never "is"
 ([what the networks pass on](research/live-location-2026-12.md)).
 
+What came along with a **link**, a title, a few words and a picture of the page, is in the
+message itself (`com.beeper.linkpreviews`); the app that sent it looked it up. `links.rs`
+keeps the first one that says anything in `events.link`, and gives it out only with a text
+that has its address. The window asks for its picture as `media://localhost/link/<message id>`;
+the first bytes say what it is, and only pictures go through.
+
 The **map** behind it asks someone outside, unless the user turns the setting `maps` off
 (`map.rs`). The window says which place it shows; Rust
 works out the block of 12 × 12 squares of a fixed grid it is in and loads all of it,

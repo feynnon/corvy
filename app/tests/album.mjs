@@ -23,16 +23,16 @@ export function keeping(cmd, { messageId, picture, ms }) {
   return null;
 }
 
-/** Answers for `media://localhost/<id>`: $s7 is a view, $z80x60 a picture of that size, $v7 a video, $v7fade one that begins black, $v7cut one that says what it is and then ends, the ones with "gone" are missing. */
+/** Answers for `media://localhost/<id>`: $s7 is a view, $z80x60 a picture of that size, $v7 a video, $v7fade one that begins black, $v7cut one that says what it is and then ends, the ones with "gone" are missing; `link/<id>` the same for the page a link leads to. */
 export async function shared(id, req, res) {
-  const [, w, h] = /^\$z(\d+)x(\d+)/.exec(id) || [];
+  const [, w, h] = /^(?:link\/)?\$z(\d+)x(\d+)/.exec(id) || [];
   if (w) {
     await held;
     res.setHeader('content-type', 'image/svg+xml');
     res.end(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="100%" height="100%" fill="#fff"/><circle cx="50%" cy="50%" r="30" fill="#c33"/></svg>`);
     return true;
   }
-  const [, kind, n, how = ''] = /^(?:still\/)?\$(s|v)(\d+)(gone|fade|cut)?$/.exec(id) || [];
+  const [, kind, n, how = ''] = /^(?:still\/|link\/)?\$(s|v)(\d+)(gone|fade|cut)?$/.exec(id) || [];
   if (!kind) return false;
   wanted.push(id);
   if (id.startsWith('still/')) {

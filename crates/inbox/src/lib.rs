@@ -17,6 +17,7 @@ mod heard {
     pub mod sound;
 }
 pub mod kinds;
+pub mod links;
 pub mod locks;
 pub mod login;
 pub mod map;

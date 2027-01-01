@@ -179,7 +179,7 @@ const links = (() => {
     menu(spot(e), 'Link', [row(a)]);
   });
   function row(a) {
-    const mails = a.dataset.opens.startsWith('mailto:'), text = mails ? a.textContent.replace(/^mailto:/i, '') : a.textContent;
+    const mails = a.dataset.opens.startsWith('mailto:'), text = mails ? a.textContent.replace(/^mailto:/i, '') : a.dataset.stands || a.textContent; // of a card (preview.js) not what it says
     return { text: mails ? 'Copy address' : 'Copy link', sign: 'link', run: () => navigator.clipboard.writeText(text).catch((x) => notice(x, true)) };
   }
 

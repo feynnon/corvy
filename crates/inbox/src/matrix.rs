@@ -369,7 +369,7 @@ impl Client {
     }
 
     /// As `download`, but no more than `most` bytes.
-    pub(crate) fn download_up_to(&self, mxc: &str, most: u64) -> Result<Vec<u8>> {
+    pub fn download_up_to(&self, mxc: &str, most: u64) -> Result<Vec<u8>> {
         Ok(self.media("download", mxc, &[], most)?.0)
     }
 

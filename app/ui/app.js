@@ -602,6 +602,8 @@ function bubble(m, goesOn, named, all = [m]) {
   if (m.out && (m.out.waits || onlyFiles(m.out))) b.append(filesComing(m.out));
   if (isContact(m) && !m.out) b.append(...contact(m));
   else if (m.attachment) b.append(withSign(m, attachment(m)));
+  const card = m.link && !m.attachment && text && preview(m, text);
+  if (card) { b.classList.add('linked'); b.append(card); }
   if (m.place) b.append(...locations.parts(m));
   else if (text && m.transcript) b.append(transcript(m));
   else if (text) b.append(...(m.attachment || absent(m) ? [el('div', {}, links.into(text))] : links.into(text)));

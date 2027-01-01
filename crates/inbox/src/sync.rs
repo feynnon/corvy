@@ -4,7 +4,7 @@ use anyhow::Result;
 use serde_json::Value;
 use std::collections::HashSet;
 
-use crate::{bridged, files, marks};
+use crate::{bridged, files, links, marks};
 use crate::matrix::{Client, Refused};
 use crate::place;
 use crate::store::{Event, Reaction, Store};
@@ -95,6 +95,9 @@ fn set_content(e: &mut Event, ty: &str, content: &Value) {
     let body = s(&content["body"]).unwrap_or("");
     e.body = Some(body.to_string());
     e.geo = geo.filter(|_| e.kind == "location");
+    if e.kind == "text" {
+        e.link = links::from_message(content);
+    }
     if !matches!(e.kind.as_str(), "image" | "file" | "video" | "audio" | "sticker") {
         return;
     }

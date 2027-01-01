@@ -328,7 +328,12 @@ written in one, and in a voice message that was written down.
 
 What you see is where it goes: an address with letters that only look like others, or with
 signs that hide a part of it, stays text. Corvy asks nothing of an address before you click
-it, so nobody learns that you have read their message, and there are no previews.
+it, so nobody learns that you have read their message.
+
+WhatsApp and Signal send the title of the page, a few words and a picture of it with the
+message. Then a card above the text shows them, and a click on it opens the link. They are
+what the sender says they are; the server at the bottom of the card is the real one. Agents
+get the title and the words as `link`.
 
 ## Places
 
@@ -508,7 +513,7 @@ Signal doesn't ring for notes to yourself: they come from your own account
 ## Principles
 
 - **Local only.** Every process binds to `127.0.0.1`. Federation is off. No
-  telemetry, no URL previews, no crash reporting. Corvy itself asks the internet for
+  telemetry, no looking up of links, no crash reporting. Corvy itself asks the internet for
   three things: once a day whether there is a new version, the
   [map around a place](#places) in a chat you look at, and once the
   [speech model](#voice-messages), unless Sokki does it. You can turn off all three. Reach it

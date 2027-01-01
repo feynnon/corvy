@@ -101,6 +101,8 @@ CREATE TABLE IF NOT EXISTS events (
   info TEXT,
   -- Of a location: "latitude,longitude" (place.rs).
   geo TEXT,
+  -- What came along with a link in its text (JSON, links.rs).
+  link TEXT,
   -- What the window called it when it sent it (outbox.rs in the app), so that
   -- it knows its own message again. NULL: it came from elsewhere.
   txn TEXT
@@ -293,6 +295,7 @@ pub struct Event {
     pub missing: Option<String>,
     pub info: Option<String>,
     pub geo: Option<String>,
+    pub link: Option<String>,
     pub txn: Option<String>,
 }
 
@@ -393,6 +396,7 @@ fn add_missing(db: &Connection) -> Result<()> {
         && has_in(db, "events", "info")?
         && has_in(db, "events", "geo")?
         && has_in(db, "events", "txn")?
+        && has_in(db, "events", "link")?
         && has_in(db, "places", "seen_row")?
     {
         return Ok(());
@@ -446,6 +450,9 @@ fn add_missing(db: &Connection) -> Result<()> {
     }
     if !has_in(&tx, "events", "txn")? {
         tx.execute_batch("ALTER TABLE events ADD COLUMN txn TEXT;")?;
+    }
+    if !has_in(&tx, "events", "link")? {
+        tx.execute_batch("ALTER TABLE events ADD COLUMN link TEXT;")?;
     }
     if !has_in(&tx, "places", "seen_row")? {
         tx.execute_batch("ALTER TABLE places ADD COLUMN seen_row INTEGER;")?;
@@ -596,8 +603,8 @@ impl Store {
     pub fn insert_event(&self, e: &Event) -> Result<bool> {
         let n = self.db.execute(
             "INSERT OR IGNORE INTO events (event_id, room_id, sender, ts, kind, body, media_url,
-               file_name, mimetype, reply_to, thread_root, replaces, redacted, missing, info, geo, txn)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+               file_name, mimetype, reply_to, thread_root, replaces, redacted, missing, info, geo, txn, link)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
             params![
                 e.event_id,
                 e.room_id,
@@ -615,7 +622,8 @@ impl Store {
                 e.missing,
                 e.info,
                 e.geo,
-                e.txn
+                e.txn,
+                e.link
             ],
         )?;
         if n == 0 {
@@ -624,7 +632,7 @@ impl Store {
         let first = e.replaces.as_deref().unwrap_or(&e.event_id);
         // What was deleted stays so, whichever of the two history brings first.
         self.db.execute(
-            "UPDATE events SET redacted = 1, body = NULL, media_url = NULL, file_name = NULL, info = NULL, geo = NULL
+            "UPDATE events SET redacted = 1, body = NULL, media_url = NULL, file_name = NULL, info = NULL, geo = NULL, link = NULL
              WHERE replaces = ?1 AND redacted = 0 AND EXISTS (SELECT 1 FROM events f WHERE f.event_id = ?1 AND f.redacted = 1)",
             [first],
         )?;
@@ -773,10 +781,10 @@ impl Store {
         Ok(n > 0)
     }
 
-    /// Where something was that is deleted by now. An older Corvy doesn't know
-    /// that it has to forget that too.
-    pub(crate) fn forget_deleted_places(&self) -> Result<()> {
-        self.db.execute("UPDATE events SET geo = NULL WHERE geo IS NOT NULL AND redacted = 1", [])?;
+    /// Where something was that is deleted by now, and what its link led to. An
+    /// older Corvy doesn't know that it has to forget that too.
+    pub(crate) fn forget_deleted(&self) -> Result<()> {
+        self.db.execute("UPDATE events SET geo = NULL, link = NULL WHERE (geo IS NOT NULL OR link IS NOT NULL) AND redacted = 1", [])?;
         Ok(())
     }
 
@@ -1274,7 +1282,7 @@ impl Store {
     /// A redaction removes the text, not the fact that a message was there.
     pub fn redact(&self, event_id: &str) -> Result<()> {
         self.db.execute(
-            "UPDATE events SET redacted = 1, body = NULL, media_url = NULL, file_name = NULL, info = NULL, geo = NULL
+            "UPDATE events SET redacted = 1, body = NULL, media_url = NULL, file_name = NULL, info = NULL, geo = NULL, link = NULL
              WHERE event_id = ?1 OR replaces = ?1",
             [event_id],
         )?;

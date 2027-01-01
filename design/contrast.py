@@ -12,7 +12,7 @@ CAPS = [g + '+cap' for g in GROUNDS + ['bubble', 'chip', 'float']]  # a key's ca
 PAIRS = [  # ink, grounds, needs
     ('text', GROUNDS + ['bubble', 'float', 'chip', 'chip-on', 'hit'], 4.5),
     ('soft', GROUNDS + ['bubble', 'float', 'chip'] + CAPS, 4.5),
-    ('muted', GROUNDS + ['bubble', 'float'], 4.5),
+    ('muted', GROUNDS + ['bubble', 'float', 'bubble+cap'], 4.5),  # the last is a bit darker than the card of a link
     ('accent', GROUNDS + ['bubble', 'float', 'chip'], 4.5),
     ('now', GROUNDS, 4.5),
     ('alert', GROUNDS + ['bubble'], 4.5),

@@ -11,6 +11,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use crate::bridged::{self, split_header};
 use crate::files::Taken;
 use crate::kinds::file_name;
+use crate::links::{self, LINK_SQL};
 use crate::locks::locked_rooms;
 use crate::marks::Marks;
 use crate::place;
@@ -696,7 +697,7 @@ impl<'a> Reader<'a> {
     }
 
     fn message(&self, members: &Members, id: &str) -> Result<Value> {
-        let (sender, ts, kind, body, file, mime, reply_to, redacted, edited, heard, tidied, (fixes, missing, info, here, txn)): (
+        let (sender, ts, kind, body, file, mime, reply_to, redacted, edited, heard, tidied, (fixes, missing, info, here, txn, link)): (
             String,
             i64,
             String,
@@ -708,7 +709,7 @@ impl<'a> Reader<'a> {
             bool,
             Option<bool>,
             Option<bool>,
-            (Option<String>, Option<String>, Option<String>, bool, Option<String>),
+            (Option<String>, Option<String>, Option<String>, bool, Option<String>, Option<String>),
         ) = self.store.db.prepare_cached(
             &format!(
                 "SELECT e.sender, e.ts, e.kind, {BODY_SQL}, e.file_name, e.mimetype, e.reply_to, e.redacted,
@@ -716,14 +717,14 @@ impl<'a> Reader<'a> {
                    (SELECT t.done FROM transcripts t WHERE t.event_id = e.event_id AND (t.done OR t.tries > 0)),
                    (SELECT t.tidied > 0 FROM transcripts t WHERE t.event_id = e.event_id AND t.raw != e.body),
                    (SELECT t.fixes FROM transcripts t WHERE t.event_id = e.event_id),
-                   e.missing, e.info, e.media_url IS NOT NULL, e.txn
+                   e.missing, e.info, e.media_url IS NOT NULL, e.txn, {LINK_SQL}
                  FROM events e WHERE e.event_id = ?1"
             ),
         )?
         .query_row([id], |r| {
             Ok((
                 r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?,
-                r.get(9)?, r.get(10)?, (r.get(11)?, r.get(12)?, r.get(13)?, r.get(14)?, r.get(15)?),
+                r.get(9)?, r.get(10)?, (r.get(11)?, r.get(12)?, r.get(13)?, r.get(14)?, r.get(15)?, r.get(16)?),
             ))
         })?;
         let mut m = json!({
@@ -762,6 +763,9 @@ impl<'a> Reader<'a> {
         // An older Corvy brings in a file and doesn't know that it was missing.
         let why = missing.as_deref().filter(|_| !here).or(lost.then_some(bridged::PHONE));
         if let Some(b) = body.or_else(|| (kind == "other").then(|| "Message".into())) {
+            if let Some(l) = link.and_then(|l| links::given_out(&l, &b, self.pictures)) {
+                m["link"] = l;
+            }
             m["text"] = json!(b);
         }
         let name = file.map(|f| if f.is_empty() { f } else { file_name(&f) });

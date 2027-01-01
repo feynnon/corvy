@@ -188,9 +188,43 @@ export async function linked({ page, check, out, calls, latest, answers, family,
   const lit = await page.evaluate(() => { const p = document.createElement('p'); p.append(...links.into('the parcel is on https://example.org/parcel/4711', ['parcel'])); return p.innerHTML.replace(/ (role|tabindex|data-opens)="[^"]*"/g, '') + ' ' + p.querySelector('a').dataset.opens; });
   check((lit.match(/<mark[^>]*>parcel<\/mark>/g) || []).length === 2 && /<a>https:\/\/example\.org\/<mark/.test(lit) && lit.endsWith(' https://example.org/parcel/4711'), 'what the search found is marked in a link as well: ' + lit);
 
+  // --- what came along with one: the card above the text
+  const at = 'https://example.org/boats/blue', blue = { at, title: 'Blue rowing boat, 4 seats', about: 'Used for two summers on the lake, with new oars and a cover. To be picked up in the harbour.', picture: true };
+  await show(say('$s1', 1, `This one? ${at}`, { link: { ...blue, w: 1200, h: 630 } }), say('$s2', 2, at, { from: 'me', link: { ...blue, w: 300, h: 300 } }),
+    say('$pv3', 3, 'example.com/list', { link: { at: 'example.com/list', title: 'The list' } }), say('$s4gone', 4, at, { link: { ...blue, w: 1200, h: 630 } }),
+    say('$pv5', 5, 'It is on https://example.com/a', { link: { at: 'https://example.org/b', title: 'Your bank' } }), say('$pv6', 6, 'https://ex\u0430mple.org/a', { link: { at: 'https://ex\u0430mple.org/a', title: 'Your bank' } }),
+    say('$pv7', 7, 'See https://www.example.org/a', { link: { at: 'https://www.example.org/a', title: '<img src=x onerror=alert(1)>', about: 'mybank.example '.repeat(20) } }),
+    say('$pv8', 8, 'https://mybank.example.log-in-to-your-account-with-your-password.and-read.example.com/a', { link: { at: 'https://mybank.example.log-in-to-your-account-with-your-password.and-read.example.com/a', title: 'Your bank' } }),
+    say('$s9', 9, `https://${'w'.repeat(60)}.example.com/a`, { link: { at: `https://${'w'.repeat(60)}.example.com/a`, title: 'The widest', about: 'Beside a picture', picture: true, w: 300, h: 300 } }));
+  const over = (id) => shown(id).locator('.preview'), sizeOf = (e) => e.evaluate((x) => { const r = x.getBoundingClientRect(); return [r.width, r.height].map(Math.round).join('×'); });
+  await page.waitForFunction(() => document.querySelector('[id="m-$s1"] .view')?.naturalWidth && document.querySelector('[id="m-$s2"] .view')?.naturalWidth && !document.querySelector('[id="m-$s4gone"] .view'));
+  check((await over('$s1').innerText()).replace(/\s*\n\s*/g, '|') === `${blue.title}|${blue.about}|example.org` && (await shown('$s1').locator('a').last().innerText()) === at, 'a link shows what came with it above the text: title, a few words, its server');
+  check((await sizeOf(over('$s1').locator('.view'))) === '352×184' && /^84×(8[4-9]|9\d)$/.test(await sizeOf(over('$s2').locator('.view'))), `a wide picture goes across the card, any other is a square beside the words: ${await sizeOf(over('$s1').locator('.view'))}, ${await sizeOf(over('$s2').locator('.view'))}`);
+  check((await over('$pv3').innerText()).includes('example.com') && !(await over('$s4gone').locator('img').count()) && (await over('$s4gone').innerText()).includes(blue.title), 'without a picture, or if it doesn’t come, the words are enough');
+  check(!(await over('$pv5').count()) && !(await over('$pv6').count()), 'there is none for an address that isn’t in the text, or is no link there');
+  check((await over('$pv7').locator('img').count()) === 0 && (await over('$pv7').locator('.title').innerText()) === '<img src=x onerror=alert(1)>' && (await over('$pv7').locator('.server').innerText()) === 'example.org', 'a title is only ever text, and the server is the one the link goes to');
+  const ends = await page.evaluate(() => ['$pv8', '$s9'].map((id) => { const e = document.querySelector(`[id="m-${id}"] .server`), t = e.firstChild, box = e.getBoundingClientRect(), r = t.getBoundingClientRect(); return [t.textContent.startsWith('…') && t.textContent.endsWith('.example.com'), Math.abs(r.right - box.right) < 1, r.left < box.left].join(); }).join(' '));
+  check(ends === 'true,true,false true,true,true', 'of a long server the end is seen, which says whose it is: ' + ends);
+  const tooHigh = await over('$pv7').locator('.about').evaluate((e) => e.clientHeight);
+  check(tooHigh === 32, 'two lines of what it says about the page, no more: ' + tooHigh);
+  await page.evaluate(() => { $('msgs').scrollTop = 0; });
+  await page.mouse.move(5, 5);
+  await page.screenshot({ path: join(out, 'l7-card.png') });
+  await shown('$s9').evaluate((e) => e.scrollIntoView());
+  await page.screenshot({ path: join(out, 'l8-long.png') });
+  await over('$s1').click();
+  check((await waits(++n)) && latest.open_link.address === at, 'a click on the card opens the link');
+  await over('$pv3').focus();
+  await page.keyboard.press('Enter');
+  check((await waits(++n)) && latest.open_link.address === 'https://example.com/list', '↩ does too');
+  const ofCard = await copy(over('$s2'), 'Copy link');
+  check(ofCard.endsWith(': ' + at) && /Reply,/.test(ofCard), 'a right click copies the address, not the title: ' + ofCard);
+  const went2 = await over('$s1').evaluate((e) => [getComputedStyle(e).textDecorationLine, e.closest('.msg').offsetWidth].join());
+  check(went2 === 'none,360', 'a bubble with a card is as wide as in WhatsApp, whatever its text: ' + went2);
+
   // --- if it can't be opened
   await page.evaluate(() => { const { core } = window.__TAURI__, was = core.invoke; core.invoke = (cmd, args) => (cmd === 'open_link' ? Promise.reject('link-not-opened') : was(cmd, args)); window.noMore = () => { core.invoke = was; }; });
-  await link('$note').click({ position: { x: 12, y: 8 } });
+  await link('$pv5').click({ position: { x: 12, y: 8 } });
   check(await page.getByText('Your Mac couldn’t open the link. Right-click it in the message to copy it.').first().waitFor().then(() => true, () => false), 'if a link can’t be opened, it says so');
   await page.screenshot({ path: join(out, 'l5-trouble.png') });
   await page.evaluate(() => noMore());

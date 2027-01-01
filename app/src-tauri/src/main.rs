@@ -473,6 +473,17 @@ fn download(m: &Media) -> anyhow::Result<Vec<u8>> {
     Client::new(&owner.homeserver, &owner.access_token).download(&m.url)
 }
 
+/// The picture that came along with a link (inbox::links). Its first bytes say what it is,
+/// not who sent it.
+fn link_picture(message: &str) -> Option<(Arc<Vec<u8>>, &'static str)> {
+    let url = locked::index_of(message).ok()?.link_picture(message).ok()??;
+    let owner = Owner::load().ok()?;
+    let bytes = Client::new(&owner.homeserver, &owner.access_token).download_up_to(&url, 5 << 20).ok()?;
+    let is = inbox::kinds::mime(&bytes, "");
+    let mime = INLINE.into_iter().find(|t| t.starts_with("image/") && *t == is)?;
+    Some((Arc::new(bytes), mime))
+}
+
 /// What the window shows or plays inline: pictures, sounds and videos.
 /// Everything else is a file. app.js has the same list.
 const INLINE: [&str; 22] = [
@@ -554,7 +565,8 @@ fn picture(mxc: &str) -> tauri::http::Response<Vec<u8>> {
 
 /// `media://localhost/<message id>`: a message's picture, sound or video, for
 /// `<img>`, `<audio>` and `<video>`. Players ask for ranges. `still/<message id>`
-/// is the first picture of a video, once `keep_still` has it.
+/// is the first picture of a video, once `keep_still` has it, `link/<message id>` the
+/// one of the page a link leads to.
 fn media(path: &str, range: Option<&str>) -> tauri::http::Response<Vec<u8>> {
     let id = percent_decode(path.trim_start_matches('/'));
     let mut answer = what_lies_at(&id, range);
@@ -568,6 +580,9 @@ fn media(path: &str, range: Option<&str>) -> tauri::http::Response<Vec<u8>> {
 fn what_lies_at(id: &str, range: Option<&str>) -> tauri::http::Response<Vec<u8>> {
     if let Some(mxc) = id.strip_prefix("picture/") {
         return picture(mxc);
+    }
+    if let Some(id) = id.strip_prefix("link/") {
+        return shown(link_picture(id), None, "private, max-age=86400");
     }
     if let Some(tile) = id.strip_prefix("map/") {
         let reply = tauri::http::Response::builder().header("Access-Control-Allow-Origin", "tauri://localhost");

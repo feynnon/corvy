@@ -5,6 +5,7 @@
 //! a piece twice changes nothing.
 
 use crate::bridged;
+use crate::links::MAYBE_SQL;
 use crate::matrix::{refusal, Client};
 use crate::store::Event;
 use crate::sync::{message_from, says_now, Indexer};
@@ -14,18 +15,18 @@ use serde_json::Value;
 use std::time::{Duration, Instant};
 
 /// Raise it when `OLD` has something new: then all of it is read again.
-const PASS: &str = "renewed:2";
+const PASS: &str = "renewed:3";
 /// How many messages are changed at once; meanwhile nobody else can write.
 const PIECE: i64 = 200;
 /// How long it goes on at most; meanwhile nothing new comes in.
 const AT_ONCE: Duration = Duration::from_secs(3);
 
 /// The messages that may be more than they look like: a bridge's line about
-/// something it couldn't bring over, a call, a poll. And files, whose size, and
-/// places, whose coordinates nobody kept.
+/// something it couldn't bring over, a call, a poll. And files, whose size,
+/// places, whose coordinates, and links, whose title nobody kept.
 const OLD: &str = "redacted = 0 AND ((media_url IS NOT NULL AND info IS NULL) OR kind = 'notice'
     OR (kind = 'text' AND (body LIKE '%(This message is a poll. Please open % to vote.)' OR body LIKE 'Incoming %call. Use the WhatsApp app to answer.'))
-    OR (kind = 'location' AND geo IS NULL))";
+    OR (kind = 'location' AND geo IS NULL)";
 
 /// How far it is, in rows of the index, which are numbered as they come.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -41,7 +42,7 @@ struct Pass {
 /// A message as the server tells it, if there is more to it.
 fn understood(room: &str, ev: &Value) -> Option<Event> {
     let e = message_from(room, ev).filter(|e| !e.redacted)?;
-    (e.info.is_some() || e.geo.is_some() || bridged::meant(says_now(&ev["content"])).is_some()).then_some(e)
+    (e.info.is_some() || e.geo.is_some() || e.link.is_some() || bridged::meant(says_now(&ev["content"])).is_some()).then_some(e)
 }
 
 impl Indexer<'_> {
@@ -66,7 +67,7 @@ impl Indexer<'_> {
             let from = pass.at.unwrap_or(pass.top + 1);
             let old: Vec<(i64, String, String)> = {
                 let mut st = self.store.db.prepare_cached(&format!(
-                    "SELECT rowid, room_id, event_id FROM events WHERE rowid < ?1 AND rowid > ?2 AND {OLD} ORDER BY rowid DESC LIMIT {PIECE}"
+                    "SELECT rowid, room_id, event_id FROM events WHERE rowid < ?1 AND rowid > ?2 AND {OLD} OR {MAYBE_SQL}) ORDER BY rowid DESC LIMIT {PIECE}"
                 ))?;
                 let rows = st.query_map([from, pass.done], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
                 rows.collect::<Result<_, _>>()?
@@ -88,15 +89,16 @@ impl Indexer<'_> {
             self.store.unnoticed(&self.owner, || {
                 let mut changed = vec![];
                 for e in &found {
-                    match (&e.media_url, &e.info) {
-                        (Some(_), Some(info)) => self.store.set_info(&e.event_id, info)?,
+                    match (&e.link, &e.media_url, &e.info) {
+                        (Some(link), ..) => self.store.set_link(&e.event_id, link)?,
+                        (_, Some(_), Some(info)) => self.store.set_info(&e.event_id, info)?,
                         _ if self.store.renew(e)? => changed.push(e.event_id.clone()),
                         _ => {}
                     }
                 }
                 if last.is_none() {
                     self.better_pictures(pass.done)?;
-                    self.store.forget_deleted_places()?;
+                    self.store.forget_deleted()?;
                     pass.done = pass.top;
                 }
                 pass.at = last;
@@ -318,6 +320,33 @@ mod tests {
         assert!(!asked.contains(&"$words".to_string()), "what someone wrote isn't asked for");
         let found = |word: &str| -> i64 { o.st.db.query_row("SELECT count(*) FROM events_fts WHERE events_fts MATCH ?1", [word], |r| r.get(0)).unwrap() };
         assert_eq!((found("lake"), found("requested")), (1, 0), "search has the words and no longer the bridge's");
+    }
+
+    #[test]
+    fn old_links_get_what_came_with_them() {
+        let mut o = old();
+        o.chat("!a:x");
+        let said = |text: &str, at: &str, title: &str| json!({ "msgtype": "m.text", "body": text, "com.beeper.linkpreviews": [{ "matched_url": at, "og:title": title, "og:image": "mxc://x/1" }] });
+        o.add("!a:x", "$boat", 1, said("Look: https://example.org/boat", "https://example.org/boat", "A boat"));
+        o.add("!a:x", "$bare", 2, said("youtu.be/a1", "youtu.be/a1", "A film"));
+        o.add("!a:x", "$none", 3, json!({ "msgtype": "m.text", "body": "https://example.org/none", "com.beeper.linkpreviews": [] }));
+        o.add("!a:x", "$words", 4, json!({ "msgtype": "m.text", "body": "Nothing. Really, at 15.30" }));
+        o.add("!a:x", "$edited", 5, json!({ "msgtype": "m.text", "body": "here" }));
+        let mut now = said("here: example.org/new", "example.org/new", "New");
+        now["edits"] = json!("$edited");
+        o.add("!a:x", "$edit", 6, now);
+        let (client, asked) = server(o.has.clone());
+        assert!(!o.renew(&client, 9).unwrap());
+        assert_eq!(asked.lock().unwrap().len(), 4, "only what may have a link");
+        let r = Reader { store: &o.st, owner: "@owner:x".into(), blocked: Default::default(), pictures: false };
+        let read = r.read_chat("!a:x", 50, None, None, None).unwrap();
+        let title = |id: &str| read["messages"].as_array().unwrap().iter().find(|m| m["id"] == id).unwrap()["link"]["title"].clone();
+        assert_eq!(["$boat", "$bare", "$none", "$words", "$edited"].map(title), [json!("A boat"), json!("A film"), Value::Null, Value::Null, json!("New")]);
+        assert_eq!(o.st.link_picture("$edited").unwrap().as_deref(), Some("mxc://x/1"));
+        o.st.redact("$boat").unwrap();
+        assert_eq!(o.st.link_picture("$boat").unwrap(), None);
+        let left: i64 = o.st.db.query_row("SELECT count(*) FROM events WHERE link LIKE '%A boat%'", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0, "what is deleted takes it along");
     }
 
     #[test]
