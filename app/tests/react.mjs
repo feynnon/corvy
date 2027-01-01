@@ -269,7 +269,37 @@ export async function reacting({ page, check, out, group, family, open, sent }) 
   check((await page.locator('#unsent').innerText()) === notices[0].text, 'one that did not arrive says so there');
   await page.evaluate(() => { document.getElementById('unsent').remove(); return refreshMessages(); });
   check((await page.locator('#unsent').count()) === 0, 'once');
-  notices = [];
+
+  // A message of yours that the network refused, and then it is deleted. What the index
+  // leaves out then is checked beside it (sync.rs).
+  const why = 'it is too long', saysIt = (times) => page.waitForFunction(([w, n]) => document.getElementById('chat').innerText.split(w).length - 1 === n, [why, times], { timeout: 3000 }).then(() => true, () => false);
+  const end = () => page.evaluate(() => { const box = document.getElementById('msgs'); box.scrollTop = box.scrollHeight; return refreshMessages(); });
+  const top = () => page.waitForFunction(() => { const box = document.getElementById('msgs'); box.dispatchEvent(new Event('wheel')); box.scrollTop = 0; return !state.stick; });
+  const mine = { id: '$no', from: 'me', at: new Date(Date.now() - 2000).toISOString(), text: 'Seven is fine' };
+  const line = { id: '$why', from: 'WhatsApp', kind: 'notice', at: new Date(Date.now() - 1000).toISOString(), text: `⚠️ Your message was not bridged: ${why}`, reply_to: { id: '$no', from: 'me', text: mine.text } };
+  const refused = () => { group.push(mine, line); notices = [{ id: line.id, text: line.text }]; };
+  const deleted = () => { group.splice(group.indexOf(mine), 2, { id: '$no', from: 'me', at: mine.at, deleted: true }); notices = []; };
+  refused();
+  await page.evaluate(() => refreshMessages());
+  check(await saysIt(1) && (await page.locator('#unsent').innerText()) === line.text, 'nor one that the network refused, while you read further up');
+  await end();
+  check(await saysIt(1) && (await msg('$why').count()) === 1 && (await page.locator('#unsent').count()) === 0, 'at the end it stands in the chat, and not above the field as well');
+  deleted();
+  await page.evaluate(() => refreshMessages());
+  check(await saysIt(0) && (await msg('$why').count()) === 0 && (await msg('$no').innerText()).startsWith('Message deleted'), 'once that message is deleted, nothing says any more why it didn’t go');
+  // The same, and you read further up all the time.
+  group.pop();
+  Object.assign(line, { id: '$why2' });
+  refused();
+  await top();
+  await page.evaluate(() => refreshMessages());
+  check(await saysIt(1), 'further up it is said again for the next one');
+  await page.evaluate(() => trouble(state.shown, ...troubles.get(state.shown), 'A file was too large.'));
+  deleted();
+  await page.evaluate(() => refreshMessages());
+  check(await saysIt(0) && (await page.locator('#unsent').innerText()) === 'A file was too large.' && (await page.evaluate(() => document.getElementById('msgs').scrollTop)) === 0, 'and goes there too, and nothing else with it');
+  await page.evaluate(() => trouble(state.shown));
+  group.pop();
 
   // A chat that takes only some, and the smallest window.
   family.reactions = { each: 1, only: ['👍', '🔥'] };

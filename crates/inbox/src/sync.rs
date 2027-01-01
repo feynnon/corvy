@@ -751,6 +751,65 @@ mod tests {
         assert_eq!(c.shown(), (String::new(), vec![("$m".into(), "⚠️ Your 👍 didn’t arrive: timed out".into())]));
     }
 
+    /// A message the network refused, and then it is deleted: nothing is left to say.
+    #[test]
+    fn what_the_bridge_says_about_a_message_goes_with_it() {
+        for backwards in [false, true] {
+            let (_d, st) = store();
+            let c = Chat::new(&st);
+            let says = |sql: &str| -> String { st.db.query_row(sql, [], |r| r.get(0)).unwrap() };
+            let mut steps: Vec<Box<dyn Fn() + '_>> = vec![
+                Box::new(|| assert!(c.0.apply_timeline("!r:x", &msg("$mine", "@owner:x", 2, "Seven is fine")).unwrap())),
+                Box::new(|| c.notice("$n1", "@bot:x", "$mine", "⚠️ Your message was not bridged: it is too long")),
+                Box::new(|| c.notice("$n2", "@a:x", "$mine", "⚠️ Your message made me laugh")),
+                Box::new(|| c.notice("$n3", "@bot:x", "$m", "⚠️ Your 👍 didn’t arrive: timed out")),
+                Box::new(|| c.notice("$n5", "@bot:x", "$mine", "Seen by Ada")),
+            ];
+            if backwards {
+                steps.reverse();
+            }
+            steps.iter().for_each(|step| step());
+            let r = crate::query::Reader { store: &st, owner: "@owner:x".into(), blocked: Default::default(), pictures: false };
+            let found = |word: &str| r.search(word, &Default::default()).unwrap().as_array().unwrap().len();
+            let failed = || r.reactions_since("!r:x", 0, 0).unwrap()["failed"].as_array().unwrap().iter().map(|f| f["id"].clone()).collect::<Vec<_>>();
+            let about_mine = || c.shown().1.into_iter().filter(|(about, _)| about == "$mine").map(|(_, text)| text).collect::<Vec<_>>();
+            assert_eq!(about_mine().iter().filter(|text| text.ends_with("it is too long")).count(), 1, "the reason stands there once");
+            assert_eq!((found("bridged"), failed().len()), (1, 2));
+
+            c.redact("$x1", "@owner:x", "$mine");
+            let mut stay = about_mine();
+            stay.sort();
+            assert_eq!(stay, ["Seen by Ada", "⚠️ Your message made me laugh"], "what people say stays, and what a bridge says otherwise");
+            assert_eq!((found("bridged"), failed()), (0, vec![json!("$n3")]));
+            assert!(st.refusal("$mine").unwrap().is_some(), "its program hears of it all the same");
+            // Another one's: theirs is gone, and that yours didn't arrive stays.
+            c.redact("$x2", "@a:x", "$m");
+            assert!(failed().contains(&json!("$n3")));
+            // That it wasn't deleted for the others is no less true for it.
+            c.notice("$n4", "@bot:x", "$x1", "⚠️ Your redaction was not bridged: it is too old");
+            assert!(c.shown().1.contains(&("$x1".into(), "⚠️ Your redaction was not bridged: it is too old".into())));
+            assert_eq!(says("SELECT body FROM events WHERE event_id = '$n1'"), "⚠️ Your message was not bridged: it is too long");
+        }
+    }
+
+    /// The list of chats shows the last line, and “Older messages” is there only for some.
+    #[test]
+    fn a_line_that_went_with_its_message_is_no_last_and_no_older_one() {
+        let (_d, st) = store();
+        let c = Chat::new(&st);
+        c.0.apply_timeline("!r:x", &msg("$mine", "@owner:x", 2, "Seven is fine")).unwrap();
+        c.notice("$n1", "@bot:x", "$mine", "⚠️ Your message was not bridged: it is too long");
+        let r = crate::query::Reader { store: &st, owner: "@owner:x".into(), blocked: Default::default(), pictures: false };
+        let last = || r.list_chats(&Default::default()).unwrap()[0]["last_message"].clone();
+        assert_eq!(last()["text"], "⚠️ Your message was not bridged: it is too long");
+        c.redact("$x1", "@owner:x", "$mine");
+        assert_eq!((&last()["deleted"], &last()["text"]), (&json!(true), &Value::Null));
+        // Only the line is older than what follows, and it isn't there any more.
+        st.db.execute("DELETE FROM events WHERE event_id = '$m'", []).unwrap();
+        st.db.execute("UPDATE events SET ts = 9 WHERE event_id = '$mine'", []).unwrap();
+        assert_eq!(r.read_chat("!r:x", 1, None, None, None).unwrap()["more_before"], false);
+    }
+
     /// What was missing in an index from before is asked for once, and one chat
     /// the server refuses to talk about doesn't stop that.
     #[test]

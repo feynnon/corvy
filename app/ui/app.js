@@ -688,6 +688,7 @@ async function openChat(id, focus, words) {
   drawMessages();
   drawQuoted();
   drawFiles();
+  notAbove(id);
   drawTrouble();
   drawVoice();
   if (!focus) toEnd(msgs);
@@ -752,6 +753,7 @@ async function refreshMessages() {
   if (first > 0) state.messages = state.messages.slice(0, first).concat(data.messages);
   else Object.assign(state, { messages: data.messages, more: data.more_before });
   drawMessages();
+  notAbove(id);
   cutBack();
   msgs.scrollTop = msgs.scrollHeight;
   const last = data.messages[data.messages.length - 1];

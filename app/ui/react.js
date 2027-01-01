@@ -82,6 +82,7 @@ async function give(m, emoji) {
 // one that didn't arrive says so here, because the bridge's message about it is
 // further down.
 const toldAbout = new Set();
+const saidAbove = new Map(); // chat → what stands above the field for it
 async function refreshReactions() {
   const chatId = state.shown, [first] = state.messages;
   if (!first) return;
@@ -95,9 +96,21 @@ async function refreshReactions() {
     if (JSON.stringify(m.reactions || []) !== before) drawReactions(m.id);
   }
   for (const f of now.failed) {
-    if (!toldAbout.has(f.id) && !state.messages.some((m) => m.id === f.id)) trouble(chatId, f.text);
+    if (!toldAbout.has(f.id) && !state.messages.some((m) => m.id === f.id)) {
+      trouble(chatId, f.text);
+      saidAbove.set(chatId, f.text);
+    }
     toldAbout.add(f.id);
   }
+  if (!now.failed.some((f) => f.text === saidAbove.get(chatId))) notAbove(chatId); // its message was deleted
+}
+
+// The end of the chat was read: there the line stands itself, or it is gone. What else
+// stands above the field is about something else.
+function notAbove(chat) {
+  const text = saidAbove.get(chat), now = troubles.get(chat);
+  if (text && now?.includes(text)) trouble(chat, ...now.filter((t) => t !== text));
+  saidAbove.delete(chat);
 }
 
 // --- below the message ----------------------------------------------------------------

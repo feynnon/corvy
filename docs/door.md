@@ -106,7 +106,8 @@ or `no`. What happens later comes by itself, as `is` without `n`.
 
 - **Taking back what the network has refused** takes it out of the chat as well: the server
   has it, and it would go on standing there as if it had been sent. `gone` comes once that is
-  done, or written down so that it is done as soon as the server is there.
+  done, or written down so that it is done as soon as the server is there. The bridge's line that
+  said why it wasn't sent is left out of the chat from then on.
 
 **`settings`, `set`, `put`, `read`, `get` and `accounts` are done beside the rest**: they need the
 index, the server or a bridge, which may take a while, and nothing that is sent waits for that. So

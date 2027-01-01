@@ -12,7 +12,7 @@ use crate::bridged::{self, split_header};
 use crate::files::Taken;
 use crate::kinds::file_name;
 use crate::place;
-use crate::store::{Space, Store, NEWS_SQL, PRIVATE, WORK};
+use crate::store::{Space, Store, FAILED, NEWS_SQL, PRIVATE, WORK};
 use crate::voice::Way;
 
 /// A moment (epoch milliseconds) as local time with its offset. A chat snoozed
@@ -95,6 +95,18 @@ const TITLE_SQL: &str = "COALESCE(r.name, (
 /// or a file that came later has no words, and takes none away.
 const BODY_SQL: &str = "COALESCE((SELECT x.body FROM events x WHERE x.replaces = e.event_id AND x.body != ''
     ORDER BY x.ts DESC LIMIT 1), e.body)";
+
+/// Whether there is still something to it: a bridge's line that a message of the user's
+/// wasn't sent goes with that message when it is deleted. One about the deletion itself
+/// answers that, not the message, and stays. Needs `events e`, and `owner` is the
+/// parameter with the owner.
+fn still_says(owner: &str) -> String {
+    format!(
+        "(e.kind != 'notice' OR NOT EXISTS (SELECT 1 FROM events n JOIN rooms b ON b.room_id = n.room_id AND b.bridge_bot = n.sender
+           JOIN events f ON f.event_id = n.reply_to
+           WHERE n.event_id = COALESCE(e.replaces, e.event_id) AND n.body LIKE '{FAILED}%' AND f.redacted = 1 AND f.sender = {owner}))"
+    )
+}
 
 /// Whether someone changed what a message says. Also under a message, and no
 /// change: its file that came later, how a second try for it went, a copy of a
@@ -452,9 +464,10 @@ impl<'a> Reader<'a> {
             .query_row(
                 &format!(
                     "SELECT e.sender, e.ts, {BODY_SQL}, e.kind, e.file_name, e.redacted FROM events e
-                     WHERE e.room_id = ?1 AND e.replaces IS NULL ORDER BY e.ts DESC LIMIT 1"
+                     WHERE e.room_id = ?1 AND e.replaces IS NULL AND {} ORDER BY e.ts DESC LIMIT 1",
+                    still_says("?2")
                 ),
-                [room],
+                [room, &self.owner],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
             )
             .optional()?;
@@ -589,8 +602,8 @@ impl<'a> Reader<'a> {
         };
         let more_before = match oldest {
             Some(ts) => self.store.db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM events WHERE room_id = ?1 AND ts < ?2 AND replaces IS NULL)",
-                params![room, ts],
+                &format!("SELECT EXISTS(SELECT 1 FROM events e WHERE e.room_id = ?1 AND e.ts < ?2 AND e.replaces IS NULL AND {})", still_says("?3")),
+                params![room, ts, self.owner],
                 |r| r.get::<_, bool>(0),
             )?,
             None => false,
@@ -607,10 +620,11 @@ impl<'a> Reader<'a> {
     /// one message with several pictures into several.
     fn ids(&self, room: &str, cond: &str, ts: i64, limit: i64, order: &str) -> Result<Vec<String>> {
         let mut st = self.store.db.prepare_cached(&format!(
-            "SELECT e.event_id FROM events e WHERE e.room_id = ?1 AND e.replaces IS NULL AND {cond}
-             ORDER BY e.ts {order}, e.rowid {order} LIMIT ?3"
+            "SELECT e.event_id FROM events e WHERE e.room_id = ?1 AND e.replaces IS NULL AND {cond} AND {}
+             ORDER BY e.ts {order}, e.rowid {order} LIMIT ?3",
+            still_says("?4")
         ))?;
-        let rows = st.query_map(params![room, ts, limit], |r| r.get(0))?;
+        let rows = st.query_map(params![room, ts, limit, self.owner], |r| r.get(0))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -825,8 +839,8 @@ impl<'a> Reader<'a> {
     pub fn reactions_since(&self, room: &str, after: i64, said: i64) -> Result<Value> {
         let members = self.members(room)?;
         let list = |sql: &str, ts: i64| -> Result<Vec<(String, String)>> {
-            let mut st = self.store.db.prepare_cached(sql)?;
-            let rows = st.query_map(params![room, ts], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            let mut st = self.store.db.prepare_cached(&format!("{sql} AND {} ORDER BY e.ts", still_says("?3")))?;
+            let rows = st.query_map(params![room, ts, self.owner], |r| Ok((r.get(0)?, r.get(1)?)))?;
             Ok(rows.collect::<Result<_, _>>()?)
         };
         let mut by_message = serde_json::Map::new();
@@ -840,12 +854,12 @@ impl<'a> Reader<'a> {
         }
         let failed = list(
             "SELECT e.event_id, e.body FROM events e JOIN rooms r ON r.room_id = e.room_id
-             WHERE e.room_id = ?1 AND e.ts > ?2 AND e.kind = 'notice' AND e.reply_to IS NOT NULL AND e.sender = r.bridge_bot ORDER BY e.ts",
+             WHERE e.room_id = ?1 AND e.ts > ?2 AND e.kind = 'notice' AND e.reply_to IS NOT NULL AND e.sender = r.bridge_bot",
             said,
         )?;
         let failed: Vec<Value> = failed
             .into_iter()
-            .filter(|(_, body)| body.starts_with(crate::store::FAILED))
+            .filter(|(_, body)| body.starts_with(FAILED))
             .map(|(id, body)| json!({ "id": id, "text": body }))
             .collect();
         Ok(json!({ "reactions": by_message, "failed": failed }))
@@ -867,9 +881,9 @@ impl<'a> Reader<'a> {
         let mut rest = String::from(
             "JOIN rooms r ON r.room_id = e.room_id
              LEFT JOIN workspaces w ON w.room_id = r.room_id
-             WHERE {table} MATCH ? AND e.redacted = 0 AND r.network IS NOT NULL",
-        );
-        let mut args: Vec<Sql> = vec![Sql::Text(fts)];
+             WHERE {table} MATCH ? AND e.redacted = 0 AND r.network IS NOT NULL AND ",
+        ) + &still_says("?");
+        let mut args: Vec<Sql> = vec![Sql::Text(fts), Sql::Text(self.owner.clone())];
         if let Some(n) = f.network {
             rest.push_str(" AND r.network = ?");
             args.push(Sql::Text(n.to_lowercase()));

@@ -649,6 +649,7 @@ fn what_the_network_refuses_after_all_is_heard_and_leaves_the_chat() {
     door.is(react("4", ADA, HELLO, "👍", true));
     door.until(&number("4"), "sent");
     let called = |n: &str| format!("${}", number(n));
+    let reads = || String::from_utf8(corvy.program("read").arg(ADA).output().unwrap().stdout).unwrap();
     corvy.server.notices(ADA, &called("1"), "⚠️ Your message was not bridged: it is too long");
     let is = door.until(&number("1"), "failed");
     assert_eq!(is, json!({ "id": number("1"), "v": is["v"], "state": "failed", "code": "refused", "why": "WhatsApp didn’t take it: it is too long.", "event_id": called("1"), "again": false }));
@@ -665,10 +666,13 @@ fn what_the_network_refuses_after_all_is_heard_and_leaves_the_chat() {
     corvy.server.seen().busy = true;
     assert_eq!(door.is(of("take_back", "1"))["state"], "gone");
     let back = format!("{}-back", number("1"));
+    assert_eq!(reads().matches("it is too long").count(), 1, "the chat says why, as long as it stands there");
     until("it is asked", || corvy.server.seen().asked.contains(&back));
     assert_eq!(left("1"), 0);
     corvy.server.seen().busy = false;
     until("it leaves the chat", || left("1") == 1);
+    until("so does what the bridge said about it", || !reads().contains("it is too long"));
+    assert!(reads().contains("nobody answered"), "about the other one it still does");
     assert_eq!(door.is(of("take_back", "2")), json!({ "id": number("2"), "v": 4, "state": "gone", "unsure": true }));
     until("it leaves the chat", || left("2") == 1);
     assert_eq!(door.no(of("take_back", "3")), "too_late");
