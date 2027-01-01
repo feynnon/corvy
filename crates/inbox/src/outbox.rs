@@ -1107,6 +1107,9 @@ mod tests {
         /// Nothing gets ready until this is let go; `packing`: something waits for it.
         packs: Mutex<()>,
         packing: AtomicBool,
+        /// This program is the one that always runs: nobody sees what only it knows, and it
+        /// can't make files ready.
+        no_window: AtomicBool,
     }
 
     impl Way for Arc<Server> {
@@ -1120,6 +1123,14 @@ mod tests {
                 Some(f) => Packed::Whole(json!({ "body": format!("{answers}{} [{}]", out.text, f.name) })),
                 None => Packed::Whole(json!({ "body": format!("{answers}{}", out.text) })),
             })
+        }
+
+        fn can(&self, out: &Out) -> bool {
+            out.file.is_none() || !self.no_window.load(Ordering::Relaxed)
+        }
+
+        fn shows(&self) -> bool {
+            !self.no_window.load(Ordering::Relaxed)
         }
 
         fn send(&self, _: &str, Out { id, .. }: &Out, content: &Value) -> anyhow::Result<String> {
@@ -1170,6 +1181,24 @@ mod tests {
     }
 
     const CHAT: &str = "!ada:x";
+
+    /// As on a full disk: what lies there can be read, and nothing written, until this is
+    /// let go.
+    struct Full(rusqlite::Connection);
+
+    impl Full {
+        fn new(c: &Corvy) -> Full {
+            let db = rusqlite::Connection::open(c.dir.path().join("outbox.sqlite")).unwrap();
+            db.execute_batch("CREATE TRIGGER full BEFORE INSERT ON outs BEGIN SELECT RAISE(ABORT, 'the disk is full'); END").unwrap();
+            Full(db)
+        }
+    }
+
+    impl Drop for Full {
+        fn drop(&mut self) {
+            self.0.execute_batch("DROP TRIGGER full").unwrap();
+        }
+    }
 
     struct Corvy {
         dir: tempfile::TempDir,
@@ -1384,6 +1413,119 @@ mod tests {
             all_done(&c);
         }
         assert_eq!((c.server.got(), c.stand().len()), (vec![" [Voice]".to_string()], 0));
+    }
+
+    /// If Corvy ended before the recording was let go, it is handed over once more.
+    #[test]
+    fn a_recording_that_went_does_not_go_again_after_a_restart() {
+        let mut c = Corvy::new();
+        c.outbox.post(CHAT, vec![recording("v1")], None, Field::Emptied);
+        all_done(&c);
+        c.restart(Duration::ZERO);
+        c.outbox.begins();
+        c.outbox.post(CHAT, vec![recording("v1")], None, Field::Emptied);
+        all_done(&c);
+        assert_eq!((c.server.asked.load(Ordering::Relaxed), c.written().len()), (0, 0));
+    }
+
+    /// Nobody was there, and the next try is a long way off. Then another program does
+    /// something here.
+    #[test]
+    fn what_another_program_hands_in_ends_the_pause() {
+        let mut c = Corvy::new();
+        let long = Duration::from_secs(60);
+        (c.pace().pause, c.pace().most, c.pace().patience) = (long, long, 2 * long);
+        c.server.moods(&[Gone]);
+        c.post("1", "One");
+        until("it waits", || c.outbox.lock()[CHAT].tries == 1);
+        c.outbox.shelf.change(CHAT, &[], |lies| lies.outs.push(out("2", "Two"))).unwrap();
+        c.outbox.look();
+        until("both go now", || c.server.got() == ["One", "Two"]);
+    }
+
+    /// Whoever hears of changes asks again until it says yes: in this chat nothing else
+    /// happens that would write it down.
+    #[test]
+    fn it_says_no_as_long_as_something_is_not_written_down() {
+        let c = Corvy::new();
+        let full = Full::new(&c);
+        c.outbox.post(CHAT, vec![Out { waits: true, ..out("1", "One") }], None, Field::Emptied);
+        assert!(!c.outbox.look() && c.written().is_empty());
+        drop(full);
+        assert!(c.outbox.look() && c.written().len() == 1);
+    }
+
+    /// The program that always runs couldn't write down that the server said no. Then the
+    /// user, in the window, wanted it once more: that counts.
+    #[test]
+    fn what_nobody_sees_does_not_count_against_what_is_written_down() {
+        let c = Corvy::new();
+        c.server.no_window.store(true, Ordering::Relaxed);
+        c.server.moods(&[Refuses]);
+        let answer = c.server.hangs.lock().unwrap();
+        c.outbox.shelf.change(CHAT, &[], |lies| lies.outs.push(out("1", "One"))).unwrap();
+        c.outbox.look();
+        until("it is out", || c.server.asked.load(Ordering::Relaxed) == 1);
+        let full = Full::new(&c);
+        drop(answer);
+        all_done(&c);
+        assert_eq!((c.stand().len(), c.written()[0].failed.is_none()), (1, true));
+        drop(full);
+        c.outbox.shelf.change(CHAT, &[], |lies| (lies.outs[0].goes, lies.outs[0].since) = (false, Some(Moment::now()))).unwrap();
+        c.outbox.look();
+        until("it goes", || c.server.got() == ["One"]);
+    }
+
+    /// A window has just opened, and the other program still sends: that goes by what is
+    /// written down. So nothing is taken back that isn't there too.
+    #[test]
+    fn while_another_program_sends_it_is_not_taken_back_on_a_full_disk() {
+        let c = Corvy::new();
+        c.server.away.store(true, Ordering::Relaxed);
+        c.post("1", "One");
+        let window = Corvy::opened(&c.dir, &c.server);
+        let full = Full::new(&c);
+        assert!(window.take_back(CHAT, "1", "One").is_err());
+        assert_eq!(window.of(CHAT)["out"].as_array().unwrap().len(), 1);
+        drop(full);
+        assert!(window.take_back(CHAT, "1", "One").is_ok());
+        c.outbox.look();
+        c.server.away.store(false, Ordering::Relaxed);
+        all_done(&c);
+        assert!(c.server.got().is_empty());
+    }
+
+    /// Only a window can make a recording ready. The user wanted this one once more, and
+    /// closed the window before it went.
+    #[test]
+    fn what_another_program_has_touched_is_looked_at_again() {
+        let c = Corvy::new();
+        c.server.no_window.store(true, Ordering::Relaxed);
+        let long = 2 * PACE.young.as_millis() as i64;
+        let late = || c.outbox.look() && c.stand() == ["v1: Corvy was closed before it went out."];
+        c.outbox.shelf.change(CHAT, &[], |lies| lies.outs.push(Out { at: now() - long, ..recording("v1") })).unwrap();
+        assert!(late());
+        c.outbox.shelf.change(CHAT, &[], |lies| tries_again(&mut lies.outs, "v1", |_| true)).unwrap();
+        assert!(c.outbox.look() && c.stand().is_empty(), "the next window sends it");
+        c.outbox.shelf.change(CHAT, &[], |lies| tries_again(&mut lies.outs, "v1", |_| true) || { lies.outs[0].at -= long; true }).unwrap();
+        assert!(late());
+    }
+
+    /// The program that keeps the index finds a message there that the window gave up: what
+    /// it knew of the queue before doesn't matter.
+    #[test]
+    fn who_keeps_the_index_looks_first_at_what_waits() {
+        let mut c = Corvy::new();
+        let index = Corvy::opened(&c.dir, &c.server);
+        c.patience(Duration::ZERO);
+        c.server.moods(&[Silent]);
+        c.post("1", "One");
+        all_done(&c);
+        assert_eq!(c.stand().len(), 1);
+        index.finds(|chat, id| (chat == CHAT && id == "1").then(|| "$1".into()));
+        assert!(c.written().is_empty());
+        c.outbox.look();
+        assert!(c.stand().is_empty());
     }
 
     /// Taken back while it is made ready, and sent again without the quote: what

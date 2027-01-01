@@ -412,9 +412,10 @@ fn door_takes(everyone: &Everyone, chat: &str, parts: Vec<Out>) {
     for part in parts {
         let mine = names(&json!(part));
         everyone.street().phones.insert(part.id.clone());
-        // Who gets a no knows that it isn't sent.
+        // Who gets a no knows that it isn't sent. The user may have written the same again in
+        // the window meanwhile: this says nothing about that.
         let stands = if door::hands_in(&shelf(), KEY, chat, part).is_ok() { Stands::Handed } else { Stands::TurnedAway };
-        everyone.street().those(&mine).filter(|t| t.stands == Stands::Pressed).for_each(|t| t.stands = stands);
+        everyone.street().those(&mine).filter(|t| t.stands == Stands::Pressed && t.by == Other).for_each(|t| t.stands = stands);
     }
 }
 
@@ -1161,7 +1162,7 @@ impl<'a> Run<'a> {
                 self.may.undo -= 1;
                 let (_, parts) = self.came.clone().unwrap();
                 let (id, mine, everyone) = (parts[0].id.clone(), names(&json!(parts[0])), self.everyone.clone());
-                everyone.street().those(&mine).filter(|t| t.stands == Stands::Handed).for_each(|t| t.stands = Stands::Leaves);
+                everyone.street().those(&mine).filter(|t| t.by == Other && t.stands == Stands::Handed).for_each(|t| t.stands = Stands::Leaves);
                 self.sets_out(Undo, move || {
                     let said = door::takes_back(&shelf(), KEY, &id);
                     if matches!(said, Err(No("too_late", _))) && is_put_off(&id) {
@@ -1169,7 +1170,7 @@ impl<'a> Run<'a> {
                     }
                     // The window may have closed meanwhile without having written down that it was
                     // taken back there: then it is now.
-                    let still = |t: &&mut Thing| t.stands == Stands::Leaves || (said.is_ok() && t.stands == Stands::Handed);
+                    let still = |t: &&mut Thing| t.by == Other && (t.stands == Stands::Leaves || (said.is_ok() && t.stands == Stands::Handed));
                     for thing in everyone.street().those(&mine).filter(still) {
                         thing.stands = if said.is_ok() { Stands::Back } else { Stands::Handed };
                         thing.maybe |= said.as_ref().is_ok_and(|heard| heard.is["unsure"] == true);
@@ -1179,11 +1180,15 @@ impl<'a> Run<'a> {
             Retries => {
                 self.may.retry -= 1;
                 let (_, parts) = self.came.clone().unwrap();
-                let everyone = self.everyone.clone();
+                let (mine, now, everyone) = (names(&json!(parts[0])), self.slept, self.everyone.clone());
                 self.sets_out(Retry, move || {
                     let ended = || everyone.street().ended.is_some();
                     let before = ended();
-                    match door::again(&shelf(), KEY, &parts[0].id) {
+                    let said = door::again(&shelf(), KEY, &parts[0].id);
+                    if said.is_ok() {
+                        everyone.street().those(&mine).filter(|t| t.by == Other).for_each(|t| t.slept = t.slept.max(now));
+                    }
+                    match said {
                         Err(No("key", _)) if !ended() => everyone.wrong("its key has ended, says the door, and it hasn't"),
                         Ok(_) if before => everyone.wrong("it is tried again, although the key has ended"),
                         Err(No("too_late", _)) if is_put_off(&parts[0].id) => everyone.wrong("it can't be tried again, and stands there as not sent"),
@@ -2077,7 +2082,7 @@ const KEYS: [&str; 7] = [
 ];
 /// Corvy gets a new login on its server.
 const LOGINS: [&str; 4] = ["hi login trouble again", "hi ho login trouble again again", "voice login trouble back anew", "service too login trouble retry"];
-const ONE_FOR_THE_OTHER: [&str; 2] = ["service hi close", "service away too"];
+const ONE_FOR_THE_OTHER: [&str; 3] = ["service hi close", "service away too", "service away later"];
 /// Too many orders to go through all of them.
 const MIXED: [&str; 14] = [
     "hi picture song voice yo later ho trouble trouble trouble trouble trouble crash crash back back back anew anew again again again patience sleep twice",

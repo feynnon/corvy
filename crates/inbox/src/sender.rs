@@ -258,3 +258,30 @@ pub mod real {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+
+    /// To see whether a window is open, the other program takes the window's lock for a
+    /// moment. A window that opens right then has it all the same.
+    #[test]
+    fn a_window_that_opens_is_seen_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (folder, locks, outbox) = (dir.path().to_path_buf(), Locks::of(dir.path()), outbox_of_the_service(dir.path()));
+        let (looks, is_looking) = channel();
+        let other = std::thread::spawn(move || {
+            let shelf = Shelf::new(folder.join("outbox.sqlite"));
+            shelf.alone(|| {
+                let taken = lock(&locks.window, For::All, false).unwrap();
+                looks.send(taken.is_some()).unwrap();
+                std::thread::sleep(Duration::from_millis(300));
+            })
+        });
+        assert!(is_looking.recv().unwrap());
+        window(&outbox, dir.path());
+        assert!(!is_closed(dir.path()));
+        other.join().unwrap().unwrap();
+    }
+}
