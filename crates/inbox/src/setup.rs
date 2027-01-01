@@ -469,13 +469,16 @@ fn set_up(start: &[&str], say: &dyn Fn(Step)) -> Result<()> {
     }
     say(Step::Index);
     all = all.and(service(INDEX, &["index"], &data).map(drop));
-    // If it has gone to the Trash meanwhile, the link would lead to itself.
-    if config::app_bundle().is_some() {
-        all = all.and(link_program());
-    } else {
+    if !with_app {
         status::look_at_all();
     }
-    all
+    all?;
+    // Without the link the next start begins anew, so only if all went well. If the app has
+    // gone to the Trash meanwhile, it would lead to itself.
+    if config::app_bundle().is_some() {
+        link_program()?;
+    }
+    Ok(())
 }
 
 /// For the app at every start. Finishes what was cut off (takeover.rs). Puts
