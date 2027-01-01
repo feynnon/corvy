@@ -741,10 +741,10 @@ fn self_check(app: tauri::AppHandle) {
         include_str!("../../tests/press.js"),
         "pressing.run().catch((e) => ({ ok: false, error: String(e) })).then((r) => { window.pressed_ = r; }); 0"
     );
-    // And whether the window stays where it is when it is told to go to another page (one that is
-    // there, without the network), and the app opens no file for it: if it went, `linked` would be gone.
+    // And whether the window stays where it is when it is told to go to another page (one it
+    // makes itself, so without the network), and the app opens no file for it: if it went, `linked` would be gone.
     let js = "{ const linked = window.linked ||= { asked: 0 }; \
-              if (!linked.asked++) { location.href = 'media://localhost/'; invoke('open_link', { address: 'file:///etc/hosts' }).then(() => { linked.refused = false; }, () => { linked.refused = true; }); } \
+              if (!linked.asked++) { location.href = URL.createObjectURL(new Blob(['gone'], { type: 'text/html' })); invoke('open_link', { address: 'file:///etc/hosts' }).then(() => { linked.refused = false; }, () => { linked.refused = true; }); } \
               if (!window.voice?.plays) for (const a of document.querySelectorAll('.msg audio')) if (a.paused && !a.currentTime) { a.muted = true; a.play().catch(() => {}); } \
               const said = !document.querySelector('.written.over') && document.querySelector('.said .textsign'); \
               if (said) { said.scrollIntoView({ block: 'center' }); said.click(); } \
@@ -1101,7 +1101,7 @@ mod tests {
     fn the_window_goes_nowhere_else() {
         let goes = |url: &str| stays(&tauri::Url::parse(url).unwrap());
         assert!(goes("tauri://localhost") && goes("tauri://localhost/index.html") && goes("about:blank"));
-        for no in ["https://example.org/", "http://localhost/", "file:///etc/passwd", "media://localhost/x", "data:text/html,x", "about:srcdoc", "javascript:alert(1)"] {
+        for no in ["https://example.org/", "http://localhost/", "file:///etc/passwd", "media://localhost/x", "data:text/html,x", "about:srcdoc", "blob:tauri://localhost/x", "javascript:alert(1)"] {
             assert!(!goes(no), "{no}");
         }
     }
