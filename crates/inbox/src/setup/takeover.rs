@@ -57,6 +57,17 @@ impl std::fmt::Display for NotRunning {
 }
 impl std::error::Error for NotRunning {}
 
+/// Somebody has moved the app away, or deleted it, while it took over.
+#[derive(Debug)]
+struct AppIsGone;
+
+impl std::fmt::Display for AppIsGone {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("Corvy isn't in your Applications folder any more. Move it there and open it again")
+    }
+}
+impl std::error::Error for AppIsGone {}
+
 fn login_lock() -> Result<fs::File> {
     Ok(fs::File::create(config::data_dir().join("login.lock"))?)
 }
@@ -576,6 +587,7 @@ pub(super) fn take_over(start: &[&str], say: &dyn Fn(Step)) -> Result<()> {
     record.answered &= !silent;
     record.note(Stage::GoingBack);
     match go_back(record, silent) {
+        Ok(Now::AsBefore) if why.is::<AppIsGone>() => bail!("{why}."),
         Ok(Now::AsBefore) => Err(failed(&format!("{why:#}"))),
         Ok(Now::FromTheApp { but, .. }) => but.map_or(Ok(()), Err),
         Err(e) => bail!("The app could not take over what runs on this Mac ({why:#}), nor put it back: {e:#}{}", where_the_copy_is()),
@@ -657,8 +669,8 @@ fn go_on(record: &mut Record, start: &[&str], say: &dyn Fn(Step)) -> Result<()> 
         bail!(did_not_start(&late));
     }
     if config::app_bundle().is_none() {
-        // Somebody has put it into the Trash meanwhile, and what runs is from before.
-        bail!("the app is gone");
+        // What runs is from before.
+        return Err(AppIsGone.into());
     }
     if record.version != this_app() {
         // Another one has taken its place meanwhile, and what had moved before runs on

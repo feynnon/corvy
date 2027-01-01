@@ -564,12 +564,13 @@ pub fn start_bridge(bridge: &str) -> Result<()> {
 /// Waits for whoever sets Corvy up or takes it off this Mac at this moment: that stops what
 /// it finds, and nothing may start behind its back.
 fn in_turn<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
-    let gone = "Corvy isn't on this Mac any more";
-    let lock = fs::File::create(config::data_dir().join("setup.lock")).context(gone)?;
-    lock.lock()?;
+    let lock = fs::File::create(config::data_dir().join("setup.lock")).and_then(|lock| lock.lock().map(|()| lock));
     if state() != State::Ready {
-        bail!(gone);
+        eprintln!("somebody has taken Corvy off this Mac");
+        // Then the window shows the first screen.
+        bail!("That didn't work. Quit Corvy and open it again.");
     }
+    let _lock = lock?;
     work()
 }
 
