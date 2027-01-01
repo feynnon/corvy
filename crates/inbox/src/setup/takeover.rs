@@ -273,9 +273,11 @@ fn data_of(service: &str) -> Vec<PathBuf> {
 }
 
 /// Copies what a service writes to, if this is the takeover and its program
-/// from before has just stopped.
+/// from before has just stopped. The server's also if that isn't known: it may have
+/// gone with an app that was deleted.
 pub(super) fn keep_copy(service: &str) -> Result<()> {
-    let Some(r) = Record::load().filter(|r| r.stage == Stage::Moving && runs_from_source(service)) else { return Ok(()) };
+    let is_new = || runs_from_source(service) || service == SERVER && installed_program(service).is_none();
+    let Some(r) = Record::load().filter(|r| r.stage == Stage::Moving && is_new()) else { return Ok(()) };
     // One that is there already is from an attempt that was cut off here, and the
     // program has been running again since then. But once the app has had the data,
     // it is the one from before all this, and stays. The server's does anyway:
