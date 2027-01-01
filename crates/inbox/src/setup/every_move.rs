@@ -1216,3 +1216,69 @@ fn a_server_that_is_only_slow_keeps_its_data() {
         assert!(!ran.steps.iter().any(|s| s.starts_with("move tuwunel →")), "{mood}: {:#?}", ran.steps);
     }
 }
+
+/// An earlier app has taken over, and that is done. A later one leaves it alone: only its
+/// own programs start, in the same places. After two weeks the copy goes, whether the
+/// window is opened or not, but not in the moment in which no server is up yet.
+#[test]
+fn a_later_app_leaves_a_finished_move_alone() {
+    let folder = Folder::new();
+    let first = from_scripts(&folder.0);
+    let moved = go_on(&first, Way::calm(Act::Open), &mut Vec::new()).unwrap().0;
+    let kept = || {
+        here(|m| {
+            let folders = [m.data("before-app"), m.root.join("agents"), m.data("bin")];
+            let paths = folders.iter().flat_map(|f| m.below(f));
+            paths.map(|p| format!("{} {:?}", p.display(), m.now.tree[&*p])).collect::<Vec<_>>()
+        })
+        .unwrap()
+    };
+    here(|m| m.put(moved.clone()));
+    let before = kept();
+    // As the first app that could take over has written it, and so it stands on people's Macs.
+    let written = |m: &Mac| m.text(&m.data("before-app/stage.json")).unwrap();
+    let at = here(|m| record(m).unwrap()["at"].as_i64().unwrap()).unwrap();
+    assert_eq!(
+        &*here(|m| written(m)).unwrap(),
+        format!(
+            "{{\n  \"stage\": \"moved\",\n  \"at\": {at},\n  \"version\": \"{}\",\n  \"asked\": false,\n  \"made\": [],\n  \"answered\": true,\n  \"only_on\": false\n}}",
+            takes_for("A")
+        )
+    );
+
+    let later = go_on(&moved, Way::calm(Act::New("B")), &mut Vec::new()).unwrap().0;
+    assert!(later.jobs.values().all(|j| &*j.side == "B"));
+    for days in [0, 13] {
+        let state = State { days: later.days + days, ..later.clone() };
+        here(|m| m.put(state.clone()));
+        let (said, ran) = mac::start(None, || go(Act::Open));
+        assert_eq!((said, ran.steps, ran.wrong), (Ok(()), vec![], None));
+        assert_eq!(kept(), before);
+    }
+
+    let mut old = State { days: later.days + 15, ..later };
+    // The Mac has just started.
+    here(|m| {
+        m.put(old.clone());
+        m.power_cut();
+        m.pass(Duration::ZERO);
+        assert!(!m.does_answer(SERVER));
+        old = m.now.clone();
+    });
+    let ran = mac::start(None, takeover::clear_old_copy).1;
+    assert_eq!((ran.steps, ran.wrong), (vec![], None));
+    assert_eq!(kept(), before);
+    for window in [true, false] {
+        here(|m| {
+            m.put(old.clone());
+            m.pass(Duration::from_secs(60));
+        });
+        let ran = mac::start(None, || if window { go(Act::Open).unwrap() } else { takeover::clear_old_copy() }).1;
+        println!("{:?}", ran.steps);
+        assert_eq!(ran.wrong, None);
+        assert!(!ran.steps.is_empty() && ran.steps.iter().all(|s| s.starts_with("delete before-app/")), "{:?}", ran.steps);
+        let left: Vec<_> = before.iter().filter(|f| !f.contains("/before-app/data")).cloned().collect();
+        assert_eq!(kept(), left);
+        here(|m| is_fine(m, &Ok(()), true)).unwrap().unwrap();
+    }
+}
