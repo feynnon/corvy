@@ -1041,6 +1041,14 @@ fn the_only_copy_stays_until_a_server_has_answered() {
     ])]);
 }
 
+/// The app went to the Trash, and everything stopped after two minutes. When it was
+/// there again, `inbox setup` started the server and the indexer, but no network that
+/// had been running, and nobody said so.
+#[test]
+fn the_networks_come_back_when_the_app_was_gone() {
+    goes_well("", &[(Act::Open, &[]), (Act::Gone, &[]), (Act::New("B"), &[]), (Act::Setup, &[])]);
+}
+
 /// The copies wait for a server that has just started. One that ends again and again, or
 /// hangs, kept the next version waiting for minutes before it began.
 #[test]
