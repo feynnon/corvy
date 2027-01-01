@@ -472,6 +472,21 @@ export async function sharing({ page, check, out, sent, answers, family, open })
   await show({ ...video(211, 0), attachment });
   for (let i = 0; i < 100 && stills.get('$v211').jpeg.length < jpegs[0].jpeg.length; i++) await page.waitForTimeout(50);
   check(wanted.includes('$v211') && stills.get('$v211').jpeg.length === jpegs[0].jpeg.length && (await sizes()) === size.split(',')[0], 'a small one from before is read once more, in the same room ' + [await sizes(), wanted]);
+  // The video can't be read for it, or no picture comes: then the small one stays.
+  const small = ['$v212gone', '$v213cut'];
+  for (const id of small) stills.set(id, { ms: 1000, jpeg: await smaller(page, jpegs[0].jpeg) });
+  wanted.length = 0;
+  await show(both({ attachment }, small));
+  for (let i = 0; i < 100 && !small.every((id) => wanted.includes(id)); i++) await page.waitForTimeout(50);
+  await page.evaluate(() => lastRead);
+  await page.evaluate(() => drawMessages());
+  const stays = await page.evaluate(() => [...document.querySelectorAll('#msgs .msg')].map((b) => [b.matches('.pictured'), !!b.querySelector('.still')?.naturalWidth, !!b.querySelector('.blank, .file')].join(' ')).join());
+  check(small.every((id) => wanted.includes(id)) && stays === 'true true false,true true false' && (await sizes()) === size, 'if that fails, it stays as it was ' + [stays, await sizes(), wanted]);
+  await page.locator('.enlarge').first().click({ timeout: 3000 }).catch(() => {});
+  await page.waitForFunction(() => document.querySelector('.viewer .on .att'), null, { timeout: 5000 }).catch(() => {});
+  const why = await page.evaluate(() => document.querySelector('.viewer[open] .on')?.innerText);
+  check(why === 'This video can’t be played here. Save it to open it in another app.', 'and a click still opens it, and says why it doesn’t play: ' + why);
+  await page.keyboard.press('Escape');
   await show(both({ attachment }));
   const large = () => page.evaluate(() => { const v = document.querySelector('.viewer .on video'); return [v.offsetWidth, v.offsetHeight].join('×'); });
   const before = await page.evaluate(() => { document.querySelector('.enlarge').click(); const v = document.querySelector('.viewer .on video'); return [v.readyState, v.poster.endsWith('still%2F%24v201')].join(); }), sizeAtOnce = await large();

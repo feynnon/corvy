@@ -441,7 +441,7 @@ function inherit(was, m) {
     if (box.audio.paused && !box.audio.currentTime) turn(); else box.audio.addEventListener('ended', turn, { once: true });
   }
 }
-const drawnAsIcon = (what) => what.matches('.film') && !what.querySelector('img, canvas');
+const drawnAsIcon = (what) => what.matches('.film') && !hasPicture(what);
 
 // --- in the list -----------------------------------------------------------------------------------
 

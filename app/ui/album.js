@@ -212,6 +212,7 @@ function film(m) {
   box.prepend(kept);
   return box;
 }
+const hasPicture = (box) => !!box.querySelector('img, canvas');
 let lastRead = Promise.resolve();
 const inView = new IntersectionObserver((all) => all.filter((e) => e.isIntersecting).forEach(({ target: box }) => {
   inView.unobserve(box);
@@ -227,9 +228,10 @@ const inView = new IntersectionObserver((all) => all.filter((e) => e.isIntersect
         if (jpeg) invoke('keep_still', { messageId: m.id, picture: [...new Uint8Array(await jpeg.arrayBuffer())], ms: seconds < Infinity ? Math.round(seconds * 1000) : null }).catch(() => {}); // it is read again next time
       }, 'image/jpeg', 0.8);
     } else if (document.hidden) inView.observe(box); // nothing is drawn for a window nobody sees: once it is seen again
-    else box.classList.add('blank');
+    else if (!hasPicture(box)) box.classList.add('blank');
     if (seconds < Infinity && !box.querySelector('.how')) box.append(howLong(seconds));
   }).catch(() => {
+    if (hasPicture(box)) return; // a small one is better than none
     failed.set(m.id, Date.now());
     looks.delete(m.id);
     box.dispatchEvent(new Event('error')); // on its own it turns into its file; in an album the triangle stays
