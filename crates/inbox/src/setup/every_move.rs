@@ -978,6 +978,19 @@ fn a_second_copy_is_made_anew_when_messages_have_come() {
     ]);
 }
 
+/// The power went while the server from before got the copy. It ran with that, or with
+/// what it had before, but nobody had told it about the bridges.
+#[test]
+fn no_server_runs_without_its_bridges() {
+    for mood in ["A.server=breaks", "A.server=later old.server=end"] {
+        for part in ["appservices", "tuwunel"] {
+            let (goes, comes) = (format!("move {part} → before-app/replaced/1800000000/{part}"), format!("move before-app/data/{part} → {part}"));
+            goes_well(mood, &[(Act::Open, &[(&goes, ThePowerGoes)])]);
+            goes_well(mood, &[(Act::Open, &[(&comes, ThePowerGoes)])]);
+        }
+    }
+}
+
 /// "Going back" couldn't be written down, and the power went before the server from
 /// before had got the copy. The next start took it for one of a server that had run
 /// since, and wrote over it with what the app had left: all chats were gone.
