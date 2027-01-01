@@ -1066,6 +1066,13 @@ fn the_link_never_leads_to_itself() {
     goes_well("", &[(Act::Open, &[("start index", Comes(Trouble::Meanwhile(Act::Gone)))])]);
 }
 
+/// The app went to the Trash, and another version came. The window started everything
+/// with it, and didn't look whether Signal runs: it said so only the next time.
+#[test]
+fn a_new_version_is_looked_at_also_when_the_app_was_gone() {
+    goes_well("B.signal=breaks", &[(Act::Open, &[]), (Act::Gone, &[]), (Act::New("B"), &[])]);
+}
+
 /// The copies wait for a server that has just started. One that ends again and again, or
 /// hangs, kept the next version waiting for minutes before it began.
 #[test]
