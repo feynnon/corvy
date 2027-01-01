@@ -644,6 +644,11 @@ fn go_on(record: &mut Record, start: &[&str], say: &dyn Fn(Step)) -> Result<()> 
         // Somebody has put it into the Trash meanwhile, and what runs is from before.
         bail!("the app is gone");
     }
+    if record.version != this_app() {
+        // Another one has taken its place meanwhile, and what had moved before runs on
+        // from the old one. The next start has that move once more, and looks.
+        return Ok(());
+    }
     record.made = Vec::new();
     (record.asked, record.only_on) = (false, false);
     record.note(Stage::Moved);

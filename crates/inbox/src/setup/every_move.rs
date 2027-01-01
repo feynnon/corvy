@@ -1049,6 +1049,16 @@ fn the_networks_come_back_when_the_app_was_gone() {
     goes_well("", &[(Act::Open, &[]), (Act::Gone, &[]), (Act::New("B"), &[]), (Act::Setup, &[])]);
 }
 
+/// Another version of the app took the place of the one that was taking over. What had
+/// moved before ran on from the old one, and nobody looked whether it does from the new.
+#[test]
+fn what_moved_before_an_update_moves_once_more() {
+    goes_well("B.whatsapp=hang", &[
+        (Act::Open, &[("start mautrix-whatsapp", Comes(Trouble::Meanwhile(Act::New("B"))))]),
+        (Act::Open, &[("", ThePowerGoes)]),
+    ]);
+}
+
 /// The copies wait for a server that has just started. One that ends again and again, or
 /// hangs, kept the next version waiting for minutes before it began.
 #[test]
