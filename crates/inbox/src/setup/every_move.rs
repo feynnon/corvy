@@ -967,6 +967,17 @@ fn a_service_nobody_can_ask_about_still_runs() {
     goes_well("", &[(Act::Delete, &[("stop index", Comes(Trouble::Deaf))])]);
 }
 
+/// The disk was full when all had gone back, so nobody wrote that down. The next try
+/// deleted what the way back needs, and the one after it stopped everything.
+#[test]
+fn a_way_back_that_is_not_written_down_is_not_gone_twice() {
+    goes_well("", &[
+        (Act::Open, &[]),
+        (Act::Undo, &[("write before-app/stage.json.new", Comes(Trouble::Full))]),
+        (Act::Setup, &[("start index", Comes(Trouble::Full))]),
+    ]);
+}
+
 /// The power went while the app took over once more, right after it had made its second
 /// copy. The server from before ran again, and messages came. The next app gave its server
 /// the data all the same, and kept the copy that lacked them.
