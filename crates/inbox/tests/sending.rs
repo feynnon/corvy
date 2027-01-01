@@ -195,7 +195,9 @@ fn a_window_takes_over_once_the_answer_is_there_and_gives_back_when_it_is_killed
     assert!(!is_open(corvy.folder()) && corvy.went("file5") && corvy.went("6"));
     let seen = corvy.server.seen();
     assert_eq!(seen.got().into_iter().skip(4).map(|(number, _, window)| (number, window)).collect::<Vec<_>>(), [("file5", true), ("6", false), ("7", false)]);
-    assert_eq!((seen.asked.len(), seen.most), (8, 1), "each once, but for the one it was killed with, and never two at the same time");
+    // Not even that one is asked for again if the index hears of it first.
+    assert!([7, 8].contains(&seen.asked.len()), "each once, but for the one it was killed with: {:?}", seen.asked);
+    assert_eq!(seen.most, 1, "never two at the same time");
 }
 
 /// Only the window can make a recording ready. If it was closed before that, or updated, the
