@@ -185,6 +185,9 @@ Left for later:
   about 20 seconds. Nothing is lost by it.
 - That a voice message may have arrived is forgotten if it was taken back on a full disk and Corvy is then closed, or if the
   file breaks in the moment it goes and Corvy ends before the next one knows of it. Sent again it has the same number.
+- A file that the server has and no message uses stays in its folder, and nobody sees it there: one that was taken back in the
+  moment it was there, or whose door was killed then. One of 100 MB lets the folder grow from 1 to 101 MB, and starting the
+  server again changes nothing.
 
 ## When the file breaks
 
@@ -232,6 +235,20 @@ went twice or was lost, and no program could do more than [the door](../door.md)
 - A chat couldn't be settled with the message that had just been sent: the index didn't know it yet.
 
 Each has a test that failed before. The one for the sleeping Mac checks how the age is counted, not a Mac that sleeps.
+
+A second look on the same day, with 441 messages and 162 programs that were killed in the middle of something, found no
+message twice and none lost. It found these, each with a test that failed before:
+
+- A program took a message back, heard that there is none, and its older door handed it in right after. What is taken back
+  is remembered now, also before it is there. `early` in the plans: that it is taken back before it comes.
+- Taking back a file that was on its way waited for all of the upload, up to 18 s, and 17 of 940 went all the same. It
+  doesn't wait any more, and the upload stops.
+- A disk that was full while a video was made smaller, and a sandbox that didn't start, were called the file's fault: the
+  text after it went without it.
+- Of two messages of the same second, which is as fine as WhatsApp tells it, the second counted as seen with the first.
+- A chat was marked as read up to what the index knew, and the server counts all it has.
+- A program that was killed left its copies of files in the folder for temporary ones.
+- A double click on *Undo* or *Keep it* answered the next question as well, or opened the chat that then stood there.
 
 Reading 80 messages takes 0.06 ms in an index of 300,000, 60,000 of them lines of a bridge, and a search that finds
 everything 160 ms (0.04 and 80 before): what a bridge says about a deleted message is left out while reading.

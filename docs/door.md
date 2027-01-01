@@ -105,6 +105,11 @@ or `no`. What happens later comes by itself, as `is` without `n`.
   content and the `event_id` stay for good. The same number again is answered with its
   state, never sent again.
 
+- **`take_back` waits for nothing.** A file that is on its way goes no further: its own line is
+  answered with `gone`, and so is one that stands behind it, when its turn comes.
+- **What was taken back never goes.** That holds for a number that isn't here yet, too: the answer
+  is `no_message`, but another door of the same program may be about to hand it in, and then it is
+  `gone`. So take back only what nobody is meant to get, and give a new try a new number.
 - **Taking back what the network has refused** takes it out of the chat as well: the server
   has it, and it would go on standing there as if it had been sent. `gone` comes once that is
   done, or written down so that it is done as soon as the server is there. The bridge's line that
@@ -128,17 +133,19 @@ in the format the network takes as one.
 - `path` is absolute. The name of the file there is the one it is sent with.
 - **The answer comes once Corvy's server has the file**: for a long video that may take minutes.
   From then on the caller's file isn't needed any more, and the message is like any other. What
-  is handed in for the same chat meanwhile waits behind it, and so do `again` and `take_back` for
-  one of those. Other chats don't: three of them get a file ready at the same time, and texts need
+  is handed in for the same chat meanwhile waits behind it, and so does `again` for one of those.
+  `take_back` doesn't. Other chats don't either: three of them get a file ready at the same time, and texts need
   none of that.
 - **The same again** after an answer that never came is right here, too. What is in the file counts, and its name,
   not where it lies. Of one that has a number already the file may be gone.
 - `no: apart`: this network takes no words with such a file, or not so many. Send them before it,
   as a message of their own. A voice message never has any.
-- `no: not_here`: this chat doesn't take it, `why` says what is in the way. `no: no_file`: there is no
-  file at that place, or it can't be read.
-- `no: later`: Corvy's server isn't there, the disk is full, or Corvy's login or index can't be read
-  right now. As with a text, what is written after it stands behind it.
+- `no: not_here`: this chat doesn't take it, `why` says what is in the way. What is too large is
+  `not_here` before anything of it is read; a sound for a voice message may have 200 MB. `no: no_file`:
+  there is no file at that place, or it can't be read.
+- `no: later`: Corvy's server isn't there, the disk is full or has no room to make a video smaller,
+  Corvy is being updated, or its login or index can't be read right now. As with a text, what is written
+  after it stands behind it.
 - `no: other`: the server has a trouble of its own with it, or Corvy has. The same again is no use,
   and what comes after it goes.
 
@@ -185,7 +192,8 @@ read. The door gives it a name; the same again gives the same path.
 | `snooze` | Away until `until`, in milliseconds, or until the next message. |
 | `front` | Back among the active ones. |
 
-- **`event_id`** is the newest message the caller showed. If something newer has come from
+- **`event_id`** is the newest message the caller showed, the last one in Corvy's order: of two
+  with the same time the one that came later. If something newer has come from
   someone else by the time the door has it, the chat comes back at once and doesn't disappear
   with a message the user never saw. Without it, all that is here counts as seen. The `event_id`
   of a message that was `sent` just now is right, too: the index hears of it in a moment, and the
@@ -193,8 +201,9 @@ read. The door gives it a name; the same again gives the same path.
 - `read` says that the user has read up to this message. **The other side can see that**, so it is
   only for what was on the user's screen. The server then counts everything in the chat as read,
   also what came later. So if something newer from someone else is here, the answer is
-  `no: too_late`: show that first, and say `read` with it.
-- `later` to `read`: the server isn't there. The same again, or none if the user has read more
+  `no: too_late`: show that first, and say `read` with it. What the server has and the index
+  hasn't heard of yet counts as well: the answer waits for that, up to 5 seconds.
+- `later` to `read`: the server isn't there, or the index is that far behind. The same again, or none if the user has read more
   by then.
 
 ## Settings
@@ -257,7 +266,7 @@ and while the user hasn't decided about the key. A `no` to `hello` ends the door
   `unknown` it is as good as before. `later` to `revoke`: it hasn't ended yet, try again.
 - **After `later` the order holds.** Until that number is there, every new number in the
   same chat gets `later` too, also if it could be written down by then, and stands behind it. Taking it back
-  ends that (`no_message`: it was never here). The door knows this for one conversation;
+  ends that (`no_message`: it was never here). If that gets `later` itself, say it again. The door knows this for one conversation;
   in the next one the order in which things are handed in counts.
 
 ## Who is at the door
