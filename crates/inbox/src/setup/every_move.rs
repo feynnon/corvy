@@ -1044,6 +1044,20 @@ fn a_second_copy_is_made_also_when_the_app_was_gone() {
     goes_well("A.signal=breaks B.server=breaks", &[(Act::Open, &[]), (Act::Gone, &[]), (Act::New("B"), &[])]);
 }
 
+/// The second copy couldn't be made, or the power went meanwhile. The server started again
+/// "as before", but by then it was that of the next version, and got the data all the same.
+#[test]
+fn no_other_server_gets_the_data_without_a_second_copy() {
+    for (step, what) in [
+        ("make before-app/again", Comes(Trouble::DeafOnce)),
+        ("make before-app/again", Comes(Trouble::Full)),
+        ("stop tuwunel", Comes(Trouble::Deaf)),
+        ("copy tuwunel → before-app/again/.half", ThePowerGoes),
+    ] {
+        goes_well("B.server=breaks", &[(Act::Open, &[("start tuwunel", ThePowerGoes)]), (Act::New("B"), &[]), (Act::Open, &[(step, what)])]);
+    }
+}
+
 /// The power went while the server from before got the copy. It ran with that, or with
 /// what it had before, but nobody had told it about the bridges.
 #[test]

@@ -629,8 +629,11 @@ fn meet_this_app(record: &mut Record) -> Result<()> {
             continue;
         }
         // Its data has changed since the copy. If this one can't go on with it, one
-        // from right now is the way back, until it answers.
-        swap(s, &text, || copy_data(s, &copy_again()))?;
+        // from right now is the way back, until it answers: `keep_copy` makes it. Before
+        // that nothing may start it, nor may the Mac: it isn't the one that has been
+        // running here.
+        fs::remove_file(plist_path(s))?;
+        load(s, &text)?;
         wait_for_server()?;
         delete(&[copy_again()]);
         record.answered = true;
