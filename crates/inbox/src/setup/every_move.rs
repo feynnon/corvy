@@ -1101,6 +1101,13 @@ fn the_networks_come_back_when_the_app_was_gone() {
     goes_well("", &[(Act::Open, &[]), (Act::Gone, &[]), (Act::New("B"), &[]), (Act::Setup, &[])]);
 }
 
+/// And the disk was full for a moment when that started them. WhatsApp was missing then, and
+/// the next start took it for one that was never there.
+#[test]
+fn a_network_that_could_not_start_is_not_forgotten() {
+    goes_well("", &[(Act::Open, &[]), (Act::Gone, &[]), (Act::New("B"), &[]), (Act::Open, &[("start tuwunel", Comes(Trouble::FullOnce))])]);
+}
+
 /// Another version of the app took the place of the one that was taking over. What had
 /// moved before ran on from the old one, and nobody looked whether it does from the new.
 #[test]
