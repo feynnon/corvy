@@ -304,6 +304,41 @@ fn when_a_key_ends_open_doors_close_and_nothing_goes_any_more() {
     assert_eq!(corvy.server.got(), ["Hi 4", "Hi 3"]);
 }
 
+/// The next file knows no keys and no numbers. So the program asks anew, and hands in again
+/// what it has heard no end of. Also what has gone: the server knows that number.
+#[test]
+fn if_the_file_breaks_the_program_hands_in_again_and_nothing_arrives_twice() {
+    let (corvy, mut door) = with_phone();
+    let service = corvy.service();
+    door.is(text("1", ADA));
+    door.until(&number("1"), "sent");
+    drop(service);
+    for n in ["2", "3"] {
+        assert_eq!(door.is(text(n, ADA))["state"], "waits");
+    }
+    for name in ["outbox.sqlite", "outbox.sqlite-wal"] {
+        let file = corvy.folder().join(name);
+        let size = std::fs::metadata(&file).map_or(0, |is| is.len());
+        std::fs::write(file, "broken! ".repeat(size as usize / 8)).unwrap();
+    }
+    door.says(json!({ "hello": 1 })); // whatever it says, the door finds out now
+    while door.hears()["no"] != "key" {}
+    door.is_over();
+    let _service = corvy.service();
+    let mut door = Door::of(&corvy);
+    door.says(json!({ "hello": 1, "key": KEY }));
+    assert_eq!(door.hears()["no"], "key");
+    lets_in(&corvy, OTHER, "Phone");
+    let mut door = Door::with(&corvy, OTHER);
+    for n in ["1", "2", "3"] {
+        door.is(text(n, ADA));
+    }
+    for n in ["1", "2", "3"] {
+        door.until(&number(n), "sent");
+    }
+    assert_eq!(corvy.server.got(), ["Hi 1", "Hi 2", "Hi 3"]);
+}
+
 // --- handing in ---
 
 #[test]
