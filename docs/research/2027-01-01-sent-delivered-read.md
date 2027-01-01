@@ -48,7 +48,11 @@ moves, counts as unread or comes back, and the window isn't woken more often by 
 2. **An installation from before:** the index was made by the version before, then the new one opened it. The marks from
    before were there after its first round. Then the bridge stopped, got the new line in its config and started again,
    and a message sent in between went out and came back as "sent".
-3. **A real account, read only, numbers only:** of the WhatsApp chats of two written in lately more than half had a
+3. **Hundreds at once:** 300 and 4000 messages were written while the bridge was away; then it came back and told all
+   of it within seconds. Unread counts on the server and in the index, the order of the chats and their times were the
+   same before and after. Then Corvy 0.1.0 went on with the same index and came back to the new one: a message it had
+   seen alone has no state instead of a wrong one, and what was read meanwhile is known.
+4. **A real account, read only, numbers only:** of the WhatsApp chats of two written in lately more than half had a
    read mark, and groups of WhatsApp and Signal had some too. Asking the server for the marks of 40 chats at once takes
    half a second.
 
@@ -63,6 +67,29 @@ moves, counts as unread or comes back, and the window isn't woken more often by 
 - **A failed message isn't read** because a later one was.
 - **Without a word from the bridge nothing is claimed.** When a network's bridge spoke for the first time is kept
   (`status_since:…`); messages from before have no state unless somebody has read them.
+
+- **Nor for ever.** A message the bridge hasn't spoken of is "waiting" for a day. After that nobody knows: somebody may
+  have told the bridge to say nothing.
+
+## What it weighs
+
+Measured with 4000 messages in a chat of two, each sent and delivered, so two events each; the same again without them.
+
+| | without | with | for one message |
+|---|---|---|---|
+| index | 2.40 MB | 2.63 MB | 60 bytes |
+| server, its tables | 9.1 MB | 13.0 MB | 1 KB |
+| server, the whole folder before it has tidied up | 22.4 MB | 38.7 MB | 4 KB |
+
+Somebody who writes 6000 messages a year gets 0.4 MB more in the index and 6 MB more on the server, 25 MB at the very
+most. Read marks replace each other: one row for each person in a chat.
+
+## Who is asked
+
+Nobody but our own server. `message_status_events` is used in one place of the bridge library, where it decides whether
+the bridge writes such an event into the chat (`bridgev2/matrix/connector.go`, `SendMessageStatus`); what it gets from
+the network and what it asks there is the same without it. The marks from before come with `GET /sync` from the server
+on this Mac.
 
 ## A failure that nobody heard of
 
@@ -83,7 +110,8 @@ from agents. Whatever they get, they can't send anything.
 - mautrix-go v0.34.0: [`bridgev2/portal.go`](https://github.com/mautrix/go/blob/v0.34.0/bridgev2/portal.go)
   (`handleRemoteDeliveryReceipt`, `handleRemoteReadReceipt`),
   [`bridgev2/messagestatus.go`](https://github.com/mautrix/go/blob/v0.34.0/bridgev2/messagestatus.go),
-  [`event/beeper.go`](https://github.com/mautrix/go/blob/v0.34.0/event/beeper.go) (the event `com.beeper.message_send_status`)
+  [`event/beeper.go`](https://github.com/mautrix/go/blob/v0.34.0/event/beeper.go) (the event `com.beeper.message_send_status`),
+  [`bridgev2/matrix/connector.go`](https://github.com/mautrix/go/blob/v0.34.0/bridgev2/matrix/connector.go) (`SendMessageStatus`)
 - The bridges in the versions of `versions.env`, `pkg/connector`:
   [WhatsApp](https://github.com/mautrix/whatsapp/blob/v0.2612.0/pkg/connector/handlewhatsapp.go),
   [Signal](https://github.com/mautrix/signal/blob/v0.2612.0/pkg/connector/handlesignal.go),

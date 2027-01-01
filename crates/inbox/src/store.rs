@@ -61,13 +61,13 @@ CREATE TABLE IF NOT EXISTS marks (
   user_id TEXT NOT NULL,
   event_id TEXT NOT NULL,
   PRIMARY KEY (room_id, user_id)
-);
+) WITHOUT ROWID;
 
 -- How far a message of yours got, as its bridge says (`Got` in marks.rs).
 CREATE TABLE IF NOT EXISTS arrivals (
   event_id TEXT PRIMARY KEY,
   got INTEGER NOT NULL
-);
+) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS events (
   event_id TEXT PRIMARY KEY,

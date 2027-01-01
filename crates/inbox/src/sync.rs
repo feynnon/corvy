@@ -346,6 +346,7 @@ impl<'a> Indexer<'a> {
         }
         if let Some(next) = s(&resp["next_batch"]) {
             self.store.set_state("next_batch", next)?;
+            self.store.set_state(marks::HEARD, next)?;
         }
         tx.commit()?;
         Ok(invites)
@@ -498,6 +499,7 @@ impl<'a> Indexer<'a> {
     /// One round: sync (waiting up to `timeout_ms` for news), accept
     /// invites, page back a little history, read a few old messages again.
     pub fn round(&self, client: &Client, timeout_ms: u64) -> Result<bool> {
+        self.store.after_a_gap(jiff::Timestamp::now().as_millisecond())?;
         let since = self.store.get_state("next_batch")?;
         let wait = if since.is_some() { timeout_ms } else { 0 };
         let resp = client.sync(since.as_deref(), wait, FILTER)?;
