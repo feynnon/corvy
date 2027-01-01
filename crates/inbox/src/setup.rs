@@ -1004,7 +1004,7 @@ fn bootstrap(name: &str, file: &Path) -> Result<()> {
 /// loading it again too soon fails with "Input/output error".
 fn unload(name: &str) -> Result<()> {
     launchctl(&["bootout", &address(name)?])?;
-    wait(60, || !loaded(name).unwrap_or(false)).with_context(|| format!("{name} doesn't stop"))
+    wait(60, || !loaded(name).unwrap_or(true)).with_context(|| format!("{name} doesn't stop"))
 }
 
 fn restart(name: &str) -> Result<()> {
@@ -1161,7 +1161,7 @@ pub fn uninstall() -> Result<Vec<&'static str>> {
     let all = services();
     remove(|_| true)?;
     for s in all {
-        wait(60, || !loaded(&s).unwrap_or(false))?;
+        wait(60, || !loaded(&s).unwrap_or(true))?;
     }
     for (dir, _) in &folders {
         if dir.exists() {
