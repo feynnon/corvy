@@ -38,15 +38,15 @@ async function keep(...changed) {
 
 const writeDraft = (chatId) => inTurn('keep_draft', { chatId, text: drafts.get(chatId) || '', replyTo: quoted.get(chatId)?.id ?? null }).then(lostSome);
 
-// Something that was written couldn't be read (shelf.rs).
-const lostSome = (trouble) => { if (typeof trouble === 'string') notice(trouble, true); };
-// And it was another program that found so. What stands in the fields goes into the new one.
-async function foundBroken() {
-  const trouble = await invoke('drafts_trouble').catch(() => null);
-  if (!trouble) return;
-  lostSome(trouble);
-  keep(...drafts.keys());
+// Something that was written couldn't be read (shelf.rs), and another file has its place.
+// What stands in the fields of all chats goes into that.
+function lostSome(trouble) {
+  if (typeof trouble !== 'string') return;
+  notice(trouble, true);
+  keep(...drafts.keys(), ...quoted.keys());
 }
+// It was another program that found so, or the queue.
+const foundBroken = () => invoke('drafts_trouble').then(lostSome, () => {});
 
 // What was there when Corvy last ended. What was written since then counts more.
 async function startDrafts() {

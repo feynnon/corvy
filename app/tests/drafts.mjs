@@ -5,18 +5,20 @@ import { mic } from './voice.mjs';
 
 // `kept` is the file; `slow` lets the window wait for it; with `full` nothing
 // can be written.
-const file = { kept: {}, writes: 0, slow: 0, full: false };
+const file = { kept: {}, writes: 0, slow: 0, full: false, said: null };
 /** What is written down for this chat. */
 export const keptIn = (chat) => file.kept[chat]?.text;
-/** The file is broken, and another one has taken its place. */
-export const breaks = () => { file.kept = {}; };
+/** The file is broken, and another one has taken its place. `said`: who writes next hears so. */
+export const breaks = (said = null) => Object.assign(file, { kept: {}, said });
 export function drafting(cmd, args) {
   if (cmd === 'post' && !args.stays) delete file.kept[args.chatId]; // the same step in the app
   if (cmd === 'keep_draft') {
     file.writes++;
     if (file.full) return Promise.reject(new Error('No space left on device'));
     if (args.text.trim()) file.kept[args.chatId] = { text: args.text, reply_to: args.replyTo }; else delete file.kept[args.chatId];
-    return null;
+    const { said } = file;
+    file.said = null;
+    return said;
   }
   if (cmd !== 'drafts') return undefined;
   // The message as it is now; what the app doesn't find is no answer any more.

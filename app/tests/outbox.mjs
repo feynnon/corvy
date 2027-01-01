@@ -323,6 +323,15 @@ export async function sending({ page, check, out, sent, chats, open }) {
   check(await comes(async () => (await page.locator('#notice').innerText()).startsWith(server.lost)) && await comes(() => keptIn(LEA) === 'Half a thought'), 'what another program finds broken the window says, and writes down again what stands in the field');
   server.lost = null;
   await page.locator('#notice .act').click();
+  // Here the window finds it out itself, by what is written in another chat.
+  await open('Jonas');
+  breaks('Corvy couldn’t read all of it.');
+  await page.fill('#reply', 'The other half');
+  check(await comes(async () => (await page.locator('#notice').innerText()).startsWith('Corvy couldn’t read all of it.')) && await comes(() => keptIn('!jonas:x') === 'The other half' && keptIn(LEA) === 'Half a thought'), 'and so does what stands in the fields of all other chats ' + keptIn(LEA));
+  await page.fill('#reply', '');
+  await comes(() => !keptIn('!jonas:x'));
+  await page.locator('#notice .act').click();
+  await open('Lea');
   // Whatever time another program gives a message, it is drawn, and what you send goes.
   await page.evaluate(() => going.clear());
   server.outs.set(LEA, [-9223372036854775808, 1e300, null, 'soon'].map((at, i) => ({ id: `odd${i}`, at, text: `Odd ${i}`, reply_to: null, failed: null, unsure: false, event_id: null })));
