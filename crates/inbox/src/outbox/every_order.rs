@@ -1749,6 +1749,11 @@ impl<'a> Run<'a> {
             if let Some(o) = firsts.values().find(|o| !o.waits && !left(o)) {
                 self.everyone.wrong(format!("{} waits for ever{}", o.id, if sends { "" } else { ", as nobody sends" }));
             }
+            // Whoever handed one in that stands behind it knows why it waits, and only then.
+            let behind = |chat: &String, o: &Out| left(firsts[chat]) && firsts[chat].id != o.id;
+            if let Some((_, o)) = waits.iter().find(|(chat, o)| o.by.is_some() && (o.held.as_deref() == Some(BEHIND)) != behind(chat, o)) {
+                self.everyone.wrong(format!("its program hears something else of {} than what holds it up", o.id));
+            }
         }
         if self.closed() {
             return;

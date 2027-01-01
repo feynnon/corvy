@@ -63,7 +63,7 @@ or `no`. What happens later comes by itself, as `is` without `n`.
 | `state` | |
 |---|---|
 | `asks` | It lies in the chat and waits for the user: it is from an agent, or from a program whose key has ended. |
-| `waits` | It is on the disk and goes by itself. With `code: away`, Corvy's server isn't there right now, or the disk is full. |
+| `waits` | It is on the disk and goes by itself. With `code: away` somebody isn't there right now, and `why` says who: Corvy's server, the disk if it is full, or the window if a voice message stands before it that only the window can make ready. |
 | `sent` | The server has it. That isn't the last word: the network can still refuse it. |
 | `failed` | It stands there until somebody decides. |
 | `gone` | Taken back, here or in the window, or the user said no. |
@@ -169,6 +169,12 @@ in a file of its own (0600) and then asks once, on the same line, whether they a
   is `gone`. A new yes under the same name shows the new key what became of the earlier
   messages, and lets it take them back. It doesn't send them, and neither does `again`
   (`locked`): they may be from a phone that was lost. Only the user can, in the window.
+- **If Corvy's file breaks** in which all this lies, the next one knows no keys and no numbers
+  (only what an open window still knew). Every key is `no: key` then, as if it had ended: the
+  program can't tell the two apart, and needn't. After the new yes it hands in once more, with
+  the same numbers and in their order, everything it has heard no end of, neither `sent` nor
+  `gone`. What was on `waits` either gets its state as the answer, `asks` if the window still
+  knew it, or goes now. Nothing arrives twice by that: the server knows the numbers as well.
 - The list of what others have sent says which program it was.
 
 **What this doesn't stop.** An agent with a shell is the same user to macOS. It can read

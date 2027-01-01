@@ -10,6 +10,7 @@ use corvy::{until, Program, Server, ADA};
 use inbox::config::Owner;
 use inbox::matrix::{text_message, Client};
 use inbox::outbox::{Code, Field, File, Out, Outbox, Pace, Packed, Way, PACE};
+use inbox::programs::May;
 use inbox::sender;
 use inbox::shelf::{Known, Shelf};
 use serde_json::{json, Value};
@@ -208,15 +209,23 @@ fn a_recording_waits_for_the_next_window() {
     };
     let lies = |outs: Vec<Out>| corvy.shelf.change(ADA, &[], |lies| lies.outs.extend(outs)).unwrap();
     let left = || corvy.shelf.all().unwrap().into_iter().flat_map(|(_, lies)| lies.outs).collect::<Vec<_>>();
+    corvy.shelf.programs(|all| all.push(inbox::programs::Program { key: "phone".into(), name: "Phone".into(), may: May::Yes, asked: 0, at: 1 })).unwrap();
     lies(vec![recording("1", 60_000)]);
     let _service = corvy.service();
     corvy.hands_over("2");
     corvy.server.seen().events.push((corvy::BEN.into(), json!({}))); // so that the index hears something
     std::thread::sleep(Duration::from_secs(6)); // it sends by then
     assert_eq!(left().iter().map(|o| (o.id.as_str(), o.failed.clone())).collect::<Vec<_>>(), [("1", None), ("2", None)]);
+    let heard = || corvy.shelf.news("phone").unwrap().unwrap().into_iter().map(|(id, heard)| (id, heard.is)).collect::<Vec<_>>();
+    let why = "A voice message before it isn’t ready yet. It goes after that, once Corvy is open on your Mac.";
+    assert_eq!(heard(), [("2".into(), json!({ "state": "waits", "code": "away", "why": why }))], "whoever handed it in hears why");
+    corvy.server.hangs(true);
     let window = corvy.window();
+    until("now it only waits for its turn", || heard() == [("2".into(), json!({ "state": "waits" }))]);
+    corvy.server.hangs(false);
     until("both go, in their order", || corvy.went("1") && corvy.went("2"));
     assert_eq!(corvy.server.got(), ["Hi 1", "Hi 2"]);
+    assert_eq!(heard()[0].1["state"], "sent");
     // After ten minutes it doesn't go by itself any more, and nothing waits for it.
     drop(window);
     lies(vec![recording("3", 588_000)]);

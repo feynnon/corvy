@@ -318,6 +318,7 @@ pub const PACE: Pace = Pace {
 };
 /// What went stays known for so long: the index has it after a moment.
 pub const RECENT: Duration = Duration::from_secs(60);
+const BEHIND: &str = "A voice message before it isn’t ready yet. It goes after that, once Corvy is open on your Mac.";
 /// So many numbers are known in each chat, so that none is taken twice.
 const KNOWN: usize = 200;
 
@@ -631,6 +632,9 @@ impl Outbox {
             let before = c.outs.clone();
             let done = how.take().expect("it is done once")(c, known);
             asks_now(&mut c.outs);
+            if sends {
+                self.says_what_holds_them_up(&mut c.outs);
+            }
             let off: Vec<Out> = before.into_iter().filter(|o| c.place(&o.id).is_none()).collect();
             c.gone.extend(off.iter().map(|o| (o.id.clone(), o.clone())));
             (done, off)
@@ -913,6 +917,20 @@ impl Outbox {
     fn first<'a>(&self, c: &'a Chat) -> Option<&'a Out> {
         let first = c.outs.iter().find(|o| o.failed.is_none()).filter(|o| !o.waits && (o.content.is_some() || self.way.can(o)));
         first.filter(|_| self.sends.load(Ordering::Relaxed))
+    }
+
+    /// Whoever handed one in hears if it stands behind one that only the window can make ready,
+    /// and none is open.
+    fn says_what_holds_them_up(&self, outs: &mut [Out]) {
+        let mut behind = false;
+        for o in outs.iter_mut().filter(|o| o.failed.is_none()) {
+            if behind && o.by.is_some() {
+                o.held = Some(BEHIND.into());
+            } else {
+                o.held.take_if(|why| why == BEHIND);
+            }
+            behind |= !o.waits && o.content.is_none() && !self.way.can(o);
+        }
     }
 
     /// One try with one message.
