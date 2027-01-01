@@ -3,6 +3,7 @@
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 /// The variables that move a whole installation somewhere else. The services
@@ -10,14 +11,18 @@ use std::path::{Path, PathBuf};
 pub const MOVABLE: [&str; 5] =
     ["LOCAL_INBOX_DATA", "LOCAL_INBOX_SECRETS", "LOCAL_INBOX_LOGS", "LOCAL_INBOX_AGENTS", "LOCAL_INBOX_LABELS"];
 
+pub(crate) fn var(name: &str) -> Option<OsString> {
+    std::env::var_os(name)
+}
+
 pub(crate) fn home() -> PathBuf {
-    PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+    PathBuf::from(var("HOME").unwrap_or_default())
 }
 
 /// The folder or label this variable names. Set but empty is like not set, as in
 /// `scripts/lib.sh`: it would be whichever folder someone is in.
 pub fn moved(var: &str) -> Option<PathBuf> {
-    std::env::var_os(var).filter(|dir| !dir.is_empty()).map(PathBuf::from)
+    self::var(var).filter(|dir| !dir.is_empty()).map(PathBuf::from)
 }
 
 fn place(var: &str, usual: &str) -> PathBuf {

@@ -24,6 +24,7 @@
 
 use super::*;
 use serde::{Deserialize, Serialize};
+use mac::now;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::PoisonError;
@@ -127,10 +128,6 @@ struct Record {
     /// What was there before doesn't run any more. So it stays on the way to the
     /// app, if need be until there is one that works.
     only_on: bool,
-}
-
-fn now() -> i64 {
-    jiff::Timestamp::now().as_second()
 }
 
 impl Record {
@@ -482,7 +479,7 @@ pub(super) fn process(service: &str) -> Option<String> {
 fn answers(service: &str) -> bool {
     match service.strip_prefix("mautrix-") {
         Some(b) => match (config::bridge_port(b), config::provisioning_secret(b), Owner::load()) {
-            (Some(port), Some(secret), Ok(owner)) => crate::matrix::bridge_whoami(port, &secret, &owner.user_id).is_ok(),
+            (Some(port), Some(secret), Ok(owner)) => mac::bridge_whoami(port, &secret, &owner.user_id).is_ok(),
             _ => false,
         },
         None => service != SERVER || server_answers(),
@@ -502,7 +499,7 @@ pub(super) fn not_steady(services: &[String], patience: Duration) -> Vec<String>
     }
     let (start, mut seen) = (Instant::now(), HashMap::<&String, Seen>::new());
     loop {
-        let now: Vec<(Option<String>, bool)> = std::thread::scope(|t| {
+        let now: Vec<(Option<String>, bool)> = thread::scope(|t| {
             let asked: Vec<_> = services.iter().map(|s| t.spawn(move || process(s).map_or((None, false), |p| (Some(p), answers(s))))).collect();
             asked.into_iter().map(|a| a.join().unwrap_or_default()).collect()
         });
@@ -527,7 +524,7 @@ pub(super) fn not_steady(services: &[String], patience: Duration) -> Vec<String>
         if late.is_empty() || start.elapsed() > if only_slow { 3 * patience } else { patience } {
             return late;
         }
-        std::thread::sleep(Duration::from_millis(500));
+        thread::sleep(Duration::from_millis(500));
     }
 }
 
