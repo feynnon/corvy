@@ -847,9 +847,13 @@ fn keeps_ending(why: &anyhow::Error) -> bool {
 /// Unless somebody has changed it since. If that fails, it runs with the app's as well.
 fn put_back_config(service: &str) {
     let (Some((conf, renewed)), Ok(before)) = (renewal(service), fs::read_to_string(kept_config(service))) else { return };
-    let ours = fs::read_to_string(&conf).is_ok_and(|now| now != before && now == renewed(&before));
-    if ours && let Err(e) = rewrite(&conf, &before) {
-        eprintln!("{} can't be put back: {e:#}", conf.display());
+    let ours = |now: &str| now != before && status::with_status(now) == status::with_status(&renewed(&before));
+    if !fs::read_to_string(&conf).is_ok_and(|now| ours(&now)) {
+        return;
+    }
+    match rewrite(&conf, &before) {
+        Ok(()) => status::forget(service),
+        Err(e) => eprintln!("{} can't be put back: {e:#}", conf.display()),
     }
 }
 

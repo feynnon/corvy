@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use crate::config::{self, Owner, BRIDGES};
 pub(crate) use takeover::free_space;
 
+mod status;
 mod takeover;
 mod update;
 pub use takeover::{connecting, copy_from_before, undo, Connecting};
@@ -299,7 +300,7 @@ fn renewal(service: &str) -> Option<(PathBuf, fn(&str) -> String)> {
         return Some((data.join("tuwunel/tuwunel.toml"), with_limit));
     }
     let bridge = BRIDGES.into_iter().find(|b| bridge_service(b) == service)?;
-    let renewed: fn(&str) -> String = if bridge == "whatsapp" { |conf| with_status(&without_requests(conf)) } else { with_status };
+    let renewed: fn(&str) -> String = if bridge == "whatsapp" { without_requests } else { |conf| conf.into() };
     Some((data.join("bridges").join(bridge).join("config.yaml"), renewed))
 }
 
@@ -318,11 +319,6 @@ fn renew_config(service: &str) -> Result<bool> {
 /// each file that WhatsApp no longer has. Why: config/network-whatsapp.yaml.
 fn without_requests(conf: &str) -> String {
     conf.replace(" auto_request_media: true\n", " auto_request_media: false\n")
-}
-
-/// A bridge that says how far each message got (marks.rs).
-fn with_status(conf: &str) -> String {
-    conf.replace(" message_status_events: false\n", " message_status_events: true\n")
 }
 
 /// Without a word in the config on how large a file may be, the server stops at
@@ -548,7 +544,7 @@ fn run_bridge(bridge: &str) -> Result<()> {
     let dir = config::data_dir().join("bridges").join(bridge);
     let file = |f: &str| dir.join(f).to_string_lossy().into_owned();
     let name = bridge_service(bridge);
-    let news = renew_config(&name)?;
+    let news = renew_config(&name)? | status::ask(bridge)?;
     let started = service(&name, &["-c", &file("config.yaml"), "-r", &file("registration.yaml")], &dir)?;
     if news && !started {
         restart(&name)?;
@@ -1090,35 +1086,9 @@ pub fn watch_app() {
     let Some(app) = config::app_bundle() else { return };
     std::thread::spawn(|| {
         update::look();
-        renew_configs();
+        status::tell_all();
     });
     watch(&app, Duration::from_secs(10), 12);
-}
-
-/// The configs of what runs already: after an update nobody sets anything up. Waits
-/// for somebody who is connecting an account, and then looks once more: a bridge that
-/// is just starting writes its config itself and may put the old line back.
-fn renew_configs() {
-    let mut looked = 0;
-    while looked < 3 {
-        let renewed = {
-            let Ok(_nobody) = takeover::nobody_connects() else {
-                std::thread::sleep(Duration::from_secs(10));
-                continue;
-            };
-            services().into_iter().filter(|s| renew_config(s).unwrap_or_else(|e| {
-                eprintln!("{s} keeps its config: {e:#}");
-                false
-            }))
-            .inspect(|s| ask_to_end(s))
-            .count()
-        };
-        if renewed == 0 {
-            return;
-        }
-        looked += 1;
-        std::thread::sleep(Duration::from_secs(20));
-    }
 }
 
 /// It closes its database, and launchd starts it again.
@@ -1303,20 +1273,6 @@ mod tests {
         assert_eq!(without_requests(&conf(true)), conf(false));
         assert_eq!(without_requests(&conf(false)), conf(false));
         assert!(include_str!("../../../config/network-whatsapp.yaml").contains(" auto_request_media: false\n"));
-    }
-
-    #[test]
-    fn every_bridge_says_how_far_a_message_got() {
-        let conf = |tells| format!("matrix:\n    # message_status_events: why\n    message_status_events: {tells}\n    delivery_receipts: false\n");
-        assert_eq!(with_status(&conf(false)), conf(true));
-        assert_eq!(with_status(&conf(true)), conf(true));
-        assert!(include_str!("../../../config/bridge-common.yaml.in").contains(" message_status_events: true\n"));
-        for bridge in BRIDGES {
-            let (file, renewed) = renewal(&bridge_service(bridge)).unwrap();
-            assert!(file.ends_with(format!("{bridge}/config.yaml")));
-            assert_eq!(renewed(&conf(false)), conf(true));
-        }
-        assert!(renewal(INDEX).is_none());
     }
 
     #[test]

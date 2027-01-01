@@ -57,6 +57,9 @@ is "… there is a copy of everything from before, for nobody else" "700 700 ${n
 is "… but not of the maps" "agent-access.json appservices bridges index.sqlite settings.json tuwunel" "$(ls "$kept" | grep -v 'sqlite-' | xargs)"
 is "… and the window says nothing about all that" "" "$(said)"
 before="$(pids)"
+noted() { [[ "$(jq -c . "$data"/bridges/*/status-events.json | sort -u)" == '"runs"' ]]; }
+within 180 "… that the bridges run with their new line is known" noted
+is "… without another start for it" "$before" "$(pids)"
 rm "$data/bin/inbox"
 open_app 10
 is "opened again, nothing changes" "$before" "$(pids)"
@@ -72,6 +75,7 @@ pkill -f "$mine/Contents/Helpers/inbox login"; wait $login 2>/dev/null || true
 within 10 "… the login has ended" bash -c "! pgrep -f '$mine/Contents/Helpers/inbox-login-window'"
 inbox setup --undo >/dev/null
 as_before "inbox setup --undo"
+is "… nothing is noted of the bridges' new line" "" "$(ls "$data"/bridges/*/status-events.json 2>/dev/null || true)"
 is "… the copy is gone, nobody needs it any more" "" "$(ls -d "$kept" 2>/dev/null || true)"
 is "… the command corvy works as well" "The «marrows» are ready $data/bin/inbox" "$(found) $(realpath "$corvy")"
 is "… and nothing is lost" "$choices ${networks[*]} $device" "$(choices) $(logins) $(matrix GET account/whoami | jq -r .device_id)"

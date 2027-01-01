@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Installs Corvy from a built app into folders of its own, with launchd labels
 # and ports of its own, next to whatever is installed on this Mac: sets it up,
-# starts a bridge, replaces the app, deletes it, puts it back, and moves an
-# installation built from source over to the app. Takes about four minutes.
+# starts two bridges, replaces the app, deletes it, puts it back, and moves an
+# installation built from source over to the app. Takes about seven minutes.
 #
 #   tests/setup.sh Corvy.app [--everything]
 #
@@ -72,24 +72,60 @@ for b in whatsapp signal; do
 done
 is "their bridges run" "index mautrix-signal mautrix-whatsapp tuwunel" "$(services)"
 
-before=" $(pids) "
-# As an older version wrote it.
-tells() { sed -n 's/^ *message_status_events: //p' "$data"/bridges/{whatsapp,signal}/config.yaml | xargs; }
-configs="$(shasum "$data"/bridges/{whatsapp,signal}/config.yaml)"
-is "the bridges say what became of a message" "true true" "$(tells)"
-sed -i '' 's/message_status_events: true/message_status_events: false/' "$data"/bridges/{whatsapp,signal}/config.yaml
-put_app
-touch "$mine/Contents/Helpers/inbox"  # built later, or it is the one it knows
+# An update of an installation from before the bridges said what became of a message.
+two=("$data"/bridges/{whatsapp,signal})
+tells() { sed -n 's/^ *message_status_events: //p' "${two[@]/%//config.yaml}" | xargs; }
+noted() { jq -r 'if type == "object" then keys[0] else . end' "${two[@]/%//status-events.json}" | xargs; }
+starts() { launchctl print "gui/$uid/$LOCAL_INBOX_LABELS.mautrix-$1" | awk '$1 == "runs" { print $3; exit }'; }
+# replace [OTHER-SIGNAL]: by a version that was built later, or it is the one it knows.
+replace() {
+  before=" $(pids) "
+  put_app
+  [[ -z "${1:-}" ]] || { mv "$mine/Contents/Helpers/mautrix-signal" "$home/mautrix-signal"; cp "$1" "$mine/Contents/Helpers/mautrix-signal"; }
+  touch "$mine/Contents/Helpers/inbox"
+  within 90 "a new version of the app: all services start again" all_new
+}
 all_new() { local now; now="$(pids)"; [[ $(wc -w <<<"$now") -eq 4 ]] || return 1; for p in $now; do [[ "$p" == *=[0-9]* && "$before" != *" $p "* ]] || return 1; done; }
-within 60 "a new version of the app: all services start again" all_new
-updated=" $(pids) "
+settled() { [[ "$(noted)" == "$1" ]]; }
+configs="$(cat "${two[@]/%//config.yaml}")" before="$(pid mautrix-whatsapp) $(pid mautrix-signal)"
+launchctl kickstart -k "gui/$uid/$LOCAL_INBOX_LABELS.index"
+within 60 "the bridges say what became of a message" settled "runs runs"
+is "… from the start: none starts again for it" "true true $before" "$(tells) $(pid mautrix-whatsapp) $(pid mautrix-signal)"
+sed -i '' 's/message_status_events: true/message_status_events: false/' "${two[@]/%//config.yaml}"
+rm -f "${two[@]/%//status-events.json}"
+# This one's bridge for Signal doesn't run with the new line.
+printf '#!/bin/bash\ngrep -q "message_status_events: true" config.yaml && { sleep 1; exit 1; }\nexec "%s" "$@"\n' "$home/mautrix-signal" > "$home/broken"; chmod +x "$home/broken"
+first=$(starts whatsapp)
+replace "$home/broken"
+# Somebody begins to connect an account at this moment.
+python3 -c 'import fcntl, sys, time; f = open(sys.argv[1], "w"); fcntl.flock(f, fcntl.LOCK_SH); time.sleep(30)' "$data/login.lock" &
+login=$! meanwhile="$(pids)"
 within 20 "the server answers" server
-told() { [[ "$(shasum "$data"/bridges/{whatsapp,signal}/config.yaml)" == "$configs" ]]; }
-within 90 "… and the bridges' configs get what is new" told
-again() { local b p; for b in whatsapp signal; do p="$(pid "mautrix-$b")"; [[ -n "$p" && "$updated" != *" mautrix-$b=$p "* ]] || return 1; done; }
-within 30 "… with which they start once more" again
-once="$(pids)"; sleep 25
-is "… only once" "$once true true" "$(pids) $(tells)"
+sleep 20
+is "while an account is being connected no bridge is stopped" "$meanwhile false false" "$(pids) $(tells)"
+wait $login
+# Another indexer, and somebody who sets it up again and again.
+"$inbox" index >"$home/second.log" 2>&1 &
+second=$!
+(while sleep 1; do "$inbox" setup >>"$home/third.log" 2>&1 || true; done) &
+third=$!
+within 300 "then the bridges get their new line, and one that doesn't run with it gets the old one back" settled "runs refused"
+kill $third $second; wait $third $second 2>/dev/null || true
+is "… while others were at it too" "yes" "$(grep -q "is being set up already" "$home/third.log" && echo yes)"
+"$inbox" setup 2>/dev/null
+within 30 "… and runs" curl -fsS -o /dev/null -w '' "http://127.0.0.1:$(sed -n 's/^ *port: //p' "$data/bridges/signal/config.yaml" | head -1)/_matrix/mau/live"
+is "… each config is as it was but for this line" "$configs" "$(cat "$data/bridges/whatsapp/config.yaml"; sed 's/message_status_events: false/message_status_events: true/' "$data/bridges/signal/config.yaml")"
+is "… only for the user" "600 600 600 600" "$(stat -f %Lp "${two[@]/%//config.yaml}" "${two[@]/%//status-events.json}" | xargs)"
+is "… and it took one more start, whoever was at it" "true false $((first + 2))" "$(tells) $(starts whatsapp)"
+secret="$(cat "$secrets/provisioning-whatsapp")"
+is "… of which no log has a key" "" "$(grep -l "$secret" "$logs"/* "$home"/*.log || true)"
+# The next one's does. And the user doesn't want it for WhatsApp.
+sed -i '' 's/message_status_events: true/message_status_events: false/' "$data/bridges/whatsapp/config.yaml"
+replace
+within 120 "the next version tries again what didn't run, and leaves alone what the user wrote" settled "runs runs"
+is "… with one start for the update" "false true $((first + 3))" "$(tells) $(starts whatsapp)"
+once="$(pids)"; sleep 15
+is "… and then it is quiet" "$once" "$(pids)"
 
 owner="$(jq -r .device_id "$secrets/owner.json")"
 : > "$secrets/owner.json"

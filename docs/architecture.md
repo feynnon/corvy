@@ -58,10 +58,17 @@ Corvy.app/Contents
   So nothing keeps running after the
   app is deleted, and Homebrew needs no `uninstall launchctl:`, which would also
   run at every upgrade.
-- **A config that needs a new line** gets it after an update too, from the same `renewal`:
-  the indexer writes it once every service runs and nobody is connecting an account, and
-  asks that service to end, so launchd starts it with the new line. What happens meanwhile
-  waits on the server and at the network.
+- **The bridges' new line after an update** (`message_status_events`, `setup/status.rs`).
+  Nobody sets anything up then, so the indexer does it: once every service runs, one bridge
+  after the other, with `setup.lock` and `login.lock` held, so that neither `inbox setup`, a
+  second indexer nor a login gets in between. The config is replaced in one step, and the
+  bridge is asked to end; launchd starts it again, and what happens meanwhile waits on the
+  server and at the network. `status-events.json` beside the config says how far it is:
+  *asked*, by which process it began without the line, so that whatever cuts this off, the
+  next indexer knows whether the bridge has started since; *runs*, and from then on the line
+  is the user's; or *refused*, by which app: a bridge that doesn't keep running with the line
+  gets the old one back, and only another version of the app tries again. On a full disk or
+  while a bridge doesn't run nothing is touched, and it looks again an hour later.
 - **After an update** the indexer, started from the new version, looks once whether
   every service runs with it and notes in `app.json` which don't; the window says so,
   and looks again each time it is opened (`setup/update.rs`). There is no way back to
@@ -78,9 +85,10 @@ Corvy.app/Contents
   same labels, chats and logins, only the programs are the app's.
   - It begins only if every service runs, nobody is connecting an account, the app's
     programs open and none is older than what runs, and the disk has 1 GB free.
-  - Each config changes by a line, the rest stays (`renewal` in `setup.rs`): the server
-    takes files up to 200 MB, the bridges say what became of a message, and WhatsApp's no
-    longer asks the phone for each old file while it copies chats.
+  - Each config changes by a line, the rest stays (`renewal` in `setup.rs`, and
+    `setup/status.rs`): the server takes files up to 200 MB, the bridges say what became of
+    a message, and WhatsApp's no longer asks the phone for each old file while it copies
+    chats.
   - `before-app` in the data folder keeps the way back: the launchd files, the
     `inbox` and those configs of before, and a copy of the databases, each made
     while its service is stopped (a clone on APFS, so without space or waiting). The
@@ -281,8 +289,9 @@ failed) is in `arrivals`. Neither is a message: nothing in `events`, no chat's t
 count of unread ones and no place in the list changes for it. From both the window gets
 `got` with each message of yours, and in a group how many have read it, counting only who
 was in it by then (`members.since`). Where nobody said anything there is no `got`: a
-message from before, or a network that knows only "sent". Agents don't get it. An index
-from before asks once for the marks of every chat, 40 chats a round.
+message from before, or a network that knows only "sent". Agents don't get it. The marks of
+every chat are asked for, 40 chats a round, when an older version has gone on with the index
+and passed them over: `marks_heard` is the `next_batch` up to which this one has heard it all.
 What each network tells: [research](research/2027-01-01-sent-delivered-read.md).
 
 A **place** in a message is its coordinates in `events.geo`, checked once
