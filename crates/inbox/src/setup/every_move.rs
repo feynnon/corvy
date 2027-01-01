@@ -959,6 +959,14 @@ fn goes_well(moods: &str, ways: &[(Act, &[(&str, Then)])]) {
     }
 }
 
+/// `launchctl` couldn't be started for a moment, and that counted as "is gone": the
+/// data was copied, or thrown away, while the server still wrote to it.
+#[test]
+fn a_service_nobody_can_ask_about_still_runs() {
+    goes_well("", &[(Act::Open, &[("stop tuwunel", Comes(Trouble::DeafOnce))])]);
+    goes_well("", &[(Act::Delete, &[("stop index", Comes(Trouble::Deaf))])]);
+}
+
 /// "Going back" couldn't be written down, and the power went before the server from
 /// before had got the copy. The next start took it for one of a server that had run
 /// since, and wrote over it with what the app had left: all chats were gone.
