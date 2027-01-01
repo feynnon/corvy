@@ -1168,3 +1168,51 @@ fn a_server_that_does_not_come_is_not_waited_for_long() {
 fn the_copy_stays_after_two_weeks_if_no_server_answers() {
     goes_well("B.server=breaks", &[(Act::Open, &[]), (Act::New("B"), &[]), (Act::Days, &[])]);
 }
+
+/// Somebody goes back, the programs from before don't run, and by then the app is another
+/// one: what the server of the one before had answered doesn't count for that either.
+#[test]
+fn an_answer_does_not_count_on_the_way_back() {
+    goes_well("old.signal=end B.server=end", &[(Act::Open, &[]), (Act::New("B"), &[]), (Act::Undo, &[("copy half of appservices", ThePowerGoes)])]);
+}
+
+/// The server from before is to get the copy, and that fails halfway: everything is where
+/// it was, right away and not only at the next start, and so is what was set aside the
+/// last time. Whoever starts the scripts from before now finds no empty place.
+#[test]
+fn an_exchange_that_fails_changes_nothing() {
+    let folder = Folder::new();
+    let first = from_scripts(&folder.0);
+    here(|m| m.moods = Rc::new(plan("A.server=breaks B.server=breaks").moods));
+    let mut told = Vec::new();
+    let back = go_on(&first, Way::calm(Act::Open), &mut told).unwrap().0;
+    let next = go_on(&back, Way::calm(Act::New("B")), &mut told).unwrap().0;
+    let there = |p: &str| here(|m| m.text(&m.data(p))).unwrap();
+    let aside = there("before-app/replaced/1800000000/tuwunel/db/store");
+    assert!(aside.is_some());
+    here(|m| m.put(next.clone()));
+    let n = mac::start(None, || go(Act::Open)).1.steps.iter().position(|s| s.starts_with("move tuwunel → before-app/replaced/")).unwrap();
+    here(|m| m.put(next));
+    let ran = mac::start(Some((n + 1, Trouble::Unmoved)), || go(Act::Open)).1;
+    assert_eq!(ran.wrong, None);
+    for p in ["tuwunel/db/store", "tuwunel/tuwunel.toml", "appservices/signal.yaml"] {
+        assert!(there(p).is_some(), "{p} is gone: {:#?}", ran.steps);
+    }
+    assert_eq!(there("before-app/replaced/1800000000/tuwunel/db/store"), aside);
+}
+
+/// The server from before takes longer than anybody waits. That is no reason to take its
+/// data away from it: it may be at work on it, and would begin again with the copy.
+#[test]
+fn a_server_that_is_only_slow_keeps_its_data() {
+    for mood in ["old.server=later", "old.server=hang"] {
+        let folder = Folder::new();
+        let first = from_scripts(&folder.0);
+        here(|m| m.moods = Rc::new(plan(&format!("A.server=end {mood}")).moods));
+        here(|m| m.put(first));
+        let ran = mac::start(None, || go(Act::Open)).1;
+        assert_eq!(ran.wrong, None);
+        assert!(ran.steps.iter().any(|s| s == "copy tuwunel → before-app/data/.half"));
+        assert!(!ran.steps.iter().any(|s| s.starts_with("move tuwunel →")), "{mood}: {:#?}", ran.steps);
+    }
+}
