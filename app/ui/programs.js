@@ -9,10 +9,16 @@ const programs = (() => {
   const now = { list: [], sent: null, read: false, more: false, wrong: '', lines: null, chosen: new Map(), card: null, asked: 0, page: null };
   // What comes by itself, or is moved by something else, stands where something else to click
   // was a moment ago: what is clicked before you can have read it doesn't count, nor does
-  // the second click of a double one. In the settings that is so for all of the page.
+  // the second click of a double one if the first met something else. In the settings that
+  // is so for all of the page.
   const READ = 700, NEVER = -READ;
   const moved = { card: NEVER, page: NEVER };
-  const meant = (e, where) => e.detail < 2 && performance.now() - moved[where] >= READ;
+  const meant = (e, where) => first === e.currentTarget && performance.now() - moved[where] >= READ;
+  // Of clicks right after each other: the button the first one met, or null. A click that only
+  // brought the window to the front never gets here, so the one after it is the first.
+  let first;
+  addEventListener('blur', () => { first = undefined; });
+  document.addEventListener('click', (e) => { if (e.detail < 2 || first === undefined) first = e.target.closest?.('button') ?? null; }, true);
   const placeOf = (x) => { const { left, top, width } = x.getBoundingClientRect(); return [left, top, width].map(Math.round).join(); };
 
   const shown = () => now.list.map((p) => ({ ...p, ...now.chosen.get(p.key) }));

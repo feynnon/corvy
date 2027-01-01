@@ -98,8 +98,25 @@ export async function programsAsk({ page, check, out, calls }) {
   await page.waitForTimeout(100);
   check(!!under && it.told.length === decided && (await card.count()) === 1, 'a second click after the card below has gone, and the question stands in its place, doesn’t count: on ' + under);
   await calm();
-  await page.evaluate(() => document.querySelector('#asks .btn').dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 })));
-  check(it.told.length === decided && (await card.count()) === 1, 'nor does the second one of a double click');
+  const clicks = (...all) => page.evaluate((all) => { for (const [where, detail] of all) document.querySelector(where).dispatchEvent(new MouseEvent('click', { bubbles: true, detail })); }, all);
+  await clicks(['#chat .title', 1], ['#asks .btn', 2]);
+  check(it.told.length === decided && (await card.count()) === 1, 'nor does the second one of a double click that began somewhere else');
+  it.broken = 'not now';
+  await button('Don’t allow').click();
+  await until(async () => it.told.length === decided + 1 && (await card.count()) === 1);
+  await clicks(['#asks .btn', 1]);
+  await calm();
+  const early = it.told.length;
+  await clicks(['#asks .btn', 2]);
+  check(early === decided + 1 && await until(() => it.told.length === decided + 2), 'if the first one on it was too early, the second one counts');
+  await until(async () => (await card.count()) === 1);
+  await calm();
+  await clicks(['#chat .title', 1]);
+  await page.evaluate(() => dispatchEvent(new Event('blur')));
+  await clicks(['#asks .btn', 2]);
+  check(await until(() => it.told.length === decided + 3), 'and so does the second click after one that only brought the window to the front');
+  await until(async () => (await card.count()) === 1);
+  it.broken = null;
   // A name as long and wide as it may be.
   await changes(() => { it.list[0] = program('k5', 'W'.repeat(40), 'asks'); });
   await page.waitForFunction(() => document.querySelector('#asks')?.textContent.includes('WWW'));
