@@ -86,7 +86,7 @@ class Drawn {
 // next time something is read, they come as others.
 const signs = new WeakMap();
 function signOf(it) {
-  const { reactions, ...rest } = it;
+  const { reactions, poll, ...rest } = it; // both are drawn where they stand when they change
   if (!signs.has(it)) signs.set(it, JSON.stringify(rest));
   return signs.get(it);
 }
@@ -602,6 +602,11 @@ function bubble(m, goesOn, named, all = [m]) {
   if (m.out && (m.out.waits || onlyFiles(m.out))) b.append(filesComing(m.out));
   if (isContact(m) && !m.out) b.append(...contact(m));
   else if (m.attachment) b.append(withSign(m, attachment(m)));
+  if (m.poll) {
+    b.classList.add('polled');
+    b.append(...polls.parts(m), reacts(m));
+    return answerable(b, m);
+  }
   const card = m.link && !m.attachment && text && preview(m, text);
   if (card) { b.classList.add('linked'); b.append(card); }
   if (m.place) b.append(...locations.parts(m));
@@ -648,6 +653,7 @@ function withDays(msgs, { i, day, before, at } = START) {
     const b = bubbles.get(m.id, sign, () => drawnWith(parts.length > 1 && !absent(m) ? album(parts, goesOn, named) : bubble(m, goesOn, named, parts)));
     checkReactions(b);
     out.push(b);
+    if (m.poll) polls.check(m, b);
     const below = parts.some((p) => p.out) && belowSent(parts);
     if (below) line(`below ${m.id} ${m.stands} ${below.textContent}`, () => below);
     for (const p of parts) { pictures.delete(p.id); if (shows(p)) pictures.set(p.id, p); }

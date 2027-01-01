@@ -363,7 +363,7 @@ mod tests {
             // The same words as for a chat that isn't there.
             let read = r.read_chat("!wa:x", 9, None, None, None).unwrap_err().to_string();
             assert_eq!(read, r.read_chat("!none:x", 9, None, None, None).unwrap_err().to_string().replace("!none:x", "!wa:x"));
-            assert!(r.chat_info("!wa:x").is_err());
+            assert!(r.chat_info("!wa:x").is_err() && r.reactions_since("!wa:x", 0, 0).is_err());
             let stats = r.stats(None).unwrap();
             assert!(!stats["networks"].to_string().contains("whatsapp"), "{stats}");
             // The user made this space: in the window it stays, for others its name says too much.

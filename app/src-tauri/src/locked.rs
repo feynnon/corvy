@@ -356,9 +356,9 @@ mod tests {
     fn no_command_does_anything_with_a_chat_that_is_shut() {
         // What they take besides, which is no chat and no message. A new name has to go in here,
         // or into CHATS or MESSAGES.
-        const ELSE: [&str; 44] = ["app", "window", "view", "network", "query", "workspace", "name", "id", "on", "how", "before", "index", "lat", "long", "address", "allowed",
+        const ELSE: [&str; 45] = ["app", "window", "view", "network", "query", "workspace", "name", "id", "on", "how", "before", "index", "lat", "long", "address", "allowed",
             "emoji", "after", "said", "event_id", "picture", "ms", "what", "bridge", "from", "parts", "instead", "stays", "cut", "text", "reply_to", "key", "yes", "at", "note", "undo", "notes",
-            "set_up", "page", "press", "to_text", "back", "file", "again"];
+            "set_up", "page", "press", "to_text", "back", "file", "again", "answers"];
         let (_dir, store) = store();
         let (all, mut about_chats) = (commands(), 0);
         for (command, takes) in &all {

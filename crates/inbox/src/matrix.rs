@@ -297,6 +297,24 @@ impl Client {
         event_id(self.put(room, "send/m.reaction", serde_json::json!({ "m.relates_to": relates }), txn)?)
     }
 
+    /// Votes as the owner (polls.rs). Returns the vote's id.
+    pub fn vote(&self, room: &str, poll: &str, answers: &[String], txn: &str) -> Result<String> {
+        event_id(self.put(room, &format!("send/{}", crate::polls::VOTE), crate::polls::content(poll, answers), txn)?)
+    }
+
+    /// The events that refer to a message, as votes do to their poll: newest first, and
+    /// where the next ones are.
+    pub(crate) fn referring(&self, room: &str, message: &str, from: Option<&str>) -> Result<(Vec<Value>, Option<String>)> {
+        let path = format!("{}/_matrix/client/v1/rooms/{}/relations/{}/m.reference", self.hs, encode(room), encode(message));
+        let mut req = self.agent.get(&path).query("limit", "100");
+        if let Some(from) = from {
+            req = req.query("from", from);
+        }
+        let mut page = self.call(req, None)?;
+        let next = page["next_batch"].as_str().map(String::from);
+        Ok((page["chunk"].as_array_mut().map(std::mem::take).unwrap_or_default(), next))
+    }
+
     /// Takes one of the owner's events back. Returns the id of the event that did.
     pub fn redact(&self, room: &str, event: &str, txn: &str) -> Result<String> {
         event_id(self.put(room, &format!("redact/{}", encode(event)), serde_json::json!({}), txn)?)

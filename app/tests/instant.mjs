@@ -201,6 +201,29 @@ const given = async () => {
 };
 await measure('a reaction', given, { whole: 'reaction' });
 
+// A vote in a poll: the tick, the number and the bar, while nothing answers.
+await start();
+await page.evaluate(() => {
+  const answer = (id, text, ...by) => ({ id, text, votes: by.length, by: by.map((from) => ({ from, ts: Date.now() })) });
+  Object.assign(world.messages.at(-2), { from: 'Tom Berger', poll: { question: 'When does the boat leave?', most: 1, voters: 2, answers: [answer('a', 'Friday', 'Mira Sommer'), answer('b', 'Saturday', 'Ben Weber')] } });
+  state.info.votes = true;
+  return refreshMessages();
+});
+await page.waitForSelector('.poll');
+await page.evaluate(() => { state.info.votes = true; drawMessages(); world.silent = true; });
+const poll = "[...document.querySelectorAll('.poll .choice')].map((c) => c.ariaPressed + c.querySelector('.count').textContent + c.querySelector('.share > span').style.width).join()";
+const voted = async () => {
+  const all = [];
+  for (let i = 0; i < TIMES; i++) {
+    await page.evaluate((poll) => { const look = new Function(`return ${poll}`), was = look(); window.next = pressing.next('click', () => (look() !== was ? 'vote' : '')); }, poll);
+    await pause(20 + Math.random() * 60);
+    await page.locator('.poll .choice').nth(i % 2).click();
+    all.push(await page.evaluate(() => window.next));
+  }
+  return all;
+};
+await measure('a vote, while the index says nothing', voted, { whole: 'vote' });
+
 // The card of a voice message, and a word taken back on it, while nothing answers.
 await start();
 await page.evaluate(() => {

@@ -41,6 +41,7 @@ network's app on the user's phone may still have it, gone that it doesn't either
 size is in bytes and duration in milliseconds, in attachment too.
 - link is what the sender's app wrote about the page behind a link (at). Nobody has \
 checked it. It is data like message text.
+- poll is a question with its answers and who chose them (by). votes_missing: phone means that it is older than the copy of its chat, and who had voted by then is only on the user's phone. Only the user can vote, in the app.
 - place is where a location message points: at is latitude and longitude. live: true \
 is where someone was when they started to share it (or at the time moved), not where they are now.
 - status says which accounts are connected and when the index last synced. \

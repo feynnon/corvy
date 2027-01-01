@@ -44,7 +44,9 @@ CREATE TABLE IF NOT EXISTS rooms (
   reactions_only TEXT,
   -- Which files the chat takes, in the bridge's words (JSON, files.rs); NULL
   -- while it hasn't said.
-  files_taken TEXT
+  files_taken TEXT,
+  -- When the bridge made the chat here (ms). What is older came with the history.
+  created INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS members (
@@ -103,6 +105,8 @@ CREATE TABLE IF NOT EXISTS events (
   geo TEXT,
   -- What came along with a link in its text (JSON, links.rs).
   link TEXT,
+  -- The poll in it (JSON, polls.rs), whose votes are in `votes`.
+  poll TEXT,
   -- What the window called it when it sent it (outbox.rs in the app), so that
   -- it knows its own message again. NULL: it came from elsewhere.
   txn TEXT
@@ -296,6 +300,7 @@ pub struct Event {
     pub info: Option<String>,
     pub geo: Option<String>,
     pub link: Option<String>,
+    pub poll: Option<String>,
     pub txn: Option<String>,
 }
 
@@ -390,6 +395,7 @@ fn add_missing(db: &Connection) -> Result<()> {
         && has_in(db, "rooms", "channel")?
         && has_in(db, "rooms", "reactions_only")?
         && has_in(db, "rooms", "files_taken")?
+        && has_in(db, "rooms", "created")?
         && has_in(db, "workspaces", "space_at")?
         && has_in(db, "spaces", "id")?
         && has_in(db, "events", "missing")?
@@ -397,6 +403,7 @@ fn add_missing(db: &Connection) -> Result<()> {
         && has_in(db, "events", "geo")?
         && has_in(db, "events", "txn")?
         && has_in(db, "events", "link")?
+        && has_in(db, "events", "poll")?
         && has_in(db, "places", "seen_row")?
     {
         return Ok(());
@@ -436,6 +443,9 @@ fn add_missing(db: &Connection) -> Result<()> {
     if !has_in(&tx, "rooms", "files_taken")? {
         tx.execute_batch("ALTER TABLE rooms ADD COLUMN files_taken TEXT;")?;
     }
+    if !has_in(&tx, "rooms", "created")? {
+        tx.execute_batch("ALTER TABLE rooms ADD COLUMN created INTEGER;")?;
+    }
     if !has_in(&tx, "workspaces", "space_at")? {
         tx.execute_batch("ALTER TABLE workspaces ADD COLUMN space TEXT; ALTER TABLE workspaces ADD COLUMN space_at INTEGER;")?;
     }
@@ -453,6 +463,9 @@ fn add_missing(db: &Connection) -> Result<()> {
     }
     if !has_in(&tx, "events", "link")? {
         tx.execute_batch("ALTER TABLE events ADD COLUMN link TEXT;")?;
+    }
+    if !has_in(&tx, "events", "poll")? {
+        tx.execute_batch("ALTER TABLE events ADD COLUMN poll TEXT;")?;
     }
     if !has_in(&tx, "places", "seen_row")? {
         tx.execute_batch("ALTER TABLE places ADD COLUMN seen_row INTEGER;")?;
@@ -487,6 +500,7 @@ impl Store {
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
         db.execute_batch(SCHEMA)?;
+        db.execute_batch(crate::polls::SCHEMA)?;
         add_missing(&db)?;
         // Not in SCHEMA: an older index gets the column only now.
         db.execute_batch("CREATE INDEX IF NOT EXISTS events_place ON events (event_id) WHERE geo IS NOT NULL;")?;
@@ -558,7 +572,7 @@ impl Store {
     pub fn set_room_flag(&self, room: &str, field: &str, value: i64) -> Result<()> {
         debug_assert!(matches!(
             field,
-            "is_space" | "is_dm" | "unread" | "history_complete"
+            "is_space" | "is_dm" | "unread" | "history_complete" | "created"
         ));
         self.db.execute(
             &format!("UPDATE rooms SET {field} = ?2 WHERE room_id = ?1"),
@@ -603,8 +617,8 @@ impl Store {
     pub fn insert_event(&self, e: &Event) -> Result<bool> {
         let n = self.db.execute(
             "INSERT OR IGNORE INTO events (event_id, room_id, sender, ts, kind, body, media_url,
-               file_name, mimetype, reply_to, thread_root, replaces, redacted, missing, info, geo, txn, link)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+               file_name, mimetype, reply_to, thread_root, replaces, redacted, missing, info, geo, txn, link, poll)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
             params![
                 e.event_id,
                 e.room_id,
@@ -623,7 +637,8 @@ impl Store {
                 e.info,
                 e.geo,
                 e.txn,
-                e.link
+                e.link,
+                e.poll
             ],
         )?;
         if n == 0 {
@@ -632,10 +647,13 @@ impl Store {
         let first = e.replaces.as_deref().unwrap_or(&e.event_id);
         // What was deleted stays so, whichever of the two history brings first.
         self.db.execute(
-            "UPDATE events SET redacted = 1, body = NULL, media_url = NULL, file_name = NULL, info = NULL, geo = NULL, link = NULL
+            "UPDATE events SET redacted = 1, body = NULL, media_url = NULL, file_name = NULL, info = NULL, geo = NULL, link = NULL, poll = NULL
              WHERE replaces = ?1 AND redacted = 0 AND EXISTS (SELECT 1 FROM events f WHERE f.event_id = ?1 AND f.redacted = 1)",
             [first],
         )?;
+        if e.redacted {
+            self.db.execute("DELETE FROM votes WHERE poll = ?1", [&e.event_id])?;
+        }
         self.settle_edits(first)?;
         let hidden = self.pair_copy(first)?;
         if e.replaces.is_none() && !hidden {
@@ -672,6 +690,14 @@ impl Store {
                 WHERE x.replaces = ?1 AND x.kind != 'notice' ORDER BY x.ts DESC LIMIT 1)
              WHERE event_id = ?1 AND redacted = 0 AND kind = 'other' AND missing IS NOT NULL
                AND EXISTS (SELECT 1 FROM events x WHERE x.replaces = ?1 AND x.kind != 'notice')",
+            [event_id],
+        )?;
+        // It may be a poll, which an older Corvy took for a text, in the edit or here.
+        self.db.execute(
+            "UPDATE events SET (kind, body, poll, missing) =
+               (SELECT x.kind, x.body, x.poll, NULL FROM events x WHERE x.replaces = ?1 AND x.poll IS NOT NULL ORDER BY x.ts DESC LIMIT 1)
+             WHERE event_id = ?1 AND redacted = 0 AND poll IS NULL AND media_url IS NULL
+               AND EXISTS (SELECT 1 FROM events x WHERE x.replaces = ?1 AND x.poll IS NOT NULL)",
             [event_id],
         )?;
         // How the second try for a file went.
@@ -769,9 +795,9 @@ impl Store {
     /// so does all the user did with it. False: it stayed as it was.
     pub(crate) fn renew(&self, e: &Event) -> Result<bool> {
         let n = self.db.execute(
-            "UPDATE events SET kind = ?2, body = ?3, file_name = ?4, mimetype = ?5, missing = ?6, info = ?7, geo = ?8
+            "UPDATE events SET kind = ?2, body = ?3, file_name = ?4, mimetype = ?5, missing = ?6, info = ?7, geo = ?8, poll = ?9
              WHERE event_id = ?1 AND media_url IS NULL AND redacted = 0",
-            params![e.event_id, e.kind, e.body, e.file_name, e.mimetype, e.missing, e.info, e.geo],
+            params![e.event_id, e.kind, e.body, e.file_name, e.mimetype, e.missing, e.info, e.geo, e.poll],
         )?;
         if n > 0 {
             let first = e.replaces.as_deref().unwrap_or(&e.event_id);
@@ -784,7 +810,7 @@ impl Store {
     /// Where something was that is deleted by now, and what its link led to. An
     /// older Corvy doesn't know that it has to forget that too.
     pub(crate) fn forget_deleted(&self) -> Result<()> {
-        self.db.execute("UPDATE events SET geo = NULL, link = NULL WHERE (geo IS NOT NULL OR link IS NOT NULL) AND redacted = 1", [])?;
+        self.db.execute("UPDATE events SET geo = NULL, link = NULL, poll = NULL WHERE (geo IS NOT NULL OR link IS NOT NULL OR poll IS NOT NULL) AND redacted = 1", [])?;
         Ok(())
     }
 
@@ -1182,7 +1208,7 @@ impl Store {
         Ok(new)
     }
 
-    fn notice_about(&self, event_id: &str) -> Result<Option<Event>> {
+    pub(crate) fn notice_about(&self, event_id: &str) -> Result<Option<Event>> {
         Ok(self
             .db
             .query_row(
@@ -1282,13 +1308,14 @@ impl Store {
     /// A redaction removes the text, not the fact that a message was there.
     pub fn redact(&self, event_id: &str) -> Result<()> {
         self.db.execute(
-            "UPDATE events SET redacted = 1, body = NULL, media_url = NULL, file_name = NULL, info = NULL, geo = NULL, link = NULL
+            "UPDATE events SET redacted = 1, body = NULL, media_url = NULL, file_name = NULL, info = NULL, geo = NULL, link = NULL, poll = NULL
              WHERE event_id = ?1 OR replaces = ?1",
             [event_id],
         )?;
         self.db.execute("DELETE FROM transcripts WHERE event_id = ?1", [event_id])?;
         self.db.execute("DELETE FROM picture_texts WHERE event_id = ?1", [event_id])?;
         self.db.execute("DELETE FROM stills WHERE event_id = ?1", [event_id])?;
+        self.db.execute("DELETE FROM votes WHERE poll = ?1", [event_id])?;
         Ok(())
     }
 
@@ -1852,6 +1879,8 @@ mod tests {
             Store::open(&path).unwrap().db.execute_batch(&format!("ALTER TABLE events DROP COLUMN {column}")).unwrap();
             assert!(Store::open(&path).unwrap().insert_event(&event(column, "text", "Hello", None, None)).unwrap());
         }
+        Store::open(&path).unwrap().db.execute_batch("ALTER TABLE rooms DROP COLUMN created").unwrap();
+        Store::open(&path).unwrap().set_room_flag("!r:x", "created", 1).unwrap();
         // Index from the version before, with reactions already.
         Store::open(&path).unwrap().db.execute_batch("ALTER TABLE rooms DROP COLUMN files_taken").unwrap();
         assert_eq!(Store::open(&path).unwrap().files_taken("!r:x").unwrap(), None);

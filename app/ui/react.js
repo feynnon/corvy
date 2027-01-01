@@ -91,6 +91,7 @@ async function refreshReactions() {
   if (!now || here() !== chatId) return;
   state.fresh = false;
   for (const m of state.messages) {
+    if (now.polls?.[m.id]) { m.poll = now.polls[m.id]; polls.check(m); }
     const before = JSON.stringify(m.reactions || []);
     m.reactions = now.reactions[m.id];
     if (JSON.stringify(m.reactions || []) !== before) drawReactions(m.id);

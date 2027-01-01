@@ -380,6 +380,19 @@ keeps the first one that says anything in `events.link`, and gives it out only w
 that has its address. The window asks for its picture as `media://localhost/link/<message id>`;
 the first bytes say what it is, and only pictures go through.
 
+A **poll** is a message with its question and answers (`org.matrix.msc3381.poll.start`, kept
+in `events.poll`); each vote is an event of its own that says all that person chose, and the
+newest one of each counts (`votes`, `polls.rs`). An empty one takes the vote back. Votes wake
+no chat and count as no message. An end counts only from whoever asked. When you vote, the
+window shows it at once and sends it in the order you clicked (`vote`); the index has it as
+soon as the server does. If the network refuses it, the bridge's bot says so, as with a
+reaction, and the one before counts again. Polls from before Corvy knew about them are read
+again together with their votes (`renew.rs`).
+For a poll that is older than its room (`rooms.created`) the votes from before are unknown,
+and it says so (`votes_missing`): Signal's bridge has none, and WhatsApp's brings them with the
+history only with `extev_polls: true`, which makes polls another kind of event. That is off
+here, and wouldn't help chats that are copied already.
+
 The **map** behind it asks someone outside, unless the user turns the setting `maps` off
 (`map.rs`). The window says which place it shows; Rust
 works out the block of 12 × 12 squares of a fixed grid it is in and loads all of it,

@@ -110,14 +110,6 @@ pub fn meant(content: &Value) -> Option<Meant> {
         let said = body.trim_end_matches(" Use the WhatsApp app to answer.").trim_end_matches('.');
         return (said != body).then(|| Meant { missing: None, ..other(said, PHONE) });
     }
-    // Anyone can write that sentence, but only a bridge puts the poll beside it.
-    let poll = [content, inner].iter().any(|c| c["org.matrix.msc3381.poll.start"].is_object());
-    if let Some((poll, app)) = body.strip_suffix(" to vote.)").filter(|_| poll).and_then(|b| b.rsplit_once("(This message is a poll. Please open ")) {
-        let (header, poll) = split_header(poll);
-        let lines: Vec<&str> = poll.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-        let body = format!("{header}Poll: {}\n\nYou can vote in {app}.", lines.join("\n"));
-        return Some(Meant { kind: Some("text"), body, ..Default::default() });
-    }
     // A sticker or a place that was passed on has its words one level down.
     if body.is_empty() && inner["body"].as_str().is_some_and(|b| !b.is_empty()) && msgtype == "m.location" {
         return Some(Meant { kind: Some("location"), body: format!("{FORWARDED}\n{}", text(&inner["body"])), ..Default::default() });
@@ -826,17 +818,10 @@ mod tests {
     }
 
     #[test]
-    fn a_call_and_a_poll_read_like_one() {
+    fn a_call_reads_like_one() {
         let call = |body: &str| meant(&json!({ "msgtype": "m.text", "body": body, "com.beeper.action_message": { "type": "call", "call_type": "video" } }));
         assert_eq!(call("Incoming video call. Use the WhatsApp app to answer."), Some(is("other", "Incoming video call", None)));
         assert_eq!(call("Incoming call"), None);
-        let poll = "When?\n\n1. Friday\n\n2. Saturday\n\n\n(This message is a poll. Please open WhatsApp to vote.)";
-        let read = |body: &str| meant(&json!({ "msgtype": "m.text", "body": body, "org.matrix.msc3381.poll.start": { "answers": [] } })).unwrap();
-        assert_eq!(read(poll), is("text", "Poll: When?\n1. Friday\n2. Saturday\n\nYou can vote in WhatsApp.", None));
-        assert!(read(&poll.replace("WhatsApp", "Signal")).body.ends_with("You can vote in Signal."));
-        assert!(read(&format!("{FORWARDED}\n{poll}")).body.starts_with("↷ Forwarded message\nPoll: When?\n1. Friday"));
-        // Someone who only writes like a poll wrote just that.
-        assert_eq!(meant(&json!({ "msgtype": "m.text", "body": poll })), None);
     }
 
     #[test]

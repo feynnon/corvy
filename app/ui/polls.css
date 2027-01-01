@@ -1,0 +1,44 @@
+/* A poll (polls.js), as in WhatsApp: a line for each answer with a ring to tick, a bar as long
+   as the part of those who chose it, and how many they are. Nothing moves when votes come. */
+.msg.polled { --bar: color-mix(in srgb, var(--text) 12%, transparent); --full: var(--accent); --on: var(--bubble); box-sizing: border-box; width: 340px; }
+.msg.me.polled { --bar: rgb(0 0 0 / .22); --full: var(--me-text); --on: var(--me); }
+.poll { white-space: normal; }
+.poll .question { font-weight: 600; }
+.poll .how { color: var(--quiet); font-size: var(--size-small); line-height: 16px; }
+.poll .how + .choice { margin-top: 6px; }
+.poll .choice { all: unset; box-sizing: border-box; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; column-gap: 6px; width: calc(100% + 16px); margin: 0 -8px; padding: 7px 8px; border-radius: var(--r); line-height: 18px; }
+.poll.open .choice { grid-template-columns: 20px minmax(0, 1fr) auto auto; column-gap: 8px; }
+.poll.open .choice:hover { background: color-mix(in srgb, currentColor 7%, transparent); }
+.poll .tick { box-sizing: border-box; display: grid; place-items: center; width: 18px; height: 18px; border: 1.5px solid var(--edge); border-radius: 50%; color: transparent; }
+.msg.me .poll .tick { border-color: var(--me-soft); }
+.poll .tick .kind { width: 12px; height: 12px; stroke-width: 2; }
+.poll [aria-pressed="true"] .tick { border-color: var(--full); background: var(--full); color: var(--on); }
+.poll:not(.open) .tick { display: none; }
+.poll:not(.open) [aria-pressed="true"] .option { font-weight: 600; } /* it ended, and this was yours */
+.poll .option { overflow-wrap: anywhere; }
+.poll .who3 { display: flex; }
+.poll .who3 .avatar { position: relative; left: 0; width: 18px; height: 18px; margin-left: -6px; box-shadow: 0 0 0 1.5px var(--bubble); font-size: var(--size-tiny); }
+.msg.me .poll .who3 .avatar { box-shadow: 0 0 0 1.5px var(--me); }
+.poll .who3 .avatar:first-child { margin-left: 0; }
+.poll .count { min-width: 1ch; color: var(--quiet); font-size: var(--size-small); text-align: right; font-variant-numeric: tabular-nums; }
+.poll .share { grid-column: 1 / -1; height: 6px; margin-top: 5px; border-radius: 3px; background: var(--bar); overflow: hidden; }
+.poll.open .share { grid-column: 2 / -1; }
+.poll .share > span { display: block; height: 100%; border-radius: 3px; background: var(--full); transition: width var(--leave) var(--ease); }
+.msg .votes { all: unset; box-sizing: border-box; clear: both; display: block; width: calc(100% + 24px); height: 34px; margin: 0 -12px -8px; border-top: 1px solid var(--bar); border-radius: 0 0 var(--r-bubble) var(--r-bubble); color: var(--accent); font-weight: 500; line-height: 33px; text-align: center; }
+.polled > .meta { margin-bottom: 6px; }
+.msg.me .votes { color: var(--me-text); }
+.msg .votes:hover:not(:disabled) { background: color-mix(in srgb, currentColor 8%, transparent); }
+.msg .votes[hidden] { display: none; }
+.msg .votes:disabled { color: var(--quiet); font-weight: 400; }
+/* Who chose what. */
+.voters { width: 300px; max-height: 420px; padding: 8px 10px 6px; overflow-y: auto; outline: none; user-select: text; }
+.voters .question { font-weight: 600; line-height: 18px; }
+.voters .choice { display: flex; justify-content: space-between; gap: 12px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); line-height: 18px; }
+.voters .choice .option { overflow-wrap: anywhere; }
+.voters .choice .count { flex: none; color: var(--muted); font-size: var(--size-small); }
+.voters .voter { display: flex; align-items: center; gap: 8px; margin-top: 8px; line-height: 24px; }
+.voters .voter .avatar, .voters .voter .tick { width: 24px; height: 24px; font-size: var(--size-tiny); }
+.voters .voter .tick { display: grid; place-items: center; border-radius: 50%; background: var(--accent); color: var(--float); }
+.voters .voter .tick .kind { width: 13px; height: 13px; color: inherit; stroke-width: 2; }
+.voters .voter .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.voters .voter .hint { padding: 0; }

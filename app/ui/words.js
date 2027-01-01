@@ -198,8 +198,10 @@ const WORDS = {
   'recording-left': ['a recording was never sent, and nobody knows for which chat it was', 'click Show in Finder', 'A voice message you recorded was never sent.'],
   'recordings-left': ['the same with several', 'click Show in Finder', '{n} voice messages you recorded were never sent.'],
 
-  // --- reactions (react.js) ---
+  // --- reactions and votes (react.js, polls.js) ---
   'reaction-failed-in': ['a reaction in another chat didn’t arrive', 'open that chat', '{chat}: Your reaction wasn’t sent. {why}'],
+  'vote-failed-in': ['a vote in another chat didn’t arrive', 'open that chat', '{chat}: Your vote wasn’t sent. {why}'],
+  'poll-over': ['you vote in a poll that has just ended', 'nothing', 'This poll has ended.'],
   'no-emoji': ['you typed a word as a reaction', 'type an emoji', 'That isn’t an emoji.'],
   'takes-no-reactions': ['a reaction for a chat that takes none', 'nothing', 'This chat takes no reactions.'],
   'not-this-reaction': ['the network has only some emoji', 'take another one', 'This chat doesn’t take {emoji}.'],
@@ -265,6 +267,7 @@ const WORDS = {
   // --- in the chat (things.js, map.js, viewer.js, location.js) ---
   'map-failed': ['a map couldn’t be loaded', 'check the connection', 'The map couldn’t be loaded.'],
   'map-loading': ['a map is being loaded', 'wait', 'Loading the map…'],
+  'votes-missing': ['a poll that is older than the copy of its chat', 'look there', 'There may be more votes on your phone.'],
   'cant-play': ['you opened a video that WebKit can’t play', 'save it', 'This video can’t be played here. Save it to open it in another app.'],
   'cant-show': ['you opened a picture that is broken', 'save it', 'This picture can’t be shown.'],
   'place-was': ['a live location', 'follow it on the phone', '{who} here {when}. {follow}'],

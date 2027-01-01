@@ -15,6 +15,7 @@ use crate::links::{self, LINK_SQL};
 use crate::locks::locked_rooms;
 use crate::marks::Marks;
 use crate::place;
+use crate::polls::{takes_votes, Poll};
 use crate::store::{Space, Store, FAILED, NEWS_SQL, PRIVATE, WORK};
 use crate::voice::Way;
 
@@ -67,6 +68,12 @@ struct Member {
     picture: Option<String>,
 }
 type Members = HashMap<String, Member>;
+
+/// What someone calls themselves. "me" is the user, for agents and the window, so nobody
+/// else is called just that.
+fn called(name: String) -> String {
+    if name.trim() == "me" { "“me”".into() } else { name }
+}
 
 /// What a message shows in one line, as messengers do it: its words, else
 /// what it is ("Photo"). Not that it was passed on.
@@ -260,7 +267,7 @@ impl<'a> Reader<'a> {
         let rows = st.query_map([room], |r| {
             let id: String = r.get(0)?;
             let name: Option<String> = r.get(1)?;
-            Ok((id.clone(), Member { name: name.unwrap_or(id), picture: r.get(2)? }))
+            Ok((id.clone(), Member { name: name.map_or(id, called), picture: r.get(2)? }))
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -587,6 +594,7 @@ impl<'a> Reader<'a> {
         if self.pictures {
             info["files"] = json!(Taken::of(self.store, room)?.is_some());
             info["voice"] = json!(Way::of(self.store, room)?.is_some());
+            info["votes"] = json!(network.is_some_and(|n| takes_votes(&n)));
         }
         Ok(info)
     }
@@ -697,7 +705,7 @@ impl<'a> Reader<'a> {
     }
 
     fn message(&self, members: &Members, id: &str) -> Result<Value> {
-        let (sender, ts, kind, body, file, mime, reply_to, redacted, edited, heard, tidied, (fixes, missing, info, here, txn, link)): (
+        let (sender, ts, kind, body, file, mime, reply_to, redacted, edited, heard, tidied, (fixes, missing, info, here, txn, link, poll)): (
             String,
             i64,
             String,
@@ -709,7 +717,7 @@ impl<'a> Reader<'a> {
             bool,
             Option<bool>,
             Option<bool>,
-            (Option<String>, Option<String>, Option<String>, bool, Option<String>, Option<String>),
+            (Option<String>, Option<String>, Option<String>, bool, Option<String>, Option<String>, Option<String>),
         ) = self.store.db.prepare_cached(
             &format!(
                 "SELECT e.sender, e.ts, e.kind, {BODY_SQL}, e.file_name, e.mimetype, e.reply_to, e.redacted,
@@ -717,14 +725,14 @@ impl<'a> Reader<'a> {
                    (SELECT t.done FROM transcripts t WHERE t.event_id = e.event_id AND (t.done OR t.tries > 0)),
                    (SELECT t.tidied > 0 FROM transcripts t WHERE t.event_id = e.event_id AND t.raw != e.body),
                    (SELECT t.fixes FROM transcripts t WHERE t.event_id = e.event_id),
-                   e.missing, e.info, e.media_url IS NOT NULL, e.txn, {LINK_SQL}
+                   e.missing, e.info, e.media_url IS NOT NULL, e.txn, {LINK_SQL}, e.poll
                  FROM events e WHERE e.event_id = ?1"
             ),
         )?
         .query_row([id], |r| {
             Ok((
                 r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?,
-                r.get(9)?, r.get(10)?, (r.get(11)?, r.get(12)?, r.get(13)?, r.get(14)?, r.get(15)?, r.get(16)?),
+                r.get(9)?, r.get(10)?, (r.get(11)?, r.get(12)?, r.get(13)?, r.get(14)?, r.get(15)?, r.get(16)?, r.get(17)?),
             ))
         })?;
         let mut m = json!({
@@ -767,6 +775,9 @@ impl<'a> Reader<'a> {
                 m["link"] = l;
             }
             m["text"] = json!(b);
+        }
+        if let Some(p) = poll.and_then(|p| serde_json::from_str(&p).ok()) {
+            m["poll"] = self.poll(members, id, &p)?;
         }
         let name = file.map(|f| if f.is_empty() { f } else { file_name(&f) });
         // How large and long it is, for the window also how wide.
@@ -881,6 +892,48 @@ impl<'a> Reader<'a> {
         Ok(all)
     }
 
+    /// A poll as it stands now: who chose what. For the window also what a vote calls an
+    /// answer, how many one may choose, and everyone's picture and when they voted.
+    fn poll(&self, members: &Members, message: &str, poll: &Poll) -> Result<Value> {
+        let is = self.store.stands(message)?;
+        let answers = poll.answers.iter().map(|a| {
+            let by: Vec<Value> = is.votes.iter().filter(|(_, chose, _)| chose.contains(&a.id)).map(|(who, _, ts)| {
+                let name = self.who(members, who);
+                if !self.pictures {
+                    return json!(name);
+                }
+                json!({ "from": name, "picture": members.get(who).and_then(|m| m.picture.as_ref()), "ts": ts })
+            }).collect();
+            let mut answer = json!({ "text": a.text, "votes": by.len(), "by": by });
+            if self.pictures {
+                answer["id"] = json!(a.id);
+            }
+            answer
+        });
+        let mut now = json!({ "question": poll.question, "answers": answers.collect::<Vec<_>>(), "voters": is.votes.iter().filter(|(_, answers, _)| !answers.is_empty()).count() });
+        if is.ended {
+            now["ended"] = json!(true);
+        }
+        // The bridges bring old polls, but not who had voted in them.
+        let old = "SELECT COALESCE(e.ts < r.created, 0) FROM events e JOIN rooms r ON r.room_id = e.room_id WHERE e.event_id = ?1";
+        if self.store.db.query_row(old, [message], |r| r.get(0)).optional()?.unwrap_or(false) {
+            now["votes_missing"] = json!("phone");
+        }
+        if self.pictures {
+            now["most"] = json!(poll.most);
+        }
+        Ok(now)
+    }
+
+    /// The same by the ids of its chat and message, for the window after a vote.
+    /// Nothing if there is none, or its chat was locked meanwhile.
+    pub fn poll_in(&self, room: &str, message: &str) -> Result<Value> {
+        match self.store.poll(room, message)?.filter(|_| !self.hides(room, None).unwrap_or(true)) {
+            Some(poll) => self.poll(&self.members(room)?, message, &poll),
+            None => Ok(Value::Null),
+        }
+    }
+
     /// Nothing if the chat isn't to be seen here, or not any more.
     pub fn reactions_to(&self, room: &str, message: &str) -> Result<Value> {
         if self.hides(room, None)? {
@@ -889,10 +942,13 @@ impl<'a> Reader<'a> {
         Ok(json!(self.reactions(&self.members(room)?, message)?))
     }
 
-    /// The reactions to a chat's messages since `after` (epoch ms), by message,
+    /// The reactions to a chat's messages since `after` (epoch ms), by message, its polls,
     /// and what the bridge said since `said` about things that weren't sent.
     /// For a window that is scrolled up: it stays where it is.
     pub fn reactions_since(&self, room: &str, after: i64, said: i64) -> Result<Value> {
+        if self.hides(room, None)? {
+            bail!(self.no_chat(room));
+        }
         let members = self.members(room)?;
         let list = |sql: &str, ts: i64| -> Result<Vec<(String, String)>> {
             let mut st = self.store.db.prepare_cached(&format!("{sql} AND {} ORDER BY e.ts", still_says("?3")))?;
@@ -908,6 +964,12 @@ impl<'a> Reader<'a> {
             let reactions = self.reactions(&members, &id)?;
             by_message.insert(id, json!(reactions));
         }
+        let mut polls = serde_json::Map::new();
+        for (id, poll) in list("SELECT e.event_id, e.poll FROM events e WHERE e.room_id = ?1 AND e.ts >= ?2 AND e.redacted = 0 AND e.poll IS NOT NULL", after)? {
+            if let Ok(poll) = serde_json::from_str(&poll) {
+                polls.insert(id.clone(), self.poll(&members, &id, &poll)?);
+            }
+        }
         let failed = list(
             "SELECT e.event_id, e.body FROM events e JOIN rooms r ON r.room_id = e.room_id
              WHERE e.room_id = ?1 AND e.ts > ?2 AND e.kind = 'notice' AND e.reply_to IS NOT NULL AND e.sender = r.bridge_bot",
@@ -918,7 +980,7 @@ impl<'a> Reader<'a> {
             .filter(|(_, body)| body.starts_with(FAILED))
             .map(|(id, body)| json!({ "id": id, "text": body }))
             .collect();
-        Ok(json!({ "reactions": by_message, "failed": failed }))
+        Ok(json!({ "reactions": by_message, "polls": polls, "failed": failed }))
     }
 
     /// One line of a message, as the list of chats has it. None if it isn't there, or

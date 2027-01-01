@@ -7,6 +7,7 @@
 use crate::bridged;
 use crate::links::MAYBE_SQL;
 use crate::matrix::{refusal, Client};
+use crate::polls::{vote_from, Vote};
 use crate::store::Event;
 use crate::sync::{message_from, says_now, Indexer};
 use anyhow::Result;
@@ -15,7 +16,7 @@ use serde_json::Value;
 use std::time::{Duration, Instant};
 
 /// Raise it when `OLD` has something new: then all of it is read again.
-const PASS: &str = "renewed:3";
+const PASS: &str = "renewed:4";
 /// How many messages are changed at once; meanwhile nobody else can write.
 const PIECE: i64 = 200;
 /// How long it goes on at most; meanwhile nothing new comes in.
@@ -25,7 +26,8 @@ const AT_ONCE: Duration = Duration::from_secs(3);
 /// something it couldn't bring over, a call, a poll. And files, whose size,
 /// places, whose coordinates, and links, whose title nobody kept.
 const OLD: &str = "redacted = 0 AND ((media_url IS NOT NULL AND info IS NULL) OR kind = 'notice'
-    OR (kind = 'text' AND (body LIKE '%(This message is a poll. Please open % to vote.)' OR body LIKE 'Incoming %call. Use the WhatsApp app to answer.'))
+    OR (kind = 'text' AND poll IS NULL AND (body LIKE '%(This message is a poll. Please open % to vote.)' OR body LIKE '%Poll: %You can vote in %.'))
+    OR (kind = 'text' AND (body LIKE 'Incoming %call. Use the WhatsApp app to answer.'))
     OR (kind = 'location' AND geo IS NULL)";
 
 /// How far it is, in rows of the index, which are numbered as they come.
@@ -42,7 +44,24 @@ struct Pass {
 /// A message as the server tells it, if there is more to it.
 fn understood(room: &str, ev: &Value) -> Option<Event> {
     let e = message_from(room, ev).filter(|e| !e.redacted)?;
-    (e.info.is_some() || e.geo.is_some() || e.link.is_some() || bridged::meant(says_now(&ev["content"])).is_some()).then_some(e)
+    (e.info.is_some() || e.geo.is_some() || e.link.is_some() || e.poll.is_some() || bridged::meant(says_now(&ev["content"])).is_some()).then_some(e)
+}
+
+/// The votes on a poll, which an older Corvy has passed over.
+fn votes_on(client: &Client, room: &str, poll: &str) -> Result<Vec<Vote>> {
+    const PAGES: usize = 50; // of 100; then something is wrong
+    let (mut all, mut from) = (vec![], None);
+    for _ in 0..PAGES {
+        let (page, next) = client.referring(room, poll, from.as_deref())?;
+        all.extend(page.iter().filter_map(|ev| vote_from(room, ev)));
+        from = next;
+        if from.is_none() {
+            break;
+        }
+    }
+    // The server gives the newest first. Of two in the same millisecond the later one counts.
+    all.reverse();
+    Ok(all)
 }
 
 impl Indexer<'_> {
@@ -73,14 +92,23 @@ impl Indexer<'_> {
                 rows.collect::<Result<_, _>>()?
             };
             // All of them are asked for before anything is held up.
-            let (mut found, mut last) = (vec![], None);
+            let (mut found, mut votes, mut last) = (vec![], vec![], None);
             for (row, room, id) in &old {
                 if last.is_some() && start.elapsed() >= at_once {
                     break;
                 }
                 last = Some(*row);
-                match client.event(room, id) {
-                    Ok(ev) => found.extend(understood(room, &ev)),
+                let read = || {
+                    let e = understood(room, &client.event(room, id)?);
+                    // One that came late is the edit of a line that stood for it, and the votes are on that.
+                    let poll = e.as_ref().filter(|e| e.poll.is_some()).map(|e| e.replaces.as_deref().unwrap_or(id));
+                    Ok((poll.map(|poll| votes_on(client, room, poll)).transpose()?.unwrap_or_default(), e))
+                };
+                match read() {
+                    Ok((given, e)) => {
+                        votes.extend(given);
+                        found.extend(e);
+                    }
                     // Then it stays as it is.
                     Err(e) if only_this(client, &e) && (refusal(&e) < Some(500) || self.asked_enough(id)?) => {}
                     Err(e) => return Err(e),
@@ -96,6 +124,7 @@ impl Indexer<'_> {
                         _ => {}
                     }
                 }
+                votes.iter().try_for_each(|v| self.store.insert_vote(v))?;
                 if last.is_none() {
                     self.better_pictures(pass.done)?;
                     self.store.forget_deleted()?;
@@ -179,6 +208,11 @@ mod tests {
     const WELL: &str = "";
     const OLD_PHOTO: &str = "Old photo. Media will be requested from your phone automatically soon.";
     const POLL: &str = "When?\n\n1. Friday\n\n2. Saturday\n\n\n(This message is a poll. Please open WhatsApp to vote.)";
+
+    fn poll() -> Value {
+        json!({ "msgtype": "m.text", "body": POLL, "org.matrix.msc3381.poll.start": { "max_selections": 1, "question": { "org.matrix.msc1767.text": "When?" },
+            "answers": [{ "id": "a", "org.matrix.msc1767.text": "Friday" }, { "id": "b", "org.matrix.msc1767.text": "Saturday" }] } })
+    }
 
     /// A server that knows these messages and files, and what it was asked for.
     fn server(has: Vec<(String, Vec<u8>)>) -> (Client, Arc<Mutex<Vec<String>>>) {
@@ -303,7 +337,8 @@ mod tests {
         o.line("!a:x", "$photo", 1, &format!("{OLD_PHOTO}\n\nAt the lake"));
         o.line("!a:x", "$gone", 2, OLD_PHOTO);
         o.add("!a:x", "$gone2", 3, json!({ "edits": "$gone", "msgtype": "m.notice", "body": "Failed to bridge media after re-requesting it from your phone: media no longer available on phone" }));
-        o.add("!a:x", "$poll", 4, json!({ "msgtype": "m.text", "body": POLL, "org.matrix.msc3381.poll.start": {} }));
+        o.add("!a:x", "$poll", 4, poll());
+        o.has.push(("m.reference".into(), br#"{"chunk":[]}"#.to_vec())); // nobody has voted
         o.line("!a:x", "$pinned", 5, "Mia Berg pinned a message");
         o.add("!a:x", "$film", 7, json!({ "msgtype": "m.video", "body": "film.mp4", "url": "mxc://x/1", "info": { "mimetype": "video/mp4", "size": 1000, "w": 720, "h": 1280 } }));
         o.add("!a:x", "$words", 6, json!({ "msgtype": "m.text", "body": "Old photo. I like it." }));
@@ -311,7 +346,7 @@ mod tests {
         assert!(!o.renew(&client, 9).unwrap());
         assert_eq!(o.is("$photo"), is("image", "At the lake", "phone"));
         assert_eq!(o.is("$gone"), is("image", "", "gone"));
-        assert_eq!(o.is("$poll"), is("text", "Poll: When?\n1. Friday\n2. Saturday\n\nYou can vote in WhatsApp.", ""));
+        assert_eq!(o.is("$poll"), is("text", "Poll: When?\n1. Friday\n2. Saturday", ""));
         assert_eq!(o.is("$pinned"), is("notice", "Mia Berg pinned a message", ""));
         assert_eq!(o.is("$words"), is("text", "Old photo. I like it.", ""));
         let info: String = o.st.db.query_row("SELECT info FROM events WHERE event_id = '$film'", [], |r| r.get(0)).unwrap();
@@ -320,6 +355,56 @@ mod tests {
         assert!(!asked.contains(&"$words".to_string()), "what someone wrote isn't asked for");
         let found = |word: &str| -> i64 { o.st.db.query_row("SELECT count(*) FROM events_fts WHERE events_fts MATCH ?1", [word], |r| r.get(0)).unwrap() };
         assert_eq!((found("lake"), found("requested")), (1, 0), "search has the words and no longer the bridge's");
+    }
+
+    #[test]
+    fn old_polls_get_their_votes() {
+        let mut o = old();
+        o.chat("!a:x");
+        o.add("!a:x", "$new", 1, poll());
+        // As an older Corvy wrote it down.
+        o.add("!a:x", "$old", 2, poll());
+        o.st.db.execute("UPDATE events SET body = 'Poll: When?\n1. Friday\n2. Saturday\n\nYou can vote in WhatsApp.' WHERE event_id = '$old'", []).unwrap();
+        let vote = |id: &str, ts: i64, answers: Value| json!({ "type": "org.matrix.msc3381.poll.response", "event_id": id, "sender": "@mia:x", "origin_server_ts": ts,
+            "content": { "m.relates_to": { "rel_type": "m.reference", "event_id": "$old" }, "org.matrix.msc3381.poll.response": { "answers": answers } } });
+        // Each address ends with its last part here: the votes on any poll.
+        o.has.push(("m.reference".into(), json!({ "chunk": [vote("$v3", 9, json!(["b"])), vote("$v2", 9, json!(["a"])), vote("$v1", 8, json!(["a"])), { "type": "m.room.message", "event_id": "$x" }] }).to_string().into_bytes()));
+        let (client, asked) = server(o.has.clone());
+        assert!(!o.renew(&client, 9).unwrap());
+        assert_eq!(asked.lock().unwrap().iter().filter(|a| *a == "m.reference").count(), 2);
+        assert_eq!(o.is("$old"), is("text", "Poll: When?\n1. Friday\n2. Saturday", ""));
+        let r = Reader { store: &o.st, owner: "@owner:x".into(), blocked: Default::default(), pictures: false };
+        let now = r.poll_in("!a:x", "$old").unwrap();
+        assert_eq!((now["answers"][0]["votes"].as_i64(), now["answers"][1]["by"].clone()), (Some(0), json!(["@mia:x"])), "the newest one counts");
+        // Once it is known it isn't asked for again.
+        o.st.db.execute("DELETE FROM state WHERE key = ?1", [PASS]).unwrap();
+        o.renew(&client, 9).unwrap();
+        assert_eq!(asked.lock().unwrap().iter().filter(|a| *a == "m.reference").count(), 2);
+    }
+
+    #[test]
+    fn an_old_poll_that_came_late_is_one_too() {
+        // Live, and as history brings them.
+        for ids in [["$line", "$came"], ["$came", "$line"]] {
+            let mut o = old();
+            o.chat("!a:x");
+            for id in ids {
+                let mut came = poll();
+                came["edits"] = json!("$line");
+                let waits = json!({ "msgtype": "m.notice", "body": "Waiting for this message. This may take a while." });
+                o.add("!a:x", id, if id == "$line" { 1 } else { 2 }, if id == "$line" { waits } else { came });
+            }
+            let as_before = "UPDATE events SET kind = 'text', poll = NULL, missing = NULL, body = 'When?\n\n1. Friday\n\n(This message is a poll. Please open WhatsApp to vote.)'";
+            o.st.db.execute(as_before, []).unwrap();
+            let vote = json!({ "type": "org.matrix.msc3381.poll.response", "event_id": "$v", "sender": "@mia:x", "origin_server_ts": 9,
+                "content": { "m.relates_to": { "rel_type": "m.reference", "event_id": "$line" }, "org.matrix.msc3381.poll.response": { "answers": ["a"] } } });
+            o.has.push(("m.reference".into(), json!({ "chunk": [vote] }).to_string().into_bytes()));
+            let (client, _) = server(o.has.clone());
+            assert!(!o.renew(&client, 9).unwrap());
+            assert_eq!(o.is("$line"), is("text", "Poll: When?\n1. Friday\n2. Saturday", ""), "{ids:?}");
+            let r = Reader { store: &o.st, owner: "@owner:x".into(), blocked: Default::default(), pictures: false };
+            assert_eq!(r.poll_in("!a:x", "$line").unwrap()["answers"][0]["by"], json!(["@mia:x"]));
+        }
     }
 
     #[test]
@@ -495,7 +580,7 @@ mod tests {
         let mut o = old();
         o.chat("!a:x");
         o.line("!a:x", "$l", 1, OLD_PHOTO);
-        for done in ["member_pictures", "network_mutes", "channels_known"] {
+        for done in ["member_pictures", "network_mutes", "created_known"] {
             o.st.set_state(done, "1").unwrap();
         }
         let news = json!({ "next_batch": "s1", "rooms": { "join": { "!a:x": { "timeline": { "events": [
@@ -590,7 +675,7 @@ mod tests {
     fn a_card_from_before_is_read_and_keeps_its_size() {
         let mut o = old();
         o.chat("!a:x");
-        for done in ["member_pictures", "network_mutes", "channels_known"] {
+        for done in ["member_pictures", "network_mutes", "created_known"] {
             o.st.set_state(done, "1").unwrap();
         }
         o.add("!a:x", "$jo", 1, json!({ "msgtype": "m.file", "body": "Jo.vcf", "url": "mxc://x/jo", "info": { "mimetype": "text/vcard", "size": 90 } }));

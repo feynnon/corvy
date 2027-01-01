@@ -23,6 +23,7 @@ use inbox::config::{self, AgentAccess, Owner};
 use inbox::kinds;
 use inbox::matrix::Client;
 use inbox::query::{ChatFilter, Reader, SearchFilter};
+use inbox::polls::Voting;
 use inbox::react::Reacting;
 use inbox::setup;
 use inbox::store::{Before, Label, Put, Store};
@@ -244,7 +245,18 @@ fn react(chat_id: String, message_id: String, emoji: String, on: bool) -> Res {
     with_reader(|r| r.reactions_to(&chat_id, &message_id))
 }
 
-/// The reactions in a chat that is scrolled up, and what wasn't sent.
+/// The user chooses these answers in a poll, or none. Returns how it stands now.
+#[tauri::command(async)]
+fn vote(chat_id: String, message_id: String, answers: Vec<String>) -> Res {
+    let owner = Owner::load().map_err(err)?;
+    let client = Client::new(&owner.homeserver, &owner.access_token);
+    let store = Store::open(&config::index_path()).map_err(err)?;
+    let v = Voting { store: &store, client: &client, owner: &owner.user_id, ready: &|network| inbox::can_send(network, &owner) };
+    v.vote(&chat_id, &message_id, &answers).map_err(err)?;
+    with_reader(|r| r.poll_in(&chat_id, &message_id))
+}
+
+/// The reactions and votes in a chat that is scrolled up, and what wasn't sent.
 #[tauri::command(async)]
 fn reactions(chat_id: String, after: i64, said: i64) -> Res {
     with_reader(|r| r.reactions_since(&chat_id, after, said))
@@ -983,6 +995,7 @@ fn main() {
             mark_read,
             react,
             reactions,
+            vote,
             set_agent_access,
             locked::open_locked,
             locked::close_locked,

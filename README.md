@@ -335,6 +335,14 @@ message. Then a card above the text shows them, and a click on it opens the link
 what the sender says they are; the server at the bottom of the card is the real one. Agents
 get the title and the words as `link`.
 
+## Polls
+
+A poll shows its question, a bar for each answer and how many chose it. In WhatsApp and
+Signal you vote with a click and take your vote back with another. **View votes** shows
+who chose what. A vote is a message in your name, so only you can give one; agents read
+the poll and its votes as `poll`. Asking one yourself needs your phone, and so does seeing
+who had voted before your chats were copied here.
+
 ## Places
 
 A place someone sends shows on a map in the message, with its name and address. A click

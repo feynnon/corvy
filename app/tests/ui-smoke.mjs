@@ -29,6 +29,7 @@ import { forwarding } from './forward.mjs';
 import { hearing, reading, tallOne, written } from './written.mjs';
 import { linked } from './links.mjs';
 import { typed } from './typing.mjs';
+import { polling, voting } from './polls.mjs';
 import { asLocked, inSight, lockable, locking, shut } from './locks.mjs';
 import { filtering, letThrough, sorted, space, spacesOf } from './spaces.mjs';
 
@@ -131,7 +132,7 @@ function made(cmd, args) {
     case 'newest_version': return { version: first.newest, this: '0.1.0' };
     case 'connect': return first.connect(args.bridge);
     case 'react': case 'reactions': return reactor(cmd, args, GROUP);
-    default: return drafting(cmd, args) ?? posting(cmd, args, sent) ?? programming(cmd, args) ?? setting(cmd, args) ?? locating(cmd, args) ?? attaching(cmd, args) ?? recorder(cmd, args) ?? keeping(cmd, args) ?? space(cmd, args, CHATS) ?? lockable(cmd, args) ?? {};
+    default: return drafting(cmd, args) ?? posting(cmd, args, sent) ?? programming(cmd, args) ?? setting(cmd, args) ?? locating(cmd, args) ?? attaching(cmd, args) ?? recorder(cmd, args) ?? keeping(cmd, args) ?? space(cmd, args, CHATS) ?? lockable(cmd, args) ?? voting(cmd, args) ?? {};
   }
 }
 const REAL = process.env.REAL === '1';
@@ -756,6 +757,7 @@ if (!REAL) {
   await locking({ page, check, out, chats: CHATS, calls, open });
   await linked({ page, check, out, calls, latest, answers: slowly, family: CHATS[1], open });
   await typed({ page, check, out, calls, latest, answers: slowly, chats: CHATS, open });
+  await polling({ page, check, out, answers: slowly, family: CHATS[1], open });
   await sending({ page, check, out, sent, chats: CHATS, open, calls });
   await forwarding({ page, check, out, sent, answers: slowly, chats: CHATS, open });
 

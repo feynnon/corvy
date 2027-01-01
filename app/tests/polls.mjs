@@ -1,0 +1,129 @@
+// The part of ui-smoke.mjs about polls: how one stands in the chat, that a click votes at once
+// and another takes it back, who chose what, and what happens if a vote doesn't get through.
+import { join } from 'node:path';
+
+const asked = []; // what `vote` was called with
+let refuse = null, slow = 0, messages = [];
+
+export function voting(cmd, args) {
+  if (cmd !== 'vote') return undefined;
+  asked.push(args.answers.join());
+  return new Promise((done, no) => setTimeout(() => {
+    if (refuse) { no(refuse); return; }
+    const p = messages.find((m) => m.id === args.messageId).poll;
+    const before = p.answers.some((a) => a.by.some((v) => v.from === 'me'));
+    for (const a of p.answers) {
+      a.by = a.by.filter((v) => v.from !== 'me');
+      if (args.answers.includes(a.id)) a.by.push({ from: 'me', picture: null, ts: Date.now() });
+      a.votes = a.by.length;
+    }
+    p.voters += (args.answers.length > 0) - before;
+    done(structuredClone(p));
+  }, slow));
+}
+
+export async function polling({ page, check, out, answers, family, open }) {
+  const start = new Date(Date.now() - 36e5).setMilliseconds(0);
+  const say = (id, s, more) => ({ id, from: 'Paula Weber', at: new Date(start + s * 1000).toISOString(), ts: start + s * 1000, ...more });
+  const by = (...names) => names.map((from, i) => ({ from, picture: from === 'Ben Weber' ? 'mxc://x/ben' : null, ts: start + 6e4 * (i + 1) }));
+  const poll = (most, question, ...all) => ({ question, most, voters: new Set(all.flatMap(([, ...names]) => names)).size, answers: all.map(([text, ...names], i) => ({ id: 'abc'[i], text, votes: names.length, by: by(...names) })) });
+  const at = (id) => page.locator(`[id="m-${id}"]`), line = (id, n) => at(id).locator('.choice').nth(n);
+  const shows = (id) => at(id).evaluate((b) => [...b.querySelectorAll('.choice')].map((c) => `${c.ariaPressed === 'true' ? '✓' : ''}${c.querySelector('.option').textContent} ${c.querySelector('.count').textContent || 0} ${Math.round(parseFloat(c.querySelector('.share > span').style.width))}%`).join(', '));
+  const becomes = (id, want) => page.waitForFunction(([i, n]) => [...document.getElementById('m-' + i).querySelectorAll('.choice')].filter((c) => c.ariaPressed === 'true').map((c) => c.dataset.answer).join() === n, [id, want], { timeout: 3000 }).then(() => true, () => false);
+  const calls = async (n) => { for (let i = 0; i < 100 && asked.length < n; i++) await page.waitForTimeout(20); return asked.length === n; };
+  const chat = { ...family, unread: 0, votes: true, members: ['Ben Weber', 'Paula Weber', 'Tom Berger'] };
+  answers.set(family.chat_id, () => ({ chat, messages: structuredClone(messages), more_before: false }));
+  const show = async (...all) => {
+    messages = all;
+    await open('Jonas');
+    await open('Family');
+    await page.waitForFunction((id) => !!document.getElementById('m-' + id), messages.at(-1).id);
+  };
+
+  await show(
+    say('$one', 1, { text: 'Poll: When do we go?', poll: poll(1, 'When do we go to the lake?', ['Friday', 'Ben Weber'], ['Saturday morning, if it doesn’t rain and the boat is ready by then', 'Paula Weber', 'Tom Berger', 'Mira Sommer'], ['Sunday']) }),
+    say('$many', 2, { from: 'me', text: 'Poll: Who brings what?', poll: poll(3, 'Who brings what?', ['Bread', 'me'], ['Apples', 'me', 'Ben Weber'], ['<b>Tea</b>']) }),
+    say('$over', 3, { text: 'Poll: The blue boat?', poll: { ...poll(1, 'Do we take the blue boat?', ['Yes', 'me', 'Ben Weber'], ['No', 'Paula Weber']), ended: true } }),
+    say('$none', 4, { text: 'Poll: Dogs?', poll: poll(1, 'Are dogs allowed?', ['Yes'], ['No']) }));
+  check((await shows('$one')) === 'Friday 1 25%, Saturday morning, if it doesn’t rain and the boat is ready by then 3 75%, Sunday 0 0%', 'a poll shows its answers, how many chose each, and a bar: ' + (await shows('$one')));
+  const how = await page.evaluate((ids) => ids.map((i) => document.getElementById('m-' + i).querySelector('.how').textContent).join(), ['$one', '$many', '$over']);
+  check(how === 'Select one,Select one or more,Final results', 'whether one or more can be chosen, or that it is over: ' + how);
+  check((await at('$many').locator('b').count()) === 0 && (await line('$many', 2).innerText()).includes('<b>Tea</b>'), 'an answer is only ever text');
+  check((await line('$one', 1).locator('.who3 .avatar').count()) === 3 && (await line('$many', 0).locator('.who3 .avatar').count()) === 0, 'the faces of those who chose it stand beside it, yours doesn’t: there is a tick');
+  check((await at('$none').locator('.votes').innerText()) === 'No votes' && (await at('$none').locator('.votes').isDisabled()), 'without votes there is nothing to look at');
+  await page.mouse.move(5, 5);
+  await page.evaluate(() => { $('msgs').scrollTop = 0; });
+  await page.screenshot({ path: join(out, 'q1-polls.png') });
+  const places = () => page.evaluate((ids) => ids.map((i) => { const r = document.getElementById('m-' + i).getBoundingClientRect(); return [document.getElementById('m-' + i).offsetTop, r.width, r.height].map(Math.round).join('/'); }).join(' '), ['$one', '$many', '$none']);
+  const was = await places();
+
+  // One answer: another click changes it, the same again takes it back.
+  await line('$one', 0).click();
+  check((await becomes('$one', 'a')) && (await calls(1)) && asked[0] === 'a', 'a click votes');
+  check((await shows('$one')).startsWith('✓Friday 2 40%'), 'and the bars follow: ' + (await shows('$one')));
+  await line('$one', 1).click();
+  check((await becomes('$one', 'b')) && (await calls(2)) && asked[1] === 'b', 'where one can be chosen, another takes its place');
+  await line('$one', 1).click();
+  check((await becomes('$one', '')) && (await calls(3)) && asked[2] === '', 'a second click takes it back');
+  await line('$many', 2).focus();
+  await page.keyboard.press('Space');
+  check((await becomes('$many', 'a,b,c')) && (await calls(4)) && asked[3] === 'a,b,c', 'where several can, it joins them, also with the keyboard');
+  check((await page.evaluate(() => document.activeElement.dataset.answer)) === 'c', 'and the keyboard stays there');
+  await line('$over', 1).click({ force: true });
+  await page.waitForTimeout(100);
+  check(asked.length === 4 && (await shows('$over')).startsWith('✓Yes 2'), 'one that is over takes no votes');
+  check((await places()) === was, 'nothing moves when votes come: ' + was);
+
+  // While one is on its way, only the last of several clicks goes after it.
+  slow = 300;
+  for (const n of [0, 1, 0]) { await line('$many', n).click(); await page.waitForTimeout(20); }
+  check((await becomes('$many', 'c,a').then((ok) => ok || becomes('$many', 'a,c'))) && (await calls(6)), 'quick clicks show at once and make two votes, not three: ' + asked.slice(4).join(' | '));
+  check(asked[5].split(',').sort().join() === 'a,c', 'the last one says all that is chosen');
+  await page.waitForTimeout(400);
+  await page.evaluate(() => refreshMessages());
+  check((await becomes('$many', 'a,c')) && asked.length === 6, 'and so it is when the chat is read again');
+  slow = 0;
+  refuse = 'WhatsApp isn’t running right now. Try again in a moment.';
+  await line('$one', 2).click();
+  check((await becomes('$one', '')) && (await page.getByText('WhatsApp isn’t connected').count()) > 0, 'one that doesn’t get through is taken out again, and it says so');
+  refuse = null;
+  await page.evaluate(() => trouble(state.shown));
+
+  // A vote of someone else, while you read further up.
+  messages[0].poll = poll(1, messages[0].poll.question, ['Friday', 'Ben Weber', 'Tom Berger'], [messages[0].poll.answers[1].text, 'Paula Weber'], ['Sunday']);
+  await page.evaluate(async (polls) => { const { core } = window.__TAURI__, was = core.invoke; core.invoke = (cmd, a) => (cmd === 'reactions' ? Promise.resolve({ reactions: {}, polls, failed: [] }) : was(cmd, a)); await refreshReactions(); core.invoke = was; }, { $one: messages[0].poll });
+  check((await shows('$one')).startsWith('Friday 2 67%'), 'the votes of others come, too, while the chat is scrolled up: ' + (await shows('$one')));
+
+  // Who chose what.
+  await at('$one').locator('.votes').click();
+  const list = page.locator('.menu .voters');
+  const names = await list.evaluate((l) => [...l.querySelectorAll('.question, .option, .count, .voter .name')].map((e) => e.textContent).join('|'));
+  check(names === `When do we go to the lake?|Friday|2 votes|Tom Berger|Ben Weber|${messages[0].poll.answers[1].text}|1 vote|Paula Weber|Sunday|0 votes` && (await list.locator('.voter .hint').allInnerTexts()).filter(Boolean).length === 3, '“View votes” says who chose what, and when: ' + names);
+  await page.screenshot({ path: join(out, 'q2-votes.png') });
+  await page.keyboard.press('Escape');
+  check(!(await list.count()) && (await page.evaluate(() => state.shown !== null)), 'Esc closes it, and only that');
+
+  // Two of the same name, and a time that can't be.
+  const twins = poll(1, 'Who sails?', ['We do', 'Ada Brandt', 'Ada Brandt'], ['We don’t']);
+  twins.answers[0].by[0].ts = 9e15;
+  const polls = messages;
+  await show(say('$twins', 1, { text: 'Poll: Who sails?', poll: twins }));
+  check((await line('$twins', 0).locator('.who3 .avatar').count()) === 2, 'two people of the same name have a face each');
+  await at('$twins').locator('.votes').click();
+  check((await list.locator('.voter .avatar').count()) === 2 && (await list.locator('.voter .hint').evaluateAll((all) => all.map((e) => !!e.textContent).join())) === 'true,false', 'in the list too, and a time that can’t be is left out');
+  await page.keyboard.press('Escape');
+
+  // Asked before the chat was copied here: the bridges don't bring who had voted.
+  const old = (p) => ({ ...p, votes_missing: 'phone' });
+  await show(say('$old', 1, { text: 'Poll: Dogs?', poll: old(poll(1, 'Are dogs allowed?', ['Yes'], ['No'])) }), say('$some', 2, { from: 'me', text: 'Poll: Cats?', poll: old(poll(1, 'And cats?', ['Yes', 'Ben Weber'], ['No'])) }));
+  check((await at('$old').innerText()).includes('There may be more votes on your phone.') && !(await at('$old').locator('.votes').isVisible()) && (await at('$some').innerText()).includes('There may be more votes on your phone.') && (await at('$some').locator('.votes').innerText()) === 'View votes', 'a poll whose votes aren’t here doesn’t say that nobody has voted');
+  await page.screenshot({ path: join(out, 'q3-old-polls.png') });
+
+  // Where the network has no votes from here.
+  chat.votes = false;
+  await show(...polls);
+  await line('$one', 0).click({ force: true });
+  await page.waitForTimeout(80);
+  check(asked.length === 7 && !(await line('$one', 0).locator('.tick').isVisible()), 'where you can’t vote from here there is nothing to tick');
+  answers.delete(family.chat_id);
+}

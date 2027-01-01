@@ -4,7 +4,7 @@ use anyhow::Result;
 use serde_json::Value;
 use std::collections::HashSet;
 
-use crate::{bridged, files, links, marks};
+use crate::{bridged, files, links, marks, polls};
 use crate::matrix::{Client, Refused};
 use crate::place;
 use crate::store::{Event, Reaction, Store};
@@ -87,6 +87,9 @@ fn set_content(e: &mut Event, ty: &str, content: &Value) {
     // Where a place is. One that was passed on has it one level down.
     let inner = &content["org.matrix.msc4553.forwarded"]["content"];
     let geo = [content, inner].iter().find_map(|c| s(&c["geo_uri"]).and_then(place::from_uri));
+    if polls::read_into(e, content) {
+        return;
+    }
     if bridged::read_into(e, content) {
         e.geo = geo.filter(|_| e.kind == "location");
         return;
@@ -177,6 +180,9 @@ impl<'a> Indexer<'a> {
                 if s(&c["type"]) == Some("m.space") {
                     self.store.set_room_flag(room, "is_space", 1)?;
                 }
+                if let Some(ts) = ev["origin_server_ts"].as_i64() {
+                    self.store.set_room_flag(room, "created", ts)?;
+                }
             }
             "m.room.member" => {
                 let picture = s(&c["avatar_url"]).filter(|u| !u.is_empty());
@@ -237,12 +243,20 @@ impl<'a> Indexer<'a> {
                 // messages before it may still be missing.
                 Ok(true)
             }
+            // Never "stored already", as with reactions.
+            Some(polls::VOTE | polls::END) => {
+                if let Some(vote) = polls::vote_from(room, ev) {
+                    self.store.insert_vote(&vote)?;
+                }
+                Ok(true)
+            }
             Some("m.room.redaction") => {
                 if let Some(target) = s(&ev["redacts"]).or(s(&ev["content"]["redacts"])) {
                     match s(&ev["event_id"]) {
                         Some(id) if s(&ev["sender"]) == Some(self.owner.as_str()) => self.store.take_back(target, id)?,
                         _ => self.store.remove_reaction(target)?,
                     }
+                    self.store.end_vote(target)?;
                     self.store.redact(target)?;
                 }
                 Ok(true)
@@ -256,7 +270,7 @@ impl<'a> Indexer<'a> {
                     let new = self.store.insert_event(&e)?;
                     self.note_yours(room, ev)?;
                     if new && e.kind == "notice" {
-                        self.store.reaction_failed(&e)?;
+                        let _ = self.store.reaction_failed(&e)? || self.store.vote_failed(&e)?;
                     }
                     Ok(new)
                 }
@@ -479,22 +493,22 @@ impl<'a> Indexer<'a> {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Which chat of its network each room is, and which reactions, files and voice messages it
-    /// takes, once (`voice_taken` was that without the first): after that only changes are sent.
-    /// All rooms together take about a second.
+    /// Which chat of its network each room is, when it was made here, and which reactions, files
+    /// and voice messages it takes, once (`voice_taken` was that without the first two): after
+    /// that only changes are sent. All rooms together take about a second.
     fn fill_features(&self, client: &Client) -> Result<()> {
-        if self.store.get_state("channels_known")?.is_some() {
+        if self.store.get_state("created_known")?.is_some() {
             return Ok(());
         }
         self.each_chat("the reactions and files", self.all_chats()?, |room| {
             for ev in client.state(room)?.as_array().into_iter().flatten() {
-                if matches!(s(&ev["type"]), Some("m.bridge" | "com.beeper.room_features")) {
+                if matches!(s(&ev["type"]), Some("m.bridge" | "com.beeper.room_features" | "m.room.create")) {
                     self.apply_state(room, ev)?;
                 }
             }
             Ok(())
         })?;
-        self.store.set_state("channels_known", "1")
+        self.store.set_state("created_known", "1")
     }
 
     /// Which chats are muted, once: after that only changes are sent.
@@ -871,7 +885,8 @@ mod tests {
                 } else if path.contains("joined_members") {
                     ("200 OK", r#"{"joined":{"@b:x":{"display_name":"Ada","avatar_url":"mxc://x/1"}}}"#)
                 } else {
-                    ("200 OK", r#"[{"type":"com.beeper.room_features","state_key":"y","content":{"reaction":2,"reaction_count":1,"file":{"m.file":{"mime_types":{"*/*":2}}}}}]"#)
+                    ("200 OK", r#"[{"type":"com.beeper.room_features","state_key":"y","content":{"reaction":2,"reaction_count":1,"file":{"m.file":{"mime_types":{"*/*":2}}}}},
+                        {"type":"m.room.create","state_key":"","origin_server_ts":500,"content":{}}]"#)
                 };
                 write!(conn.get_mut(), "HTTP/1.1 {code}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             }
@@ -885,15 +900,17 @@ mod tests {
 
         let gone = Client::new("http://127.0.0.1:1", "token");
         assert!(ix.fill_features(&gone).is_err() && ix.fill_pictures(&gone).is_err());
-        assert_eq!((st.get_state("channels_known").unwrap(), st.get_state("member_pictures").unwrap()), (None, None), "again in the next round");
+        assert_eq!((st.get_state("created_known").unwrap(), st.get_state("member_pictures").unwrap()), (None, None), "again in the next round");
 
         ix.fill_features(&client).unwrap();
         ix.fill_pictures(&client).unwrap();
         assert_eq!((st.reactions_allowed("!a:x").unwrap().each, st.reactions_allowed("!b:x").unwrap().each), (0, 1));
         assert_eq!((st.files_taken("!a:x").unwrap(), st.files_taken("!b:x").unwrap().is_some()), (None, true));
+        let made: Option<i64> = st.db.query_row("SELECT created FROM rooms WHERE room_id = '!b:x'", [], |r| r.get(0)).unwrap();
+        assert_eq!(made, Some(500));
         let faces: i64 = st.db.query_row("SELECT count(*) FROM members WHERE room_id = '!b:x' AND avatar IS NOT NULL", [], |r| r.get(0)).unwrap();
         assert_eq!(faces, 1);
-        assert!(st.get_state("channels_known").unwrap().is_some() && st.get_state("member_pictures").unwrap().is_some());
+        assert!(st.get_state("created_known").unwrap().is_some() && st.get_state("member_pictures").unwrap().is_some());
     }
 
     /// The server tells a chat's history backwards; pictures sent together,

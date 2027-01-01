@@ -194,6 +194,7 @@ const expected = [
   [said('/x/a.plist can\'t be written', 'maybe-down'), 'New messages may not be arriving. Try again, or restart your Mac.'],
   [said('the store for your chats and Signal did not start after Corvy was updated. Nothing is lost, but nothing new arrives there. A newer version may put that right.'), 'No new messages are arriving. Try again, or restart your Mac.'],
   [said('⚠️ Your message was not bridged: the file is too large'), '⚠️ Your message wasn’t sent. The file is too large for this chat.'],
+  [said('⚠️ Your vote didn’t arrive: timed out'), 'Your vote wasn’t sent.'],
   [table.fromBridge('Hello'), null],
 ];
 check('what failed is said in the window’s words, and the reason is in the hint', expected.filter(([is, was]) => is !== was).map(([is, was]) => `${is} instead of ${was}`));
