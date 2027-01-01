@@ -133,6 +133,14 @@ impl Record {
         serde_json::from_str(&fs::read_to_string(kept().join("stage.json")).ok()?).ok()
     }
 
+    /// From here on it is about the app that is there now. Of another one's server
+    /// nobody knows yet whether it answers.
+    fn is_about_this_app(&mut self) {
+        let app = this_app();
+        self.answered &= self.version == app;
+        self.version = app;
+    }
+
     fn enter(&mut self, stage: Stage) -> Result<()> {
         (self.stage, self.at) = (stage, now());
         self.save()
@@ -547,7 +555,8 @@ pub(super) fn take_over(start: &[&str], say: &dyn Fn(Step)) -> Result<()> {
         return Err(waits_for_a_new_version(&why));
     }
     eprintln!("taking over failed, putting everything back: {why:#}");
-    (record.asked, record.only_on, record.version) = (false, false, this_app());
+    (record.asked, record.only_on) = (false, false);
+    record.is_about_this_app();
     record.answered &= !silent;
     record.note(Stage::GoingBack);
     match go_back(record, silent) {
@@ -774,9 +783,7 @@ fn go_back(mut record: Record, silent: bool) -> Result<Now> {
     eprintln!("going back failed, to the app again: {why}");
     let asked = record.asked;
     (record.asked, record.only_on) = (false, true);
-    if another_app {
-        (record.version, record.answered) = (this_app(), false);
-    }
+    record.is_about_this_app();
     record.note(Stage::Moving);
     // Also those that weren't there before the app, and have just been stopped.
     let went = put_data_back().and_then(|()| go_on(&mut record, &used_bridges(), &|_| {}));

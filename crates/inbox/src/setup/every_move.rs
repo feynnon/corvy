@@ -978,6 +978,13 @@ fn a_way_back_that_is_not_written_down_is_not_gone_twice() {
     ]);
 }
 
+/// The app was replaced while it took over, and that failed: what the server of the
+/// one before had answered counted for the new one.
+#[test]
+fn what_one_app_has_answered_does_not_count_for_the_next() {
+    goes_well("A.whatsapp=end B.whatsapp=end", &[(Act::Open, &[("start index", Comes(Trouble::Meanwhile(Act::New("B"))))])]);
+}
+
 /// The power went while the app took over once more, right after it had made its second
 /// copy. The server from before ran again, and messages came. The next app gave its server
 /// the data all the same, and kept the copy that lacked them.
