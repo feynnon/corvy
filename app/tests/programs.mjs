@@ -101,9 +101,17 @@ export async function programsAsk({ page, check, out, calls }) {
   const clicks = (...all) => page.evaluate((all) => { for (const [where, detail] of all) document.querySelector(where).dispatchEvent(new MouseEvent('click', { bubbles: true, detail })); }, all);
   await clicks(['#chat .title', 1], ['#asks .btn', 2]);
   check(it.told.length === decided && (await card.count()) === 1, 'nor does the second one of a double click that began somewhere else');
+  // What is there is moved without getting another size.
+  await page.keyboard.press('Meta+b');
+  await calm();
+  await page.setViewportSize({ width: 1400, height: 800 });
+  await calm();
   it.broken = 'not now';
   await button('Don’t allow').click();
-  await until(async () => it.told.length === decided + 1 && (await card.count()) === 1);
+  check(await until(() => it.told.length === decided + 1), 'in a wider window without the column the first click counts');
+  await until(async () => (await card.count()) === 1);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.keyboard.press('Meta+b');
   await clicks(['#asks .btn', 1]);
   await calm();
   const early = it.told.length;

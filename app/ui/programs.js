@@ -72,6 +72,7 @@ const programs = (() => {
     place = at;
   }
   const sizes = new ResizeObserver(looksWhere);
+  addEventListener('resize', looksWhere); // it may move and keep its size
 
   let over;
   function drawQuestion() {
