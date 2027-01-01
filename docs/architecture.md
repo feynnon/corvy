@@ -475,7 +475,7 @@ Corvy's programs can be at it. In memory is only what couldn't be written down.
 - **If it can't be read** when the window starts, the window doesn't know the texts in it.
   They stay for the next start, whatever is written or sent in those chats meanwhile.
 - **If it is broken for good** it stays where it is and as it is, and `outbox-2.sqlite` takes
-  its place, then `-3`: the last one counts. Whichever program finds it so makes the next, two
+  its place, then `-3`: the last one in a row counts. Whichever program finds it so makes the next, two
   of them make the same one, and what was written in the moment before counts only if it still
   is the last. In the new one lies what the window has to say about it, also hours later (`says`).
   What the window still knows it writes down there anew, in all chats: what waits, the numbers

@@ -239,19 +239,15 @@ impl Shelf {
         if n == 1 { self.at.clone() } else { self.at.with_file_name(format!("{name}-{n}.sqlite")) }
     }
 
-    /// Which one counts: the last there is. If nobody can say which that is, none does: in one
-    /// that broke may lie what has gone since.
+    /// Which one counts: the last of those that follow each other. In a copy that somebody has
+    /// put there may still be keys that have ended since. If nobody can say which one is the
+    /// last, none counts: in one that broke may lie what has gone since.
     fn last(&self) -> std::io::Result<u32> {
-        let name = self.at.file_stem().unwrap_or_default().to_string_lossy();
-        let number = |file: &str| file.strip_prefix(&*name)?.strip_prefix('-')?.strip_suffix(".sqlite")?.parse().ok();
-        let mut last = 1;
-        match std::fs::read_dir(self.at.parent().unwrap_or(Path::new("."))) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            all => for file in all? {
-                last = last.max(file?.file_name().to_str().and_then(number).unwrap_or(1));
-            },
+        let mut n = 1;
+        while std::fs::exists(self.numbered(n + 1))? {
+            n += 1;
         }
-        Ok(last)
+        Ok(n)
     }
 
     /// Nothing in this one can be read, ever. Whoever says so first or last: there is one
@@ -867,6 +863,9 @@ pub mod tests {
         assert!(!shelf.has_trouble() && shelf.trouble().is_none() && service.trouble().is_none(), "once");
         assert!(std::fs::read_to_string(&at).unwrap().starts_with("This is no"), "it stays as it was");
         assert_eq!((there(&shelf), there(&service)), (vec!["!ada:x Hi | ".to_string()], vec!["!ada:x Hi | ".to_string()]));
+        // A copy that somebody has made by hand is none of them, whatever its name.
+        std::fs::copy(&at, dir.path().join("outbox-20261231.sqlite")).unwrap();
+        assert_eq!(there(&Shelf::new(at.clone())), ["!ada:x Hi | "]);
         // The next one breaks too, while it is open.
         let next = dir.path().join("outbox-2.sqlite");
         for more in ["-wal", "-shm"] {
