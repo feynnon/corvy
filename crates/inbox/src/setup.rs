@@ -290,7 +290,12 @@ fn run_alone(start: &[&str], say: &dyn Fn(Step)) -> Result<()> {
             return takeover::take_over(start, say);
         }
     }
-    set_up(start, say)?;
+    let mut start = start.to_vec();
+    if config::app_bundle().is_some() {
+        // They ran here until the app was gone, or its services were taken away.
+        start.extend(used_bridges());
+    }
+    set_up(&start, say)?;
     update::those_that_did_not_start()
 }
 
@@ -492,7 +497,7 @@ pub fn resume(moving: &dyn Fn()) -> Result<()> {
         return update::went_well();
     }
     can_run()?;
-    if_there(|| run_alone(&used_bridges(), &|_| {}))
+    if_there(|| run_alone(&[], &|_| {}))
 }
 
 /// Those of the app's bridges that have run here: they have a database.
