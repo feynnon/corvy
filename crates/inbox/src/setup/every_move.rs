@@ -899,6 +899,27 @@ fn all_ways(plans: &[&str]) -> usize {
     failed.into_inner()
 }
 
+/// For the merge gate: ten seconds. The app is fine or not, and so are the programs from
+/// before; and each start may be cut off after each step, or something gets in its way.
+#[test]
+fn every_order_of_the_move() {
+    let plans = [
+        "open undo cuts=1",
+        // Signal doesn't go back any more, and another version of the app comes.
+        "open B cuts=1 after=126 A.signal=breaks B.server=breaks",
+        "open cuts=0 login refused +delete",
+        "random 1 100",
+        "open undo cuts=0 A.server=end old.signal=end deaf-once",
+        // The app's server makes the data useless, and more than two weeks go by.
+        "open days cuts=1 after=60 A.server=breaks",
+        "open B then open cuts=0 A.server=breaks B.server=breaks unmoved",
+        // The server from before doesn't open what the new one has left.
+        "open cuts=0 A.signal=end A.server=renews old.server=opens-0",
+        "open connect undo setup B cuts=0",
+    ];
+    assert_eq!(all_ways(&plans), 0);
+}
+
 /// The made-up Mac itself: a whole takeover and the way back, with real files that are
 /// what it thinks they are.
 #[test]
