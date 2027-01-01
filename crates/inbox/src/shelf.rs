@@ -232,7 +232,7 @@ impl Shelf {
     /// Nothing in this one can be read, ever. Whoever says so first or last: there is one
     /// that comes next.
     fn breaks(&self, n: u32) -> std::io::Result<()> {
-        std::fs::OpenOptions::new().append(true).create(true).mode(0o600).open(self.numbered(n + 1)).map(drop)
+        makes(&self.numbered(n + 1))
     }
 
     /// Where two make it at the same time, SQLite says no to one of them without waiting.
@@ -251,8 +251,7 @@ impl Shelf {
 
     fn opens(&self, n: u32) -> anyhow::Result<Open> {
         let at = self.numbered(n);
-        // SQLite would let others read it.
-        std::fs::OpenOptions::new().append(true).create(true).mode(0o600).open(&at)?;
+        makes(&at)?;
         let mut db = Connection::open(&at)?;
         db.busy_timeout(self.patience)?;
         db.pragma_update(None, "journal_mode", "WAL")?;
@@ -579,6 +578,18 @@ impl Shelf {
         }
         let first = |db: &Connection| Ok(db.query_row("DELETE FROM says WHERE n = (SELECT min(n) FROM says) RETURNING what", [], |r| r.get(0)).optional()?);
         held(&self.says).pop_front().or_else(|| self.within(first).ok().flatten())
+    }
+}
+
+/// Makes an empty one if there is none. SQLite would let others read it. One that is there
+/// isn't even opened: when a program closes a file, macOS lets go of all that the program
+/// has locked in it, also what SQLite has (sqlite.org/howtocorrupt.html, 2.2).
+fn makes(at: &Path) -> std::io::Result<()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = held(&ONE); // nobody here has it open before this has closed it
+    match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(at) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(e),
+        _ => Ok(()),
     }
 }
 
@@ -913,6 +924,45 @@ pub mod tests {
         while heard.try_recv().is_ok() {}
         shelf.stir().unwrap();
         assert_eq!(next(), 1);
+    }
+
+    /// Whether another program could have the whole file for itself.
+    fn is_free(at: &Path) -> bool {
+        let at = std::ffi::CString::new(at.as_os_str().as_encoded_bytes()).unwrap();
+        // SQLite's locks are there, and this is how it asks for them.
+        let mut all = libc::flock { l_start: 0x4000_0000, l_len: 512, l_pid: 0, l_type: libc::F_WRLCK as _, l_whence: libc::SEEK_SET as _ };
+        let mut said = 0;
+        // SAFETY: the other program only opens the file, asks, and ends. Nothing of it allocates.
+        unsafe {
+            match libc::fork() {
+                0 => {
+                    let asked = libc::fcntl(libc::open(at.as_ptr(), libc::O_RDWR), libc::F_GETLK, &mut all);
+                    libc::_exit(if asked != 0 { 2 } else { (all.l_type != libc::F_UNLCK) as i32 });
+                }
+                other => assert_eq!(libc::waitpid(other, &mut said, 0), other),
+            }
+        }
+        assert!(libc::WIFEXITED(said) && libc::WEXITSTATUS(said) < 2, "it couldn't ask");
+        libc::WEXITSTATUS(said) == 0
+    }
+
+    #[test]
+    fn what_one_holds_it_keeps_when_the_same_program_opens_it_again() {
+        let (dir, shelf) = shelf();
+        let at = dir.path().join("outbox.sqlite");
+        assert!(shelf.all().unwrap().is_empty() && !is_free(&at));
+        let other = Shelf::new(at.clone());
+        assert!(other.all().unwrap().is_empty() && !is_free(&at));
+        drop(other);
+        assert!(!is_free(&at));
+        drop(shelf);
+        assert!(is_free(&at));
+        // And if somebody finds the one before broken, late.
+        std::fs::File::create(dir.path().join("outbox-2.sqlite")).unwrap();
+        let (shelf, next) = (Shelf::new(at), dir.path().join("outbox-2.sqlite"));
+        assert!(shelf.all().unwrap().is_empty() && !is_free(&next));
+        shelf.breaks(1).unwrap();
+        assert!(!is_free(&next));
     }
 
     /// Several programs hand over messages at the same time: each is there, once.

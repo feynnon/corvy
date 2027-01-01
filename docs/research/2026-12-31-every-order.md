@@ -182,6 +182,20 @@ Each has a test that failed before.
 Left for later: if a program hangs in the middle of a step, it holds the whole file, and each request waits for it, a window
 that opens about 20 seconds. Nothing is lost by it.
 
+### What no order could show
+
+Date: 2027-01-01. The made-up world has no SQLite, and there was a mistake in how the two meet. A test with the real programs
+waited in vain, 1 time in 160: the program that always runs had the queue open, and saw nothing of what others handed in. It
+would have sent nothing until its next start, and said nothing.
+
+Corvy opened `outbox.sqlite` by hand before SQLite did, so that only the user can read it, and closed it again. When a program
+closes a file, macOS lets go of everything the program has locked in it, SQLite's locks too
+([how to corrupt](https://sqlite.org/howtocorrupt.html), 2.2). If another thread of it had just closed the queue as the last one
+and was cleaning up, a program that started in that moment got a log that was deleted right after.
+
+Three threads that open and close it, and a door that hands in a message meanwhile: 65 of 1600 times nobody could read the
+message, and 0 of 1600 since a file that is there isn't opened by hand any more. A test asks macOS who has the file locked.
+
 ## Does it find mistakes?
 
 Built in one at a time, tests run, taken out again:
