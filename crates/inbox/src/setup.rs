@@ -17,8 +17,13 @@ use std::time::Duration;
 use crate::config::{self, Owner, BRIDGES};
 use mac::{Command, Instant, Mode, Mutex, fs, thread, trash};
 pub(crate) use takeover::free_space;
+#[cfg(not(test))]
 use this_mac as mac;
+#[cfg(test)]
+use every_move::mac;
 
+#[cfg(test)]
+pub(crate) mod every_move;
 mod takeover;
 mod this_mac;
 mod update;
@@ -1213,7 +1218,7 @@ mod tests {
     fn a_job_is_a_plist_that_names_its_program() {
         let program = Path::new("/Users/a & b/<x>/tuwunel");
         let text = job("tuwunel", program, &["-c", "a b"], Path::new("/tmp"));
-        let mut lint = Command::new("/usr/bin/plutil")
+        let mut lint = std::process::Command::new("/usr/bin/plutil")
             .args(["-extract", "ProgramArguments", "json", "-o", "-", "-"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

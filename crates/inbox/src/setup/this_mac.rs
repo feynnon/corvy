@@ -1,5 +1,7 @@
 //! What setting up wants from this Mac: files that change, programs that run,
-//! answers, and time. It all comes from here, so that tests can have a made-up Mac.
+//! answers, and time. It all comes from here, so that tests can have a made-up Mac
+//! (every_move/mac.rs).
+#![cfg_attr(test, allow(dead_code, unused_imports))]
 
 use anyhow::{Result, anyhow};
 use serde_json::Value;

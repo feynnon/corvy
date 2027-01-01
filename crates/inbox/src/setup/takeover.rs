@@ -694,7 +694,7 @@ pub(super) fn did_not_start(late: &[String]) -> String {
     format!("{} did not start", names.join(" and "))
 }
 
-fn called(service: &str) -> &str {
+pub(super) fn called(service: &str) -> &str {
     match service.strip_prefix("mautrix-") {
         Some(bridge) => crate::network_name(bridge),
         None if service == SERVER => "the store for your chats",

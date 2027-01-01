@@ -1,0 +1,922 @@
+//! The takeover in every order: the real code of `setup.rs` and `takeover.rs` on a
+//! made-up Mac (every_move/mac.rs). After each step of each start it may be cut off,
+//! by a crash or a power cut, and goes on with every next start there is: the window,
+//! `inbox setup`, `--undo`, another version of the app. What must hold is in `wrong`
+//! of the made-up Mac, looked at in every step, and in `stands` and `rest` here.
+//!
+//! docs/research/2026-12-31-every-move.md says how, and what this doesn't see.
+
+pub mod mac;
+
+use super::*;
+use mac::{BROKEN, Does, Is, Mac, Mood, Node, Run, State, here, numbers_in};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+/// What somebody does with Corvy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Act {
+    /// Opens the window.
+    Open,
+    /// `inbox setup`, and with `--undo`.
+    Setup,
+    Undo,
+    /// Another version of the app takes its place.
+    New(&'static str),
+    /// Starts to connect one more network.
+    Connect,
+    /// More than two weeks go by.
+    Days,
+    /// Takes Corvy off the Mac, from its settings, or only the app to the Trash.
+    Delete,
+    Gone,
+}
+
+/// What may happen meanwhile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trouble {
+    /// From now on the disk is full, or only for what is written next.
+    Full,
+    FullOnce,
+    /// The next file or folder that is to be moved stays where it is.
+    Unmoved,
+    /// From now on macOS doesn't let it start a service, or only none from the app:
+    /// there is a switch for that in System Settings.
+    Forbidden,
+    Refused,
+    /// From now on no program can be started, not even `launchctl`, or only not the
+    /// next one: too many run.
+    Deaf,
+    DeafOnce,
+    /// This service ends once.
+    Ends(&'static str),
+    /// Somebody connects an account, for ten minutes.
+    Login,
+    /// A second Corvy does something at the same time.
+    Meanwhile(Act),
+}
+
+const SIGNAL: &str = "mautrix-signal";
+const WHATSAPP: &str = "mautrix-whatsapp";
+const SLACK: &str = "mautrix-slack";
+const APP: &str = "Applications/Corvy.app/Contents";
+
+/// One start of Corvy: the real code, as the window or the command calls it.
+pub fn go(act: Act) -> Result<(), String> {
+    let done = match act {
+        Act::Open => resume(&|| {}),
+        Act::Setup => {
+            here(|m| {
+                m.now.truth.wants_back = false;
+                m.run.from_terminal = !m.run.from_app;
+            });
+            run(&[], &|_| {})
+        }
+        Act::Undo => {
+            let done = undo();
+            here(|m| m.now.truth.wants_back = done.is_ok());
+            done
+        }
+        Act::Connect => connecting().and_then(|_until_the_end| start_bridge("slack")),
+        Act::Delete => {
+            here(|m| m.now.truth.deleted = true);
+            uninstall().map(drop)
+        }
+        Act::New(version) => {
+            here(|m| {
+                let programs = [SERVER, "inbox", SIGNAL, WHATSAPP, SLACK].map(|p| format!("Helpers/{p}"));
+                for p in programs.iter().map(String::as_str).chain(["MacOS/Corvy"]) {
+                    m.have(m.root.join(APP).join(p), version);
+                }
+            });
+            Ok(())
+        }
+        Act::Gone => {
+            here(|m| m.below(&m.root.join("Applications/Corvy.app")).into_iter().rev().for_each(|p| m.place(&p, None)));
+            Ok(())
+        }
+        Act::Days => {
+            here(|m| m.now.days += 15);
+            Ok(())
+        }
+    };
+    done.map_err(|e| {
+        let text = format!("{e:#}");
+        here(|m| text.replace(&*m.root.to_string_lossy(), "")).unwrap()
+    })
+}
+
+// --- what is there at first ---------------------------------------------------------
+
+/// An installation as the scripts make it, with Signal and WhatsApp, and the app
+/// beside it, which nobody has opened yet.
+fn from_scripts(root: &Path) -> State {
+    let mut m = Mac::new(root.into(), BTreeMap::new());
+    for p in [SERVER, "inbox", SIGNAL, WHATSAPP] {
+        m.have(m.data("bin").join(p), "old");
+    }
+    m.have(m.data("tuwunel/tuwunel.toml"), "[global]\nserver_name = \"inbox.localhost\"\n");
+    m.have(m.data("tuwunel/db/store"), "format 0, messages 1");
+    m.have(m.data("index.sqlite"), "");
+    let secrets = m.root.join("secrets/local-inbox");
+    m.have(secrets.join("owner.json"), r#"{"homeserver":"http://127.0.0.1:29300","user_id":"@owner:inbox.localhost","access_token":"x"}"#);
+    m.have(secrets.join("registration-token"), "x");
+    m.have(m.root.join("logs/local-inbox/tuwunel.out.log"), "");
+    m.have(m.root.join("home/.keep"), "");
+    m.have(m.root.join("agents/.keep"), "");
+    m.now.truth.messages = 1;
+    mac::set(Some(m));
+    let (done, ran) = mac::start(None, || super::run(&["signal", "whatsapp"], &|_| {}));
+    done.unwrap();
+    assert_eq!(ran.wrong, None);
+    // As the versions before the app wrote it.
+    let conf = here(|m| (m.data("bridges/whatsapp/config.yaml"), m.text(&m.data("bridges/whatsapp/config.yaml")).unwrap())).unwrap();
+    here(|m| m.have(conf.0, &conf.1.replace(" auto_request_media: false\n", " auto_request_media: true\n")));
+    go(Act::New("A")).unwrap();
+    settle(false).unwrap();
+    here(|m| m.now.clone()).unwrap()
+}
+
+/// Time goes by until the next start, and what runs from the app does what it does
+/// in it: the indexer sees another version, or that the app is gone, and looks
+/// whether everything runs.
+fn settle(at_once: bool) -> Result<(), String> {
+    here(|m| m.pass(Duration::from_secs(if at_once { 1 } else { 60 })));
+    if at_once {
+        return Ok(());
+    }
+    for _ in 0..3 {
+        let index = here(|m| m.now.jobs.get(INDEX).filter(|j| matches!(j.is, Is::Running { .. }) && &*j.side != "old").map(|j| j.side.clone())).unwrap();
+        let (Some(version), app) = (index, here(|m| m.app()).unwrap()) else { return Ok(()) };
+        let ran = if app.is_none() {
+            let app = here(|m| m.root.join("Applications/Corvy.app")).unwrap();
+            let gone = || alone().is_ok_and(|_alone| remove(|p| p.starts_with(&app)).is_ok());
+            here(|m| m.now.truth.unasked |= m.now.tree.contains_key(m.data("before-app/again/tuwunel").as_path()));
+            mac::start(None, gone).1
+        } else if app != Some(version) {
+            here(|m| m.starts_again());
+            Run::default()
+        } else {
+            let looks = || {
+                takeover::clear_old_copy();
+                update::look();
+            };
+            mac::start(None, looks).1
+        };
+        if let Some(wrong) = ran.wrong {
+            return Err(format!("the indexer: {wrong}"));
+        }
+        here(|m| m.pass(Duration::from_secs(60)));
+        if app.is_none() || app == here(|m| m.now.jobs.get(INDEX).map(|j| j.side.clone())).unwrap() {
+            break;
+        }
+    }
+    here(|m| m.message());
+    Ok(())
+}
+
+// --- what must hold between two starts ----------------------------------------------
+
+fn is_deleted(m: &Mac) -> bool {
+    !m.now.tree.contains_key(m.data("").as_path())
+}
+
+fn record(m: &Mac) -> Option<serde_json::Value> {
+    serde_json::from_str(&m.text(&m.data("before-app/stage.json"))?).ok()
+}
+
+/// What is to run here: nothing any more once Corvy was taken off this Mac. What came
+/// with the app has no program from before, so it rests while those run.
+fn wanted(m: &Mac) -> Vec<&'static str> {
+    if is_deleted(m) {
+        return Vec::new();
+    }
+    let slack = m.now.tree.contains_key(m.data("bridges/slack/bridge.db").as_path()) && from(m, SERVER) != Some("old");
+    [SERVER, SIGNAL, WHATSAPP].into_iter().chain(slack.then_some(SLACK)).chain([INDEX]).collect()
+}
+
+/// From where launchd runs a service the next time: `old`, or the app.
+fn from(m: &Mac, service: &str) -> Option<&'static str> {
+    let plist = m.text(&m.root.join(format!("agents/{}.{service}.plist", mac::LABELS)))?;
+    Some(if first_argument(&plist)?.starts_with(m.root.join("Applications")) { "app" } else { "old" })
+}
+
+fn runs(m: &Mac, service: &str) -> bool {
+    if service == INDEX { matches!(m.now.jobs.get(INDEX), Some(j) if matches!(j.is, Is::Running { .. })) } else { m.does_answer(service) }
+}
+
+/// Whether what `stage.json` says is so.
+fn stands(m: &Mac) -> Result<(), String> {
+    let Some(r) = record(m) else { return Ok(()) };
+    let all = |side| wanted(m).iter().all(|s| from(m, s).is_none_or(|f| f == side));
+    let version = r["version"].as_str().unwrap_or_default();
+    match r["stage"].as_str().unwrap_or_default() {
+        "moved" if !all("app") => return Err("stage.json says that all is with the app, and it isn't".into()),
+        // Unless it was taken away and has come again.
+        "back" if !all("old") && !m.now.truth.deleted => return Err("stage.json says that all is as before, and it isn't".into()),
+        _ => {}
+    }
+    // That of a version which isn't there any more means nothing to the next one.
+    let answered = m.app().is_some_and(|a| takes_for(&a) != version || m.now.truth.answered.contains(&a));
+    if r["answered"] == true && !answered && m.app().is_some() {
+        return Err(format!("stage.json says that the server of {version} has answered, and it never has"));
+    }
+    Ok(())
+}
+
+/// What `this_app` says about a version.
+fn takes_for(app: &str) -> String {
+    let of = app.bytes().fold(0u64, |n, b| n * 7 + u64::from(b));
+    format!("{} {}", env!("CARGO_PKG_VERSION"), 1_000_000 + of)
+}
+
+/// Whether all the programs of one side would run with the data as it is now.
+fn could_run(m: &Mac, side: &str) -> bool {
+    wanted(m).iter().all(|s| {
+        let mood = m.mood(s, side);
+        let program = if side == "old" { m.data("bin").join(s) } else { m.root.join(APP).join("Helpers").join(s) };
+        let is_there = *s == INDEX || m.text(&program).is_some();
+        let format = mac::store(s).and_then(|f| m.text(&m.data("").join(f))).map_or(0, |t| numbers_in(&t).0);
+        is_there && format <= mood.opens && !matches!(mood.does, Does::End | Does::Hang | Does::Answer { after: 101.. })
+    })
+}
+
+/// After the window was opened: everything runs, and from one side; or it says that not
+/// everything does. `at_rest`: if it says so each time, it names what doesn't run, and
+/// there is no side from which everything would.
+fn is_fine(m: &Mac, said: &Result<(), String>, at_rest: bool) -> Result<(), String> {
+    let wanted = wanted(m);
+    if wanted.is_empty() && !m.now.jobs.is_empty() {
+        return Err("Corvy is deleted, and goes on working".into());
+    }
+    if m.now.truth.deleted {
+        // Cut off in the middle of that: what is left is nobody's wish.
+        return Ok(());
+    }
+    let down: Vec<&str> = wanted.iter().filter(|s| !runs(m, s)).copied().collect();
+    let more = [SLACK].into_iter().filter(|s| !wanted.contains(s) && from(m, s).is_some());
+    let sides: Vec<_> = wanted.iter().copied().chain(more).map(|s| from(m, s)).collect();
+    if m.now.truth.wants_back && sides.contains(&Some("app")) {
+        return Err("somebody has gone back for good, and it runs from the app".into());
+    }
+    if down.is_empty() && sides.windows(2).all(|two| two[0] == two[1]) {
+        return Ok(());
+    }
+    let r = record(m).unwrap_or_default();
+    let what = format!("{r} (runs from {sides:?}, {down:?} down)");
+    let (as_before, moved) = (sides.iter().all(|s| *s == Some("old")), r["stage"] == "moved");
+    // One of them doesn't start again after all is as before, or is only slow when the
+    // Mac starts later on: that has nothing to do with the move any more.
+    let broken = |s: &&str| m.moods.contains_key(&(s.to_string(), "old".into()));
+    let slow = |s: &&str| m.app().is_some_and(|a| matches!(m.mood(s, &a).does, Does::Answer { after: 60.. }));
+    if as_before && r["stage"] == "back" && down.iter().all(broken) || moved && down.iter().all(slow) {
+        return Ok(());
+    }
+    let Err(text) = said else { return Err(format!("not everything runs, and nobody says so: {what}")) };
+    if !at_rest {
+        return Ok(());
+    }
+    // Without the server nothing arrives, whatever else runs.
+    let named = |s: &&str| text.contains(takeover::called(s)) || *s == SERVER && text.contains("the local server");
+    if !named(&SERVER) && let Some(s) = down.iter().find(|s| !named(s)) {
+        return Err(format!("{s} doesn't run, and the window doesn't name it: {text:?}; {what}"));
+    }
+    // Nobody knows after a cut whether a copy lacks something. But without any trouble,
+    // the start that made it can put it in place. Once all has moved it is over.
+    let (t, old) = (&m.now.truth, m.mood(SERVER, "old"));
+    let is_whole = |p: &Path| p.ends_with("db/store") && m.text(p).is_some_and(|c| numbers_in(&c).0 <= old.opens && numbers_in(&c).1 == t.messages);
+    // An app whose server only doesn't answer may be at work on a large store.
+    let hangs = r["only_on"] == true && m.app().is_some_and(|a| matches!(m.mood(SERVER, &a).does, Does::Hang | Does::Answer { after: 600.. }));
+    if !moved && !t.trouble && !t.cut && !hangs && down.contains(&SERVER) && matches!(old.does, Does::Answer { .. }) && m.now.tree.keys().any(|p| is_whole(p)) {
+        return Err(format!("the server from before would run with a copy, and doesn't get it: {what}"));
+    }
+    // Before it changes anything, it wants to see everything run. Once those from before
+    // didn't, for whatever reason, it stays with the app; or with them, if somebody asked
+    // for them. And once all ran from the app, a new version is no reason to go back.
+    let waits = as_before && text.contains("not everything is running there");
+    let stays = (r["only_on"] == true || r["asked"] == true) && (m.now.truth.trouble || m.moods.keys().any(|(_, side)| side == "old"));
+    // Nor does it leave a server that runs for one that nobody has seen run, until another
+    // version of the app comes.
+    let unseen = r["stage"] == "going_back" && r["answered"] == false && !down.contains(&SERVER) && from(m, SERVER) == Some("old");
+    for (side, name) in [("old", "the programs from before"), (&*m.app().unwrap_or_default(), "the app")] {
+        let unseen = unseen && side != "old" && r["version"] == takes_for(side).as_str();
+        if !waits && !stays && !moved && !unseen && could_run(m, side) {
+            return Err(format!("all would run from {name}, and doesn't: {what}; said {said:?}"));
+        }
+    }
+    Ok(())
+}
+
+// --- one way ------------------------------------------------------------------------
+
+/// How a start ends: by itself, or cut off after a step.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum End {
+    Done,
+    Crash(usize),
+    Power(usize),
+}
+
+/// One start, and how long it is until the next.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Way {
+    act: Act,
+    trouble: Option<(usize, Trouble)>,
+    end: End,
+    at_once: bool,
+}
+
+impl Way {
+    fn calm(act: Act) -> Way {
+        Way { act, trouble: None, end: End::Done, at_once: false }
+    }
+}
+
+/// Goes one way on. Gives back what the start said, if it came to an end.
+fn go_on(state: &State, way: Way, told: &mut Vec<String>) -> Result<(State, Option<Result<(), String>>), String> {
+    here(|m| m.put(state.clone()));
+    let (said, ran) = mac::start(way.trouble, || go(way.act));
+    let after = match way.end {
+        End::Done => None,
+        End::Crash(n) | End::Power(n) => Some(n.min(ran.steps.len())),
+    };
+    let steps = &ran.steps[..after.unwrap_or(ran.steps.len())];
+    told.push(format!("{:?}{}", way.act, way.trouble.map_or(String::new(), |(n, t)| format!(", {t:?} after step {n}"))));
+    told.extend(steps.iter().enumerate().map(|(n, s)| format!("   {} {s}", n + 1)));
+    match after {
+        None => told.push(format!("   said {said:?}")),
+        Some(n) => {
+            told.push(format!("   cut off: {:?}", way.end));
+            here(|m| m.put(if n == 0 { state.clone() } else { ran.after[n - 1].clone() }));
+        }
+    }
+    if let Some(wrong) = ran.wrong {
+        return Err(wrong);
+    }
+    rest_of(way.end, way.at_once)?;
+    Ok((here(|m| m.now.clone()).unwrap(), after.is_none().then_some(said)))
+}
+
+/// From the end of a start, or a cut, to the next start.
+fn rest_of(end: End, at_once: bool) -> Result<(), String> {
+    here(|m| m.now.truth.cut |= end != End::Done);
+    if matches!(end, End::Power(_)) {
+        here(|m| m.power_cut());
+    }
+    let settled = settle(at_once);
+    here(|m| m.run.wrong.take()).flatten().map_or(settled, Err)?;
+    here(|m| stands(m)).unwrap()
+}
+
+/// Opens the window until nothing changes any more, and looks whether that is fine.
+fn rest(state: &State, told: &mut Vec<String>) -> Result<(), String> {
+    here(|m| m.put(state.clone()));
+    // The indexer has seen what is new, before it says that all is well.
+    settle(false)?;
+    let mut state = here(|m| m.now.clone()).unwrap();
+    for _ in 0..8 {
+        let (next, said) = go_on(&state, Way::calm(Act::Open), told)?;
+        // One that is only slow still comes. Nobody asks the indexer.
+        let comes = next.jobs.iter().any(|(s, j)| s != INDEX && matches!(j.is, Is::Running { answers: false, answers_at: Some(_), .. }));
+        let at_rest = key(&next) == key(&state) && !comes;
+        here(|m| is_fine(m, &said.unwrap(), at_rest)).unwrap()?;
+        if at_rest {
+            return Ok(());
+        }
+        here(|m| m.pass(Duration::from_secs(if comes { 700 } else { 0 })));
+        state = here(|m| m.now.clone()).unwrap();
+    }
+    Err("it never comes to rest: each start of the window does something else".into())
+}
+
+/// What is there, without what makes no difference: how late it is, how many messages
+/// there are, and which number a process has.
+fn key(s: &State) -> u64 {
+    let mut newest: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
+    let mut add = |of: &'static str, n: u32| newest.entry(of).or_default().push(n);
+    let kind = |p: &Path| match () {
+        _ if p.ends_with("db/store") => Some(SERVER),
+        _ if p.ends_with("signal/bridge.db") => Some(SIGNAL),
+        _ if p.ends_with("whatsapp/bridge.db") => Some(WHATSAPP),
+        _ if p.ends_with("slack/bridge.db") => Some(SLACK),
+        _ => None,
+    };
+    for (p, node) in &s.tree {
+        if let (Some(kind), Node::File { text, .. }) = (kind(p), node) {
+            add(kind, numbers_in(text).1);
+        }
+    }
+    add(SERVER, s.truth.messages);
+    for (service, n) in &s.truth.logins {
+        add([SIGNAL, WHATSAPP, SLACK].into_iter().find(|x| x == service).unwrap(), *n);
+    }
+    let rank = |of: &str, n: u32| {
+        let mut less: Vec<u32> = newest[of].iter().copied().filter(|x| *x < n).collect();
+        less.sort_unstable();
+        less.dedup();
+        less.len()
+    };
+    let mut h = DefaultHasher::new();
+    let mut aside: Vec<&str> = Vec::new();
+    for (p, node) in &s.tree {
+        let path = p.to_str().unwrap();
+        // Which of those set aside is the newer one counts, not when it was.
+        match path.split_once("/replaced/") {
+            Some((before, rest)) => {
+                let (at, rest) = rest.split_once('/').unwrap_or((rest, ""));
+                if !aside.contains(&at) {
+                    aside.push(at);
+                }
+                (before, aside.len(), rest).hash(&mut h);
+            }
+            None => path.hash(&mut h),
+        }
+        match node {
+            Node::Folder => 0.hash(&mut h),
+            Node::Link(to) => to.hash(&mut h),
+            Node::File { text, kept } => {
+                kept.hash(&mut h);
+                if let Some(kind) = kind(p) {
+                    let (format, n) = numbers_in(text);
+                    (format, rank(kind, n)).hash(&mut h);
+                } else if p.ends_with("stage.json") && let Ok(mut r) = serde_json::from_str::<serde_json::Value>(text) {
+                    let age = 1_800_000_000 + s.days * 24 * 3600 - r["at"].as_i64().unwrap_or(0);
+                    r["at"] = (age > 14 * 24 * 3600).into();
+                    r.to_string().hash(&mut h);
+                } else {
+                    text.hash(&mut h);
+                }
+            }
+        }
+    }
+    for (service, job) in &s.jobs {
+        let is = match job.is {
+            // One that ends again and again is between two starts, or right after one.
+            Is::Running { answers: false, ends_at: Some(_), .. } | Is::Ended { .. } => 0,
+            Is::Running { answers, .. } => 1 + u8::from(answers),
+            Is::Stopping { .. } => 3,
+        };
+        (service, &job.plist, &job.side, is).hash(&mut h);
+    }
+    (rank(SERVER, s.truth.messages), &s.truth.answered, &s.truth.once, s.truth.deleted, s.truth.trouble, s.truth.cut, s.truth.unasked, s.truth.wants_back).hash(&mut h);
+    for (service, n) in &s.truth.logins {
+        (service, rank(service, *n)).hash(&mut h);
+    }
+    h.finish()
+}
+
+// --- every way ----------------------------------------------------------------------
+
+/// How the programs behave, what may be done and what may happen, in words:
+/// `A.server=end open undo cuts=2 full`, or `open B then open cuts=1`.
+struct Plan {
+    moods: BTreeMap<(String, String), Mood>,
+    /// What is done first, without anything in its way.
+    first: Vec<Act>,
+    acts: Vec<Act>,
+    troubles: Vec<Trouble>,
+    /// So often may a start be cut off, or get into trouble.
+    cuts: u32,
+    trouble: u32,
+    /// The first steps of a start aren't cut off.
+    after: usize,
+    /// The next start comes a second later, not after a while.
+    at_once: bool,
+    most: usize,
+}
+
+fn plan(words: &str) -> Plan {
+    let mut p = Plan { moods: BTreeMap::new(), first: Vec::new(), acts: Vec::new(), troubles: Vec::new(), cuts: 1, trouble: 1, after: 0, at_once: false, most: usize::MAX };
+    for word in words.split_whitespace() {
+        match word {
+            "open" => p.acts.push(Act::Open),
+            "setup" => p.acts.push(Act::Setup),
+            "undo" => p.acts.push(Act::Undo),
+            "B" => p.acts.push(Act::New("B")),
+            "connect" => p.acts.push(Act::Connect),
+            "days" => p.acts.push(Act::Days),
+            "delete" => p.acts.push(Act::Delete),
+            "gone" => p.acts.push(Act::Gone),
+            "full" => p.troubles.push(Trouble::Full),
+            "full-once" => p.troubles.push(Trouble::FullOnce),
+            "unmoved" => p.troubles.push(Trouble::Unmoved),
+            "forbidden" => p.troubles.push(Trouble::Forbidden),
+            "refused" => p.troubles.push(Trouble::Refused),
+            "deaf" => p.troubles.push(Trouble::Deaf),
+            "deaf-once" => p.troubles.push(Trouble::DeafOnce),
+            "ends" => p.troubles.extend([SERVER, SIGNAL, INDEX].map(Trouble::Ends)),
+            "login" => p.troubles.push(Trouble::Login),
+            "+open" => p.troubles.push(Trouble::Meanwhile(Act::Open)),
+            "+undo" => p.troubles.push(Trouble::Meanwhile(Act::Undo)),
+            "+delete" => p.troubles.push(Trouble::Meanwhile(Act::Delete)),
+            "+connect" => p.troubles.push(Trouble::Meanwhile(Act::Connect)),
+            "+B" => p.troubles.push(Trouble::Meanwhile(Act::New("B"))),
+            "at-once" => p.at_once = true,
+            "then" => p.first = std::mem::take(&mut p.acts),
+            _ => {
+                let (what, how) = word.split_once('=').unwrap_or_else(|| panic!("what is {word:?}?"));
+                match what {
+                    "cuts" => p.cuts = how.parse().unwrap(),
+                    "trouble" => p.trouble = how.parse().unwrap(),
+                    "after" => p.after = how.parse().unwrap(),
+                    "most" => p.most = how.parse().unwrap(),
+                    _ => {
+                        let (side, service) = what.split_once('.').unwrap_or_else(|| panic!("what is {word:?}?"));
+                        let service = match service {
+                            "server" => SERVER,
+                            "signal" => SIGNAL,
+                            "whatsapp" => WHATSAPP,
+                            "index" => INDEX,
+                            _ => panic!("what is {word:?}?"),
+                        };
+                        let usual = Mood { does: Does::Answer { after: 1 }, opens: BROKEN - 1, leaves: 0, version: u32::from(side != "old") };
+                        let mood = p.moods.entry((service.into(), side.into())).or_insert(usual);
+                        match how {
+                            "end" => mood.does = Does::End,
+                            "once" => mood.does = Does::EndOnce,
+                            "hang" => mood.does = Does::Hang,
+                            "late" => mood.does = Does::Answer { after: 100 },
+                            "later" => mood.does = Does::Answer { after: 700 },
+                            "older" => mood.version = 0,
+                            // It writes a format that only the newer ones open …
+                            "renews" => mood.leaves = 1,
+                            // … like this one.
+                            "opens-0" => mood.opens = 0,
+                            // It ends, and has made the data useless for all.
+                            "breaks" => mood.leaves = BROKEN,
+                            _ => panic!("what is {word:?}?"),
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for mood in p.moods.values_mut().filter(|m| m.leaves == BROKEN && m.does != Does::Hang) {
+        mood.does = Does::End;
+    }
+    p
+}
+
+/// How a state came to be.
+struct How {
+    before: Option<Rc<How>>,
+    way: Way,
+}
+
+fn ways(how: &Option<Rc<How>>) -> Vec<Way> {
+    let (mut all, mut at) = (Vec::new(), how.as_ref());
+    while let Some(h) = at {
+        all.push(h.way);
+        at = h.before.as_ref();
+    }
+    all.reverse();
+    all
+}
+
+#[derive(Default)]
+struct Seen {
+    starts: usize,
+    cuts: usize,
+    states: usize,
+}
+
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new() -> Folder {
+        static NTH: AtomicUsize = AtomicUsize::new(0);
+        let n = NTH.fetch_add(1, Relaxed);
+        let top = std::env::temp_dir().canonicalize().unwrap().join(format!("corvy-every-move-{}-{n}", std::process::id()));
+        std::fs::create_dir(&top).unwrap();
+        Folder(top)
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        mac::set(None);
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// All ways a plan has, the short ones first. An error says how to get there.
+fn every_way(plan: &Plan) -> Result<Seen, String> {
+    let folder = Folder::new();
+    let first = from_scripts(&folder.0);
+    here(|m| m.moods = Rc::new(plan.moods.clone()));
+    let mut seen = Seen::default();
+    // With how many cuts and troubles left it was seen, and whether it comes to rest.
+    let mut known: HashMap<u64, Vec<(u32, u32)>> = HashMap::new();
+    let mut rests: HashMap<u64, ()> = HashMap::new();
+    let (mut state, mut how) = (first.clone(), None::<Rc<How>>);
+    for way in plan.first.iter().map(|act| Way::calm(*act)) {
+        state = go_on(&state, way, &mut Vec::new())?.0;
+        how = Some(Rc::new(How { before: how, way }));
+    }
+    known.insert(key(&state), vec![(plan.cuts, plan.trouble)]);
+    let mut next = VecDeque::from([(state, how, plan.cuts, plan.trouble)]);
+    let fails = |how: &Option<Rc<How>>, last: Option<Way>, resting: bool, wrong: String| {
+        let mut all = ways(how);
+        all.extend(last);
+        Err(tell(&first, &all, resting, &wrong))
+    };
+    while let Some((state, how, cuts, trouble)) = next.pop_front() {
+        if seen.states >= plan.most {
+            break;
+        }
+        seen.states += 1;
+        let mut found = Vec::new();
+        for &act in &plan.acts {
+            let mut calm = 0;
+            let kinds = if trouble > 0 { plan.troubles.as_slice() } else { &[] };
+            // Without trouble first: that says how many steps there are.
+            for kind in std::iter::once(None).chain(kinds.iter().copied().map(Some)) {
+                for at in 0..=if kind.is_some() { calm } else { 0 } {
+                    let with = kind.map(|k| (at, k));
+                    here(|m| m.put(state.clone()));
+                    let (_, ran) = mac::start(with, || go(act));
+                    seen.starts += 1;
+                    if kind.is_none() {
+                        calm = ran.steps.len();
+                    }
+                    let end = here(|m| m.now.clone()).unwrap();
+                    let trouble = trouble - u32::from(kind.is_some());
+                    let way = Way { act, trouble: with, end: End::Done, at_once: false };
+                    if let Some(wrong) = ran.wrong {
+                        return fails(&how, Some(way), false, wrong);
+                    }
+                    found.push((end, way, cuts, trouble));
+                    if cuts > 0 {
+                        for (n, after) in ran.after.into_iter().enumerate().skip(at.max(plan.after)) {
+                            for end in [End::Crash(n + 1), End::Power(n + 1)] {
+                                seen.cuts += 1;
+                                found.push((after.clone(), Way { end, ..way }, cuts - 1, trouble));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (end, way, cuts, trouble) in found {
+            for at_once in [false, true].into_iter().take(1 + usize::from(plan.at_once)) {
+                let way = Way { at_once, ..way };
+                here(|m| m.put(end.clone()));
+                if let Err(wrong) = rest_of(way.end, at_once) {
+                    return fails(&how, Some(way), false, wrong);
+                }
+                let state = here(|m| m.now.clone()).unwrap();
+                let left = known.entry(key(&state)).or_default();
+                if left.iter().any(|(c, t)| *c >= cuts && *t >= trouble) {
+                    continue;
+                }
+                left.push((cuts, trouble));
+                let how = Some(Rc::new(How { before: how.clone(), way }));
+                if here(|m| m.app()).unwrap().is_some() {
+                    // Until one that is known to come to rest.
+                    if at_once && let Err(wrong) = settle(false) {
+                        return fails(&how, None, true, wrong);
+                    }
+                    let (mut at, mut on_the_way) = (here(|m| m.now.clone()).unwrap(), Vec::new());
+                    while rests.insert(key(&at), ()).is_none() {
+                        on_the_way.push(key(&at));
+                        let (then, said) = match go_on(&at, Way::calm(Act::Open), &mut Vec::new()) {
+                            Ok(went) => went,
+                            Err(wrong) => return fails(&how, None, true, wrong),
+                        };
+                        seen.starts += 1;
+                        let at_rest = key(&then) == key(&at);
+                        if let Err(wrong) = here(|m| is_fine(m, &said.unwrap(), at_rest)).unwrap() {
+                            return fails(&how, None, true, wrong);
+                        }
+                        if !at_rest && (on_the_way.contains(&key(&then)) || on_the_way.len() > 5) {
+                            return fails(&how, None, true, "it never comes to rest".into());
+                        }
+                        at = then;
+                    }
+                }
+                next.push_back((state, how, cuts, trouble));
+            }
+        }
+    }
+    Ok(seen)
+}
+
+/// The way once more, with everything that happens on it.
+fn tell(first: &State, all: &[Way], resting: bool, wrong: &str) -> String {
+    let mut told = Vec::new();
+    let mut state = first.clone();
+    let mut again = Ok(());
+    for way in all {
+        match go_on(&state, *way, &mut told) {
+            Ok((then, _)) => state = then,
+            Err(w) => {
+                again = Err(w);
+                break;
+            }
+        }
+    }
+    if again.is_ok() && resting {
+        told.push("and then only the window:".into());
+        again = rest(&state, &mut told);
+    }
+    format!("{all:?}\n{}\n=> {wrong}\n(once more: {again:?})", told.join("\n"))
+}
+
+// --- many ways, at random -----------------------------------------------------------
+
+/// Numbers that look random and are the same each time (splitmix64).
+struct Dice(u64);
+
+impl Dice {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ (z >> 31)) % n as u64) as usize
+    }
+
+    fn one<T: Copy>(&mut self, of: &[T]) -> T {
+        of[self.below(of.len())]
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Case {
+    moods: Vec<String>,
+    ways: Vec<Way>,
+}
+
+fn case(dice: &mut Dice) -> Case {
+    let mut moods = Vec::new();
+    for _ in 0..dice.below(4) {
+        let side = dice.one(&["A", "A", "B", "old"]);
+        let service = dice.one(&["server", "server", "signal", "whatsapp", "index"]);
+        let does = dice.one(&["end", "once", "hang", "late", "later", "older", "renews", "breaks", "opens-0"]);
+        // The new ones open what the ones before have left, and only a new one can
+        // leave something else.
+        if (does == "opens-0" && side != "old") || (does == "renews" || does == "breaks") && (side == "old" || service == "index") {
+            continue;
+        }
+        moods.push(format!("{side}.{service}={does}"));
+    }
+    let acts = [Act::Open, Act::Open, Act::Open, Act::Setup, Act::Undo, Act::Undo, Act::New("B"), Act::New("C"), Act::Connect, Act::Days, Act::Delete, Act::Gone];
+    let mut ways = Vec::new();
+    for _ in 0..1 + dice.below(6) {
+        let act = dice.one(&acts);
+        let at = dice.below(85);
+        let trouble = match dice.below(12) {
+            0 => Some(dice.one(&[Trouble::Full, Trouble::FullOnce, Trouble::Unmoved])),
+            1 => Some(dice.one(&[Trouble::Forbidden, Trouble::Refused])),
+            2 => Some(dice.one(&[Trouble::Deaf, Trouble::DeafOnce])),
+            3 => Some(Trouble::Ends(dice.one(&[SERVER, SIGNAL, WHATSAPP, INDEX]))),
+            4 => Some(Trouble::Login),
+            5 => Some(Trouble::Meanwhile(dice.one(&acts))),
+            _ => None,
+        };
+        let n = 1 + dice.below(85);
+        let end = dice.one(&[End::Done, End::Done, End::Crash(n), End::Power(n)]);
+        ways.push(Way { act, trouble: trouble.map(|t| (at, t)), end, at_once: dice.below(3) == 0 });
+    }
+    Case { moods, ways }
+}
+
+/// Goes this way from an installation of before, and then only opens the window.
+fn follow(first: &State, case: &Case, told: &mut Vec<String>) -> Result<(), String> {
+    here(|m| m.moods = Rc::new(plan(&case.moods.join(" ")).moods));
+    let mut state = first.clone();
+    for way in &case.ways {
+        state = go_on(&state, *way, told)?.0;
+        if here(|m| is_deleted(m)).unwrap() {
+            break;
+        }
+    }
+    if here(|m| m.app()).unwrap().is_none() {
+        return Ok(());
+    }
+    told.push("and then only the window:".into());
+    rest(&state, told)
+}
+
+/// The shortest one like it that goes wrong as well.
+fn shorten(first: &State, mut case: Case) -> Case {
+    loop {
+        let mut less = Vec::new();
+        for i in 0..case.ways.len() {
+            let mut one = case.clone();
+            one.ways.remove(i);
+            less.push(one);
+        }
+        for i in 0..case.moods.len() {
+            let mut one = case.clone();
+            one.moods.remove(i);
+            less.push(one);
+        }
+        for i in 0..case.ways.len() {
+            let way = case.ways[i];
+            let mut with = |new: Way| {
+                if new != way {
+                    let mut one = case.clone();
+                    one.ways[i] = new;
+                    less.push(one);
+                }
+            };
+            with(Way { trouble: None, ..way });
+            with(Way { end: End::Done, ..way });
+            with(Way { at_once: false, ..way });
+            if let End::Power(n) = way.end {
+                with(Way { end: End::Crash(n), ..way });
+            }
+            for by in [40, 10, 3, 1] {
+                if let Some((n, t)) = way.trouble && n >= by {
+                    with(Way { trouble: Some((n - by, t)), ..way });
+                }
+                match way.end {
+                    End::Crash(n) if n > by => with(Way { end: End::Crash(n - by), ..way }),
+                    End::Power(n) if n > by => with(Way { end: End::Power(n - by), ..way }),
+                    _ => {}
+                }
+            }
+        }
+        match less.into_iter().find(|one| follow(first, one, &mut Vec::new()).is_err()) {
+            Some(shorter) => case = shorter,
+            None => return case,
+        }
+    }
+}
+
+/// So many cases from this number on. An error is the shortest way to it.
+fn at_random(from: u64, cases: u64) -> Result<(), String> {
+    let folder = Folder::new();
+    let first = from_scripts(&folder.0);
+    for seed in from..from + cases {
+        let one = case(&mut Dice(seed.wrapping_mul(0x1234_5678_9abc_def1)));
+        if follow(&first, &one, &mut Vec::new()).is_err() {
+            let short = shorten(&first, one);
+            let mut told = Vec::new();
+            let wrong = follow(&first, &short, &mut told).expect_err("it went wrong before");
+            return Err(format!("case {seed}: {}\n{:?}\n{}\n=> {wrong}", short.moods.join(" "), short.ways, told.join("\n")));
+        }
+    }
+    Ok(())
+}
+
+/// `PLANS="open undo cuts=1 full; random 1 500" cargo test -p inbox moves_around -- --nocapture`
+/// goes through other plans, and through cases at random: from which number, how many.
+#[test]
+fn moves_around() {
+    let Ok(plans) = std::env::var("PLANS") else { return };
+    let plans: Vec<&str> = plans.split([';', '\n']).map(str::trim).filter(|p| !p.is_empty()).collect();
+    assert_eq!(all_ways(&plans), 0);
+}
+
+/// Goes through plans, some at a time. How many went wrong.
+fn all_ways(plans: &[&str]) -> usize {
+    let (next, failed) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let at_a_time = std::thread::available_parallelism().map_or(2, |n| n.get() / 2).clamp(1, plans.len().max(1));
+    std::thread::scope(|t| {
+        for _ in 0..at_a_time {
+            t.spawn(|| {
+                while let Some(words) = plans.get(next.fetch_add(1, Relaxed)) {
+                    let start = std::time::Instant::now();
+                    let went = match words.strip_prefix("random ").and_then(|w| w.split_once(' ')) {
+                        Some((from, cases)) => at_random(from.parse().unwrap(), cases.parse().unwrap()).map(|()| String::new()),
+                        None => every_way(&plan(words)).map(|s| format!(": {} starts, cut off at {} places, {} states", s.starts, s.cuts, s.states)),
+                    };
+                    match went {
+                        Ok(seen) => println!("fine: {words}{seen}, {:.1?}", start.elapsed()),
+                        Err(e) => {
+                            println!("WRONG after {:.1?}: {words}: {e}\n", start.elapsed());
+                            failed.fetch_add(1, Relaxed);
+                        }
+                    }
+                }
+            });
+        }
+    });
+    failed.into_inner()
+}
+
+/// The made-up Mac itself: a whole takeover and the way back, with real files that are
+/// what it thinks they are.
+#[test]
+fn the_made_up_mac_takes_over_and_goes_back() {
+    let folder = Folder::new();
+    let mut state = from_scripts(&folder.0);
+    for (act, side) in [(Act::Open, "app"), (Act::Undo, "old"), (Act::Open, "old"), (Act::Setup, "app"), (Act::New("B"), "app"), (Act::Open, "app")] {
+        let mut told = Vec::new();
+        let (then, said) = go_on(&state, Way::calm(act), &mut told).unwrap();
+        println!("{}", told.join("\n"));
+        assert_eq!(said, Some(Ok(())));
+        here(|m| {
+            m.compare_with_disk();
+            for s in wanted(m) {
+                assert!(from(m, s) == Some(side) && runs(m, s), "{s} after {act:?}");
+            }
+        });
+        state = then;
+    }
+    assert!(state.jobs.values().all(|j| &*j.side == "B"));
+}
