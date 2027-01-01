@@ -63,7 +63,11 @@ export function posting(cmd, args, sent) {
       parts.forEach((p) => go(chat, p));
       return said(chat);
     }
-    case 'again': outsOf(chat).filter((o) => o.id === args.id || o.failed).forEach((o) => { o.failed = null; go(chat, o); }); return said(chat);
+    case 'again': {
+      const it = outsOf(chat).find((o) => o.id === args.id);
+      if (it && !it.lost && !!it.cut === args.cut) outsOf(chat).filter((o) => o === it || (o.failed && !o.lost)).forEach((o) => { Object.assign(o, { failed: null, cut: false }); go(chat, o); });
+      return said(chat);
+    }
     case 'take_back': {
       if (server.parting) {
         const { parting } = server;
@@ -343,6 +347,12 @@ export async function sending({ page, check, out, sent, chats, open }) {
   await open('Lea');
   check((await below()) === 'Not sent. Corvy was closed before its files were here. Send only the words Delete|Not sent. Corvy was closed before its files were here. Delete' && (await last(2)) === 'From the lake|Files', 'files that a restart took are said to be gone, and that only the words would go ' + (await last(2)));
   await shot('13-files-gone.png');
+  // Pressed as it still said "Try again": the words don't go without the file unasked.
+  await page.evaluate((chat) => { going.get(chat)[0].cut = false; redrawSent(chat); }, LEA);
+  await page.locator('.unsent').getByText('Try again').click();
+  check(await comes(async () => (await below()).includes('Send only the words')) && !outsOf(LEA)[0].event_id, 'if its file is gone since, it says so before anything goes ' + (await below()));
+  await page.locator('.unsent').getByText('Send only the words').click();
+  check(await comes(async () => (await below()) === 'Not sent. Corvy was closed before its files were here. Delete') && outsOf(LEA)[0].failed === null, 'and then the words go');
   await page.evaluate(() => { going.clear(); });
   // Only the window was loaded anew: nobody fetches the files any more.
   server.outs.set(LEA, ['And these', 'And those'].map((text, i) => ({ id: 'c' + i, at: Date.now() + i, text, waits: true, failed: null, event_id: null })));

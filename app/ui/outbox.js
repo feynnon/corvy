@@ -252,12 +252,13 @@ async function startOutbox(kept) {
 // --- trying again, and not at all ----------------------------------------------------------
 
 async function tryAgain(chat, outs) {
+  const cut = new Map(outs.map((o) => [o, !!o.cut])); // what the button said
   for (const o of outs) Object.assign(o, { failed: null, toldSo: false, cut: false, asks: false, since: performance.now() });
   redrawSent(chat);
   lookAgain(chat, outs);
   const known = outs.filter((o) => o.posted), rest = outs.filter((o) => !o.posted);
   if (rest.length) hand(chat, rest, null, true);
-  for (const o of known) await inTurn('again', { chatId: chat, id: o.id }).then(heard, (e) => notice(String(e), true));
+  for (const o of known) await inTurn('again', { chatId: chat, id: o.id, cut: cut.get(o) }).then(heard, (e) => notice(String(e), true));
 }
 
 let mayStillGo = 0; // how often Rust said so of something that was taken back

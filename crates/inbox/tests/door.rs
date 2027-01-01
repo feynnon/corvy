@@ -291,7 +291,7 @@ fn when_a_key_ends_open_doors_close_and_nothing_goes_any_more() {
     assert_eq!(door.is(text("1", ADA))["state"], "asks", "the same number changes nothing");
     assert_eq!(door.is(of("take_back", "1"))["state"], "gone");
     // Only the user can, in the window.
-    window(&corvy).again(BEN, &number("3"));
+    window(&corvy).again(BEN, &number("3"), false);
     door.until(&number("3"), "sent");
     assert_eq!(corvy.server.got(), ["Hi 4", "Hi 3"]);
 }

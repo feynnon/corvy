@@ -1249,7 +1249,7 @@ impl<'a> Run<'a> {
                     self.everyone.street().those(&lost).for_each(|t| t.stands = Stands::GivenUp);
                 }
                 let outbox = self.outbox().unwrap();
-                self.sets_out(Window, move || outbox.again(chat, id));
+                self.sets_out(Window, move || outbox.again(chat, id, seen["cut"] == true));
             }
             Look(chat) => {
                 let there = self.there(chat);
@@ -2230,4 +2230,14 @@ fn a_recording_stays_unsure_even_if_that_can_not_be_written_down() {
 #[test]
 fn what_waits_for_its_files_is_not_said_to_be_not_sent() {
     stays_right("picture later trouble", &[Press, Goes(Window, Well), Goes(ADA, Well), Press, Goes(Window, Well), Goes(ADA, Mistake), Come("2")]);
+}
+
+/// "Try again" was pressed while Corvy found out that the file was gone: the words went
+/// alone, and nobody said so.
+#[test]
+fn only_the_words_go_if_the_user_saw_that_the_file_is_gone() {
+    stays_right("song trouble crash again fine", &[
+        Press, Goes(Window, Well), Goes(Window, Well), Goes(ADA, Well), Goes(ADA, Mistake), Goes(ADA, Well), Crash,
+        Goes(Start, Well), Goes(Start, Well), Again("1-0"), Goes(Start, Well), Goes(Window, Well), Goes(Window, Well),
+    ]);
 }

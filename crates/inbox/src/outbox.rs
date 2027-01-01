@@ -748,12 +748,13 @@ impl Outbox {
     }
 
     /// The user wants this one tried again (`tries_again`). Only what the window has said
-    /// already counts: that one wasn't sent, and that it has lost its file.
-    pub fn again(self: &Arc<Self>, chat: &str, id: &str) {
+    /// already counts: that one wasn't sent, and that it has lost its file. `cut`: whether
+    /// the user saw that only its words go. If that has changed since, they see it now.
+    pub fn again(self: &Arc<Self>, chat: &str, id: &str, cut: bool) {
         self.change_for_all(chat, |c| {
             let told = std::mem::take(&mut c.told);
             let said = |o: &Out| told.as_array().into_iter().flatten().any(|t| t["id"] == o.id.as_str() && t["failed"].is_string() && t["cut"] == o.cut);
-            if !tries_again(&mut c.outs, id, said) {
+            if !tries_again(&mut c.outs, id, |o| said(o) && (o.id != id || o.cut == cut)) {
                 return c.told = told;
             }
             (c.stirred, c.tries) = (c.stirred + 1, 0);
@@ -1364,7 +1365,7 @@ mod tests {
         all_done(&c);
         assert_eq!((c.server.got(), c.stand().len()), (vec!["4".to_string()], 3));
         c.outbox.take_back(CHAT, "2", "").unwrap();
-        c.outbox.again(CHAT, "3");
+        c.outbox.again(CHAT, "3", false);
         all_done(&c);
         assert_eq!(c.server.got(), ["4", "1", "3"]);
         assert!(c.stand().is_empty() && c.written().is_empty());
@@ -1420,7 +1421,7 @@ mod tests {
         assert_eq!(c.server.got(), [" [b.jpg]", "Four"]);
         assert_eq!(c.stand(), ["1: The chat was closed.", "2: “broken.jpg” is broken."]);
         // Tried again, only that one goes.
-        c.outbox.again(CHAT, "1");
+        c.outbox.again(CHAT, "1", false);
         all_done(&c);
         assert_eq!(c.server.got(), [" [b.jpg]", "Four", "One"]);
         assert_eq!(c.stand().len(), 1);
@@ -1438,7 +1439,7 @@ mod tests {
             c.post("1", "One");
             all_done(&c);
             assert_eq!(c.stand(), ["1?: The chat was closed."]);
-            c.outbox.again(CHAT, "1");
+            c.outbox.again(CHAT, "1", false);
             all_done(&c);
             assert_eq!(c.server.got(), ["One"], "as the same message");
         }
@@ -1446,7 +1447,7 @@ mod tests {
         c.patience(Duration::ZERO);
         for (mood, says) in [(Silent, "1?: Corvy’s server gave no answer."), (Gone, "1?: Corvy’s server isn’t running right now.")] {
             c.server.moods(&[mood]);
-            if mood == Silent { c.post("1", "One") } else { c.outbox.again(CHAT, "1") }
+            if mood == Silent { c.post("1", "One") } else { c.outbox.again(CHAT, "1", false) }
             all_done(&c);
             assert_eq!(c.stand(), [says]);
         }
@@ -1481,7 +1482,7 @@ mod tests {
         c.post("2", "Two");
         all_done(&c);
         assert_eq!(c.stand(), ["1?: Corvy’s server had a problem (Internal server error)."]);
-        c.outbox.again(CHAT, "1");
+        c.outbox.again(CHAT, "1", false);
         all_done(&c);
         assert_eq!(c.server.got(), ["One", "Two"], "as the same message");
     }
@@ -1496,7 +1497,7 @@ mod tests {
         assert_eq!(c.server.got(), ["Good morning"]);
         assert_eq!(c.stand(), ["1", "2"].map(|id| format!("{id}: The Mac slept before it went out.")));
         // One word sends them, as after a server that was away.
-        c.outbox.again(CHAT, "1");
+        c.outbox.again(CHAT, "1", false);
         all_done(&c);
         assert_eq!(c.server.got(), ["Good morning", "On my way", "Bread?"]);
         // To wait behind another one, however long, isn't sleeping.
@@ -1529,7 +1530,7 @@ mod tests {
         assert_eq!(c.stand(), ["1", "2"].map(|id| format!("{id}: The Mac slept before it went out.")));
         // It is ready by now, and doesn't have to be made so again.
         assert!(c.written()[0].content.is_some());
-        c.outbox.again(CHAT, "1");
+        c.outbox.again(CHAT, "1", false);
         all_done(&c);
         assert_eq!(c.server.got(), ["The film [film.mp4]", "Did you see it?"]);
     }
@@ -1574,7 +1575,7 @@ mod tests {
             c.outbox.begins();
             all_done(&c);
             assert_eq!(c.stand(), ["1?: Corvy was closed before the answer came."]);
-            c.outbox.again(CHAT, "1");
+            c.outbox.again(CHAT, "1", false);
             all_done(&c);
             assert_eq!(c.server.got(), ["One"]);
         }
@@ -1609,11 +1610,13 @@ mod tests {
         let shown = c.outbox.of(CHAT);
         let which = |what: &str| shown["out"].as_array().unwrap().iter().filter(|o| o[what] == true).map(|o| o["id"].as_str().unwrap()).collect::<Vec<_>>();
         assert_eq!((which("cut"), which("lost")), (vec!["1", "3"], vec!["2", "4"]), "only the words are left, or nothing");
-        for id in ["1", "2", "3"] {
-            c.outbox.again(CHAT, id);
+        for (saw_it, got) in [(false, vec!["First", " [Voice]"]), (true, vec!["First", " [Voice]", "Look", "And these"])] {
+            for id in ["1", "2", "3"] {
+                c.outbox.again(CHAT, id, saw_it);
+            }
+            all_done(&c);
+            assert_eq!(c.server.got(), got, "whoever wants the file too has to hear first that it is gone");
         }
-        all_done(&c);
-        assert_eq!(c.server.got(), ["First", " [Voice]", "Look", "And these"]);
         assert_eq!(*c.server.done.lock().unwrap(), [("v5".to_string(), true)]);
         assert_eq!(c.stand().len(), 2, "files without a text can only be deleted");
     }

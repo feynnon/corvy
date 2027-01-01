@@ -128,10 +128,11 @@ pub fn post(chat_id: String, parts: Vec<Out>, instead: Option<String>, stays: bo
     Ok(outbox.of(&chat_id))
 }
 
+/// `cut`: whether the button said that only the words go.
 #[tauri::command(async)]
-pub fn again(chat_id: String, id: String) -> Res {
+pub fn again(chat_id: String, id: String, cut: bool) -> Res {
     let outbox = outbox_or()?;
-    outbox.again(&chat_id, &id);
+    outbox.again(&chat_id, &id, cut);
     Ok(outbox.of(&chat_id))
 }
 
