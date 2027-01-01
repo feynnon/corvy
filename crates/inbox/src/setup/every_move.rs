@@ -1073,6 +1073,14 @@ fn a_new_version_is_looked_at_also_when_the_app_was_gone() {
     goes_well("B.signal=breaks", &[(Act::Open, &[]), (Act::Gone, &[]), (Act::New("B"), &[])]);
 }
 
+/// Somebody took Corvy off this Mac in the very moment in which a network was started for
+/// a login. Its bridge ran on, without its data, and was still there after each login.
+#[test]
+fn no_network_starts_while_corvy_is_deleted() {
+    goes_well("", &[(Act::Open, &[]), (Act::Delete, &[("delete agents/mautrix-whatsapp.plist", Comes(Trouble::Meanwhile(Act::Connect)))])]);
+    goes_well("", &[(Act::Open, &[]), (Act::Connect, &[("make agents/mautrix-slack.plist.new", Comes(Trouble::Meanwhile(Act::Delete)))])]);
+}
+
 /// The copies wait for a server that has just started. One that ends again and again, or
 /// hangs, kept the next version waiting for minutes before it began.
 #[test]

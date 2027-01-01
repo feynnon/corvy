@@ -535,20 +535,38 @@ pub fn start_bridge(bridge: &str) -> Result<()> {
     if plist_path(&bridge_service(bridge)).exists() {
         return Ok(());
     }
-    // From the same place as the server, not from another copy of the app.
-    if !ready_bridges().contains(&(bridge, false)) || installed_program(SERVER).and_then(|p| p.parent().map(PathBuf::from)) != Some(config::programs_dir()) {
-        bail!("{bridge} is not installed");
-    }
-    if configure(bridge)? {
-        restart(SERVER)?;
+    let news = in_turn(|| {
+        // From the same place as the server, not from another copy of the app.
+        if !ready_bridges().contains(&(bridge, false)) || installed_program(SERVER).and_then(|p| p.parent().map(PathBuf::from)) != Some(config::programs_dir()) {
+            bail!("{bridge} is not installed");
+        }
+        let news = configure(bridge)?;
+        if news {
+            restart(SERVER)?;
+        }
+        Ok(news)
+    })?;
+    if news {
         wait_for_server()?;
     }
-    run_bridge(bridge)?;
+    in_turn(|| run_bridge(bridge))?;
     let port = config::bridge_port(bridge).context("no port")?;
     let secret = config::provisioning_secret(bridge).context("no secret")?;
     let owner = Owner::load()?.user_id;
     wait(60, || mac::bridge_whoami(port, &secret, &owner).is_ok())
         .with_context(|| format!("{bridge} did not start; see {}", log_path(&bridge_service(bridge)).display()))
+}
+
+/// Waits for whoever sets Corvy up or takes it off this Mac at this moment: that stops what
+/// it finds, and nothing may start behind its back.
+fn in_turn<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
+    let gone = "Corvy isn't on this Mac any more";
+    let lock = fs::File::create(config::data_dir().join("setup.lock")).context(gone)?;
+    lock.lock()?;
+    if state() != State::Ready {
+        bail!(gone);
+    }
+    work()
 }
 
 fn run_bridge(bridge: &str) -> Result<()> {
