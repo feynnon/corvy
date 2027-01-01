@@ -8,19 +8,19 @@
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
-use std::fs;
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::process::{Output, Stdio};
+use std::time::Duration;
 
 use crate::config::{self, Owner, BRIDGES};
+use mac::{Command, Instant, Mode, Mutex, fs, thread, trash};
 pub(crate) use takeover::free_space;
+use this_mac as mac;
 
 mod takeover;
+mod this_mac;
 mod update;
 pub use takeover::{connecting, copy_from_before, undo, Connecting};
 
@@ -203,7 +203,7 @@ pub fn ready_bridges() -> Vec<(&'static str, bool)> {
 /// which installation is meant. Tests move one with the variables in MOVABLE:
 /// with only some of them, or an empty one, it could be the real one after all.
 fn whole() -> Result<()> {
-    clear(&config::home(), &config::MOVABLE.map(std::env::var_os))
+    clear(&config::home(), &config::MOVABLE.map(config::var))
 }
 
 fn clear(home: &Path, moved: &[Option<std::ffi::OsString>; config::MOVABLE.len()]) -> Result<()> {
@@ -505,11 +505,11 @@ fn patiently(work: impl Fn() -> Result<()>) -> Result<()> {
             // After half an hour the window says so: perhaps it was forgotten.
             Err(e) if e.is::<Connecting>() && waited < 360 => {
                 waited += 1;
-                std::thread::sleep(Duration::from_secs(5));
+                thread::sleep(Duration::from_secs(5));
             }
             Err(e) if e.is::<takeover::NotRunning>() && tries < 5 => {
                 tries += 1;
-                std::thread::sleep(Duration::from_secs(60));
+                thread::sleep(Duration::from_secs(60));
             }
             done => return done,
         }
@@ -534,7 +534,7 @@ pub fn start_bridge(bridge: &str) -> Result<()> {
     let port = config::bridge_port(bridge).context("no port")?;
     let secret = config::provisioning_secret(bridge).context("no secret")?;
     let owner = Owner::load()?.user_id;
-    wait(60, || crate::matrix::bridge_whoami(port, &secret, &owner).is_ok())
+    wait(60, || mac::bridge_whoami(port, &secret, &owner).is_ok())
         .with_context(|| format!("{bridge} did not start; see {}", log_path(&bridge_service(bridge)).display()))
 }
 
@@ -632,11 +632,7 @@ const PASSWORD: &str = "owner-password";
 /// it, and keeps the login in owner.json.
 fn register_owner() -> Result<()> {
     let hs = server_url();
-    let post = |to: &str, body: Value| match ureq::post(&format!("{hs}/_matrix/client/v3/{to}")).timeout(Duration::from_secs(60)).send_json(body) {
-        Ok(r) => Ok((true, r.into_json::<Value>()?)),
-        Err(ureq::Error::Status(_, r)) => Ok((false, r.into_json().unwrap_or_default())),
-        Err(e) => Err(anyhow!("the server doesn't answer: {e}")),
-    };
+    let post = |to: &str, body: Value| mac::post(&format!("{hs}/_matrix/client/v3/{to}"), body);
     let (_, first) = post("register", json!({ "username": "owner", "password": "x" }))?;
     let is_there = first["errcode"] == "M_USER_IN_USE";
     // A new password would be of no use to an account that is there.
@@ -691,7 +687,7 @@ fn link_program() -> Result<()> {
         fs::rename(&link, kept.join("inbox")).with_context(|| format!("{} can't be moved to {}", link.display(), kept.display()))?;
     }
     let _ = fs::remove_file(&link);
-    std::os::unix::fs::symlink(target, &link).with_context(|| format!("{} can't be written", link.display()))
+    fs::symlink(target, &link).with_context(|| format!("{} can't be written", link.display()))
 }
 
 fn server_url() -> String {
@@ -699,8 +695,7 @@ fn server_url() -> String {
 }
 
 fn server_answers() -> bool {
-    let url = format!("{}/_matrix/client/versions", server_url());
-    let answers = ureq::get(&url).timeout(Duration::from_secs(5)).call().is_ok();
+    let answers = mac::answers(&format!("{}/_matrix/client/versions", server_url()));
     if answers {
         takeover::no_way_back();
     }
@@ -760,7 +755,7 @@ fn wait_for_server() -> Result<()> {
         if start.elapsed() > Duration::from_secs(patience) {
             return Err(anyhow!("no answer after {patience} seconds").context(NoAnswer { lives }));
         }
-        std::thread::sleep(Duration::from_millis(250));
+        thread::sleep(Duration::from_millis(250));
     }
     Ok(())
 }
@@ -771,20 +766,16 @@ fn wait(seconds: u64, done: impl Fn() -> bool) -> Result<()> {
         if start.elapsed() > Duration::from_secs(seconds) {
             bail!("no answer after {seconds} seconds");
         }
-        std::thread::sleep(Duration::from_millis(250));
+        thread::sleep(Duration::from_millis(250));
     }
     Ok(())
 }
 
 /// The usual ports, or the next eight that are free.
 fn pick_ports() -> Result<()> {
-    let taken = |port: u16| {
-        let here = (Ipv4Addr::LOCALHOST, port);
-        TcpListener::bind(here).is_err() || TcpStream::connect(here).is_ok()
-    };
     let base = (0..20)
         .map(|n| config::USUAL_PORT + n * 20)
-        .find(|base| !(*base..=base + BRIDGES.len() as u16).any(taken))
+        .find(|base| !(*base..=base + BRIDGES.len() as u16).any(mac::is_taken))
         .context("other programs use all the ports Corvy could use")?;
     if base != config::USUAL_PORT {
         write_file(&config::data_dir().join("port"), &base.to_string(), 0o644)?;
@@ -887,7 +878,7 @@ fn job(service: &str, program: &Path, args: &[&str], dir: &Path) -> String {
         .collect();
     let moved: String = config::MOVABLE
         .iter()
-        .filter_map(|v| Some(format!("    <key>{v}</key><string>{}</string>\n", escape(&std::env::var(v).ok()?))))
+        .filter_map(|v| Some(format!("    <key>{v}</key><string>{}</string>\n", escape(&config::var(v)?.into_string().ok()?))))
         .collect();
     let mut more = String::new();
     if !moved.is_empty() {
@@ -994,7 +985,7 @@ fn bootstrap(name: &str, file: &Path) -> Result<()> {
             return Ok(());
         }
         said = last_line(&r);
-        std::thread::sleep(Duration::from_secs(1));
+        thread::sleep(Duration::from_secs(1));
     }
     eprintln!("launchd did not take {}: {said}", config::label(name));
     Err(NotAllowed.into())
@@ -1093,7 +1084,7 @@ fn watch(app: &Path, every: Duration, patience: u32) {
         if round.is_multiple_of(360) {
             takeover::clear_old_copy();
         }
-        std::thread::sleep(every);
+        thread::sleep(every);
         let now = stamp(app);
         // If it was on another disk, that may only be unplugged.
         let unplugged = app.components().nth(1).is_some_and(|c| c.as_os_str() == "Volumes");
@@ -1151,7 +1142,7 @@ pub fn uninstall() -> Result<Vec<&'static str>> {
     if let Ok(owner) = Owner::load() {
         for (b, _) in ready_bridges().into_iter().filter(|(_, runs)| *runs) {
             if let (Some(port), Some(secret)) = (config::bridge_port(b), config::provisioning_secret(b))
-                && let Err(e) = crate::matrix::bridge_logout(port, &secret, &owner.user_id)
+                && let Err(e) = mac::bridge_logout(port, &secret, &owner.user_id)
             {
                 eprintln!("{b} could not be logged out: {e:#}");
                 still_in.push(crate::network_name(b));
@@ -1168,7 +1159,7 @@ pub fn uninstall() -> Result<Vec<&'static str>> {
             trash(dir)?;
         }
     }
-    crate::speech::forget_cache();
+    mac::forget_cache();
     Ok(still_in)
 }
 
@@ -1185,20 +1176,6 @@ fn ours(dir: &Path, first: &str) -> Result<()> {
         bail!("{} doesn't look like a folder of Corvy's; nothing was deleted. Delete it by hand if it is one.", dir.display());
     }
     Ok(())
-}
-
-#[cfg(target_os = "macos")]
-fn trash(path: &Path) -> Result<()> {
-    use objc2_foundation::{NSFileManager, NSString, NSURL};
-    let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
-    NSFileManager::defaultManager()
-        .trashItemAtURL_resultingItemURL_error(&url, None)
-        .map_err(|e| anyhow!("{} could not be moved to the Trash: {}", path.display(), e.localizedDescription()))
-}
-
-#[cfg(not(target_os = "macos"))]
-fn trash(path: &Path) -> Result<()> {
-    bail!("delete {} by hand", path.display())
 }
 
 #[cfg(test)]
