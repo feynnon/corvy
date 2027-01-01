@@ -12,7 +12,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateSync, crc32 } from 'node:zlib';
 import { webkit } from 'playwright-core';
-import { programming, programsAsk } from './programs.mjs';
+import { below, programming, programsAsk } from './programs.mjs';
 import { reactor, reacting } from './react.mjs';
 import { agentAccess, isOn, notices, setting, settingUp, switchTo } from './settings.mjs';
 import { locating, locations, mapsAreOn, mapSquare } from './location.mjs';
@@ -90,7 +90,7 @@ function made(cmd, args) {
     case 'status': return {
       networks: CHATS.map((c) => ({ network: c.network, chats: 1, unread: c.unread, chats_still_loading_history: loading })),
       workspaces: spacesOf(CHATS), to_review: reviewing().length,
-      last_sync: lastLook ?? ago(0), agent_access: { networks: [...agentAccess(), ...keptNetworks], chats: [...kept] }, notices: notices(), maps: isOn('maps'), records_voice: isOn('voice-record'),
+      last_sync: lastLook ?? ago(0), agent_access: { networks: [...agentAccess(), ...keptNetworks], chats: [...kept] }, notices: [...notices(), ...below()], maps: isOn('maps'), records_voice: isOn('voice-record'),
     };
     // Slower than anything else, as when the bridges have just started.
     case 'accounts': return Promise.all([seen, new Promise((r) => setTimeout(r, 1500))]).then(() => accounts);

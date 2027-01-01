@@ -260,6 +260,8 @@ export async function hands({ page, check, out, chats, calls, open }) {
   await page.waitForFunction((id) => document.querySelector('#chats .row').dataset.id === id, one);
 
   // --- back to the end
+  // The pointer still rests on that row: until then a click is for the chat that stood there.
+  await pause(400);
   await open('Jonas');
   await page.setViewportSize({ width: 1280, height: 480 });
   const end = page.locator('#toend button');

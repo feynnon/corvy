@@ -2,7 +2,8 @@
 // programs.rs, and what the window does with it. All made up.
 import { join } from 'node:path';
 
-const it = { list: [], sent: [], broken: null, slow: 0, told: [] };
+const it = { list: [], sent: [], broken: null, slow: 0, told: [], below: [] };
+export const below = () => it.below; // the card below the question, for `status`
 const PAGE = 5; // fifty in the app
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -87,12 +88,14 @@ export async function programsAsk({ page, check, out, calls }) {
   check((await until(async () => (await says.innerText()).includes('Your answer wasn’t saved, so this program still can’t send anything. This Mac’s disk is full.'))) && (await until(async () => (await card.count()) === 1)), 'one that can’t be written down is said, and the question is there again');
   it.broken = null;
   // It is moved by what stands below it: a double click there would meet it.
-  const told = (all) => page.evaluate((all) => { state.status.notices = all; renderSide(); }, all);
-  await told([{ key: 'space:x', title: 'A space was deleted', means: '', at: new Date().toISOString(), note: 'n1' }]);
+  // The window asks for the status every half minute, so the card comes from there.
+  it.below = [{ key: 'space:x', title: 'A space was deleted', means: '', at: new Date().toISOString(), note: 'n1' }];
+  await page.evaluate(() => refreshStatus());
   await page.evaluate(() => document.querySelector('#told .btn:last-child').addEventListener('click', () => { state.status.notices = []; renderSide(); }));
   await calm();
   const from = await page.locator('#told .btn').last().boundingBox();
   const at = [from.x + 8, from.y + from.height / 2], decided = it.told.length;
+  it.below = [];
   await page.mouse.click(...at);
   await page.waitForTimeout(150);
   const under = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('#asks .btn')?.textContent, at);

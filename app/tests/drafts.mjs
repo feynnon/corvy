@@ -3,9 +3,9 @@
 import { handedOver, server } from './outbox.mjs';
 import { mic } from './voice.mjs';
 
-// `kept` is the file; `slow` lets the window wait for it; with `full` nothing
-// can be written.
-const file = { kept: {}, writes: 0, slow: 0, full: false, said: null };
+// `kept` is the file; `slow` lets the window wait for it, `held` until the test lets go;
+// `taken`: how often the window had it; with `full` nothing can be written.
+const file = { kept: {}, writes: 0, slow: 0, held: null, taken: 0, full: false, said: null };
 /** What is written down for this chat. */
 export const keptIn = (chat) => file.kept[chat]?.text;
 /** The file is broken, and another one has taken its place. `said`: who writes next hears so. */
@@ -20,10 +20,12 @@ export function drafting(cmd, args) {
     file.said = null;
     return said;
   }
+  if (cmd === 'drafts_trouble') file.taken++; // asked as soon as what was in the file is in the fields
   if (cmd !== 'drafts') return undefined;
   // The message as it is now; what the app doesn't find is no answer any more.
   const messages = { $2: { id: '$2', from: 'me', text: 'Sounds good. Thursday 15:00?' } };
-  return new Promise((r) => setTimeout(r, file.slow, Object.fromEntries(Object.entries(file.kept).map(([chat, d]) => [chat, { text: d.text, reply_to: messages[d.reply_to] || null }]))));
+  const was = Object.fromEntries(Object.entries(file.kept).map(([chat, d]) => [chat, { text: d.text, reply_to: messages[d.reply_to] || null }]));
+  return file.held ? file.held.then(() => was) : new Promise((r) => setTimeout(r, file.slow, was));
 }
 
 export async function restarting({ page, check, sent, open }) {
@@ -74,15 +76,22 @@ export async function restarting({ page, check, sent, open }) {
 
   // The chat is open and written in before the file is read.
   file.kept = { '!jonas:x': { text: 'Old', reply_to: '$9' }, '!lea:x': { text: 'Hi', reply_to: null } };
-  file.slow = 1500;
+  const hold = () => {
+    let go;
+    file.held = new Promise((done) => { go = done; });
+    return () => { const { taken } = file; file.held = null; go(); return until(() => file.taken > taken); };
+  };
+  let read = hold();
   await restart();
   await open('Lea');
-  await page.waitForFunction(() => document.getElementById('reply').value === 'Hi');
+  const empty = !(await field());
+  check((await read()) && empty && (await field()) === 'Hi', 'a file that is read late still fills the field of the open chat');
+  read = hold();
   await restart();
   await open('Jonas');
   await page.keyboard.type('New');
-  await page.waitForTimeout(1700);
-  check((await field()) === 'New' && file.kept['!jonas:x'].text === 'New', 'what is written meanwhile counts more than what was there');
+  await until(() => keptIn('!jonas:x') === 'New');
+  check((await read()) && (await field()) === 'New' && keptIn('!jonas:x') === 'New', 'what is written meanwhile counts more than what was there');
   // So does what was dictated before the restart, and is written down only now.
   file.kept = { '!lea:x': { text: 'What I wrote yesterday', reply_to: null } };
   file.slow = 300;
