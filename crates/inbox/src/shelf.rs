@@ -25,6 +25,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -52,6 +53,10 @@ pub struct Lies {
     /// The same, of those that another program handed in: what it hears of them.
     #[serde(skip)]
     pub heard: BTreeMap<String, Heard>,
+    /// For a change: these lay there, as far as this program knew, though they may be gone with
+    /// a file that broke. So what isn't there after it was taken back.
+    #[serde(skip)]
+    pub had: Vec<Out>,
 }
 
 /// What the program that handed something in hears of it.
@@ -113,12 +118,20 @@ impl Lies {
         self.field = if text.trim().is_empty() { Field::default() } else { Field { text, reply_to } };
     }
 
+    /// What was taken back with this change.
+    pub(crate) fn back<'a>(&'a self, before: &'a Lies) -> impl Iterator<Item = &'a Out> {
+        let gone = |o: &&Out| self.outs.iter().chain(&self.went).all(|there| there.id != o.id);
+        let over = |o: &&Out| matches!(self.known.get(&o.id), Some(Known::Went(_) | Known::Back));
+        let elsewhere = move |o: &&Out| !over(o) && before.outs.iter().all(|there| there.id != o.id);
+        before.outs.iter().chain(self.had.iter().filter(elsewhere)).filter(gone)
+    }
+
     /// What the programs that handed these in hear of them after this change.
     pub(crate) fn said(&self, before: &Lies) -> Vec<(String, Value)> {
         let new = |went: &&Out| before.went.iter().all(|o| o.id != went.id);
         let there = self.outs.iter().chain(self.went.iter().filter(new));
-        let back = |o: &&Out| self.outs.iter().chain(&self.went).all(|there| there.id != o.id);
-        let back = before.outs.iter().filter(back).map(|o| (o, gone(o.unsure)));
+        let unsure = |out: &Out| out.unsure || self.had.iter().any(|o| o.id == out.id && o.unsure);
+        let back = self.back(before).map(|o| (o, gone(unsure(o))));
         there.map(|o| (o, o.is())).chain(back).filter(|(o, _)| o.by.is_some()).map(|(o, is)| (o.id.clone(), is)).collect()
     }
 
@@ -135,6 +148,8 @@ pub struct Shelf {
     /// How long it waits for another program that is at it.
     patience: Duration,
     db: Mutex<Option<Open>>,
+    /// Which one was open last.
+    n: AtomicU32,
     /// The window couldn't get what stood in the fields when it started; and the chats
     /// that have such a text, once that can be read. The window doesn't know of it,
     /// so nothing it says takes its place: it is there at the next start.
@@ -202,11 +217,21 @@ impl Shelf {
     }
 
     pub fn with_patience(at: PathBuf, patience: Duration) -> Shelf {
-        Shelf { at, patience, db: Mutex::new(None), unseen: Mutex::new(None), says: Mutex::default() }
+        Shelf { at, patience, db: Mutex::new(None), n: AtomicU32::new(0), unseen: Mutex::new(None), says: Mutex::default() }
     }
 
     pub fn path() -> PathBuf {
         crate::config::data_dir().join("outbox.sqlite")
+    }
+
+    /// In the how manieth file lies what this program has read last, or reads now. If one
+    /// has broken, that is another one than before.
+    pub(crate) fn file(&self) -> u32 {
+        #[cfg(test)]
+        if made_up::is_there() {
+            return made_up::file();
+        }
+        self.n.load(Ordering::Relaxed)
     }
 
     fn numbered(&self, n: u32) -> PathBuf {
@@ -289,6 +314,7 @@ impl Shelf {
             *slot = Some(self.open()?);
         }
         let open = slot.as_mut().expect("it is open");
+        self.n.store(open.n, Ordering::Relaxed);
         let done = (|| {
             let tx = open.db.transaction_with_behavior(how)?;
             anyhow::ensure!(version(&tx)? <= VERSION, "a newer Corvy has written it");
@@ -668,7 +694,7 @@ fn read(db: &Connection, chat: &str, asked: &[&str]) -> anyhow::Result<Lies> {
             known.insert(id.to_string(), what);
         }
     }
-    Ok(Lies { field, outs, went, known, heard: theirs })
+    Ok(Lies { field, outs, went, known, heard: theirs, had: Vec::new() })
 }
 
 fn write(db: &Connection, chat: &str, before: &Lies, now_lies: &Lies) -> anyhow::Result<()> {
@@ -687,7 +713,7 @@ fn write(db: &Connection, chat: &str, before: &Lies, now_lies: &Lies) -> anyhow:
         let (by, sum) = handed_in(out);
         db.prepare_cached(is_over)?.execute(params![out.id, chat, serde_json::to_string(out)?, event, now(), by, sum])?;
     }
-    for out in before.outs.iter().filter(|out| now_lies.outs.iter().chain(&now_lies.went).all(|o| o.id != out.id)) {
+    for out in now_lies.back(before) {
         let (by, sum) = handed_in(out);
         db.prepare_cached(is_over)?.execute(params![out.id, chat, None::<String>, None::<String>, now(), by, sum])?;
     }

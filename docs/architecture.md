@@ -478,6 +478,10 @@ Corvy's programs can be at it. In memory is only what couldn't be written down.
   its place, then `-3`: the last one counts. Whichever program finds it so makes the next, two
   of them make the same one, and what was written in the moment before counts only if it still
   is the last. In the new one lies what the window has to say about it, also hours later (`says`).
+  What the window still knows it writes down there anew, in all chats: what waits, the numbers
+  of what has just gone or was taken back, and the drafts. Who may write in the user's name
+  stood in the old one, so each program asks anew, and what it had handed in before the user
+  sends or deletes.
   The old one isn't renamed: others have it open, and SQLite's log beside it has a name, not a
   number. While the name changed hands, a program that opened the new file took the old one's
   log, and one was ended by macOS because its memory was cut off.

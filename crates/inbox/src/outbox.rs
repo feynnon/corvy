@@ -335,9 +335,10 @@ struct Chat {
     /// What is here couldn't be written down the last time.
     unsaved: bool,
     /// Went or were taken back, and may still be on the disk.
-    gone: BTreeSet<String>,
-    /// These waited on the disk the last time.
+    gone: BTreeMap<String, Out>,
+    /// These waited on the disk the last time, and in the how manieth file (shelf.rs).
     there: BTreeSet<String>,
+    file: u32,
     /// Somebody is at it.
     works: bool,
     /// Tries in a row that met nobody.
@@ -406,7 +407,7 @@ impl Chat {
             }
             self.outs = outs;
             let here: BTreeSet<&str> = self.outs.iter().chain(&self.went).map(|o| o.id.as_str()).collect();
-            let new = |o: &&Out| !self.unsaved || (!self.gone.contains(&o.id) && !here.contains(o.id.as_str()));
+            let new = |o: &&Out| !self.unsaved || (!self.gone.contains_key(&o.id) && !here.contains(o.id.as_str()));
             let outs: Vec<Out> = lies.outs.iter().filter(new).cloned().collect();
             let went: Vec<Out> = lies.went.iter().filter(|o| !here.contains(o.id.as_str())).cloned().collect();
             if !self.unsaved {
@@ -501,7 +502,7 @@ impl Outbox {
         let mut chats = BTreeMap::new();
         for (chat, lies) in left.into_iter().filter(|(_, lies)| !lies.outs.is_empty()) {
             let there = lies.outs.iter().map(|o| o.id.clone()).collect();
-            let mut c = Chat { outs: lies.outs, there, ..Default::default() };
+            let mut c = Chat { outs: lies.outs, there, file: shelf.file(), ..Default::default() };
             c.told = json!(c.shown());
             chats.insert(chat, c);
         }
@@ -567,7 +568,7 @@ impl Outbox {
     /// written, and it should look again soon.
     pub fn look(self: &Arc<Self>) -> bool {
         let Ok(there) = self.shelf.all() else { return false };
-        let there: BTreeMap<String, Lies> = there.into_iter().collect();
+        let (there, file): (BTreeMap<String, Lies>, u32) = (there.into_iter().collect(), self.shelf.file());
         let changed: Vec<String> = {
             let chats = self.lock();
             let nothing = Lies::default();
@@ -575,7 +576,8 @@ impl Outbox {
             let same = |chat: &str, c: &Chat| {
                 let lies = there.get(chat).unwrap_or(&nothing);
                 let seen_to = || c.outs.iter().all(|o| c.mine.contains_key(&o.id));
-                !c.unsaved && (!sends || seen_to()) && c.outs == lies.outs && lies.went.iter().all(|went| c.went.iter().any(|o| o.id == went.id))
+                let elsewhere = c.file != file && !(c.outs.is_empty() && c.went.is_empty());
+                !c.unsaved && !elsewhere && (!sends || seen_to()) && c.outs == lies.outs && lies.went.iter().all(|went| c.went.iter().any(|o| o.id == went.id))
             };
             let new = there.iter().filter(|(chat, lies)| !chats.contains_key(*chat) && !lies.outs.is_empty()).map(|(chat, _)| chat);
             chats.iter().filter(|(chat, c)| !same(chat, c)).map(|(chat, _)| chat).chain(new).cloned().collect()
@@ -616,10 +618,9 @@ impl Outbox {
         let c = chats.entry(chat.into()).or_default();
         let stirred = c.stirred;
         let files: Vec<(String, String)> = c.outs.iter().filter_map(|o| Some((o.id.clone(), o.file.as_ref()?.id.clone()))).collect();
-        // Of what couldn't be written down it isn't known what others have made of it.
-        let unsaved: Vec<String> = c.outs.iter().filter(|_| c.unsaved).map(|o| o.id.clone()).collect();
-        let more = unsaved.iter().chain(files.iter().map(|(id, _)| id)).map(String::as_str);
-        let ids: Vec<&str> = ids.iter().copied().chain(more).collect();
+        // What others have made of these isn't known, if that couldn't be written down.
+        let here: Vec<String> = c.outs.iter().map(|o| &o.id).chain(c.gone.keys()).cloned().collect();
+        let ids: Vec<&str> = ids.iter().copied().chain(here.iter().map(String::as_str)).collect();
         let shows = self.way.shows();
         let mut how = Some(how);
         let sends = self.sends.load(Ordering::Relaxed);
@@ -627,15 +628,33 @@ impl Outbox {
         let left = || sends.then_some(|o| after_a_restart(o, &self.pace, chat, &*self.way));
         let mut does = |c: &mut Chat, known: &BTreeMap<String, Known>| {
             asks_now(&mut c.outs); // the key may have ended before that could be written down here
-            let before: Vec<(String, bool)> = c.outs.iter().map(|o| (o.id.clone(), o.outlasts())).collect();
+            let before = c.outs.clone();
             let done = how.take().expect("it is done once")(c, known);
             asks_now(&mut c.outs);
-            let off: Vec<(String, bool)> = before.into_iter().filter(|(id, _)| c.place(id).is_none()).collect();
-            c.gone.extend(off.iter().map(|(id, _)| id.clone()));
+            let off: Vec<Out> = before.into_iter().filter(|o| c.place(&o.id).is_none()).collect();
+            c.gone.extend(off.iter().map(|o| (o.id.clone(), o.clone())));
             (done, off)
         };
         let (mut done, mut over) = (None, vec![]);
         let written = self.shelf.change(chat, &ids, |lies| {
+            // Where that lay broke, and another file has its place: that gets what is known
+            // here.
+            let before = std::mem::replace(&mut c.file, self.shelf.file());
+            let moved = shows && before != 0 && before != c.file;
+            c.unsaved |= moved;
+            if moved {
+                // Nor does the new one know whose key has ended since.
+                c.outs.iter_mut().filter(|o| o.by.is_some() && lies.outs.iter().all(|there| there.id != o.id)).for_each(|o| o.asks = true);
+            }
+            if moved && !(sends && c.read) {
+                // Another program may have been at them, and only the old one knew. Or whoever
+                // handed one in has tried it again.
+                let waited: BTreeSet<String> = c.outs.iter().filter(|o| !o.waits && (o.failed.is_none() || o.by.is_some())).map(|o| o.id.clone()).collect();
+                c.outs.iter_mut().chain(&mut lies.outs).filter(|o| waited.contains(&o.id)).for_each(|o| o.unsure = true);
+            }
+            if c.unsaved && shows {
+                lies.had = c.gone.values().chain(&c.outs).cloned().collect();
+            }
             let lay = c.outs.clone();
             c.takes(Some(lies), shows, left());
             // What another program did counts like something the user did here.
@@ -671,7 +690,7 @@ impl Outbox {
                 }
                 // As it lies there, it would go by itself at the next start. If nobody can
                 // look now, it may.
-                let back: Vec<&String> = off.iter().filter(|(id, outlasts)| *outlasts && c.went.iter().all(|went| went.id != *id)).map(|(id, _)| id).collect();
+                let back: Vec<&String> = off.iter().filter(|o| o.outlasts() && c.went.iter().all(|went| went.id != o.id)).map(|o| &o.id).collect();
                 let goes = |o: &Out| back.contains(&&o.id) && o.failed.is_none() && o.outlasts();
                 if !back.is_empty() && self.shelf.all().map_or(true, |left| left.iter().any(|(on, lies)| on == chat && lies.outs.iter().any(goes))) {
                     self.way.tell(&json!({ "back": true, "trouble": "Corvy can’t write down that you took this back. If you quit now, it may be sent at the next start." }));
@@ -727,7 +746,7 @@ impl Outbox {
         let post = |c: &mut Chat, known: &BTreeMap<String, Known>| {
             // Only a recording that was taken back may come again, also if that couldn't
             // be written down.
-            let back = |p: &Out, known: &Known| p.recording().is_some() && (*known == Known::Back || c.gone.contains(&p.id));
+            let back = |p: &Out, known: &Known| p.recording().is_some() && (*known == Known::Back || c.gone.contains_key(&p.id));
             let there = |p: &Out| known.get(&p.id).is_some_and(|known| !back(p, known));
             if parts.iter().any(|p| c.known.contains(&p.id) || c.place(&p.id).is_some() || there(p)) {
                 return;
@@ -1441,6 +1460,39 @@ mod tests {
         c.outbox.shelf.change(CHAT, &[], |lies| lies.outs.push(out("2", "Two"))).unwrap();
         c.outbox.look();
         until("both go now", || c.server.got() == ["One", "Two"]);
+    }
+
+    /// Somebody found the file broken. What waits is known here, in every chat, and so is
+    /// what has gone: that goes into the next one. Who may write in the user's name stood only
+    /// in the old one, so what another program has handed in is the user's to send.
+    #[test]
+    fn what_waits_goes_into_the_file_that_takes_the_place_of_a_broken_one() {
+        for first in ["it looks", "it is taken back"] {
+            let c = Corvy::new();
+            c.post("0", "Zero");
+            all_done(&c);
+            c.outbox.post("!dora:x", vec![out("9", "Nine")], None, Field::Emptied);
+            until("in this chat nothing waits", || c.server.got() == ["Zero", "Nine"]);
+            c.server.away.store(true, Ordering::Relaxed);
+            c.post("1", "One");
+            c.outbox.post("!ben:x", vec![out("2", "Two")], None, Field::Emptied);
+            c.outbox.shelf.change("!cora:x", &[], |lies| lies.outs.push(Out { by: Some("Phone".into()), ..out("3", "Three") })).unwrap();
+            assert!(c.outbox.look());
+            std::fs::File::create(c.dir.path().join("outbox-2.sqlite")).unwrap();
+            if first == "it looks" {
+                assert!(c.outbox.look());
+                assert_eq!(c.written().iter().map(|o| (o.id.as_str(), o.asks)).collect::<Vec<_>>(), [("1", false), ("2", false), ("3", true)]);
+            }
+            c.outbox.take_back(CHAT, "1", "One").unwrap();
+            assert!(c.outbox.look());
+            let known = ["0", "1", "2", "9"].map(|id| c.outbox.shelf.knows_of(id).unwrap());
+            assert_eq!(known, [Some(Known::Went("$0".into())), Some(Known::Back), Some(Known::Waits), Some(Known::Went("$9".into()))], "{first}");
+            c.server.away.store(false, Ordering::Relaxed);
+            until("the user's goes", || c.server.got() == ["Zero", "Nine", "Two"]);
+            assert!(c.written()[0].asks, "{first}");
+            c.outbox.again("!cora:x", "3", false);
+            until("the other one, if the user wants it", || c.server.got() == ["Zero", "Nine", "Two", "Three"]);
+        }
     }
 
     /// Whoever hears of changes asks again until it says yes: in this chat nothing else

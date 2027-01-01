@@ -91,6 +91,8 @@ struct May {
     ends: u8,
     /// Corvy gets a new login on its server, which then doesn't know any number.
     login: u8,
+    /// What is written down breaks.
+    spoils: u8,
 }
 
 #[derive(Clone, Default, Debug)]
@@ -207,6 +209,8 @@ enum Step {
     NotFull,
     Shut,
     Open,
+    /// What is written down is broken from now on.
+    Spoils,
 }
 use Step::*;
 
@@ -408,14 +412,19 @@ impl Everyone {
 }
 
 /// The program with this key hands these in, one after the other.
-fn door_takes(everyone: &Everyone, chat: &str, parts: Vec<Out>) {
+/// `anew`: a file broke, and what had been given up with it waits again.
+fn door_takes(everyone: &Everyone, chat: &str, parts: Vec<Out>, anew: bool) {
     for part in parts {
         let mine = names(&json!(part));
         everyone.street().phones.insert(part.id.clone());
         // Who gets a no knows that it isn't sent. The user may have written the same again in
         // the window meanwhile: this says nothing about that.
-        let stands = if door::hands_in(&shelf(), KEY, chat, part).is_ok() { Stands::Handed } else { Stands::TurnedAway };
-        everyone.street().those(&mine).filter(|t| t.stands == Stands::Pressed && t.by == Other).for_each(|t| t.stands = stands);
+        let said = door::hands_in(&shelf(), KEY, chat, part);
+        let stands = if said.is_ok() { Stands::Handed } else { Stands::TurnedAway };
+        let waits = anew && said.is_ok_and(|heard| heard.is["state"] != "gone");
+        // The same may be handed in twice at a time, and only one of them gets a no.
+        let again = |t: &&mut Thing| (waits && t.stands == Stands::GivenUp) || (stands == Stands::Handed && t.stands == Stands::TurnedAway);
+        everyone.street().those(&mine).filter(|t| t.by == Other && (t.stands == Stands::Pressed || again(t))).for_each(|t| t.stands = stands);
     }
 }
 
@@ -578,6 +587,8 @@ struct Run<'a> {
     waits_to_take_back: bool,
     /// `standing`, when it could last be seen.
     stood: BTreeMap<&'static str, bool>,
+    /// The step that tried something again, if nobody could look since.
+    tried: Option<Step>,
     steps: Vec<Step>,
 }
 
@@ -616,6 +627,7 @@ impl<'a> Run<'a> {
             did: Default::default(),
             waits_to_take_back: false,
             stood: Default::default(),
+            tried: None,
             steps: vec![],
         };
         if plan.service {
@@ -664,15 +676,17 @@ impl<'a> Run<'a> {
     fn waits_now(&self) -> Option<Vec<(String, Out)>> {
         if self.plan.service {
             let mut all: BTreeMap<String, Vec<Out>> = self.lies().into_iter().map(|(chat, lies)| (chat, lies.outs)).collect();
-            if let Some(outbox) = self.outbox().filter(|_| self.plan.may.full + self.plan.may.shut > 0) {
+            if let Some(outbox) = self.outbox().filter(|_| self.plan.may.full + self.plan.may.shut + self.plan.may.spoils > 0) {
                 let sends = outbox.sends.load(Ordering::Relaxed);
-                self.look(|chats| for (chat, c) in chats.iter().filter(|(_, c)| c.unsaved) {
+                self.look(|chats| for (chat, c) in chats.iter().filter(|(_, c)| c.unsaved || self.lay_elsewhere(c)) {
                     let there = all.entry(chat.clone()).or_default();
                     let lay: BTreeSet<String> = there.iter().map(|o| o.id.clone()).collect();
-                    there.retain(|o| !c.gone.contains(&o.id) && !(sends && c.place(&o.id).is_some()) && !c.went.iter().any(|went| went.id == o.id));
+                    there.retain(|o| !c.gone.contains_key(&o.id) && !(sends && c.place(&o.id).is_some()) && !c.went.iter().any(|went| went.id == o.id));
                     // What lay there and doesn't any more others have taken back or sent.
-                    let more = |o: &&Out| if c.there.contains(&o.id) { sends && lay.contains(&o.id) } else { sends || !lay.contains(&o.id) };
-                    let more: Vec<Out> = c.outs.iter().filter(more).cloned().collect();
+                    let more = |o: &&Out| if c.there.contains(&o.id) && !self.lay_elsewhere(c) { sends && lay.contains(&o.id) } else { sends || !lay.contains(&o.id) };
+                    // The window hears in a moment what has become of these in the new file.
+                    let over = |o: &&Out| self.lay_elsewhere(c) && matches!(shelf().knows_of(&o.id), Ok(Some(Known::Went(_) | Known::Back)));
+                    let more: Vec<Out> = c.outs.iter().filter(more).filter(|o| !over(o)).cloned().collect();
                     there.splice(0..0, more);
                 })?;
             }
@@ -1005,6 +1019,12 @@ impl<'a> Run<'a> {
             steps.push(Shut);
         }
         drop(street);
+        // What a program hears in this very moment may be wrong by then, and can't be right.
+        let knows = || self.came.as_ref().is_some_and(|(_, parts)| !matches!(shelf().knows_of(&parts[0].id), Ok(None)));
+        let hears = [Doubt, Undo, Retry].iter().any(|who| self.who.contains_key(who)) || (may.spoils > 0 && self.who.contains_key(&Other) && self.world.within(knows));
+        if may.spoils > 0 && !hears && self.look(|_| ()).is_some() {
+            steps.push(Spoils);
+        }
         if (may.patience > 0 || may.sleep > 0) && self.look(|chats| chats.values().flat_map(|c| &c.outs).any(|o| o.failed.is_none())).unwrap_or(false) {
             steps.extend([(may.patience, Patience), (may.sleep, Sleep)].into_iter().filter(|(may, _)| *may > 0).map(|(_, step)| step));
         }
@@ -1041,12 +1061,14 @@ impl<'a> Run<'a> {
         let said: Option<BTreeSet<_>> = self.plan.service.then(|| self.everyone.street().window.values().flat_map(|(_, outs)| outs).filter(|o| o["failed"].is_string()).flat_map(names).collect());
         let again = self.tries_again(step);
         self.does(step);
-        self.stood = self.standing().unwrap_or_else(|| before.clone());
-        if again {
-            self.tried_again(&before, step);
+        let as_before = self.stands_now(&before, again.then_some(step));
+        // A new file doesn't know it, so there it goes if its program hands it in once more.
+        let handed_in_anew = |n: &str| self.world.broken().0 > 0 && self.everyone.street().things[n].by == Other;
+        if !as_before {
+            // It was tried again, so it goes.
         } else if self.everyone.street().excused {
             // The disk was full when it was given up, and Corvy ended all the same.
-        } else if let Some(n) = before.iter().find(|(n, failed)| **failed && said.as_ref().is_none_or(|said| said.contains(*n)) && self.stood.get(*n) == Some(&false)).map(|(n, _)| n) {
+        } else if let Some(n) = before.iter().filter(|(n, _)| !handed_in_anew(n)).find(|(n, failed)| **failed && said.as_ref().is_none_or(|said| said.contains(*n)) && self.stood.get(*n) == Some(&false)).map(|(n, _)| n) {
             self.everyone.wrong(format!("{n} was said to be not sent, and goes all the same"));
         }
         self.came_in_order(got, &before);
@@ -1063,10 +1085,20 @@ impl<'a> Run<'a> {
         }
         let (before, again) = (std::mem::take(&mut self.stood), self.tries_again(step));
         self.does(step);
-        self.stood = self.standing().unwrap_or_else(|| before.clone());
-        if again {
-            self.tried_again(&before, step);
+        self.stands_now(&before, again.then_some(step));
+    }
+
+    /// Says whether nothing was tried again.
+    fn stands_now(&mut self, before: &BTreeMap<&'static str, bool>, again: Option<Step>) -> bool {
+        let (stands, again) = (self.standing(), again.or(self.tried.take()));
+        if stands.is_none() {
+            self.tried = again;
         }
+        self.stood = stands.unwrap_or_else(|| before.clone());
+        if let Some(step) = again {
+            self.tried_again(before, step);
+        }
+        again.is_none()
     }
 
     /// The window is at it, and what it does last is that.
@@ -1076,7 +1108,11 @@ impl<'a> Run<'a> {
     }
 
     fn does(&mut self, step: Step) {
+        let late = self.world.broken().2;
         self.goes_through(step);
+        if late && !self.world.broken().2 {
+            self.broke();
+        }
         if self.plan.may.full + self.plan.may.shut == 0 || !self.world.is_free(WINDOW) {
             return;
         }
@@ -1138,7 +1174,7 @@ impl<'a> Run<'a> {
                 self.came = Some((chat, parts.clone()));
                 if self.plan.service {
                     let everyone = self.everyone.clone();
-                    self.sets_out(Other, move || door_takes(&everyone, chat, parts));
+                    self.sets_out(Other, move || door_takes(&everyone, chat, parts, false));
                 } else {
                     self.calls_post(Other, chat, parts, None);
                 }
@@ -1156,7 +1192,8 @@ impl<'a> Run<'a> {
                     self.everyone.street().those(&mine).for_each(|t| t.slept = self.slept);
                 }
                 let everyone = self.everyone.clone();
-                self.sets_out(Doubt, move || door_takes(&everyone, chat, parts));
+                let anew = self.world.broken().0 > 0;
+                self.sets_out(Doubt, move || door_takes(&everyone, chat, parts, anew));
             }
             Undoes => {
                 self.may.undo -= 1;
@@ -1293,6 +1330,13 @@ impl<'a> Run<'a> {
                 self.may.shut -= u8::from(self.shut);
                 self.world.shut(self.shut);
             }
+            Spoils => {
+                self.may.spoils -= 1;
+                self.may.undo = 0; // whether it went out before, only the broken one knew
+                self.world.spoils();
+                (self.written, self.wrote) = (self.world.file(turns::SHELF), false);
+                self.broke();
+            }
             Crash | CrashAndLater => self.crashes(step == CrashAndLater),
             // What it waits for while it quits is `quit`. Here it is gone at once.
             Close => {
@@ -1389,7 +1433,8 @@ impl<'a> Run<'a> {
         self.sets_out(Window, move || {
             let said = outbox.take_back(chat, id, seen["text"].as_str().unwrap_or_default());
             let street = &mut *everyone.street();
-            for thing in street.those(&mine).filter(|t| t.stands == Stands::Leaves) {
+            // What a program took back may be there again meanwhile (`Spoils`).
+            for thing in street.those(&mine).filter(|t| t.stands == Stands::Leaves || (t.by == Other && said.is_ok() && t.stands == Stands::Handed)) {
                 thing.stands = if said.is_ok() { Stands::Back } else { Stands::Handed };
                 thing.maybe |= said == Ok(true);
             }
@@ -1430,9 +1475,54 @@ impl<'a> Run<'a> {
         self.met_nobody.retain(|who, _| !which(who));
     }
 
+    /// The file broke, or the last who was still at the broken one is done.
+    fn broke(&mut self) {
+        let mut known: BTreeSet<&'static str> = self.look(|chats| chats.values().flat_map(|c| &c.outs).flat_map(|o| names(&json!(o))).collect()).unwrap_or_default();
+        // What another program took back in this very moment the window didn't hear.
+        self.everyone.street().things.iter_mut().filter(|(n, t)| t.stands == Stands::Back && known.contains(*n)).for_each(|(_, t)| t.stands = Stands::Handed);
+        // A reaction whose key nobody knows any more goes nowhere, as if that had ended.
+        known.remove(THUMB);
+        known.extend(self.lies().iter().flat_map(|(_, lies)| &lies.outs).flat_map(|o| names(&json!(o))));
+        self.is_lost(|n| known.contains(n));
+        // A program hands in again what it heard no end of.
+        let ended = |street: &Street, n: &str| { let t = &street.things[n]; t.by != Other || matches!(t.stands, Stands::GivenUp | Stands::Back) || street.has(n) };
+        let heard_all = |parts: &[Out]| parts.iter().flat_map(|p| names(&json!(p))).any(|n| ended(&self.everyone.street(), n));
+        self.came.take_if(|(_, parts)| heard_all(parts));
+    }
+
+    /// What only the broken file had is lost, and the user hears that something is.
+    fn is_lost(&self, knows: impl Fn(&str) -> bool) {
+        let street = &mut *self.everyone.street();
+        let got: BTreeSet<&str> = street.got.iter().flat_map(|(.., names)| names).map(String::as_str).collect();
+        let lost = |(n, t): &(&&str, &mut Thing)| matches!(t.stands, Stands::Handed | Stands::Leaves) && !knows(n) && !got.contains(**n);
+        street.things.iter_mut().filter(lost).for_each(|(_, t)| t.stands = Stands::GivenUp);
+    }
+
+    /// Whether what the window knows doesn't lie there, as that broke, and the window hasn't
+    /// written it down anew. None while nobody can look into it.
+    fn is_behind(&self) -> Option<bool> {
+        let behind = |c: &Chat| self.lay_elsewhere(c) || (c.unsaved && !c.gone.is_empty());
+        if self.world.broken().0 == 0 { Some(false) } else { self.look(|chats| chats.values().any(behind)) }
+    }
+
+    fn lay_elsewhere(&self, c: &Chat) -> bool {
+        let (broken, unknown, _) = self.world.broken();
+        broken > 0 && (unknown || ![0, broken + 1].contains(&c.file)) && !(c.outs.is_empty() && c.went.is_empty() && c.gone.is_empty())
+    }
+
     /// The window's program is gone, wherever it was.
     fn ends(&mut self) {
+        let behind = self.is_behind() != Some(false);
         self.world.crash(WINDOW);
+        if behind {
+            let left: BTreeSet<&'static str> = self.lies().iter().flat_map(|(_, lies)| &lies.outs).flat_map(|o| names(&json!(o))).collect();
+            self.is_lost(|n| left.contains(n));
+            // Nor does the new file know what was taken back here: if the program that handed it
+            // in does so again, it goes.
+            let street = &mut *self.everyone.street();
+            street.things.values_mut().filter(|t| t.by == Other && t.stands == Stands::Back).for_each(|t| t.stands = Stands::GivenUp);
+            street.excused = true;
+        }
         *self.outbox.lock().unwrap() = None;
         let others = self.plan.service;
         self.forget(|who| !others || !matches!(who, Service | Serves(_) | Finds | Other | Doubt | Undo | Retry | Ending));
@@ -1454,6 +1544,7 @@ impl<'a> Run<'a> {
     /// was written next still stands in the field.
     fn what_is_left(&self) -> bool {
         let next = self.plan.written.get(self.pressed).map_or("", |w| w.words);
+        let broke = self.world.broken().0 > 0;
         let lies = shelf().all().unwrap();
         let queued: Vec<&Out> = lies.iter().flat_map(|(_, lies)| &lies.outs).collect();
         let left: Vec<&str> = queued.iter().flat_map(|o| names(&json!(o))).collect();
@@ -1488,6 +1579,8 @@ impl<'a> Run<'a> {
                 street.wrong.get_or_insert(format!("{name} was handed over, and after a crash it is in the field again"));
             }
             if name.starts_with(VOICE) && !left.contains(name) && street.files.contains_key(*name) {
+                // If the file broke, and Corvy ended before the next one knew of it, nobody does.
+                thing.maybe |= street.excused || broke;
                 if got.contains(*name) && !thing.maybe && thing.stands != Stands::Leaves {
                     street.wrong.get_or_insert(format!("{name} was sent, and after a crash it is in the field again"));
                 }
@@ -1540,14 +1633,21 @@ impl<'a> Run<'a> {
     }
 
     /// What just arrived has overtaken nothing that could go too. Two who write at the
-    /// same time have no order between them.
+    /// same time have no order between them. Nor have those of another program once the file
+    /// broke: the next one knows only what it hands in again.
     fn came_in_order(&self, got: usize, before: &BTreeMap<&'static str, bool>) {
+        if self.everyone.street().got.len() == got {
+            return;
+        }
+        let broke = self.world.broken().0 > 0;
+        // Given up while nobody could look into the window.
+        let failed: BTreeSet<&'static str> = self.lies().iter().flat_map(|(_, lies)| &lies.outs).filter(|o| o.failed.is_some()).flat_map(|o| names(&json!(o))).collect();
         let street = &mut *self.everyone.street();
         for (chat, _, came) in &street.got[got..] {
             for n in came {
-                let Some((place, by)) = street.things.get(n.as_str()).map(|t| (t.place, (t.by, t.ours))) else { continue };
+                let Some((place, by)) = street.things.get(n.as_str()).map(|t| (t.place, (t.by, t.ours))).filter(|(_, (by, _))| !broke || *by != Other) else { continue };
                 let had = |name: &str| street.got.iter().any(|(.., names)| names.iter().any(|n| n == name));
-                let left = street.things.iter().find(|(m, t)| t.chat == *chat && (t.by, t.ours) == by && t.place < place && t.stands == Stands::Handed && before.get(*m) == Some(&false) && !had(m));
+                let left = street.things.iter().find(|(m, t)| t.chat == *chat && (t.by, t.ours) == by && t.place < place && t.stands == Stands::Handed && before.get(*m) == Some(&false) && !failed.contains(*m) && !had(m));
                 if let Some((m, _)) = left {
                     street.wrong.get_or_insert(format!("{n} goes before {m}"));
                 }
@@ -1573,7 +1673,7 @@ impl<'a> Run<'a> {
     }
 
     fn check(&self) {
-        let Some(outs) = self.waits_now() else { return };
+        let (Some(outs), Some(behind)) = (self.waits_now(), self.is_behind()) else { return };
         let there: BTreeSet<&'static str> = outs.iter().flat_map(|(_, o)| names(&json!(o))).collect();
         let lies: Vec<String> = outs.iter().filter(|(_, o)| o.failed.is_some() && !o.unsure).map(|(_, o)| o.id.clone()).collect();
         // What is written down, and what of it would go by itself after a crash: not a
@@ -1592,21 +1692,23 @@ impl<'a> Run<'a> {
             let (got, waits) = (street.has(n), there.contains(n));
             match thing.stands {
                 Stands::Handed if !got && !waits => wrong.push(format!("{n} is lost")),
-                Stands::Handed if !got && !written.contains(n) && !street.warned[0] => wrong.push(format!("{n} isn't written down, and nobody said so")),
+                Stands::Handed if !got && !written.contains(n) && !street.warned[0] && !behind => wrong.push(format!("{n} isn't written down, and nobody said so")),
                 Stands::Back if waits => wrong.push(format!("{n} was taken back and still waits")),
-                Stands::Back if goes.contains(n) && !street.warned[1] => wrong.push(format!("{n} was taken back and is still written down, and nobody said so")),
+                Stands::Back if goes.contains(n) && !street.warned[1] && !behind => wrong.push(format!("{n} was taken back and is still written down, and nobody said so")),
                 Stands::Back if got && !thing.maybe => wrong.push(format!("{n} was taken back, and nobody said that it may have arrived")),
                 _ => {}
             }
         }
-        wrong.extend(lies.iter().filter(|_| !street.excused).filter(|id| street.got.iter().any(|(_, known, _)| known == *id)).map(|id| format!("{id} is said to be not sent, and it was")));
+        // Until the window has looked into the next file, it shows what it knew.
+        wrong.extend(lies.iter().filter(|_| !street.excused && !behind).filter(|id| street.got.iter().any(|(_, known, _)| known == *id)).map(|id| format!("{id} is said to be not sent, and it was")));
         // What the other program hears is never better or worse than it is.
         let heard = if self.plan.service { self.world.within(|| turns::shelf::all_heard(Path::new(turns::SHELF))) } else { Default::default() };
+        let broken = self.world.broken().0 > 0;
         for (id, heard) in &heard {
             let (got, state) = (street.got.iter().any(|(_, known, _)| known == id), heard.is["state"].as_str().unwrap_or_default());
             match state {
                 "sent" if !got => wrong.push(format!("its program hears that {id} was sent, and it wasn't")),
-                "failed" | "asks" | "gone" if got && heard.is["unsure"] != true => wrong.push(format!("its program hears that {id} wasn't sent, and it was")),
+                "failed" | "asks" | "gone" if got && heard.is["unsure"] != true && !(broken && (street.excused || behind)) => wrong.push(format!("its program hears that {id} wasn't sent, and it was")),
                 "sent" | "failed" | "asks" | "gone" | "waits" => {}
                 _ => wrong.push(format!("its program hears nothing of {id}")),
             }
@@ -1630,7 +1732,8 @@ impl<'a> Run<'a> {
                 (!chats.values().any(|c| c.unsaved)).then(|| all.collect::<Vec<_>>())
             });
             let hears = self.who.get(if program == WINDOW { &Role } else { &Service }).is_some_and(|n| matches!(self.world.at(*n), At::Hears { .. }));
-            if hears && known.flatten().is_some_and(|known| known != there) {
+            // That what lies there is broken shows once somebody wants to read it.
+            if hears && !self.world.broken().1 && known.flatten().is_some_and(|known| known != there) {
                 self.everyone.wrong(format!("{} doesn't know what others have written down", ["the window", "who sends without it"][program]));
             }
         }
@@ -1638,7 +1741,8 @@ impl<'a> Run<'a> {
             let sends = self.world.locked().iter().any(|(at, _)| at.ends_with("sending.lock"));
             // What waits for its files holds up those behind it.
             let mut firsts = BTreeMap::new();
-            self.waits_now().unwrap().into_iter().filter(|(_, o)| o.failed.is_none()).for_each(|(chat, o)| { firsts.entry(chat).or_insert(o); });
+            let waits: Vec<(String, Out)> = self.waits_now().unwrap().into_iter().filter(|(_, o)| o.failed.is_none()).collect();
+            waits.iter().for_each(|(chat, o)| { firsts.entry(chat).or_insert(o); });
             // Only the window can make a recording ready: until one opens it may wait, while
             // it is still new.
             let left = |o: &Out| self.closed() && o.content.is_none() && self.world.within(|| o.missed()) < PACE.young && o.file.as_ref().is_some_and(|f| f.name.starts_with(VOICE));
@@ -1756,7 +1860,7 @@ impl<'a> Run<'a> {
             (who, mine, chats, disk),
             (got, window, things, &street.field, &street.files, &street.maybe, street.warned, street.excused),
             (self.may, self.pressed, self.others, self.typed, self.places.keys().collect::<Vec<_>>(), last, (self.full, self.shut, self.wrote)),
-            (self.world.locked(), self.closed(), self.came.is_some()),
+            (self.tried.is_some(), self.world.locked(), self.closed(), self.came.is_some()),
             (&street.ended, &street.released, street.logins, &street.forgotten),
         ))
     }
@@ -1781,7 +1885,7 @@ impl<'a> Run<'a> {
             let outs: Vec<u64> = c.outs.iter().map(mark_of_out).collect();
             let went: Vec<_> = c.went.iter().map(|o| (o.id.clone(), o.event.as_ref().is_some_and(|(_, when)| when.elapsed() < RECENT))).collect();
             let told: Vec<u64> = c.told.as_array().into_iter().flatten().map(mark_of_shown).collect();
-            mark((chat, outs, went, told, &c.known, &c.gone, c.works, c.unsaved, (c.mine.keys().collect::<Vec<_>>(), c.read, c.unsaved.then_some(&c.there)), c.tries == 0))
+            mark((chat, outs, went, told, &c.known, c.gone.keys().collect::<Vec<_>>(), c.works, (c.unsaved, self.lay_elsewhere(c)), (c.mine.keys().collect::<Vec<_>>(), c.read, c.unsaved.then_some(&c.there)), c.tries == 0))
         };
         mark(chats.iter().map(one).collect::<Vec<_>>())
     }
@@ -1792,7 +1896,7 @@ impl<'a> Run<'a> {
             mark((chat, &field.text, &field.reply_to, outs.iter().map(mark_of_out).collect::<Vec<_>>(), went.iter().map(|o| &o.id).collect::<Vec<_>>()))
         };
         let lies = self.lies();
-        self.world.within(|| mark(lies.iter().map(one).collect::<Vec<_>>()))
+        self.world.within(|| mark((self.world.broken(), lies.iter().map(one).collect::<Vec<_>>())))
     }
 
     fn lies(&self) -> Vec<(String, Lies)> {
@@ -2042,10 +2146,14 @@ fn plan(asked: &str) -> Plan {
         trouble: many("trouble"), crash: many("crash"), back: many("back"), anew: many("anew"), again: many("again"),
         patience: many("patience"), sleep: many("sleep"), twice: many("twice"), full: many("full"), shut: many("shut"), quit: many("quit"),
         close: many("close"), dies: many("dies"), doubt: many("doubt"), undo: many("undo"), retry: many("retry"), finds: many("finds"),
-        ends: many("ends"), login: many("login"),
+        ends: many("ends"), login: many("login"), spoils: many("spoils"),
     };
     let (written, others): (Vec<_>, Vec<_>) = (written.collect(), others.collect());
     assert!(many("service") == 0 || others.iter().all(|w| w.files.is_empty()), "no files come through the door yet");
+    assert!(many("close") == 0 || many("service") == 1, "nobody would go on");
+    assert!(many("typed") == 0 || many("full") == 0, "it is the page that tries again to write a draft down (reply.js)");
+    assert!(many("spoils") == 0 || many("typed") == 0, "it is the page that writes a draft down anew (reply.js)");
+    assert!(many("spoils") == 0 || many("login") == 0, "with which login another program tried it only the broken one knew");
     Plan { written, others, may, typed: many("typed") > 0, fine: many("fine") > 0, service: many("service") > 0, away: many("away") > 0 }
 }
 
@@ -2083,8 +2191,12 @@ const KEYS: [&str; 7] = [
 /// Corvy gets a new login on its server.
 const LOGINS: [&str; 4] = ["hi login trouble again", "hi ho login trouble again again", "voice login trouble back anew", "service too login trouble retry"];
 const ONE_FOR_THE_OTHER: [&str; 3] = ["service hi close", "service away too", "service away later"];
+/// What is written down breaks, and another file takes its place.
+const BROKEN: [&str; 7] = [
+    "hi spoils back", "hi spoils trouble crash", "hi spoils full back", "voice spoils back", "service too spoils ends", "service too spoils back doubt", "service hi too spoils",
+];
 /// Too many orders to go through all of them.
-const MIXED: [&str; 14] = [
+const MIXED: [&str; 16] = [
     "hi picture song voice yo later ho trouble trouble trouble trouble trouble crash crash back back back anew anew again again again patience sleep twice",
     "hi voice ho broken song trouble trouble trouble back back anew anew again again patience crash",
     "typed hi ho hey yo trouble trouble trouble crash crash back back anew anew again again",
@@ -2099,6 +2211,8 @@ const MIXED: [&str; 14] = [
     "service away too hi close full shut dies trouble undo back again doubt finds",
     "service hi too thumb yo close dies ends full shut trouble trouble undo retry doubt again again",
     "service away too hi voice thumb close dies ends login trouble trouble trouble retry again back finds finds",
+    "service hi ho too spoils spoils back anew trouble trouble close dies doubt undo retry again",
+    "service hi too yo spoils full back anew again close trouble trouble doubt",
 ];
 
 #[test]
@@ -2134,6 +2248,11 @@ fn with_another_login_nothing_goes_twice_unless_the_user_wants_it_in_every_order
 #[test]
 fn one_program_goes_on_where_the_other_has_ended_in_every_order() {
     holds_in_every_order(&ONE_FOR_THE_OTHER);
+}
+
+#[test]
+fn what_waits_goes_into_the_next_file_when_one_breaks_in_every_order() {
+    holds_in_every_order(&BROKEN);
 }
 
 #[test]
@@ -2244,5 +2363,17 @@ fn only_the_words_go_if_the_user_saw_that_the_file_is_gone() {
     stays_right("song trouble crash again fine", &[
         Press, Goes(Window, Well), Goes(Window, Well), Goes(ADA, Well), Goes(ADA, Mistake), Goes(ADA, Well), Crash,
         Goes(Start, Well), Goes(Start, Well), Again("1-0"), Goes(Start, Well), Goes(Window, Well), Goes(Window, Well),
+    ]);
+}
+
+/// While the window opened, its program tried one again that stood there as not sent, and it
+/// went. Then the file broke: the window only knew what it had read before that.
+#[test]
+fn what_its_program_may_have_tried_again_is_not_said_to_be_not_sent_when_the_file_breaks() {
+    let (service, sends, window) = (Goes(Service, Well), Goes(Serves("ada"), Well), Goes(Role, Well));
+    stays_right("service too trouble close retry spoils", &[
+        Close, service, TimeUp(Service), Else, service, service, service, service, service, service, sends, service, service, sends, Goes(Serves("ada"), Refuses), sends, service, sends,
+        Retries, Reopen, Goes(Start, Well), Goes(Start, Well), window, Goes(Retry, Well), service, service, sends, sends, sends,
+        Spoils, sends, service, service, sends, service, window, window, window, window,
     ]);
 }

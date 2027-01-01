@@ -91,6 +91,11 @@ struct Inner {
     full: bool,
     /// No thread can read what is written down. The test itself can.
     shut: bool,
+    /// How many files have broken, and whether nobody has found that out yet.
+    broken: u32,
+    unknown: bool,
+    /// Who was at one when it broke, by the number of their lock, and which one that was.
+    late: Option<(usize, u32)>,
     /// Stops in the middle of writing something down as well.
     fine: bool,
     panicked: Option<String>,
@@ -277,6 +282,25 @@ impl World {
         self.inner().shut = shut;
     }
 
+    /// What is written down is broken, and nothing of it can be read any more. The first
+    /// who wants to finds that out, and another file takes its place.
+    pub fn spoils(&self) {
+        let mut inner = self.inner();
+        if inner.is_late().is_none() {
+            let n = inner.broken + 1;
+            inner.late = inner.locked.iter().find(|(at, ..)| at == Path::new(SHELF)).map(|(.., lock)| (*lock, n));
+        }
+        (inner.broken, inner.unknown) = (inner.broken + 1, true);
+        shelf::begins_anew(&mut inner.files);
+    }
+
+    /// How many files have broken; whether nobody knows that yet, and whether somebody is
+    /// still at a broken one.
+    pub fn broken(&self) -> (u32, bool, bool) {
+        let inner = self.inner();
+        (inner.broken, inner.unknown, inner.is_late().is_some())
+    }
+
     /// This thread stands at `at` until the test lets it go on.
     fn stop(&self, n: usize, at: At) -> Go {
         let yields = {
@@ -295,6 +319,12 @@ impl World {
 }
 
 impl Inner {
+    /// Which program is still at a file that broke meanwhile, and at which one.
+    fn is_late(&self) -> Option<(usize, u32)> {
+        let (lock, file) = self.late?;
+        self.locked.iter().find(|(.., n)| *n == lock).map(|(_, program, ..)| (*program, file))
+    }
+
     /// Whether somebody could have this file now.
     fn is_free(&self, at: &Path, how: For) -> bool {
         self.locked.iter().all(|(file, _, by, _)| file != at || (how == For::All && *by == For::All))
@@ -553,7 +583,39 @@ pub mod shelf {
             me.world.inner().failed += 1;
             bail!("it can't be read");
         }
+        if me.n.is_some() && std::mem::take(&mut me.world.inner().unknown) {
+            me.world.inner().failed += 1;
+            me.wrote(); // the others hear of the new one
+            bail!("it is broken");
+        }
         Ok(me.world.inner().files.get(at).map(|bytes| serde_json::from_slice(bytes)).transpose()?.unwrap_or_default())
+    }
+
+    /// The user lets the same programs in again.
+    pub fn begins_anew(files: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        for lies in files.values_mut() {
+            let All { programs, .. } = serde_json::from_slice(lies).unwrap();
+            *lies = serde_json::to_vec(&All { programs, ..Default::default() }).unwrap();
+        }
+    }
+
+    /// In the how manieth file all of this lies.
+    pub fn file() -> u32 {
+        let me = me().expect("it is a world");
+        let inner = me.world.inner();
+        inner.is_late().filter(|(program, _)| *program == me.program).map_or(inner.broken + 1, |(_, file)| file)
+    }
+
+    /// Whoever was at a file when it broke has changed nothing in the one that took its
+    /// place, and hears so if that is there already.
+    fn is_late(me: &Me) -> Result<bool> {
+        let mut inner = me.world.inner();
+        let late = inner.is_late().is_some();
+        if late && !inner.unknown {
+            inner.failed += 1;
+            bail!("another one has taken its place");
+        }
+        Ok(late)
     }
 
     pub fn all(at: &Path) -> Result<Vec<(String, Lies)>> {
@@ -582,7 +644,7 @@ pub mod shelf {
         if me.world.inner().fine {
             stop("writes it down");
         }
-        if changed {
+        if !is_late(&me)? && changed {
             if me.world.inner().full {
                 me.world.inner().failed += 1;
                 bail!("the disk is full");
@@ -646,14 +708,16 @@ pub mod shelf {
             let heard: BTreeMap<_, _> = asked.iter().filter_map(|id| Some((id.to_string(), all.heard.get(*id)?.clone()))).collect();
             let mut lies = Lies { known, heard: heard.clone(), ..before.clone() };
             let done = how(&mut lies);
-            lies.known.clear();
+            let back: Vec<_> = lies.back(&before).cloned().collect();
+            let said = lies.said(&before);
+            (lies.known, lies.had) = Default::default();
             let theirs: Vec<_> = std::mem::take(&mut lies.heard).into_iter().filter(|(id, now)| heard[id] != *now).collect();
-            if lies == before && theirs.is_empty() {
+            if lies == before && theirs.is_empty() && back.is_empty() {
                 all.chats.insert(chat.into(), lies);
                 return (done, false);
             }
-            for (id, is) in lies.said(&before) {
-                let out = lies.outs.iter().chain(&lies.went).chain(&before.outs).find(|o| o.id == id).expect("it is one of these");
+            for (id, is) in said {
+                let out = lies.outs.iter().chain(&lies.went).chain(&back).find(|o| o.id == id).expect("it is one of these");
                 let by = who(out.by.as_deref().unwrap_or_default());
                 let new = Heard { by, chat: chat.into(), sum: out.sum.clone(), v: 0, is: Default::default(), seen: 0, leaves: None };
                 all.says(&id, new, is);
@@ -662,8 +726,8 @@ pub mod shelf {
                 all.says(&id, now.clone(), now.is.clone());
                 all.heard.entry(id).and_modify(|heard| heard.leaves = now.leaves);
             }
-            for out in before.outs.iter().filter(|out| lies.outs.iter().all(|o| o.id != out.id)) {
-                all.over.insert(out.id.clone(), Known::Back);
+            for out in back {
+                all.over.insert(out.id, Known::Back);
             }
             for out in &lies.went {
                 all.over.insert(out.id.clone(), Known::Went(out.event.as_ref().map(|(event, _)| event.clone()).unwrap_or_default()));
@@ -691,7 +755,9 @@ pub mod shelf {
         let me = me().expect("it is a world");
         let _alone = me.locks(at, For::One, true, TURNS);
         what_lies(&me, at)?;
-        Ok(f())
+        let done = f();
+        is_late(&me)?;
+        Ok(done)
     }
 
     pub fn stir(at: &Path) -> Result<()> {
