@@ -58,6 +58,10 @@ Corvy.app/Contents
   So nothing keeps running after the
   app is deleted, and Homebrew needs no `uninstall launchctl:`, which would also
   run at every upgrade.
+- **A config that needs a new line** gets it after an update too, from the same `renewal`:
+  the indexer writes it once every service runs and nobody is connecting an account, and
+  asks that service to end, so launchd starts it with the new line. What happens meanwhile
+  waits on the server and at the network.
 - **After an update** the indexer, started from the new version, looks once whether
   every service runs with it and notes in `app.json` which don't; the window says so,
   and looks again each time it is opened (`setup/update.rs`). There is no way back to
@@ -74,11 +78,11 @@ Corvy.app/Contents
   same labels, chats and logins, only the programs are the app's.
   - It begins only if every service runs, nobody is connecting an account, the app's
     programs open and none is older than what runs, and the disk has 1 GB free.
-  - Two configs change by a line, the rest of them stays (`renewal` in `setup.rs`): the
-    server takes files up to 200 MB, and WhatsApp's bridge no longer asks the phone for
-    each old file while it copies chats.
+  - Each config changes by a line, the rest stays (`renewal` in `setup.rs`): the server
+    takes files up to 200 MB, the bridges say what became of a message, and WhatsApp's no
+    longer asks the phone for each old file while it copies chats.
   - `before-app` in the data folder keeps the way back: the launchd files, the
-    `inbox` and those two configs of before, and a copy of the databases, each made
+    `inbox` and those configs of before, and a copy of the databases, each made
     while its service is stopped (a clone on APFS, so without space or waiting). The
     copy is readable for the user only and is deleted after 14 days. The window says
     nothing about it, nor about the move itself: nobody has to do anything.
@@ -269,6 +273,17 @@ notice. The indexer then takes the reaction out again, or puts back the one that
 couldn't be taken back; `reactions_over` keeps those for a day for that. Notices
 from anyone else do nothing.
 Details and sources: [research](research/2026-12-29-reactions.md).
+
+How far a message of yours got comes in two ways (`marks.rs`). A read mark (`m.receipt`)
+says up to which message someone has read a chat; the newest of each person is in `marks`.
+What a bridge says about one message (`com.beeper.message_send_status`: sent, delivered,
+failed) is in `arrivals`. Neither is a message: nothing in `events`, no chat's time, no
+count of unread ones and no place in the list changes for it. From both the window gets
+`got` with each message of yours, and in a group how many have read it, counting only who
+was in it by then (`members.since`). Where nobody said anything there is no `got`: a
+message from before, or a network that knows only "sent". Agents don't get it. An index
+from before asks once for the marks of every chat, 40 chats a round.
+What each network tells: [research](research/2027-01-01-sent-delivered-read.md).
 
 A **place** in a message is its coordinates in `events.geo`, checked once
 (`place.rs`), and the name and address the bridge wrote into its text. Agents get it

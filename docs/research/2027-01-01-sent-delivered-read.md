@@ -1,0 +1,95 @@
+# Sent, delivered, read: what each network tells
+
+Date: 2027-01-01. Question: can the window show how far a message got, as WhatsApp does with its ticks? Does that
+information reach this Mac, what does each network leave out, and does anything else change when Corvy reads it?
+
+**Result:** yes. "Read" has always arrived and was thrown away; "sent" and "delivered" arrive once the bridges are told
+to say so (`message_status_events: true`). Both are in the index now (`marks.rs`). Nothing else changes for it: no chat
+moves, counts as unread or comes back, and the window isn't woken more often by read marks than before.
+
+## What each network tells
+
+| | Sent | Delivered | Read, chat of two | Read, group | Failed |
+|---|---|---|---|---|---|
+| WhatsApp | yes | chat of two | yes | yes, by whom | yes |
+| Signal | yes | chat of two | yes | yes, by whom | yes |
+| Facebook | yes | only encrypted chats of two | yes | yes, by whom | yes |
+| Instagram | yes | no | yes | yes, by whom | yes |
+| LinkedIn | yes | no | yes | yes, by whom | yes |
+| Telegram | yes | no | yes | no | yes |
+| Slack | yes | no | no | no | yes |
+
+- **A group never says "delivered".** The bridge library drops it for everything but chats of two
+  (`handleRemoteDeliveryReceipt`).
+- **Who has switched read receipts off** never shows as having read, in WhatsApp and Signal alike. There is no way to
+  tell that from somebody who hasn't looked yet.
+- **When something was read isn't known.** The time in a read mark is when our own server got it: a receipt that was
+  five seconds old came out with the time of its arrival.
+- **Nothing comes for the time before.** Old messages that are copied when an account is connected bring no status.
+- "Played", for voice messages, is dropped by WhatsApp's and Signal's bridge.
+- **Where a network knows only "sent"** (Slack, groups in Telegram) the index doesn't say it: one tick at every message,
+  for ever, would look as if nobody had got it. That a message wasn't sent, it says.
+
+## How it was tried
+
+1. **A server and a bridge of their own, with made-up people:** Tuwunel v2.1.1 and a network that doesn't exist, built
+   on the same bridge library as the real ones (mautrix-go v0.34.0), with our own config. It was told what "happens".
+
+   | What happened | What arrived |
+   |---|---|
+   | sent from Corvy | `SUCCESS`, at once |
+   | delivered | `SUCCESS` with `delivered_to_users` |
+   | read | a read mark of that person at that message |
+   | written on the phone | no "sent", because the message comes from the network; delivered and read as above |
+   | refused by the network | `FAIL_RETRIABLE` with the reason |
+   | in a group | "sent"; deliveries are dropped; one read mark per person |
+   | `notification_count` after any of it | 0 |
+
+2. **An installation from before:** the index was made by the version before, then the new one opened it. The marks from
+   before were there after its first round. Then the bridge stopped, got the new line in its config and started again,
+   and a message sent in between went out and came back as "sent".
+3. **A real account, read only, numbers only:** of the WhatsApp chats of two written in lately more than half had a
+   read mark, and groups of WhatsApp and Signal had some too. Asking the server for the marks of 40 chats at once takes
+   half a second.
+
+## What we make of it
+
+- A read mark says "everything up to here", so one row per person and chat is enough. Time and row of the message it is
+  at decide, as they do for the order in the chat.
+- **In a group only those count who were in it when the message was written.** For an index from before that is known
+  only from the time of their last change of name or picture on; until then the count may be too low, never too high.
+- **Delivered counts more than sent, and sent more than failed:** a bridge gives a message up after a while and the
+  network may take it after all; then `SUCCESS` comes late.
+- **A failed message isn't read** because a later one was.
+- **Without a word from the bridge nothing is claimed.** When a network's bridge spoke for the first time is kept
+  (`status_since:…`); messages from before have no state unless somebody has read them.
+
+## A failure that nobody heard of
+
+Slack, Instagram, Facebook, LinkedIn and Telegram hand some errors on as they are, for example when the network answers
+"500". The bridge then says nothing in the chat, and the message looks as if it had been sent. With the status it is
+known. Tried with the made-up network: an error with a notice gives a notice and `FAIL_RETRIABLE`, a plain one only
+`FAIL_RETRIABLE`.
+
+## Should agents see it?
+
+Not switched on; a proposal. **Yes, for the user's own messages in chats of two:** `got` answers "has she read it?" and
+"did it go out at all?", and "remind me if he hasn't read it by tonight" needs it. In groups only how many, without
+names: who reads when is something about other people, and no task needs it. It follows the switch that keeps a chat
+from agents. Whatever they get, they can't send anything.
+
+## Sources
+
+- mautrix-go v0.34.0: [`bridgev2/portal.go`](https://github.com/mautrix/go/blob/v0.34.0/bridgev2/portal.go)
+  (`handleRemoteDeliveryReceipt`, `handleRemoteReadReceipt`),
+  [`bridgev2/messagestatus.go`](https://github.com/mautrix/go/blob/v0.34.0/bridgev2/messagestatus.go),
+  [`event/beeper.go`](https://github.com/mautrix/go/blob/v0.34.0/event/beeper.go) (the event `com.beeper.message_send_status`)
+- The bridges in the versions of `versions.env`, `pkg/connector`:
+  [WhatsApp](https://github.com/mautrix/whatsapp/blob/v0.2612.0/pkg/connector/handlewhatsapp.go),
+  [Signal](https://github.com/mautrix/signal/blob/v0.2612.0/pkg/connector/handlesignal.go),
+  [Meta](https://github.com/mautrix/meta/blob/v0.2612.0/pkg/connector/handlemeta.go) and its
+  [encrypted chats](https://github.com/mautrix/meta/blob/v0.2612.0/pkg/connector/handlewhatsapp.go),
+  [LinkedIn](https://github.com/mautrix/linkedin/blob/v0.2611.0/pkg/connector/handlelinkedin.go),
+  [Telegram](https://github.com/mautrix/telegram/blob/v0.2612.0/pkg/connector/handletelegram.go) (`updateReadReceipt`),
+  [Slack](https://github.com/mautrix/slack/blob/v0.2612.0/pkg/connector/handleslack.go) (`wrapReadReceipt`: only one's own)
+- Matrix: [receipts](https://spec.matrix.org/latest/client-server-api/#receipts)

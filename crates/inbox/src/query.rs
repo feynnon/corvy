@@ -11,6 +11,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use crate::bridged::{self, split_header};
 use crate::files::Taken;
 use crate::kinds::file_name;
+use crate::marks::Marks;
 use crate::place;
 use crate::store::{Space, Store, FAILED, NEWS_SQL, PRIVATE, WORK};
 use crate::voice::Way;
@@ -458,20 +459,20 @@ impl<'a> Reader<'a> {
     }
 
     fn last_message(&self, room: &str) -> Result<Value> {
-        let row: Option<(String, i64, Option<String>, String, Option<String>, bool)> = self
+        let row: Option<(String, i64, Option<String>, String, Option<String>, bool, String)> = self
             .store
             .db
             .query_row(
                 &format!(
-                    "SELECT e.sender, e.ts, {BODY_SQL}, e.kind, e.file_name, e.redacted FROM events e
+                    "SELECT e.sender, e.ts, {BODY_SQL}, e.kind, e.file_name, e.redacted, e.event_id FROM events e
                      WHERE e.room_id = ?1 AND e.replaces IS NULL AND {} ORDER BY e.ts DESC LIMIT 1",
                     still_says("?2")
                 ),
                 [room, &self.owner],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
             )
             .optional()?;
-        let Some((sender, ts, body, kind, file, redacted)) = row else {
+        let Some((sender, ts, body, kind, file, redacted, id)) = row else {
             return Ok(Value::Null);
         };
         let mut last = json!({
@@ -486,7 +487,20 @@ impl<'a> Reader<'a> {
             last["kind"] = json!(kind);
         }
         last["text"] = json!(one_line(&kind, body, file, 160));
+        if self.pictures && sender == self.owner {
+            Marks::of(self.store, &self.owner, room)?.add_to(&mut last, self.store, &self.owner, &id)?;
+        }
         Ok(last)
+    }
+
+    /// Who has read a message of the user's, by name.
+    pub fn read_by(&self, room: &str, message: &str) -> Result<Vec<Value>> {
+        let at = self.store.db.query_row(
+            "SELECT ts, rowid FROM events WHERE event_id = ?1 AND room_id = ?2",
+            [message, room],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok(Marks::of(self.store, &self.owner, room)?.read_by(at))
     }
 
     pub fn chat_info(&self, room: &str) -> Result<Value> {
@@ -592,9 +606,15 @@ impl<'a> Reader<'a> {
             ids.reverse();
         }
         let members = self.members(room)?;
+        // For the window: how far your messages got is its alone so far.
+        let marks = if self.pictures { Some(Marks::of(self.store, &self.owner, room)?) } else { None };
         let mut messages = Vec::new();
         for id in &ids {
-            messages.push(self.message(&members, id)?);
+            let mut m = self.message(&members, id)?;
+            if let Some(marks) = &marks {
+                marks.add_to(&mut m, self.store, &self.owner, id)?;
+            }
+            messages.push(m);
         }
         let oldest: Option<i64> = match ids.first() {
             Some(id) => Some(self.store.db.query_row("SELECT ts FROM events WHERE event_id = ?1", [id], |r| r.get(0))?),

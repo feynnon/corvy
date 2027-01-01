@@ -668,7 +668,7 @@ fn begin() -> Result<Record> {
     // Never one that names a program in an app: that is no way back.
     for s in services().iter().filter(|s| runs_from_source(s)) {
         write_file(&kept_plist(s), &fs::read_to_string(plist_path(s))?, 0o644)?;
-        if let Some((conf, _)) = renewal(s) {
+        if let Some((conf, _)) = renewal(s).filter(|(f, _)| f.exists()) {
             write_file(&kept_config(s), &fs::read_to_string(conf)?, 0o600)?;
         }
     }

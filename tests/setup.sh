@@ -73,10 +73,21 @@ done
 is "their bridges run" "index mautrix-signal mautrix-whatsapp tuwunel" "$(services)"
 
 before=" $(pids) "
+# As an older version wrote it.
+tells() { sed -n 's/^ *message_status_events: //p' "$data"/bridges/{whatsapp,signal}/config.yaml | xargs; }
+configs="$(shasum "$data"/bridges/{whatsapp,signal}/config.yaml)"
+is "the bridges say what became of a message" "true true" "$(tells)"
+sed -i '' 's/message_status_events: true/message_status_events: false/' "$data"/bridges/{whatsapp,signal}/config.yaml
 put_app
 all_new() { local now; now="$(pids)"; [[ $(wc -w <<<"$now") -eq 4 ]] || return 1; for p in $now; do [[ "$p" == *=[0-9]* && "$before" != *" $p "* ]] || return 1; done; }
 within 60 "a new version of the app: all services start again" all_new
 within 20 "the server answers" server
+told() { [[ "$(shasum "$data"/bridges/{whatsapp,signal}/config.yaml)" == "$configs" ]]; }
+within 90 "… and the bridges' configs get what is new" told
+since() { stat -f %m "$data/bridges/$1/config.yaml"; }
+started() { date -j -f '%a %b %d %T %Y' "$(LC_ALL=C ps -o lstart= -p "$(pid "mautrix-$1")" | xargs)" +%s; }
+again() { local b; for b in whatsapp signal; do (( $(started $b) >= $(since $b) )) || return 1; done; }
+within 30 "… with which they run" again
 
 owner="$(jq -r .device_id "$secrets/owner.json")"
 : > "$secrets/owner.json"

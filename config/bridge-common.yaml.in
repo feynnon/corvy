@@ -23,7 +23,8 @@ bridge:
 matrix:
     federate_rooms: false
     sync_direct_chat_list: true
-    message_status_events: false
+    # So that a message says whether it was sent and delivered (marks.rs).
+    message_status_events: true
     delivery_receipts: false
 analytics:
     token: null

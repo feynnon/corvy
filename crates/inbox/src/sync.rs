@@ -4,7 +4,7 @@ use anyhow::Result;
 use serde_json::Value;
 use std::collections::HashSet;
 
-use crate::{bridged, files};
+use crate::{bridged, files, marks};
 use crate::matrix::{Client, Refused};
 use crate::place;
 use crate::store::{Event, Reaction, Store};
@@ -161,7 +161,7 @@ fn reactions_in(features: &Value) -> (i64, Option<Vec<String>>) {
 
 impl<'a> Indexer<'a> {
     /// Applies a state event (from `state` or the timeline).
-    fn apply_state(&self, room: &str, ev: &Value) -> Result<()> {
+    pub(crate) fn apply_state(&self, room: &str, ev: &Value) -> Result<()> {
         let (Some(ty), Some(key)) = (s(&ev["type"]), s(&ev["state_key"])) else {
             return Ok(());
         };
@@ -179,6 +179,9 @@ impl<'a> Indexer<'a> {
                 let picture = s(&c["avatar_url"]).filter(|u| !u.is_empty());
                 self.store
                     .set_member(room, key, s(&c["displayname"]), s(&c["membership"]), picture)?;
+                if let Some(ts) = ev["origin_server_ts"].as_i64() {
+                    self.store.set_since(room, key, ts)?;
+                }
             }
             "m.bridge" | "uk.half-shot.bridge" => {
                 if let Some(id) = s(&c["protocol"]["id"]) {
@@ -238,8 +241,13 @@ impl<'a> Indexer<'a> {
                 }
                 Ok(true)
             }
+            Some(marks::STATUS) => {
+                self.apply_status(room, ev)?;
+                Ok(true)
+            }
             _ => match message_from(room, ev) {
                 Some(e) => {
+                    self.note_elsewhere(ev)?;
                     let new = self.store.insert_event(&e)?;
                     if new && e.kind == "notice" {
                         self.store.reaction_failed(&e)?;
@@ -292,6 +300,7 @@ impl<'a> Indexer<'a> {
                     known_before = true;
                 }
             }
+            self.apply_marks(room, r)?;
             let limited = r["timeline"]["limited"].as_bool().unwrap_or(false);
             if let Some(prev) = s(&r["timeline"]["prev_batch"]) {
                 if new {
@@ -493,6 +502,9 @@ impl<'a> Indexer<'a> {
         let wait = if since.is_some() { timeout_ms } else { 0 };
         let resp = client.sync(since.as_deref(), wait, FILTER)?;
         let invites = self.apply_sync(&resp)?;
+        if since.is_none() {
+            self.has_all_marks()?;
+        }
         for room in invites {
             if let Err(e) = client.join(&room) {
                 eprintln!("could not join {room}: {e}");
@@ -513,7 +525,8 @@ impl<'a> Indexer<'a> {
         let old = self.renew_old(client, 5);
         // After that: a card that was read isn't renewed any more.
         let cards = if matches!(old, Ok(false)) { self.read_cards(client).map(|()| false) } else { Ok(false) };
-        [("contacts", cards), ("old messages", old)].into_iter().any(|(what, done)| {
+        let read = self.fill_marks(client, 40);
+        [("contacts", cards), ("old messages", old), ("read marks", read)].into_iter().any(|(what, done)| {
             done.unwrap_or_else(|e| {
                 eprintln!("the {what} wait: {e:#}");
                 false

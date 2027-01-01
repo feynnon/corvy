@@ -191,6 +191,7 @@ fn index(once: bool) -> Result<()> {
             ix.round(&client, 0)?;
             while ix.backfill(&client, 50)? {}
             while ix.renew_old(&client, 50)? {}
+            while ix.fill_marks(&client, 40)? {}
             ix.read_cards(&client)?;
             return Ok(());
         }

@@ -47,8 +47,9 @@ within() {  # SECONDS WHAT COMMAND…
   until "$@" >/dev/null 2>&1; do (( SECONDS < end )) || fail "$what"; sleep 1; done
   ok "$what"
 }
-conf="$data/tuwunel/tuwunel.toml" whatsapp="$data/bridges/whatsapp/config.yaml"  # the app changes a line in each
-sums() { (cd "$home" && find data/local-inbox/appservices data/local-inbox/bridges/{signal,slack,facebook,instagram}/config.yaml data/local-inbox/bridges/*/registration.yaml \
+conf="$data/tuwunel/tuwunel.toml"
+bridges() { cat "$data"/bridges/*/config.yaml; }  # the app changes a line in each, and in the server's
+sums() { (cd "$home" && find data/local-inbox/appservices data/local-inbox/bridges/*/registration.yaml \
   data/local-inbox/{settings,agent-access}.json secrets -type f -exec shasum {} + | sort -k2); }
 sql() { sqlite3 -cmd ".timeout 10000" "$@"; }
 # With the columns they had then.
@@ -86,7 +87,7 @@ said() { jq -r '.page.update // "(no word)"' "$top/window.json" 2>/dev/null || e
 as_before() {  # WHAT
   is "$1: the same seven services, from the data folder" "$all 7" "$(services) $(from "$data/bin/")"
   is "… each one once" 7 "$(count)"
-  is "… launchd's files, the program, secrets and configs are the old ones" "$plists $program $sums $config $asks" "$(cat "$agents"/*.plist) $(shasum < "$data/bin/inbox") $(sums) $(cat "$conf") $(cat "$whatsapp")"
+  is "… launchd's files, the program, secrets and configs are the old ones" "$plists $program $sums $config $bridges" "$(cat "$agents"/*.plist) $(shasum < "$data/bin/inbox") $(sums) $(cat "$conf") $(bridges)"
   within 30 "… and they run" all_up
 }
 all_up() {
@@ -160,4 +161,4 @@ is "the command corvy finds the chat" "The «marrows» are ready" "$(found)"
 sums="$(sums)" choices="$(choices)" device="$(matrix GET account/whoami | jq -r .device_id)"
 is "there are choices and logins to lose" "3 ${networks[*]}" "$(wc -l <<<"$choices" | xargs) $(logins)"
 echo $base > "$data/port"
-config="$(cat "$conf")" asks="$(cat "$whatsapp")" plists="$(cat "$agents"/*.plist)" program="$(shasum < "$data/bin/inbox")"
+config="$(cat "$conf")" bridges="$(bridges)" plists="$(cat "$agents"/*.plist)" program="$(shasum < "$data/bin/inbox")"

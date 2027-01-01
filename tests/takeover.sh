@@ -35,9 +35,11 @@ is "the app in Applications takes it over: the same seven services" "$all" "$(se
 is "… all run from the app" "7 0" "$(from "$mine/") $(from "$data/bin/" || true)"
 is "… each one once" 7 "$(count)"
 is "… no first screen that asks for a login" "" "$(jq -r '.page.start // ""' "$top/window.json")"
-is "… secrets, the bridges' configs and settings are as they were" "$sums" "$(sums)"
+is "… secrets, the bridges' registrations and settings are as they were" "$sums" "$(sums)"
 is "… the server's config has lost nothing and lets larger files through" "$config 200 MiB" "$(head -n "$(wc -l <<<"$config")" "$conf") $(largest_file)"
-is "… WhatsApp's bridge asks the phone for no old files, the rest of its config is the same" "< auto_request_media: true > auto_request_media: false" "$(diff <(cat <<<"$asks") "$whatsapp" | grep '^[<>]' | xargs -L 1 | paste -sd ' ' -)"
+is "… WhatsApp's bridge asks the phone for no old files, each says what became of a message, the rest of their configs is the same" \
+  "1 < auto_request_media: true 5 < message_status_events: false 1 > auto_request_media: false 5 > message_status_events: true" \
+  "$(diff <(cat <<<"$bridges") <(bridges) | grep '^[<>]' | xargs -L 1 | LC_ALL=C sort | uniq -c | xargs)"
 is "… the command corvy finds the chat, with the app's program" "The «marrows» are ready $mine/Contents/Helpers/inbox" "$(found) $(realpath "$corvy")"
 is "… what the bridges know is still there" "${networks[*]}" "$(logins)"
 is "… settled, muted and Work are still there" "$choices" "$(choices)"

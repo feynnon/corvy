@@ -29,6 +29,7 @@ docs/design.md how it looks and speaks.
 | `crates/inbox/src/voice.rs`, `sound.rs` | which format each network takes as a voice message, and turning a recording into it |
 | `crates/inbox/src/passing.rs` | whether a message's file can go on into another chat, and which chats don't take it |
 | `crates/inbox/src/bridged.rs` | what a bridge's line stands for: a photo that didn't come, a poll, a comment, a contact |
+| `crates/inbox/src/marks.rs` | how far what you wrote got: sent, delivered, read; what nobody said isn't claimed ([what each network tells](docs/research/2027-01-01-sent-delivered-read.md)) |
 | `crates/inbox/src/watch.rs` | tells the window when the index changes |
 | `crates/inbox/src/says.rs` | the word Rust gives the window if something didn't work, and the log with what was behind it |
 | `crates/inbox/src/typing.rs` | who is typing, from the server straight to the window: never in the index |

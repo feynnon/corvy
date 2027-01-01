@@ -50,7 +50,23 @@ CREATE TABLE IF NOT EXISTS members (
   membership TEXT,
   -- Their picture (mxc://…); NULL if there is none or they don't show it.
   avatar TEXT,
+  -- When they came in (ms), or a later time at which they were there already.
+  since INTEGER,
   PRIMARY KEY (room_id, user_id)
+);
+
+-- Up to which message someone else has read a chat (marks.rs).
+CREATE TABLE IF NOT EXISTS marks (
+  room_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  event_id TEXT NOT NULL,
+  PRIMARY KEY (room_id, user_id)
+);
+
+-- How far a message of yours got, as its bridge says (`Got` in marks.rs).
+CREATE TABLE IF NOT EXISTS arrivals (
+  event_id TEXT PRIMARY KEY,
+  got INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS events (
@@ -348,6 +364,7 @@ fn add_missing(db: &Connection) -> Result<()> {
     if has(db, "raw")?
         && has(db, "shown")?
         && has_in(db, "members", "avatar")?
+        && has_in(db, "members", "since")?
         && has_in(db, "rooms", "muted")?
         && has_in(db, "rooms", "reactions_only")?
         && has_in(db, "rooms", "files_taken")?
@@ -380,6 +397,9 @@ fn add_missing(db: &Connection) -> Result<()> {
     }
     if !has_in(&tx, "members", "avatar")? {
         tx.execute_batch("ALTER TABLE members ADD COLUMN avatar TEXT;")?;
+    }
+    if !has_in(&tx, "members", "since")? {
+        tx.execute_batch("ALTER TABLE members ADD COLUMN since INTEGER;")?;
     }
     if !has_in(&tx, "rooms", "muted")? {
         tx.execute_batch("ALTER TABLE rooms ADD COLUMN muted INTEGER NOT NULL DEFAULT 0;")?;
@@ -535,8 +555,19 @@ impl Store {
                display_name = COALESCE(excluded.display_name, members.display_name),
                membership = excluded.membership,
                avatar = CASE excluded.membership WHEN 'join' THEN excluded.avatar
-                 ELSE COALESCE(excluded.avatar, members.avatar) END",
+                 ELSE COALESCE(excluded.avatar, members.avatar) END,
+               since = CASE excluded.membership WHEN 'join' THEN members.since END",
             params![room, user, name, membership, avatar],
+        )?;
+        Ok(())
+    }
+
+    /// When someone who is in a room said so. They say it again with each new name or
+    /// picture; the first time counts, until they leave.
+    pub fn set_since(&self, room: &str, user: &str, ts: i64) -> Result<()> {
+        self.db.execute(
+            "UPDATE members SET since = ?3 WHERE room_id = ?1 AND user_id = ?2 AND since IS NULL AND membership = 'join'",
+            params![room, user, ts],
         )?;
         Ok(())
     }
