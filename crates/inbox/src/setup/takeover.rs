@@ -669,8 +669,8 @@ fn go_on(record: &mut Record, start: &[&str], say: &dyn Fn(Step)) -> Result<()> 
         bail!(did_not_start(&late));
     }
     if config::app_bundle().is_none() {
-        // Somebody has put it into the Trash meanwhile, and what runs is from before.
-        bail!("the app is gone");
+        // What runs is from before.
+        bail!("Corvy isn't in the Applications folder any more");
     }
     if record.version != this_app() {
         // Another one has taken its place meanwhile, and what had moved before runs on

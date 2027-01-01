@@ -51,6 +51,7 @@ const WORDS = {
   'not-connected': ['logging in was called off', 'click Try again', 'Not connected.'],
   'scan': ['a window with a code opens', 'scan it', 'Scan the code in the window that opens. On your phone: {net} → Settings → Linked devices → {link}.'],
   'log-in': ['a window to log in opens', 'log in there', 'Log in to {net} in the window that opens.'],
+  'open-again': ['you clicked Connect, and meanwhile everything was deleted from this Mac', 'quit and open it again', 'That didn’t work. Quit Corvy and open it again.'],
   'log-in-failed': ['logging in didn’t work', 'click Try again', 'Logging in didn’t work.'],
   'first-chats': ['the first network is connected', 'look at the chats, or connect more', 'The first chats arrive within minutes.'],
 
@@ -313,6 +314,7 @@ const SAID_ELSEWHERE = {
   'Corvy can\'t get at your chats on this Mac, because their password is missing or wrong. Nothing is lost: put {file} back from a backup, then try again.': 'password-missing',
   'Corvy is being set up already': 'getting-ready-already',
   'An account is being connected right now. Try again when that is done.': 'log-in-first',
+  'Corvy was deleted from this Mac. Open the app to set it up again.': 'open-again',
   'The app could not take over what runs on this Mac: the disk is nearly full ({free} MB are free, it takes {needs}). Everything goes on as before.': 'room-needed',
   'The app could not take over what runs on this Mac: not everything is running there ({names}). Everything goes on as before.': runs,
   'The app could not take over what runs on this Mac: {why}. Everything goes on as before.': '',
