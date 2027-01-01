@@ -179,8 +179,30 @@ doesn't have it:
 
 Each has a test that failed before.
 
-Left for later: if a program hangs in the middle of a step, it holds the whole file, and each request waits for it, a window
-that opens about 20 seconds. Nothing is lost by it.
+Left for later:
+
+- If a program hangs in the middle of a step, it holds the whole file, and each request waits for it, a window that opens
+  about 20 seconds. Nothing is lost by it.
+- That a voice message may have arrived is forgotten if it was taken back on a full disk and Corvy is then closed, or if the
+  file breaks in the moment it goes and Corvy ends before the next one knows of it. Sent again it has the same number.
+
+## When the file breaks
+
+Date: 2027-01-01. A third look at the same code asked what becomes of everything else when `outbox.sqlite` breaks while a
+window is open: only the chat in which something happened next was written into the file that takes its place. So that is a
+step now, too. New word: `spoils`. Everything in the file is gone at once, also in the middle of somebody's step, and the
+first who reads hears that it is broken. What must hold as well:
+
+18. What the user wrote and the window knows is in the next file as soon as the window hears of it, in all chats.
+19. What is known to have gone, or was taken back, goes into the next file with its number: nothing goes twice.
+20. What another program may have been sending in that moment, or its own program may have tried again, is never called not
+    sent without "it may have arrived". What others had handed in goes only if the user says so, or if they hand it in again.
+
+What turned up in the repair, before it was in use: the program that always runs also said of what waited there that it was
+taken back. What had been tried again while the window opened was called not sent, and it was. Most alarms were mistakes of
+this check: above all it let a step that had begun in the broken file write into the next one, which SQLite can't do.
+
+Seven plans with it go through all orders with each check, 18 did once (72,000 states), and 15 long ones held 20,000 times each.
 
 ### What no order could show
 
@@ -235,6 +257,36 @@ Built in one at a time, tests run, taken out again:
 ³ The next line that asks, before it goes, catches it: it isn't sent, only the reason says that the Mac slept.
 
 Each of the eleven repairs was taken out again as well: its own test fails.
+
+### Once more, with two programs and the door
+
+Date: 2027-01-01. The same for everything that came since: 72 mistakes were built in, one at a time (40 into `outbox.rs`,
+8 into `sender.rs`, 13 into `door.rs`, 8 into `shelf.rs`, 3 into `programs.rs`), and each time all tests of these files ran, with
+those that use real programs (`tests/door.rs`, `tests/sending.rs`). 56 were found at once; with one of them a test never
+ends, which counts. 16 weren't:
+
+| Built in | Now |
+|---|---|
+| `outbox.rs`: a recording that went goes again if Corvy ended before it was let go | found |
+| something is taken back that can't be written down, while another program sends | found |
+| what another program hands in doesn't end a pause | found |
+| what another program has changed isn't looked at again | found |
+| nobody tries again to write something down in a chat where nothing else happens | found |
+| what the program without a window couldn't write down counts all the same | found |
+| the program that keeps the index goes by what it knew of the queue before | found |
+| `sender.rs`: the window has no lock when it starts | found |
+| the window takes it outside the step in which the others ask for it | found |
+| `door.rs`: each state is said again | found |
+| `shelf.rs`: what the network refused is called sent again | found |
+| what goes into a file that broke in this moment counts | found |
+| `door.rs`: how old a message is counts from what the program says | that line made no difference, and is gone |
+| `sender.rs`: the program that always runs doesn't ask whether a window is open | two locks say so, one is enough |
+| `outbox.rs`: the index takes what is out just now | it only saves work, see ² above |
+| `door.rs`: Try again sends what asks | that is refused before |
+
+Ten more went into the repairs of that day (`spoils`, and who waits behind a voice message). Two weren't found at first: a
+chat in which everything had gone already didn't get into the next file, and who waited behind a voice message that is ready
+by now still heard that it isn't. Both have a test.
 
 ## What it doesn't see
 
