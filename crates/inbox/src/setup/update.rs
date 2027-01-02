@@ -67,5 +67,10 @@ fn say(late: &[String]) -> Result<()> {
     if late.is_empty() {
         return Ok(());
     }
-    bail!("{} after Corvy was updated. Nothing is lost, but nothing new arrives there. A newer version may put that right.", did_not_start(late))
+    let what = did_not_start(late);
+    if late.iter().any(|s| s == SERVER) {
+        // Perhaps it can't open the chats any more, and there is no copy of them.
+        bail!("{what} after Corvy was updated. Nothing new arrives. A newer version may put that right.");
+    }
+    bail!("{what} after Corvy was updated. Nothing is lost, but nothing new arrives there. A newer version may put that right.")
 }

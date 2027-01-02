@@ -309,6 +309,7 @@ const SAID_ELSEWHERE = {
   '{names} did not start. Nothing is lost, and a newer version of Corvy may put it right': runs,
   '{names} did not start. Nothing is lost, and a newer version of Corvy may put it right. {where}': runs,
   '{names} did not start after Corvy was updated. Nothing is lost, but nothing new arrives there. A newer version may put that right.': runs,
+  '{names} did not start after Corvy was updated. Nothing new arrives. A newer version may put that right.': runs,
 
   'This copy of Corvy isn\'t complete: its server and its bridges are missing. What runs goes on until the next restart of the Mac. Install the whole app again.': 'incomplete',
   '{part} is missing in {where}': 'incomplete',

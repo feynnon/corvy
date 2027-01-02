@@ -314,6 +314,9 @@ fn is_fine(m: &Mac, said: &Result<(), String>, at_rest: bool) -> Result<(), Stri
         // Cut off in the middle of that: what is left is nobody's wish.
         return Ok(());
     }
+    if let Err(text) = said && text.to_lowercase().contains("nothing is lost") && m.newest()[0] < m.now.truth.messages {
+        return Err(format!("{text:?} isn't true: there are {} messages, and {} have come", m.newest()[0], m.now.truth.messages));
+    }
     let down: Vec<&str> = wanted.iter().filter(|s| !runs(m, s)).copied().collect();
     let more = [SLACK].into_iter().filter(|s| !wanted.contains(s) && from(m, s).is_some());
     let sides: Vec<_> = wanted.iter().copied().chain(more).map(|s| from(m, s)).collect();
@@ -1302,6 +1305,13 @@ fn a_server_that_does_not_come_is_not_waited_for_long() {
         let took = ran.after[stops].time - state.time;
         assert!(took < Duration::from_secs(seconds), "{mood}: {took:?}");
     }
+}
+
+/// The move was done, and an update came whose server made the data useless. There is no way
+/// back from that, and it was said that nothing is lost.
+#[test]
+fn nothing_is_lost_is_said_only_if_it_is_so() {
+    goes_well("B.server=breaks", &[(Act::Open, &[]), (Act::New("B"), &[])]);
 }
 
 /// An update whose server made the data useless, two weeks after the move: the copy from
