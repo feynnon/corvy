@@ -998,7 +998,14 @@ fn address(service: &str) -> Result<String> {
 }
 
 fn loaded(service: &str) -> Result<bool> {
-    Ok(launchctl(&["print", &address(service)?])?.status.success())
+    let said = launchctl(&["print", &address(service)?])?;
+    match said.status.code() {
+        Some(0) => Ok(true),
+        // It doesn't have one of that name. Whatever else it says is about something else: that
+        // there is no session, for instance.
+        Some(113) => Ok(false),
+        _ => bail!("launchctl doesn't say whether {service} runs: {}", last_line(&said)),
+    }
 }
 
 /// Has launchd keep a program running. True if it was started (again), false

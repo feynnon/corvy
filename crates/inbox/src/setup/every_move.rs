@@ -54,6 +54,8 @@ pub enum Trouble {
     /// next one: too many run.
     Deaf,
     DeafOnce,
+    /// The next time `launchctl` is asked for a service, it says that there is no session.
+    OddOnce,
     /// This service ends once.
     Ends(&'static str),
     /// Somebody connects an account, for ten minutes.
@@ -575,6 +577,7 @@ fn plan(words: &str) -> Plan {
             "refused" => p.troubles.push(Trouble::Refused),
             "deaf" => p.troubles.push(Trouble::Deaf),
             "deaf-once" => p.troubles.push(Trouble::DeafOnce),
+            "odd-once" => p.troubles.push(Trouble::OddOnce),
             "ends" => p.troubles.extend([SERVER, SIGNAL, INDEX].map(Trouble::Ends)),
             "login" => p.troubles.push(Trouble::Login),
             "+open" => p.troubles.push(Trouble::Meanwhile(Act::Open)),
@@ -840,7 +843,7 @@ fn case(dice: &mut Dice) -> Case {
         let trouble = match dice.below(12) {
             0 => Some(dice.one(&[Trouble::Full, Trouble::FullOnce, Trouble::Unmoved])),
             1 => Some(dice.one(&[Trouble::Forbidden, Trouble::Refused])),
-            2 => Some(dice.one(&[Trouble::Deaf, Trouble::DeafOnce])),
+            2 => Some(dice.one(&[Trouble::Deaf, Trouble::DeafOnce, Trouble::OddOnce])),
             3 => Some(Trouble::Ends(dice.one(&[SERVER, SIGNAL, WHATSAPP, INDEX]))),
             4 => Some(Trouble::Login),
             5 => Some(Trouble::Meanwhile(dice.one(&acts))),
@@ -1060,6 +1063,8 @@ fn goes_well(moods: &str, ways: &[(Act, &[(&str, Then)])]) {
 #[test]
 fn a_service_nobody_can_ask_about_still_runs() {
     goes_well("", &[(Act::Open, &[("stop tuwunel", Comes(Trouble::DeafOnce))])]);
+    // Or it said something else.
+    goes_well("", &[(Act::Open, &[("stop tuwunel", Comes(Trouble::OddOnce))])]);
     goes_well("", &[(Act::Delete, &[("stop index", Comes(Trouble::Deaf))])]);
 }
 
