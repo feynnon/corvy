@@ -217,6 +217,12 @@ pub fn passes(e: &anyhow::Error) -> bool {
     e.is::<Away>() || e.is::<NoAnswer>() || e.downcast_ref::<Refused>().is_some_and(|r| matches!(r.0, 429 | 502 | 503 | 504))
 }
 
+/// Whether that was the server's last word. A token may be another one later, and a trouble
+/// of its own may be over.
+pub(crate) fn is_final(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<Refused>().is_some_and(|r| r.0 < 500 && r.0 != 401) && !passes(e)
+}
+
 /// Whether the server may have done it all the same: it gave no answer, or one
 /// about a trouble of its own, which may have come after it was done.
 pub fn maybe_done(e: &anyhow::Error) -> bool {

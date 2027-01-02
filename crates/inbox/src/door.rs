@@ -10,7 +10,7 @@
 use crate::config::{index_path, Owner};
 use crate::files::no_room;
 use crate::marks::{take_out, MaybeGone};
-use crate::matrix::{passes, reason, refusal, Client, Refused};
+use crate::matrix::{is_final, reason, refusal, Client};
 use crate::moment::Moment;
 use crate::outbox::{gone, now, tries_again, Out, Reacts};
 use crate::programs::{asks, checksum, ends, is_name, who, Asked, May};
@@ -19,7 +19,7 @@ use crate::react::{self, there};
 use crate::shelf::{Heard, Leaves, Lies, Shelf};
 use crate::store::Store;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{BufRead, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
@@ -701,12 +701,14 @@ pub fn hears_refusals(shelf: &Shelf, store: &Store) -> anyhow::Result<()> {
 /// Takes out of the chats what the network has refused and the user doesn't want any
 /// more, or has sent anew (`Out::replaces`), as soon as the server is there. Never comes back.
 pub fn clears() {
-    let shelf = Shelf::new(Shelf::path());
+    let (shelf, mut stay, mut said) = (Shelf::new(Shelf::path()), BTreeSet::new(), String::new());
     loop {
         let all = shelf.each_change(|| {
-            if let Err(e) = clears_now(&shelf) {
-                eprintln!("what was refused stays in its chat for now: {e:#}");
+            let wrong = clears_now(&shelf, &mut stay).err().map(|e| format!("{e:#}")).unwrap_or_default();
+            if !wrong.is_empty() && wrong != said {
+                eprintln!("what was refused stays in its chat for now: {wrong}");
             }
+            said = wrong;
             true
         });
         eprintln!("what was refused leaves its chat later: {all:?}");
@@ -714,18 +716,34 @@ pub fn clears() {
     }
 }
 
-fn clears_now(shelf: &Shelf) -> anyhow::Result<()> {
-    let all = shelf.leaving()?;
-    if all.is_empty() {
+fn clears_now(shelf: &Shelf, stay: &mut BTreeSet<String>) -> anyhow::Result<()> {
+    if shelf.leaving()?.iter().all(|one| stay.contains(&one.id)) {
         return Ok(());
     }
     let (owner, store) = (Owner::load()?, Store::open_read(&index_path())?);
     let client = Client::new(&owner.homeserver, &owner.access_token);
-    all.iter().try_for_each(|one| leaves(shelf, &store, &client, &owner.user_id, one))
+    leave(shelf, &store, &client, &owner.user_id, stay)
 }
 
-/// Until it is out of its chat, or stays there for good, it isn't forgotten.
-pub(crate) fn leaves(shelf: &Shelf, store: &Store, client: &Client, owner: &str, one: &Leaves) -> anyhow::Result<()> {
+/// Each for itself: one that can't leave yet holds up none of the others. `stay`: the server's
+/// last word was no, so it isn't asked again before the next start. Forgotten they are not:
+/// the window draws nothing that has to leave, and nobody can send it once more.
+pub(crate) fn leave(shelf: &Shelf, store: &Store, client: &Client, owner: &str, stay: &mut BTreeSet<String>) -> anyhow::Result<()> {
+    let mut all = Ok(());
+    for one in shelf.leaving()?.into_iter().filter(|one| !stay.contains(&one.id)).collect::<Vec<_>>() {
+        match leaves(shelf, store, client, owner, &one) {
+            Err(e) if is_final(&e) => {
+                eprintln!("the server doesn't take back what was refused: {e:#}");
+                stay.insert(one.id);
+            }
+            done => all = all.and(done),
+        }
+    }
+    all
+}
+
+/// Until it is out of its chat, or others have it after all, it isn't forgotten.
+fn leaves(shelf: &Shelf, store: &Store, client: &Client, owner: &str, one: &Leaves) -> anyhow::Result<()> {
     let Leaves { chat, id, event, anew } = one;
     let done = if *anew {
         take_out(store, client, owner, chat, event)
@@ -734,7 +752,6 @@ pub(crate) fn leaves(shelf: &Shelf, store: &Store, client: &Client, owner: &str,
     };
     match done {
         Err(e) if e.is::<MaybeGone>() => eprintln!("what was refused arrived after all, and stays"),
-        Err(e) if e.is::<Refused>() && !passes(&e) => eprintln!("the server doesn't take back what was refused: {e:#}"),
         done => done?,
     }
     shelf.has_left(id)

@@ -458,7 +458,9 @@ that line. Once the message arrives after all, the index has the line no more
 the same words and files to the queue as a new message with a new number that knows
 which one it is for (`Out::replaces`). In the step in which it has gone, `outbox.sqlite`
 notes that the old one has to leave, and `door::clears` takes it out, however long that
-takes and whoever ends meanwhile. Until then the window doesn't draw the old one. So one
+takes and whoever ends meanwhile, each for itself. Until then the window doesn't draw the
+old one, nor if the server won't ever take it out: that stays noted and is tried again at
+the next start. Else its button would send it twice. So one
 of the two is always there: a new one that has lost its file ends, and the old one,
 which has it, is drawn again. No bridge has a number of the network for such a message,
 so taking it out deletes nothing anywhere else, and since nobody ever had it, no

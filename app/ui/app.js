@@ -674,7 +674,7 @@ function withDays(msgs, from = START) {
     out.push(b);
     if (m.poll) polls.check(m, b);
     const below = parts.some((p) => p.out) ? belowSent(parts) : refused.below(parts);
-    if (below) line(`below ${m.id} ${m.stands} ${below.textContent}`, () => below);
+    if (below) line(`below ${parts.map((p) => p.id)} ${m.stands} ${below.textContent}`, () => below); // its buttons are about these
     for (const p of parts) { pictures.delete(p.id); if (shows(p)) pictures.set(p.id, p); }
     end.node = out[first];
     [before, at, i] = [who, Math.max(at, sentAt(parts.at(-1))), i + parts.length];

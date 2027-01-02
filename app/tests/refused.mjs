@@ -181,6 +181,19 @@ export async function refusals({ page, check, out, sent, answers, chats, open, f
   await page.locator('.unsent button', { hasText: 'Delete' }).click();
   check((await stands()) === '$f1' && (await comes(() => rust.asked.length && !outbox.outs.get(LEA)?.length)) && rust.asked[0][0] === '$t2', 'and deleted, the old one goes with it: ' + (await stands()) + rust.asked);
 
+  // The new one can't be deleted: it stands there again, and nothing has happened to the old one.
+  await begins(words('$t6', 'And oil'));
+  outbox.mood = 'refuses';
+  await click('$t6', 'Try again');
+  await comes(async () => (await stands()) === '$f1 new “Not sent. Try again Delete”');
+  outbox.keeps = 'disk I/O error';
+  await page.locator('.unsent button', { hasText: 'Delete' }).click();
+  const deleted = await stands();
+  check(deleted === '$f1' && (await comes(async () => (await stands()) === '$f1 new “Not sent. Try again Delete”')) && !!(await says()) && !rust.asked.length, 'if the new one can’t be deleted it stands there again, and the old one isn’t taken out: ' + (await stands()) + rust.asked);
+  outbox.keeps = null;
+  await page.evaluate(() => takeBack(here(), goingIn(here()).slice(), true));
+  check(await comes(async () => (await stands()) === '$f1 $t6 “Not sent. Try again Delete”'), 'so that one is still to be had: ' + (await stands()));
+
   // Not sent after all: the old one is there again, and nothing of it in the field.
   await begins(words('$t3', 'And sugar'));
   outbox.mood = 'silent';
@@ -217,6 +230,20 @@ export async function refusals({ page, check, out, sent, answers, chats, open, f
   outbox.gone = 'The file isn’t there any more.';
   await click('$p4', 'Try again');
   check((await comes(async () => (await stands()) === '$f1 $p4 “Not sent. Try again Delete”' && !!(await says()))) && (await says()).includes('Lea Krause: Not sent.'), 'if its file is gone meanwhile, the old one is there again, and it says so: ' + (await stands()) + (await says()));
+
+  // One more of an album is refused, and nobody has said why yet. A moment later it belongs to them.
+  const ids = () => rust.asked.map(([id]) => id).sort().join();
+  for (const [a, b, c, known] of [['$c1', '$c2', '$c3', false], ['$d1', '$d2', '$d3', true]]) {
+    const tile = (id, i) => file(id, `${id}.png`, { ts: Date.now() - 5 * MIN + i * 1000 });
+    await begins(tile(a, 1), tile(b, 2));
+    shows([...all, tile(c, 3)]);
+    await news();
+    check((await stands()) === `$f1 ${a} “Not sent. Try again Delete”` && (await page.locator('#rows .tile').count()) === 3, 'if another picture joins those that were refused, nothing else is said for a moment: ' + (await stands()));
+    if (known) await page.waitForTimeout(1100);
+    await click(a, 'Delete');
+    const want = known ? [a, b, c] : [a, b];
+    check((await comes(() => rust.asked.length === want.length)) && (await page.waitForTimeout(50), ids()) === want.join(), `and ${known ? 'a moment later a button is about all of them' : 'until then a button is about the others'}: ` + ids());
+  }
 
   // What a button or an open menu doesn't know yet: another one of the album is on its way
   // again, it was pressed twice, or the message arrived after all.
@@ -276,6 +303,7 @@ export async function refusals({ page, check, out, sent, answers, chats, open, f
   await page.fill('#reply', 'And wine');
   await page.keyboard.press('Enter');
   check((await comes(() => outbox.posts.length > before)) && sent.at(-1).text === 'And wine', 'the server hangs after Delete: what you write next is at Rust all the same');
+  await comes(() => page.evaluate(() => goingIn(here()).every((o) => o.posted)));
 
   // Pictures shared together of which one was refused: that one stands on its own, and goes with its file.
   const three = [1, 2, 3].map((i) => mine(`$s3${i}`, 3, '', i === 2 ? 'failed' : 'sent', { ...picture(`p${i}.png`), ts: Date.now() - 3 * MIN + i * 1000 }));

@@ -16,7 +16,7 @@
 //   refused.saidAt(id)        the message that says what this line of the bridge does
 //   refused.rows(parts)       its lines in the menu of a message
 //   refused.leaves(id)        Rust takes it out, or has: the index hears of it in a moment
-//   refused.takeOut(chat, id) has it taken out now
+//   refused.goesWith(chat, id, gone)  has it taken out once the one that was sent for it is gone
 'use strict';
 
 const refused = (() => {
@@ -51,21 +51,26 @@ const refused = (() => {
   }
 
   const waits = (m) => early.has(m.id) && !now.why.get(m.id);
-  const isSure = (parts) => parts.every((m) => m.got === 'failed' && now.why.has(m.id) && !waits(m));
+  const isSure = (parts) => parts.length > 0 && parts.every((m) => m.got === 'failed' && now.why.has(m.id) && !waits(m));
   // Not what would be refused again, nor what can't be sent from here.
   const canGo = (parts) => isSure(parts) && parts.every((m) => !now.why.get(m.id)?.lasts && (m.attachment ? !absent(m) : !m.kind && !!m.text));
-  function below(parts) {
-    const [m] = parts;
+  // One more of an album is refused: until it is known why, the line is about the others.
+  const settled = (parts) => parts.filter((m) => !waits(m));
+  function below(all) {
+    const parts = settled(all), [m] = parts;
+    if (!now.why.has(m?.id)) return null;
     const sure = isSure(parts), said = now.why.get(m.id);
-    if (!now.why.has(m.id) || waits(m)) return null;
     const text = words(sure ? 'not-sent' : 'unsure', { why: words(said?.known) });
     text.title = said?.because;
-    return unsentLine(text, canGo(parts) && ['Try again', () => again(parts)], sure && ['Delete', () => remove(parts)]);
+    return unsentLine(text, canGo(parts) && ['Try again', () => again(all)], sure && ['Delete', () => remove(all)]);
   }
-  const rows = (parts) => [
-    canGo(parts) && { text: 'Try again', sign: 'front', run: () => again(parts) },
-    isSure(parts) && { text: 'Delete', sign: 'close', run: () => remove(parts) },
-  ];
+  function rows(all) {
+    const parts = settled(all);
+    return [
+      canGo(parts) && { text: 'Try again', sign: 'front', run: () => again(parts) },
+      isSure(parts) && { text: 'Delete', sign: 'close', run: () => remove(parts) },
+    ];
+  }
 
   // --- what you do about it --------------------------------------------------------------
 
@@ -111,5 +116,12 @@ const refused = (() => {
     });
   }
 
-  return { drawn, below, rows, leaves, takeOut, why: (m) => (now.why.has(m.id) ? `${m.got} ${now.why.get(m.id)?.known || ''}` : ''), saidAt: (id) => now.at.get(id) ?? id };
+  // Both are out of sight at once. If the new one can't be taken back, it stands there again,
+  // and nothing has become of the old one.
+  function goesWith(chat, id, gone) {
+    leaves(id);
+    gone.then(() => takeOut(chat, id), () => out.delete(id));
+  }
+
+  return { drawn, below, rows, leaves, goesWith, why: (m) => (now.why.has(m.id) ? `${m.got} ${now.why.get(m.id)?.known || ''}` : ''), saidAt: (id) => now.at.get(id) ?? id };
 })();

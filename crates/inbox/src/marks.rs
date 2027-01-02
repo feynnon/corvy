@@ -624,13 +624,16 @@ mod tests {
 
     /// A server that has these answers, one after the other, and what it was asked.
     fn server_with(answers: Vec<Value>) -> (Client, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        server_that_says(answers.into_iter().map(|answer| (200, answer)).collect())
+    }
+    fn server_that_says(answers: Vec<(u16, Value)>) -> (Client, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
         use std::io::{BufRead, BufReader, Read, Write};
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let client = Client::new(&format!("http://{}", server.local_addr().unwrap()), "token");
         let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let notes = asked.clone();
         std::thread::spawn(move || {
-            for (answer, conn) in answers.iter().zip(server.incoming()) {
+            for ((code, answer), conn) in answers.iter().zip(server.incoming()) {
                 let mut conn = BufReader::new(conn.unwrap());
                 let mut head = String::new();
                 while !head.ends_with("\r\n\r\n") {
@@ -642,7 +645,7 @@ mod tests {
                 conn.read_exact(&mut vec![0; long]).unwrap();
                 notes.lock().unwrap().push(head.lines().next().unwrap().to_string());
                 let body = answer.to_string();
-                write!(conn.get_mut(), "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                write!(conn.get_mut(), "HTTP/1.1 {code} Says\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             }
         });
         (client, asked)
@@ -882,18 +885,39 @@ mod tests {
         let went = |n: i32| Out { id: n.to_string(), replaces: Some(format!("${n}")), event: Some((format!("$new {n}"), crate::moment::Moment::now())), ..Default::default() };
         shelf.change("!c:x", &[], |lies| lies.went = vec![went(1), went(2)]).unwrap();
         let left = || shelf.leaving().unwrap().into_iter().map(|one| one.event).collect::<Vec<_>>();
-        let all = shelf.leaving().unwrap();
-        let goes = |client: &Client, i: usize| crate::door::leaves(&shelf, &c.store, client, ME, &all[i]);
+        let goes = |client: &Client| crate::door::leave(&shelf, &c.store, client, ME, &mut Default::default());
 
         let nobody = Client::new("http://127.0.0.1:1", "token");
-        assert!(goes(&nobody, 0).is_err());
+        assert!(goes(&nobody).is_err());
         assert_eq!(left(), ["$1", "$2"], "it isn't forgotten");
-        let (client, asked) = server_with(vec![json!({"event_id":"$out"})]);
-        goes(&client, 0).unwrap();
-        assert_eq!(left(), ["$2"]);
         c.come(json!([status("$2", 3200, "SUCCESS", &[])]));
-        goes(&client, 1).unwrap();
-        assert_eq!((left(), asked.lock().unwrap().len()), (vec![], 1), "that one stays, as others have it");
+        let (client, asked) = server_with(vec![json!({"event_id":"$out"})]);
+        goes(&client).unwrap();
+        assert_eq!((left(), asked.lock().unwrap().len()), (vec![], 1), "the second one stays, as others have it");
+    }
+
+    /// The server says no. A token may be another one later, and a trouble of its own may be
+    /// over. And whatever it says, or if a chat isn't in the index, the others go.
+    #[test]
+    fn what_cant_be_taken_out_is_not_forgotten_and_holds_up_nothing() {
+        use crate::outbox::Out;
+        let c = Chat::new("telegram", &["@ada:x"], true);
+        for i in 1..=4 {
+            c.come(json!([says(&format!("${i}"), ME, 1000 * i), status(&format!("${i}"), 1000 * i + 100, "FAIL_PERMANENT", &[])]));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let shelf = crate::shelf::Shelf::new(dir.path().join("outbox.sqlite"));
+        let went = |n: i32| Out { id: n.to_string(), replaces: Some(format!("${n}")), event: Some((format!("$new {n}"), crate::moment::Moment::now())), ..Default::default() };
+        shelf.change("!b:x", &[], |lies| lies.went = vec![went(0)]).unwrap(); // the index doesn't know this chat
+        shelf.change("!c:x", &[], |lies| lies.went = (1..=4).map(went).collect()).unwrap();
+        let left = || shelf.leaving().unwrap().into_iter().map(|one| one.event).collect::<Vec<_>>();
+        let (no, out) = (|code| (code, json!({"errcode":"M_UNKNOWN","error":"no"})), || (200, json!({"event_id":"$out"})));
+        let (client, asked) = server_that_says(vec![no(401), no(500), no(403), out(), out(), out(), out()]);
+        let mut stay = Default::default();
+        assert!(crate::door::leave(&shelf, &c.store, &client, ME, &mut stay).is_err());
+        assert_eq!((left(), asked.lock().unwrap().len()), (vec!["$0".into(), "$1".into(), "$2".into(), "$3".to_string()], 4), "one of them could go");
+        assert!(crate::door::leave(&shelf, &c.store, &client, ME, &mut stay).is_err());
+        assert_eq!((left(), asked.lock().unwrap().len()), (vec!["$0".into(), "$3".to_string()], 6), "asked again two could, and a last word is one: but the window hears that it has to leave");
     }
 
     /// What a bridge has when Corvy ends it is lost. It gets time for it, and after that
