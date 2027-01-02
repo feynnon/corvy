@@ -201,12 +201,31 @@ that very thing does:
 | a server that is only slow gets the copy as well | by a test of its own ¹ |
 | deletes what was set aside last time before the exchange, not after it | by a test of its own ² |
 | an exchange that fails halfway isn't taken back | by a test of its own ³ |
+| a service is exchanged, and its bridge may just be getting a message | by the first plan |
+| the same when Slack rests after going back | 1 plan |
+| the same when a service is started again | at random |
+| the same when an update ends the old programs | 1 plan |
+| an update waits, but lets go before the bridges have ended | 1 plan |
+| an update doesn't wait until they have ended | 1 plan |
+| the same when Corvy is deleted | 1 plan |
+| the same when a bridge of an older version gets the new line | by a test of its own, new for this |
+| ends a bridge without asking what it still has | at random |
+| ends a bridge while a program is handing it a message | by a test of its own |
+| the configs don't go back with the rest | by the first plan |
+| what was there before in the configs isn't kept | by the first plan |
+| whole configs of older versions, with the keys in them, stay | by a test of its own |
+| the note that a bridge has the new line stays when its config goes back | 1 plan, since its rule asks for the line itself |
+| a bridge doesn't get its new line while setting up | not found ⁵ |
 
 ¹ No rule forbids it: no server has answered since that copy was made, so it lacks nothing. But one that is at work on its
 data would begin again.
 ² Nor this: what it deletes is older than what is there.
 ³ Nor this: the next start puts back what was set aside. But the scripts from before, started meanwhile, would find no store.
 ⁴ A folder was gone, or not empty, that nobody else should have touched.
+⁵ The indexer does it a moment later. The bridge only starts once more than it would have to.
+
+The last fifteen came with the bridges' last words. For them the plans were gone through one after the other, up to the
+first that finds it. The others were tried before that, with the plans of then.
 
 Each of the thirty-six repairs was taken out again as well: its own test fails.
 

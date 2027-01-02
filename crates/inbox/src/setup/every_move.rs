@@ -373,7 +373,9 @@ fn configs_are_right(m: &Mac, r: &serde_json::Value, at_rest: bool) -> Result<()
     if r["stage"] == "back" && !t.trouble && !t.own_lines && let Some((conf, _)) = other() {
         return Err(format!("all is as before, and {} isn't", conf.display()));
     }
-    let knows = |b: &str| m.text(&m.data(&format!("bridges/{b}/status-events.json"))).is_some_and(|t| !t.contains("asked"));
+    let text = |b: &str, file: &str| m.text(&m.data(&format!("bridges/{b}/{file}")));
+    // "Runs" with the line, or "refused".
+    let knows = |b: &str| text(b, "status-events.json").is_some_and(|t| !t.contains("asked") && (!t.contains("runs") || text(b, "config.yaml").is_some_and(|c| status::with_status(&c) == *c)));
     if at_rest && r["stage"] == "moved" && let Some(b) = BRIDGES.iter().find(|b| runs(m, &bridge_service(b)) && !knows(b)) {
         return Err(format!("nobody knows whether {b} says what became of a message"));
     }
@@ -1125,10 +1127,11 @@ fn a_bridge_that_comes_back_meanwhile_gets_nothing_new() {
     goes_well("A.whatsapp=stuck", &[(Act::Open, &[]), (Act::Delete, &[("", Comes(Trouble::Ends(SIGNAL)))])]);
 }
 
-/// The first versions of the app kept the configs as a whole, with the keys in them. Of
-/// those only the lines stay, whatever cuts that off, and with them there is a way back.
+/// The first versions of the app kept the configs as a whole, with the keys in them, and
+/// their bridges didn't say what became of a message. Of those configs only the lines
+/// stay, each bridge gets the new one, and there is a way back, whatever cuts that off.
 #[test]
-fn what_an_older_version_kept_of_the_configs_goes_back_too() {
+fn what_an_older_version_left_is_put_right() {
     let folder = Folder::new();
     let first = from_scripts(&folder.0);
     let moved = go_on(&first, Way::calm(Act::Open), &mut Vec::new()).unwrap().0;
@@ -1140,18 +1143,31 @@ fn what_an_older_version_kept_of_the_configs_goes_back_too() {
             let service = if of == SERVER { SERVER.into() } else { bridge_service(of) };
             m.place(&m.data(&format!("before-app/{service}.lines")), None);
             m.have(m.data(&format!("before-app/{service}.config")), before);
+            let now = m.text(conf).unwrap();
+            m.have(conf.clone(), &now.replace(" message_status_events: true\n", " message_status_events: false\n"));
+            m.place(&conf.with_file_name("status-events.json"), None);
         }
         assert_eq!(whole(m), 3);
         m.now.clone()
     })
     .unwrap();
+    here(|m| m.put(older.clone()));
+    let steps = mac::start(None, || go(Act::Look)).1.steps.len();
     for end in [End::Crash as fn(usize) -> End, End::Power] {
-        for n in 0..=12 {
+        for n in 0..=steps {
             let mut told = Vec::new();
-            let looked = go_on(&older, Way { end: end(n), ..Way::calm(Act::Look) }, &mut told).unwrap().0;
-            assert_eq!(here(|m| whole(m)), Some(0), "{told:#?}");
-            let back = go_on(&looked, Way::calm(Act::Undo), &mut told).unwrap().0;
-            rest(&back, &mut told).unwrap_or_else(|wrong| panic!("{}\n=> {wrong}", told.join("\n")));
+            let goes = || {
+                let mut state = go_on(&older, Way { end: end(n), ..Way::calm(Act::Look) }, &mut told)?.0;
+                state = go_on(&state, Way::calm(Act::Look), &mut told)?.0;
+                here(|m| {
+                    assert_eq!(whole(m), 0);
+                    configs_are_right(m, &record(m).unwrap(), true)
+                })
+                .unwrap()?;
+                rest(&go_on(&state, Way::calm(Act::Undo), &mut told)?.0, &mut told)
+            };
+            let went: Result<(), String> = { goes }();
+            went.unwrap_or_else(|wrong| panic!("{}\n=> {wrong}", told.join("\n")));
         }
     }
 }
