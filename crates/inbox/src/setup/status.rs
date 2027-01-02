@@ -77,6 +77,7 @@ impl Bridge for Service {
     }
 
     fn end(&self, before: &str) -> bool {
+        let _held = last_words::let_finish(std::slice::from_ref(&self.0));
         ask_to_end(&self.0);
         wait(60, || self.process().is_none_or(|p| p != before)).is_ok()
     }

@@ -19,6 +19,8 @@ pub(crate) const STATUS: &str = "com.beeper.message_send_status";
 /// up and the network takes it after all.
 #[derive(Clone, Copy, PartialEq)]
 enum Got {
+    /// Its bridge was ended while it had it. Nobody will say what became of it.
+    Lost = 0,
     /// It came from the network, so it was sent with another device. Whether it was
     /// delivered is known only since the bridge tells.
     Elsewhere = 1,
@@ -102,6 +104,26 @@ impl Store {
             self.set_got(message, Got::Sent)?;
         }
         Ok(())
+    }
+
+    /// Own messages that a network's bridge may have and not have sent yet: of which it
+    /// hasn't spoken, and which didn't come from the network. As long as it doesn't speak
+    /// of any, those of the last moments.
+    pub(crate) fn on_its_way(&self, network: &str, owner: &str) -> Result<Vec<String>> {
+        let now = jiff::Timestamp::now().as_millisecond();
+        let (from, silent) = match self.get_state(&since_key(network))? {
+            Some(_) => (now - 600_000, "AND NOT EXISTS (SELECT 1 FROM arrivals a WHERE a.event_id = e.event_id)"),
+            None => (now - 5_000, ""),
+        };
+        let sql = format!("SELECT e.event_id FROM rooms r JOIN events e ON e.room_id = r.room_id WHERE r.network = ?1 AND e.sender = ?2 AND e.ts > ?3 {silent}");
+        let mut st = self.db.prepare(&sql)?;
+        let all = st.query_map(params![network, owner, from], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        Ok(all)
+    }
+
+    /// Their bridge ends now.
+    pub(crate) fn nobody_will_say(&self, messages: &[String]) -> Result<()> {
+        messages.iter().try_for_each(|m| self.set_got(m, Got::Lost))
     }
 
     /// Before each round. A version that knows nothing of all this may have gone on with the
@@ -305,7 +327,7 @@ impl<'a> Marks<'a> {
     /// sent yet is gone when it ends, without a word. A mark doesn't say it either, except
     /// for the one message it is at.
     fn arrived(&self, m: &Yours) -> bool {
-        m.got.is_some_and(|got| got != Got::Failed as i64)
+        m.got.is_some() && !m.is(Got::Failed) && !m.is(Got::Lost)
     }
 
     /// Who has read a message. In a group only those who were in it by then: a mark says
@@ -628,6 +650,31 @@ mod tests {
         hers["sender"] = json!("@ada:x");
         c.come(json!([says("$1", ME, 2000), hers, says("$2", ME, 2050), line("$2", 2100, "👍 didn’t arrive, and was not")]));
         assert_eq!(c.shown(&["$1", "$2"]), "-, -");
+    }
+
+    /// What a bridge has when Corvy ends it is lost. It gets time for it, and after that
+    /// the message isn't on its way for ever.
+    #[test]
+    fn what_a_bridge_had_when_it_was_ended_is_not_on_its_way() {
+        let now = 3600 * 1000;
+        let left = |c: &Chat| c.store.on_its_way("whatsapp", ME).unwrap();
+        let c = Chat::new("whatsapp", &["@ada:x"], true);
+        // It doesn't tell yet: only what is from this moment may be on its way.
+        c.come(json!([from_the_phone("$0", now - 30_000), says("$1", ME, now - 20_000), says("$2", ME, now - 1000)]));
+        assert_eq!(left(&c), ["$2"]);
+        c.come(json!([status("$2", now, "SUCCESS", &[]), says("$3", ME, now - 900_000), says("$4", ME, now - 30_000), from_the_phone("$5", now), says("$6", "@ada:x", now)]));
+        assert_eq!(left(&c), ["$1", "$4"], "what hangs for long isn't waited for");
+        assert!(c.store.on_its_way("signal", ME).unwrap().is_empty());
+        c.store.nobody_will_say(&["$4".into(), "$2".into()]).unwrap();
+        assert_eq!(left(&c), ["$1"]);
+        c.come(json!([says("$7", ME, now + 1), says("$8", ME, now + 2)]));
+        assert_eq!(c.shown(&["$2", "$4", "$7"]), "sent, -, waiting");
+        c.store.nobody_will_say(&["$7".into()]).unwrap();
+        c.reads("@ada:x", "$8");
+        assert_eq!(c.shown(&["$7", "$8"]), "-, read");
+        // It had it from the network after all.
+        c.come(json!([status("$7", now + 9, "SUCCESS", &[])]));
+        assert_eq!(c.shown(&["$7"]), "read");
     }
 
     /// The bridge speaks of each message. Of one it didn't speak of, a later mark says

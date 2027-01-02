@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use crate::config::{self, Owner, BRIDGES};
 pub(crate) use takeover::free_space;
 
+mod last_words;
 mod status;
 mod takeover;
 mod update;
@@ -1004,6 +1005,7 @@ fn swap(name: &str, text: &str, meanwhile: impl FnOnce() -> Result<()>) -> Resul
     // Before anything stops: on a full disk the service goes on as it is. The
     // file changes only once it has stopped, so the two always belong together.
     let new = if fs::read_to_string(&file).is_ok_and(|t| t == text) { None } else { Some(write_beside(&file, text, 0o644)?) };
+    let _held = last_words::let_finish(&[name.into()]);
     let _between = BETWEEN.lock();
     let done = unload(name).and_then(|()| meanwhile()).and_then(|()| match &new {
         Some(new) => fs::rename(new, &file).with_context(|| format!("{} can't be written", file.display())),
@@ -1042,6 +1044,7 @@ fn unload(name: &str) -> Result<()> {
 }
 
 fn restart(name: &str) -> Result<()> {
+    let _held = last_words::let_finish(&[name.into()]);
     let r = launchctl(&["kickstart", "-k", &address(name)?])?;
     if !r.status.success() {
         bail!("{name} did not start again: {}", last_line(&r));
@@ -1069,6 +1072,7 @@ fn services() -> Vec<String> {
 pub fn remove_services() -> Result<()> {
     whole()?;
     let _alone = alone()?;
+    let _held = last_words::let_finish(&services());
     remove(|_| true)
 }
 
@@ -1161,7 +1165,11 @@ fn watch(app: &Path, every: Duration, patience: u32) {
                 continue;
             }
             eprintln!("{} was updated; starting again", app.display());
-            services().iter().filter(|s| *s != INDEX).for_each(|s| ask_to_end(s));
+            let others: Vec<String> = services().into_iter().filter(|s| s != INDEX).collect();
+            let _held = last_words::let_finish(&others);
+            let before: Vec<_> = others.iter().map(|s| (s, takeover::process(s))).collect();
+            others.iter().for_each(|s| ask_to_end(s));
+            let _ = wait(20, || before.iter().all(|(s, was)| takeover::process(s) != *was));
             std::process::exit(0);
         }
         before = now;
@@ -1186,6 +1194,7 @@ pub fn uninstall() -> Result<Vec<&'static str>> {
     for (dir, first) in &folders {
         ours(dir, first)?;
     }
+    let _held = last_words::let_finish(&services());
     let mut still_in = Vec::new();
     if let Ok(owner) = Owner::load() {
         for (b, _) in ready_bridges().into_iter().filter(|(_, runs)| *runs) {

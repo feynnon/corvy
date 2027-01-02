@@ -123,6 +123,22 @@ Slack, Instagram, Facebook, LinkedIn and Telegram hand some errors on as they ar
 known. Tried with the made-up network: an error with a notice gives a notice and `FAIL_RETRIABLE`, a plain one only
 `FAIL_RETRIABLE`.
 
+## What is on its way when a bridge ends
+
+2027-01-02. Question: what becomes of a message that a bridge is just sending when Corvy itself ends it, for an update or
+to give it a new line? Tried with launchd, a whole installation and the made-up network, which took 6 or 20 seconds for
+one message; a second one waited behind it. "Before" is the same without `setup/last_words.rs`.
+
+| | before | now |
+|---|---|---|
+| `inbox setup` gives the bridge its line | both gone, without a word | both went out, 3 s later than before |
+| a new version of the app starts everything again | both gone, without a word | both went out, 14 s later |
+| one that hangs for good | both gone, without a word | both gone after 30 s; the window claims nothing of them |
+
+The server isn't the reason: it gives a bridge that is away what came meanwhile once it is back. What is lost is what it
+had given to the bridge already. So the queue waits as well, until the bridge has ended. Not covered: a crash, a power
+cut, and somebody who ends a bridge by hand.
+
 ## Should agents see it?
 
 Not switched on; a proposal. **Yes, for the user's own messages in chats of two:** `got` answers "has she read it?" and

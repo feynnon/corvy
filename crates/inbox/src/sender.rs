@@ -48,6 +48,8 @@ pub enum For {
 const RESTART: Duration = Duration::from_secs(3);
 /// If what others have written down can't be read.
 const SOON: Duration = Duration::from_secs(1);
+/// So often it looks whether a bridge runs again.
+const STEP: Duration = Duration::from_millis(50);
 /// If something goes wrong with the locks.
 const LATER: Duration = Duration::from_secs(10);
 
@@ -151,9 +153,31 @@ pub fn pack(chat: &str, out: &Out) -> anyhow::Result<Packed> {
     }))
 }
 
+/// Held by all who hand something over to a network's bridge, or by one alone who ends it
+/// (setup/last_words.rs). None if it isn't free.
+pub(crate) fn at_the_bridge(data: &Path, network: &str, how: For) -> std::io::Result<Option<impl Sized + use<>>> {
+    lock(&data.join("bridges").join(network).join("sending.lock"), how, false)
+}
+
+/// Waits while the network's bridge is being ended: what it got now would be lost. Not for
+/// good: then something is wrong there, and the message goes all the same.
+fn while_it_runs(data: &Path, network: &str) -> Option<impl Sized + use<>> {
+    let most = Duration::from_secs(90);
+    let mut waited = Duration::ZERO;
+    loop {
+        match at_the_bridge(data, network, For::All) {
+            Ok(None) if waited < most => sleep(STEP),
+            lock => return lock.ok().flatten(),
+        }
+        waited += STEP;
+    }
+}
+
 /// Gives the server what `pack` made, or what became of a file.
 pub fn send(chat: &str, out: &Out, content: &Value) -> anyhow::Result<String> {
     let owner = Owner::load()?;
+    let network = Store::open_read(&index_path()).and_then(|s| s.network(chat)).unwrap_or_default();
+    let _goes = network.and_then(|n| while_it_runs(&crate::config::data_dir(), &n));
     if out.unsure && out.login.as_ref().is_some_and(|with| *with != name(&owner)) {
         anyhow::bail!(Away("Corvy is being set up anew".into())); // in this very moment
     }

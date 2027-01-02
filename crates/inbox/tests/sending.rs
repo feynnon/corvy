@@ -162,6 +162,31 @@ fn what_others_hand_over_goes_without_a_window_and_once_if_the_program_dies() {
     assert_eq!(corvy.server.seen().asked, ["1", "2", "3", "3", "4"]);
 }
 
+/// Before Corvy ends a bridge: what it gets then would be lost (setup/last_words.rs).
+#[test]
+fn nothing_goes_to_a_bridge_that_is_being_ended() {
+    let corvy = Corvy::new();
+    let _service = corvy.service();
+    corvy.hands_over("1");
+    until("it goes, and the index knows the network", || corvy.went("1"));
+    let bridge = |network: &str| {
+        let dir = corvy.folder().join("bridges").join(network);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::File::create(dir.join("sending.lock")).unwrap()
+    };
+    let (ends, other) = (bridge("whatsapp"), bridge("signal"));
+    other.lock().unwrap();
+    corvy.hands_over("2");
+    until("another network's has nothing to do with it", || corvy.went("2"));
+    ends.lock().unwrap();
+    corvy.hands_over("3");
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!corvy.went("3") && corvy.server.seen().asked == ["1", "2"]);
+    drop(ends);
+    until("it runs again", || corvy.went("3"));
+    assert_eq!(corvy.server.seen().asked, ["1", "2", "3"]);
+}
+
 #[test]
 fn a_window_takes_over_once_the_answer_is_there_and_gives_back_when_it_is_killed() {
     let corvy = Corvy::new();

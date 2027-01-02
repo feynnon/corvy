@@ -943,6 +943,7 @@ fn put_back_one(service: &str) -> Result<bool> {
         Some(text) if now.as_ref() == Some(&text) && loaded(service)? => Ok(false),
         Some(text) => load(service, &text).map(|()| true),
         None if now.is_some() => {
+            let _held = last_words::let_finish(&[service.to_string()]);
             unload(service)?;
             fs::remove_file(plist_path(service))?;
             Ok(false)

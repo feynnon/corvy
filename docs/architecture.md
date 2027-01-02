@@ -69,8 +69,16 @@ Corvy.app/Contents
   is the user's; or *refused*, by which app: a bridge that doesn't keep running with the line
   gets the old one back, and only another version of the app tries again. On a full disk or
   while a bridge doesn't run nothing is touched, and it looks again an hour later.
-  Who sets up, goes back or uninstalls meanwhile waits for it, five minutes at most. From
-  source there is no such indexer: there `inbox setup` looks itself whether they run.
+- **Before Corvy ends a bridge itself**, for an update, a new line or a move, it lets it
+  send what it has (`setup/last_words.rs`): what a bridge has taken and not sent yet is
+  gone when it ends, and nobody hears of it. It takes the bridge's `sending.lock`, so the
+  queue hands nothing new over to this network, and waits until the bridge has told of each
+  message from here, 30 seconds at most. What hangs for longer gets no state in the window.
+  From a bridge that doesn't tell, it waits five seconds after the last message. A crash and
+  a power cut can still cost what is on its way.
+- **Who sets up, goes back or uninstalls** while a bridge gets its line waits for it, five
+  minutes at most. From source there is no such indexer: there `inbox setup` looks itself
+  whether the bridges run.
 - **After an update** the indexer, started from the new version, looks once whether
   every service runs with it and notes in `app.json` which don't; the window says so,
   and looks again each time it is opened (`setup/update.rs`). There is no way back to
