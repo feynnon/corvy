@@ -388,6 +388,13 @@ window shows it at once and sends it in the order you clicked (`vote`); the inde
 soon as the server does. If the network refuses it, the bridge's bot says so, as with a
 reaction, and the one before counts again. Polls from before Corvy knew about them are read
 again together with their votes (`renew.rs`).
+
+A click in the moment in which a message moves another answer below the pointer votes for
+none (`meant.among`, as `aimed` in the list): a vote is seen by everyone in the chat. If the
+server gave no answer to a vote or a reaction, it is asked the same again under the same
+transaction (`matrix::settled`), which settles whether it was done. If nobody can say after a
+few seconds, the window says just that, never that it wasn't sent.
+
 For a poll that is older than its room (`rooms.created`) the votes from before are unknown,
 and it says so (`votes_missing`): Signal's bridge has none, and WhatsApp's brings them with the
 history only with `extev_polls: true`, which makes polls another kind of event. That is off

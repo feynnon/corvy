@@ -179,15 +179,26 @@ fn nobody_else_is_me() {
 
 /// A server that takes one request and says what it was asked.
 fn server() -> (Client, std::thread::JoinHandle<String>) {
+    breaks_off(0)
+}
+
+/// One that takes this many more before it and says nothing.
+fn breaks_off(times: usize) -> (Client, std::thread::JoinHandle<String>) {
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let client = Client::new(&format!("http://{}", l.local_addr().unwrap()), "token");
     let asked = std::thread::spawn(move || {
-        let (mut conn, _) = l.accept().unwrap();
-        let (mut all, mut part) = (String::new(), [0; 4096]);
-        while !all.contains("}}") {
-            let n = conn.read(&mut part).unwrap();
-            all.push_str(&String::from_utf8_lossy(&part[..n]));
-        }
+        let takes = || {
+            let (mut conn, _) = l.accept().unwrap();
+            let (mut all, mut part) = (String::new(), [0; 4096]);
+            while !all.contains("}}") {
+                let n = conn.read(&mut part).unwrap();
+                all.push_str(&String::from_utf8_lossy(&part[..n]));
+            }
+            (conn, all)
+        };
+        let before: Vec<String> = (0..times).map(|_| takes().1).collect();
+        let (mut conn, all) = takes();
+        assert!(before.iter().all(|one| *one == all), "the same again, under the same number");
         let body = r#"{"event_id":"$mine"}"#;
         write!(conn, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
         all
@@ -217,4 +228,24 @@ fn voting_sends_all_that_is_chosen_and_shows_it_at_once() {
     assert!(v.vote(ROOM, "$poll", &[]).unwrap_err().to_string().contains("poll-over"));
     c.0.set_room_field(ROOM, "network", Some("linkedin")).unwrap();
     assert!(v.vote(ROOM, "$poll", &[]).is_err());
+}
+
+#[test]
+fn a_vote_whose_answer_got_lost_is_not_said_to_be_lost() {
+    let c = Chat::with(start(2, ["a", "b", "c"]));
+    let can = |_: &str| Ok(());
+    let (client, asked) = breaks_off(2);
+    Voting { store: &c.0, client: &client, owner: "@owner:x", ready: &can }.vote(ROOM, "$poll", &["a".into()]).unwrap();
+    asked.join().unwrap();
+    assert_eq!(c.now(), ["me", "", ""]);
+
+    // It had the vote, and then it is gone for good.
+    for (answers, says) in [(vec!["b".to_string()], "⚠️ Your vote may not have arrived: "), (vec![], "⚠️ Your vote may not have been taken back: ")] {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = Client::new(&format!("http://{}", l.local_addr().unwrap()), "token");
+        let took = std::thread::spawn(move || l.accept().unwrap().0.read(&mut [0; 4096]).unwrap());
+        let e = Voting { store: &c.0, client: &client, owner: "@owner:x", ready: &can }.vote(ROOM, "$poll", &answers).unwrap_err().to_string();
+        assert!(took.join().unwrap() > 0 && e.starts_with(says), "{e}");
+    }
+    assert_eq!(c.now(), ["me", "", ""], "as far as anybody knows");
 }

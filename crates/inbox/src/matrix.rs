@@ -223,6 +223,31 @@ pub fn maybe_done(e: &anyhow::Error) -> bool {
     e.is::<NoAnswer>() || e.downcast_ref::<Refused>().is_some_and(|r| r.0 >= 500)
 }
 
+/// How many tenths of a second to wait before each time it is asked again: together about as
+/// long as the server needs to start anew, after an update for example.
+const AGAIN: [u32; 4] = [3, 10, 20, 40];
+const TENTH: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 100 });
+
+/// Has the server do something under one transaction. If it gave no answer, the same again
+/// settles whether it was done. What is still open after that is `NoAnswer`; any other error
+/// means that it wasn't done.
+pub(crate) fn settled<T>(ask: impl Fn() -> Result<T>) -> Result<T> {
+    let (start, mut open) = (std::time::Instant::now(), false);
+    let mut pauses = AGAIN.into_iter();
+    loop {
+        let e = match ask() {
+            Err(e) if maybe_done(&e) || (open && passes(&e)) => e,
+            done => return done,
+        };
+        open = true;
+        // One that hangs has had its time already.
+        match pauses.next().filter(|_| start.elapsed() < TAKES) {
+            Some(pause) => std::thread::sleep(pause * TENTH),
+            None => return Err(if e.is::<NoAnswer>() { e } else { NoAnswer(format!("{e:#}")).into() }),
+        }
+    }
+}
+
 /// Why something didn't go out, as a sentence for the window.
 pub fn reason(e: &anyhow::Error) -> String {
     let why = if let Some(Away(why)) = e.downcast_ref() {
@@ -528,6 +553,32 @@ mod tests {
         assert_eq!(no(asked("HTTP/1.1 503 Going\r\nContent-Length: 2\r\n\r\n{}")), (true, true, "Corvy’s server had a problem (503).".into()));
         let gone = Client::new("http://127.0.0.1:1", "token");
         assert_eq!(no(gone.send_message("!r:x", &serde_json::json!({}), "1")), (true, false, "Corvy’s server isn’t running right now.".into()));
+    }
+
+    /// Of what was asked, nobody may say that it wasn't done while that isn't sure.
+    #[test]
+    fn what_got_no_answer_is_asked_again_until_it_is_settled() {
+        let asks = |answers: Vec<anyhow::Error>| {
+            let left = std::cell::RefCell::new(answers.into_iter());
+            let asked = std::cell::Cell::new(0);
+            let end = settled(|| {
+                asked.set(asked.get() + 1);
+                left.borrow_mut().next().map_or(Ok(()), Err)
+            });
+            (asked.get(), end.map_err(|e| (maybe_done(&e), format!("{e:#}"))))
+        };
+        let broke_off = || NoAnswer("reset".into()).into();
+        let away = || Away("It starts".into()).into();
+        let no = |code| Refused(code, "no".into()).into();
+        assert_eq!(asks(vec![]), (1, Ok(())));
+        assert_eq!(asks(vec![broke_off(), away()]), (3, Ok(())), "it starts anew");
+        assert_eq!(asks(vec![no(500)]), (2, Ok(())));
+        // It hadn't been done: then there is a no, or nobody was there from the start.
+        assert_eq!(asks(vec![broke_off(), no(403)]), (2, Err((false, "Matrix server answered 403: no".into()))));
+        assert_eq!(asks(vec![away()]), (1, Err((false, "It starts. Try again in a moment".into()))));
+        // Nobody knows: also if the last thing heard is that nobody is there.
+        let (asked, end) = asks(std::iter::once(broke_off()).chain(std::iter::repeat_with(away).take(9)).collect());
+        assert!(asked == AGAIN.len() + 1 && end.as_ref().is_err_and(|(maybe, why)| *maybe && why.contains("It starts")), "{asked} {end:?}");
     }
 
     #[test]

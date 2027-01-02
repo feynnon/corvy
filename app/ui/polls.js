@@ -2,7 +2,7 @@
 // a bar and how many chose it, and below "View votes", which says who chose what. A click on an
 // answer votes, another one takes it back. A vote is a message in your name: only you can give
 // one, never an agent.
-// Loaded after react.js and before app.js, whose functions it uses.
+// Loaded after react.js and meant.js and before app.js, whose functions it uses.
 //
 //   polls.parts(m)    what stands in the bubble of a message with a poll, its time among it
 //   polls.check(m)    draws what has changed since; the lines themselves stay where they are
@@ -10,6 +10,7 @@
 
 const polls = (() => {
   const going = new Map(); // a poll → { want, ts }: what you chose, until the index has it
+  const aimed = meant.among('.poll .choice', (b) => `${b.closest('.msg')?.id} ${b.dataset.answer}`); // a message that comes moves them
   const isYou = (v) => v.from === 'me';
   const chosen = (p) => p.answers.filter((a) => a.by.some(isYou)).map((a) => a.id);
   const votes = (n) => `${n} ${n === 1 ? 'vote' : 'votes'}`;
@@ -47,7 +48,7 @@ const polls = (() => {
         if (known) latest(m).poll = m.poll = known;
       }
     } catch (e) {
-      if (here() === chat) trouble(chat, e); else notice(words('vote-failed-in', { chat: titleOf(chat), why: why(e, '') }), true);
+      if (here() === chat) trouble(chat, e); else notice(didNotGo('vote-failed-in', chat, e), true);
     }
     going.delete(m.id);
     check(m);
@@ -60,7 +61,7 @@ const polls = (() => {
     const p = m.poll;
     const box = el('div', { class: 'poll', role: 'group', 'aria-label': p.question },
       el('div', { class: 'question', text: p.question }), el('div', { class: 'how' }), p.votes_missing && el('div', { class: 'how', text: words('votes-missing') }),
-      p.answers.map((a) => el('button', { type: 'button', class: 'choice', 'data-answer': a.id, onclick: (e) => { if (e.detail) e.currentTarget.blur(); if (may(m)) vote(m, a.id); } },
+      p.answers.map((a) => el('button', { type: 'button', class: 'choice', 'data-answer': a.id, onclick: (e) => { if (e.detail) e.currentTarget.blur(); if (may(m) && aimed.by(e)) vote(m, a.id); } },
         el('span', { class: 'tick' }, drawing('copied')), el('span', { class: 'option', text: a.text }), el('span', { class: 'who3' }), el('span', { class: 'count' }), el('span', { class: 'share' }, el('span')))));
     const all = el('button', { type: 'button', class: 'votes', text: 'View votes', ...opens((e) => list(m, edgeOf(e.currentTarget, m))) });
     fill(m, box, all);

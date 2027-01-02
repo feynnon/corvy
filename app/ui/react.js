@@ -72,10 +72,16 @@ async function give(m, emoji) {
   const sent = lastGiven.then(() => invoke('react', { chatId, messageId: id, emoji, on }));
   lastGiven = sent.catch(() => {});
   let known = null;
-  try { known = await sent; } catch (e) { if (here() === chatId) trouble(chatId, e); else notice(words('reaction-failed-in', { chat: titleOf(chatId), why: why(e, '') }), true); }
+  try { known = await sent; } catch (e) { if (here() === chatId) trouble(chatId, e); else notice(didNotGo('reaction-failed-in', chatId, e), true); }
   if (known && here() === chatId) latest(m).reactions = known;
   if (waiting.get(id) === now) waiting.delete(id); // else another click is on its way
   drawReactions(id);
+}
+
+// `id`: what to say about it in another chat. Not if it may have gone through all the same.
+function didNotGo(id, chat, e) {
+  const said = why(e, '');
+  return words(['reaction-maybe-lost', 'reaction-may-stay'].includes(said.id) ? 'maybe-failed-in' : id, { chat: titleOf(chat), why: said });
 }
 
 // A chat that is scrolled up stays where it is. Its reactions still change, and

@@ -26,7 +26,7 @@ export async function polling({ page, check, out, answers, family, open }) {
   const start = new Date(Date.now() - 36e5).setMilliseconds(0);
   const say = (id, s, more) => ({ id, from: 'Paula Weber', at: new Date(start + s * 1000).toISOString(), ts: start + s * 1000, ...more });
   const by = (...names) => names.map((from, i) => ({ from, picture: from === 'Ben Weber' ? 'mxc://x/ben' : null, ts: start + 6e4 * (i + 1) }));
-  const poll = (most, question, ...all) => ({ question, most, voters: new Set(all.flatMap(([, ...names]) => names)).size, answers: all.map(([text, ...names], i) => ({ id: 'abc'[i], text, votes: names.length, by: by(...names) })) });
+  const poll = (most, question, ...all) => ({ question, most, voters: new Set(all.flatMap(([, ...names]) => names)).size, answers: all.map(([text, ...names], i) => ({ id: 'abcde'[i], text, votes: names.length, by: by(...names) })) });
   const at = (id) => page.locator(`[id="m-${id}"]`), line = (id, n) => at(id).locator('.choice').nth(n);
   const shows = (id) => at(id).evaluate((b) => [...b.querySelectorAll('.choice')].map((c) => `${c.ariaPressed === 'true' ? '✓' : ''}${c.querySelector('.option').textContent} ${c.querySelector('.count').textContent || 0} ${Math.round(parseFloat(c.querySelector('.share > span').style.width))}%`).join(', '));
   const becomes = (id, want) => page.waitForFunction(([i, n]) => [...document.getElementById('m-' + i).querySelectorAll('.choice')].filter((c) => c.ariaPressed === 'true').map((c) => c.dataset.answer).join() === n, [id, want], { timeout: 3000 }).then(() => true, () => false);
@@ -86,6 +86,20 @@ export async function polling({ page, check, out, answers, family, open }) {
   refuse = 'WhatsApp isn’t running right now. Try again in a moment.';
   await line('$one', 2).click();
   check((await becomes('$one', '')) && (await page.getByText('WhatsApp isn’t connected').count()) > 0, 'one that doesn’t get through is taken out again, and it says so');
+  // Its answer got lost: then nobody knows, and it doesn't say that it wasn't sent.
+  refuse = '⚠️ Your vote may not have arrived: the Matrix server gave no answer: reset';
+  const maybe = 'Your vote may not have been sent. Check on your phone.';
+  await line('$one', 2).click();
+  check((await becomes('$one', '')) && (await page.getByText(maybe).count()) === 1, 'one of which nobody knows whether it was sent says that');
+  slow = 1200;
+  await line('$one', 2).click();
+  await open('Jonas');
+  await page.locator('#notice', { hasText: 'vote' }).waitFor();
+  const said = (await page.locator('#notice').innerText()).split('\n')[0];
+  check(said.endsWith(`Family & friends: ${maybe}`), 'also in another chat, and only that: ' + said);
+  await page.locator('#notice').getByRole('button', { name: 'Dismiss' }).click();
+  await open('Family');
+  slow = 0;
   refuse = null;
   await page.evaluate(() => trouble(state.shown));
 
@@ -102,6 +116,48 @@ export async function polling({ page, check, out, answers, family, open }) {
   await page.screenshot({ path: join(out, 'q2-votes.png') });
   await page.keyboard.press('Escape');
   check(!(await list.count()) && (await page.evaluate(() => state.shown !== null)), 'Esc closes it, and only that');
+
+  // A message comes and moves the answers below a pointer that rests: a click that was on its
+  // way then is for none of them. The one after that is.
+  const lake = messages;
+  const talk = (n) => Array.from({ length: n }, (_, i) => say(`$t${i}`, i, { text: `Let’s see, ${i}` }));
+  const which = (x, y) => page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('.choice')?.dataset.answer ?? null, [x, y]);
+  const comes = async (n, tall) => {
+    messages.push(say(`$n${n}`, 90 + n, { text: tall ? 'Two\nlines' : 'Me too' }));
+    await page.evaluate(() => refreshMessages());
+    await page.waitForFunction((n) => !!document.getElementById(`m-$n${n}`), n);
+  };
+  const press = async () => { const n = asked.length; await page.mouse.down(); await page.mouse.up(); await page.waitForTimeout(40); return asked.slice(n).map((a) => a || 'none').join('|'); };
+  await show(...talk(30), say('$boat', 60, { text: 'Poll: Who rows?', poll: poll(1, 'Who rows?', ['Ada'], ['Ben'], ['Mira'], ['Tom'], ['Paula']) }));
+  await page.evaluate(() => { const box = $('msgs'); box.scrollTop = box.scrollHeight; });
+  const { x, y, width, height } = await line('$boat', 3).boundingBox();
+  const spot = [x + width / 2, y + height / 2];
+  await page.mouse.move(...spot);
+  await page.waitForTimeout(400);
+  const aimed = await which(...spot);
+  await comes(1, true);
+  const moved = await which(...spot);
+  const stray = await press();
+  check(aimed === 'd' && moved !== 'd' && stray === '' && (await becomes('$boat', '')), `a click in the moment in which a message moves another answer there votes for none: ${aimed}, ${moved}, “${stray}”`);
+  await page.waitForTimeout(350);
+  check((await press()) === (moved ?? '') && !!moved, 'the next one does');
+  await page.evaluate(() => { $('msgs').scrollTop -= 60; });
+  await page.waitForTimeout(400);
+  const last = await line('$boat', 1).boundingBox();
+  await page.mouse.move(last.x + last.width / 2, last.y + 4);
+  await page.waitForTimeout(400);
+  await page.evaluate(() => { $('msgs').scrollTop += 8; });
+  check((await press()) === 'b', 'what has moved and is still below the pointer is what you meant');
+  await page.evaluate(() => { $('msgs').scrollTop += 60; });
+  const fresh = await line('$boat', 3).boundingBox();
+  await page.mouse.move(fresh.x + fresh.width / 2, fresh.y + fresh.height / 2);
+  check((await press()) === 'd', 'and who has moved the pointer since has aimed anew');
+  await page.evaluate(() => { const over = el('div', { onclick: () => over.remove() }); over.style.cssText = 'position:fixed;inset:0;z-index:99'; document.body.append(over); });
+  const twice = [await press(), await press()].join();
+  await page.waitForTimeout(400);
+  check(twice === ',' && (await press()) === 'none', 'nor does the second click of a double one that closed something above it; the one after that takes the vote back');
+  const sums = asked.length;
+  messages = lake;
 
   // Two of the same name, and a time that can't be.
   const twins = poll(1, 'Who sails?', ['We do', 'Ada Brandt', 'Ada Brandt'], ['We don’t']);
@@ -124,6 +180,6 @@ export async function polling({ page, check, out, answers, family, open }) {
   await show(...polls);
   await line('$one', 0).click({ force: true });
   await page.waitForTimeout(80);
-  check(asked.length === 7 && !(await line('$one', 0).locator('.tick').isVisible()), 'where you can’t vote from here there is nothing to tick');
+  check(asked.length === sums && !(await line('$one', 0).locator('.tick').isVisible()), 'where you can’t vote from here there is nothing to tick');
   answers.delete(family.chat_id);
 }

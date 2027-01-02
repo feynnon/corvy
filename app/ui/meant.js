@@ -62,5 +62,39 @@ const meant = (() => {
     return { drawn, by };
   }
 
-  return { place, cards };
+  // Buttons in something that moves by itself, as the answers of a poll do with each message
+  // that comes. One counts if it was below the pointer before that, too: else the click was
+  // for something that isn't there any more, and nobody can say for which. So it does nothing.
+  // Who has moved the pointer since has aimed anew, and what you scroll or close with a key
+  // moves nothing by surprise.
+  // `what`: the buttons, as a selector; `nameOf`: what one is called, also when it is drawn anew.
+  const SEEN = 300, RESTS = 6; // as in the list, see `aimed`
+  function among(what, nameOf) {
+    let x = -1, y = -1, under = null; // where the pointer is, and on which of them
+    let moved = [], mine = -SEEN, other = false; // what has come there by itself
+    const named = (e) => { const b = e?.closest?.(what); return b ? nameOf(b) : null; };
+    function looks() {
+      const now = named(document.elementFromPoint(x, y)), at = performance.now();
+      moved = moved.filter((m) => at - m.at < SEEN);
+      if (now !== under) moved.push({ at, x, y, was: under });
+      if (at - mine < SEEN) moved = [];
+      under = now;
+    }
+    function is(e) {
+      looks();
+      [x, y, under] = [e.clientX, e.clientY, named(e.target)];
+    }
+    addEventListener('pointermove', is, { capture: true, passive: true });
+    addEventListener('pointerdown', (e) => {
+      is(e);
+      other = moved.some((m) => m.was !== under && Math.hypot(x - m.x, y - m.y) < RESTS);
+    }, true);
+    // What can move them. Nothing says so when a click or a key closes what lay above them.
+    for (const type of ['scroll', 'load', 'resize']) addEventListener(type, looks, { capture: true, passive: true });
+    for (const type of ['click', 'keyup']) addEventListener(type, () => requestAnimationFrame(looks), true);
+    for (const type of ['wheel', 'keydown']) addEventListener(type, () => { mine = performance.now(); }, { capture: true, passive: true });
+    return { by: (e) => !e.detail || !other };
+  }
+
+  return { place, cards, among };
 })();

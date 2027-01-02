@@ -201,6 +201,7 @@ const WORDS = {
   // --- reactions and votes (react.js, polls.js) ---
   'reaction-failed-in': ['a reaction in another chat didn’t arrive', 'open that chat', '{chat}: Your reaction wasn’t sent. {why}'],
   'vote-failed-in': ['a vote in another chat didn’t arrive', 'open that chat', '{chat}: Your vote wasn’t sent. {why}'],
+  'maybe-failed-in': ['the same for both, and nobody knows', 'look on your phone', '{chat}: {why}'],
   'poll-over': ['you vote in a poll that has just ended', 'nothing', 'This poll has ended.'],
   'no-emoji': ['you typed a word as a reaction', 'type an emoji', 'That isn’t an emoji.'],
   'takes-no-reactions': ['a reaction for a chat that takes none', 'nothing', 'This chat takes no reactions.'],

@@ -12,7 +12,8 @@ use serde_json::{json, Value};
 
 use crate::bridged::split_header;
 use crate::kinds::in_a_line;
-use crate::matrix::Client;
+use crate::matrix::{settled, Client};
+use crate::react::nobody_knows;
 use crate::store::{Event, Store, FAILED};
 
 const START: &str = "org.matrix.msc3381.poll.start";
@@ -227,7 +228,8 @@ impl Voting<'_> {
             bail!("answers that aren’t in this poll");
         }
         (self.ready)(&network)?;
-        let event_id = self.client.vote(room, message, &chosen, &format!("app{}", jiff::Timestamp::now().as_nanosecond()))?;
+        let number = format!("app{}", jiff::Timestamp::now().as_nanosecond());
+        let event_id = settled(|| self.client.vote(room, message, &chosen, &number)).map_err(|e| nobody_knows(e, "vote", !chosen.is_empty()))?;
         let vote = Vote {
             event_id,
             room_id: room.into(),

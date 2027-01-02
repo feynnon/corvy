@@ -6,11 +6,11 @@
 //! once instead of after the next sync. If the bridge can't pass it on, its
 //! notice takes it out of the index again (`Store::reaction_failed`).
 
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 
-use crate::matrix::Client;
+use crate::matrix::{maybe_done, settled, Client};
 use crate::outbox::Reacts;
 use crate::store::{Reaction, Store, FAILED};
 
@@ -75,7 +75,8 @@ impl Reacting<'_> {
         if how["is"].is_null() {
             self.ready(room)?;
         }
-        self.goes(room, what, &how, &txn()).map(drop)
+        let number = txn();
+        settled(|| self.goes(room, what, &how, &number)).map(drop).map_err(|e| nobody_knows(e, &what.emoji, what.on))
     }
 
     /// Does what `how` says, with this number: the same again changes nothing. Returns
@@ -183,6 +184,13 @@ fn mine(store: &Store, owner: &str, room: &str, message: &str) -> Result<Vec<(St
         .prepare_cached("SELECT event_id, key FROM reactions WHERE target = ?1 AND room_id = ?2 AND sender = ?3 ORDER BY rowid")?;
     let rows = st.query_map([message, room, owner], |r| Ok((r.get(0)?, r.get(1)?)))?;
     Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// If nobody knows whether the server has it, in the words in which a bridge's notice says the
+/// same (words.js). `on`: it was given, not taken back.
+pub(crate) fn nobody_knows(e: anyhow::Error, what: &str, on: bool) -> anyhow::Error {
+    let done = if on { "arrived" } else { "been taken back" };
+    if maybe_done(&e) { anyhow!("{FAILED} Your {what} may not have {done}: {e:#}") } else { e }
 }
 
 fn noted<T>(done: Result<T>) {
@@ -295,6 +303,12 @@ mod tests {
         r.take_back("!r:x", "$m", "👍").unwrap();
         assert_eq!(shown(), ["❤️"]);
         assert_eq!(calls().len(), 3);
+
+        // Nobody is there, so nothing was sent.
+        let gone = Client::new("http://127.0.0.1:1", "token");
+        let e = Reacting { client: &gone, ..r }.take_back("!r:x", "$m", "❤️").unwrap_err();
+        assert!(e.to_string().ends_with("isn’t running right now. Try again in a moment"), "{e}");
+        let r = Reacting { store: &store, client: &client, owner: "@owner:x", ready: &ready };
 
         // Nothing to react to.
         store.insert_event(&message("$lost", "text", "Hello?", None)).unwrap();
