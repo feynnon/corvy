@@ -492,6 +492,101 @@ func TestBothNamesAreOneChat(t *testing.T) {
 	}
 }
 
+// Ben's chat is locked and then missing in the phone's list, where somebody is locked of
+// whom only the hidden id is known. It may be Ben.
+func TestWhatIsntClearStaysLocked(t *testing.T) {
+	hidden, paulas := types.NewJID("100000000000001", types.HiddenUserServer), types.NewJID("100000000000002", types.HiddenUserServer)
+	group := types.NewJID("120363000000000001", types.GroupServer)
+	list := func(chats ...types.JID) map[string]*lock {
+		all := map[string]*lock{}
+		for _, chat := range chats {
+			all[chat.String()] = &lock{Locked: true, Heard: 1}
+		}
+		return all
+	}
+	path := ""
+	reads := func(all map[string]*lock) *house {
+		path = in(t)
+		h := build(t, path, 5)
+		h.names.other[paula], h.names.other[paulas] = paulas, paula
+		h.rooms[ben], h.rooms[paula] = "!ben", "!paula"
+		h.is(ben, true)
+		h.are(t.Context(), h.login, all)
+		return h
+	}
+	meets := func(h *house, number types.JID) {
+		h.names.other[number], h.names.other[hidden] = hidden, number
+	}
+	leo := types.NewJID("491700000006", types.DefaultUserServer)
+
+	// It was Ben.
+	h := reads(list(hidden))
+	h.passes(triesAgain)
+	h.passes(triesAgain)
+	h.knows(t, "!ben", true)
+	meets(h, ben)
+	h.tellRoom(t.Context(), h.login, ben)
+	if !maybe(t.Context(), h.login, []types.JID{ben}, list(hidden)) {
+		t.Error("it turned out in this moment, and it is Ben")
+	}
+	h.passes(triesAgain)
+	h.passes(triesAgain)
+	if slices.Contains(h.told["!ben"], false) {
+		t.Errorf("Ben's is locked, and was told %v", h.told["!ben"])
+	}
+	h.is(hidden, false)
+	if told := h.told["!ben"]; told[len(told)-1] {
+		t.Error("it was opened")
+	}
+
+	// It was Leo, and his room knows already. The bridge was started anew meanwhile.
+	h = reads(list(hidden))
+	h.knows(t, "!ben", true)
+	h = build(t, path, 5)
+	h.rooms[ben], h.rooms[hidden] = "!ben", "!leo"
+	h.tellRooms(t.Context(), h.login)
+	h.passes(triesAgain)
+	h.knows(t, "!leo", true)
+	h.knows(t, "!ben")
+	meets(h, leo)
+	h.passes(triesAgain)
+	h.knows(t, "!ben", false)
+
+	// It was nobody for long: that one was opened too.
+	h = reads(list(hidden))
+	h.is(hidden, false)
+	h.passes(triesAgain)
+	h.knows(t, "!ben", true, false)
+
+	// The next list has Ben, so it doesn't matter any more who it was.
+	h = reads(list(hidden))
+	h.are(t.Context(), h.login, list(hidden, ben))
+	meets(h, leo)
+	h.passes(triesAgain)
+	if slices.Contains(h.told["!ben"], false) {
+		t.Errorf("Ben's is locked, and was told %v", h.told["!ben"])
+	}
+
+	// It is clear that it isn't Ben.
+	for why, all := range map[string]map[string]*lock{
+		"nobody is locked":       list(),
+		"Paula is":               list(paulas),
+		"a group is":             list(group),
+		"somebody's number is":   list(leo),
+		"somebody is open there": {hidden.String(): {Heard: 1}},
+	} {
+		if h = reads(all); !slices.Equal(h.told["!ben"], []bool{true, false}) {
+			t.Errorf("%s: Ben's was told %v", why, h.told["!ben"])
+		}
+	}
+	h = build(t, in(t), 5)
+	h.rooms[ben] = "!ben"
+	h.names.other[ben] = types.NewJID("100000000000003", types.HiddenUserServer)
+	h.is(ben, true)
+	h.are(t.Context(), h.login, list(hidden))
+	h.knows(t, "!ben", true, false)
+}
+
 // From the first connection on: what was locked before is asked for once, a minute later.
 func TestAsksOnce(t *testing.T) {
 	path := in(t)

@@ -58,7 +58,8 @@ type lock struct {
 	Locked bool `json:"locked"`
 	// The room that knows. A chat that was deleted gets another one with its next message.
 	Told id.RoomID `json:"told,omitempty"`
-	// What was heard later counts more.
+	// What was heard later counts more. 0: it was locked and isn't on the phone's list any
+	// more, but may be there under a name of which nobody knows yet whose it is.
 	Heard int64 `json:"heard"`
 }
 
@@ -375,7 +376,7 @@ func (l *locks) looksAgain(ctx context.Context, login *bridgev2.UserLogin) {
 	untold := false
 	l.known(login, func(k *loginLocks) {
 		for _, known := range k.Chats {
-			untold = untold || known.Told == ""
+			untold = untold || known.Told == "" || known.Locked && known.Heard == 0
 		}
 	})
 	// Logged out: the next connection goes on with it.
@@ -403,14 +404,33 @@ func (l *locks) tellRooms(ctx context.Context, login *bridgev2.UserLogin) {
 	l.looksAgain(ctx, login)
 }
 
+// maybe one of these locks is for the person with this name: of neither the other name is
+// known.
+func maybe(ctx context.Context, login *bridgev2.UserLogin, names []types.JID, all map[string]*lock) bool {
+	other := map[string]string{types.DefaultUserServer: types.HiddenUserServer, types.HiddenUserServer: types.DefaultUserServer}[names[0].Server]
+	for name, is := range all {
+		chat, err := types.ParseJID(name)
+		if err != nil || !is.Locked || len(names) > 1 || chat.Server != other {
+			continue
+		}
+		// It may have turned out in this moment.
+		if its := namesOf(ctx, login, chat); len(its) == 1 || its[1] == names[0] {
+			return true
+		}
+	}
+	return false
+}
+
 // tellRoom tells the room this chat has now, unless it was told. What is still known under
 // another name of the chat is forgotten.
 func (l *locks) tellRoom(ctx context.Context, login *bridgev2.UserLogin, chat types.JID) {
 	names, known := namesOf(ctx, login, chat), 0
 	var name string
 	var is lock
+	var all map[string]*lock
 	l.known(login, func(k *loginLocks) {
 		name, is = k.last(names)
+		all = maps.Clone(k.Chats)
 		for _, one := range names {
 			if k.Chats[one.String()] != nil {
 				known++
@@ -419,6 +439,9 @@ func (l *locks) tellRoom(ctx context.Context, login *bridgev2.UserLogin, chat ty
 	})
 	if known == 0 {
 		return
+	}
+	if is.Locked && is.Heard == 0 && !maybe(ctx, login, names, all) {
+		is.Locked, is.Told = false, "" // now it is clear that it isn't that one
 	}
 	room, err := l.room(ctx, login, chat)
 	if err == nil && room != is.Told {
@@ -495,10 +518,14 @@ func (l *locks) are(ctx context.Context, login *bridgev2.UserLogin, all map[stri
 		}
 		// Both are asked about the person, whatever name each of them has.
 		names := namesOf(ctx, login, chat)
-		_, is := (&loginLocks{Chats: all}).last(names)
+		there, is := (&loginLocks{Chats: all}).last(names)
+		var here string
 		var was lock
-		l.known(login, func(k *loginLocks) { _, was = k.last(names) })
-		if is.Locked != was.Locked {
+		l.known(login, func(k *loginLocks) { here, was = k.last(names) })
+		if there == "" && was.Locked && maybe(ctx, login, names, all) {
+			l.changes(login, func(k *loginLocks) { k.Chats[here].Heard = 0 })
+			l.looksAgain(ctx, login)
+		} else if is.Locked != was.Locked || was.Locked && was.Heard == 0 {
 			l.is(ctx, login, chat, is.Locked)
 		}
 	}

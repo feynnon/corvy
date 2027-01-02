@@ -263,8 +263,11 @@ made of stands in it: `build-app.sh` builds it anew if that is another one, and
 - **What stays open:** after a new login the rooms are there about a minute before it is known
   which chats are locked. And whatsmeow doesn't pass on a change that takes an entry away
   instead of setting it to open; such a chat stays locked until all of it is read anew.
-  If all is read anew and a lock is now under a name of which the bridge doesn't know yet
-  whose it is, the chat is open until it does; it learns that with a message at the latest.
+  If all is read anew and a locked chat isn't there any more, while another lock is under a
+  name of which the bridge doesn't know yet whose it is, it may be the same one. So it stays
+  locked until that turns out, at the latest with a message in the other chat; then it opens
+  if it was somebody else. Until then it may be locked too long; locking and opening it on
+  the phone ends that.
 
 **Contacts** (`contacts.rs`) are worked out when asked for, from the members and
 messages in the index and from the address books in the WhatsApp and Signal bridges'
