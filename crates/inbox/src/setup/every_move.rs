@@ -1294,6 +1294,18 @@ fn the_copy_from_before_has_everything() {
     goes_well("A.server=breaks", &[(Act::Open, &[("move before-app/data/appservices → appservices", ThePowerGoes)]), (Act::New("B"), &[])]);
 }
 
+/// Everything had stayed with the app although not all of it ran, for two weeks. So the copy
+/// from before went. When the rest ran after all, there was one again, of the networks and
+/// from now, and it was said to have everything from before.
+#[test]
+fn no_new_copy_from_before_is_made_after_two_weeks() {
+    goes_well("", &[
+        (Act::Open, &[("start tuwunel", Comes(Trouble::Forbidden))]),
+        (Act::Open, &[("", ThePowerGoes)]),
+        (Act::Days, &[]),
+    ]);
+}
+
 /// The power went while an old copy was deleted. What is left of it is none.
 #[test]
 fn half_a_copy_is_none() {

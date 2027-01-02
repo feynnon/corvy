@@ -289,6 +289,8 @@ pub(super) fn keep_copy(service: &str) -> Result<()> {
     // it is the one from before all this, and stays. The server's does anyway:
     // `look_whether_copies_are_old` has taken it away if it may go.
     let stays = (r.only_on || service == SERVER) && is_in(&copy(), service);
+    // After two weeks with the app it has gone, and what is there now isn't from before.
+    let stays = stays || r.only_on && is_past(r.at, COPY_KEPT) && !copy().exists();
     match service {
         SERVER if stays => copy_data(service, &copy_again()),
         _ if stays => Ok(()),
