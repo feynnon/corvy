@@ -1024,6 +1024,7 @@ pub fn stop_between() {
 
 /// Has launchd run a service as this file says, instead of how it runs now.
 fn load(name: &str, text: &str) -> Result<()> {
+    takeover::room_for_copy(name)?;
     swap(name, text, || takeover::keep_copy(name))
 }
 
@@ -1205,7 +1206,7 @@ fn watch(app: &Path, every: Duration, patience: u32) {
 /// starts the new one. Until then no bridge gets anything new. The indexer itself ends after
 /// that.
 fn start_the_next_app() {
-    let waits = takeover::server_waits_for_the_window();
+    let waits = takeover::keep_server_from_launchd();
     let others: Vec<String> = services().into_iter().filter(|s| s != INDEX && !(waits && s == SERVER)).collect();
     let _held = last_words::let_finish(&others);
     let before: Vec<_> = others.iter().map(|s| (s, takeover::process(s))).collect();

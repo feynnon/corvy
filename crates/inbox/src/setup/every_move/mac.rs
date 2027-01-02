@@ -1176,7 +1176,10 @@ impl Mac {
         Ok(match name {
             "launchctl" => self.launchctl(args),
             "ps" => (said(true, ""), None),
-            "df" => (said(true, "Filesystem 1024-blocks Used Available\n/dev/disk1 90000000 1 50000000 1%"), None),
+            "df" => {
+                let free = if self.run.full == For::Ever { 1000 } else { 50_000_000 };
+                (said(true, &format!("Filesystem 1024-blocks Used Available\n/dev/disk1 90000000 1 {free} 1%")), None)
+            }
             "cp" => (self.copies(Path::new(&args[1]), Path::new(&args[2]), false), Some(format!("copy {} → {}", args[1], args[2]))),
             _ => {
                 let side = self.text(program).ok_or(io::ErrorKind::NotFound)?;

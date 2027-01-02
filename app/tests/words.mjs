@@ -191,6 +191,7 @@ const expected = [
   [said('The app could not take over what runs on this Mac: Signal stopped. Everything goes on as before.', 'services-down'), ''],
   [said('Signal did not start after Corvy was updated. Nothing is lost, but nothing new arrives there. A newer version may put that right.'), 'No new messages are arriving from Signal. Try again, or restart your Mac.'],
   [said('Signal did not start. Nothing is lost, and a newer version of Corvy may put it right. A copy of everything from before is in /x/data.before', 'maybe-down'), 'No new messages are arriving from Signal. Try again, or restart your Mac.'],
+  [said('the disk is nearly full (900 MB are free, it takes 1024). Nothing is lost. Make room, then open Corvy again. A copy of everything from before is in /x/data.before', 'maybe-down'), 'Your disk is nearly full. Corvy needs 1024 MB of free space.'],
   [said('/x/a.plist can\'t be written', 'maybe-down'), 'New messages may not be arriving. Try again, or restart your Mac.'],
   [said('the store for your chats and Signal did not start after Corvy was updated. Nothing is lost, but nothing new arrives there. A newer version may put that right.'), 'No new messages are arriving. Try again, or restart your Mac.'],
   [said('⚠️ Your message was not bridged: the file is too large'), '⚠️ Your message wasn’t sent. The file is too large for this chat.'],

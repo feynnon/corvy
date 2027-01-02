@@ -278,12 +278,24 @@ fn is_in(copy: &Path, service: &str) -> bool {
     data_of(service).last().is_some_and(|p| copy.join(p).exists())
 }
 
+/// Whether there is room for `keep_copy`. Before the service stops: without the copy it
+/// doesn't start again.
+pub(super) fn room_for_copy(service: &str) -> Result<()> {
+    let to = copy_for(service).filter(|to| !is_in(to, service));
+    Ok(to.map_or(Ok(()), |_| room())?)
+}
+
 /// Copies what a service writes to, if this is the takeover and its program
-/// from before has just stopped. The server's also if it was another app's, or if that
-/// isn't known: it may have gone with one that was deleted.
+/// from before has just stopped.
 pub(super) fn keep_copy(service: &str) -> Result<()> {
+    copy_for(service).map_or(Ok(()), |to| copy_data(service, &to))
+}
+
+/// Where that goes. The server's data is copied also if it was another app's that ran, or
+/// if that isn't known: it may have gone with one that was deleted.
+fn copy_for(service: &str) -> Option<PathBuf> {
     let is_new = || runs_from_source(service) || service == SERVER && installed_program(service) != Some(program_of(service));
-    let Some(r) = Record::load().filter(|r| r.stage == Stage::Moving && is_new()) else { return Ok(()) };
+    let r = Record::load().filter(|r| r.stage == Stage::Moving && is_new())?;
     // One that is there already is from an attempt that was cut off here, and the
     // program has been running again since then. But once the app has had the data,
     // it is the one from before all this, and stays. The server's does anyway:
@@ -292,9 +304,9 @@ pub(super) fn keep_copy(service: &str) -> Result<()> {
     // After two weeks with the app it has gone, and what is there now isn't from before.
     let stays = stays || r.only_on && is_past(r.at, COPY_KEPT) && !copy().exists();
     match service {
-        SERVER if stays => copy_data(service, &copy_again()),
-        _ if stays => Ok(()),
-        _ => copy_data(service, &copy()),
+        SERVER if stays => Some(copy_again()),
+        _ if stays => None,
+        _ => Some(copy()),
     }
 }
 
@@ -485,11 +497,11 @@ fn clear(what: &Path) {
     }
 }
 
-/// For the indexer, when another app has taken the place of this one. In the middle of a
-/// move its server gets the data only once there is a copy from right then, and the window
-/// makes that (`meet_this_app`). Until then the one before runs on, and launchd doesn't
-/// know of the new one, or it would start it with the Mac.
-pub(super) fn server_waits_for_the_window() -> bool {
+/// Another app has taken the place of the one that runs here. In the middle of a move its
+/// server gets the data only once there is a copy from right then, which the window makes
+/// (`keep_copy`). Until that launchd must not start it, not even with the Mac, so it
+/// doesn't get to know of it. What runs goes on. False if there is no move.
+pub(super) fn keep_server_from_launchd() -> bool {
     let waits = (is_moving() || is_going_back()) && installed_program(SERVER) == Some(program_of(SERVER));
     if waits && let Err(e) = fs::remove_file(plist_path(SERVER)) {
         eprintln!("{e}");
@@ -531,6 +543,39 @@ fn numbers(version: &str) -> Vec<u64> {
     let word = version.split_whitespace().nth(1).unwrap_or_default().trim_start_matches('v');
     let word = word.split(['+', '-']).next().unwrap_or_default();
     word.split('.').map_while(|n| n.parse().ok()).collect()
+}
+
+/// The disk is too full for the copies.
+#[derive(Debug)]
+struct NoRoom {
+    free: u64,
+}
+
+impl std::fmt::Display for NoRoom {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "the disk is nearly full ({} MB are free, it takes {})", self.free >> 20, ROOM >> 20)
+    }
+}
+impl std::error::Error for NoRoom {}
+
+fn room() -> std::result::Result<(), NoRoom> {
+    match free_space(&config::data_dir()) {
+        Some(free) if free < ROOM => Err(NoRoom { free }),
+        _ => Ok(()),
+    }
+}
+
+/// Whether only room helps. `cp` and the bridges say it in the words of macOS, too.
+fn is_full(why: &anyhow::Error) -> bool {
+    why.is::<NoRoom>() || format!("{why:#}").to_lowercase().contains("no space left on device")
+}
+
+/// What went wrong, and if the disk is full, always in the same words.
+fn reason(why: &anyhow::Error) -> String {
+    if why.is::<NoRoom>() || !is_full(why) {
+        return format!("{why:#}");
+    }
+    NoRoom { free: free_space(&config::data_dir()).unwrap_or(0) }.to_string()
 }
 
 pub(crate) fn free_space(dir: &Path) -> Option<u64> {
@@ -653,6 +698,12 @@ pub(super) fn take_over(start: &[&str], say: &dyn Fn(Step)) -> Result<()> {
         }
         None => (begin()?, Ok(())),
     };
+    if let Err(why) = &fits
+        && why.is::<NoRoom>()
+    {
+        // Nothing has stopped for it. The next start goes on.
+        return Err(waits_for_a_new_version(why));
+    }
     let Err(why) = fits.and_then(|()| go_on(&mut record, &start, say)) else { return Ok(()) };
     let silent = is_silent(&why);
     // An app whose server has run before is still the better one, and so is one whose
@@ -666,7 +717,7 @@ pub(super) fn take_over(start: &[&str], say: &dyn Fn(Step)) -> Result<()> {
     record.answered &= !silent;
     record.note(Stage::GoingBack);
     match go_back(record, silent) {
-        Ok(Now::AsBefore) => Err(failed(&format!("{why:#}"))),
+        Ok(Now::AsBefore) => Err(failed(&reason(&why))),
         Ok(Now::FromTheApp { but, .. }) => but.map_or(Ok(()), Err),
         Err(e) => bail!("The app could not take over what runs on this Mac ({why:#}), nor put it back: {e:#}{}", where_the_copy_is()),
     }
@@ -700,25 +751,15 @@ fn meet_this_app(record: &mut Record) -> Result<()> {
     if record.version == app {
         return Ok(());
     }
-    record.answered = false;
-    // Those that have moved still are what was in the app then.
+    // Its server isn't the one that has been running here, and the data has changed since the
+    // copy. If it can't go on with that, one from right now is the way back, until it answers.
+    keep_server_from_launchd();
+    room_for_copy(SERVER)?;
+    // The others that have moved still are what was in the app then.
     for s in every_service().iter().filter(|s| installed_program(s) == Some(program_of(s))) {
-        let text = fs::read_to_string(plist_path(s))?;
-        if s != SERVER {
-            load(s, &text)?;
-            continue;
-        }
-        // Its data has changed since the copy. If this one can't go on with it, one
-        // from right now is the way back, until it answers: `keep_copy` makes it. Before
-        // that nothing may start it, nor may the Mac: it isn't the one that has been
-        // running here.
-        fs::remove_file(plist_path(s))?;
-        load(s, &text)?;
-        wait_for_server()?;
-        all_stay(&[SERVER.into()])?;
-        clear(&copy_again());
-        record.answered = true;
+        load(s, &fs::read_to_string(plist_path(s))?)?;
     }
+    record.answered = false;
     record.version = app;
     record.forget_if_replaced();
     record.save()
@@ -792,9 +833,7 @@ fn compare(before: impl Iterator<Item = (PathBuf, String)>) -> Result<()> {
 /// differently yet.
 fn begin() -> Result<Record> {
     compare(from_source().into_iter().filter_map(|s| Some((installed_program(&s)?, s)))).map_err(|e| failed(&format!("{e:#}")))?;
-    if let Some(free) = free_space(&config::data_dir()).filter(|f| *f < ROOM) {
-        return Err(failed(&format!("the disk is nearly full ({} MB are free, it takes {})", free >> 20, ROOM >> 20)));
-    }
+    room().map_err(|e| failed(&e.to_string()))?;
     let down = not_steady(&services(), PATIENCE);
     if !down.is_empty() {
         did_not_start(&down);
@@ -866,7 +905,11 @@ pub(super) fn called(service: &str) -> &str {
 
 /// Everything is with the app, but not everything runs.
 fn waits_for_a_new_version(why: &anyhow::Error) -> anyhow::Error {
-    anyhow!("{why:#}. Nothing is lost, and a newer version of Corvy may put it right{}", where_the_copy_is())
+    let (what, copy) = (reason(why), where_the_copy_is());
+    if is_full(why) {
+        return anyhow!("{what}. Nothing is lost. Make room, then open Corvy again{copy}");
+    }
+    anyhow!("{what}. Nothing is lost, and a newer version of Corvy may put it right{copy}")
 }
 
 fn where_the_copy_is() -> String {
