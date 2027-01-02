@@ -67,8 +67,9 @@ pub(crate) fn to(data: &Path, networks: &[&str], number: &str, does: impl FnOnce
     }
     let notes = |what: Value| {
         for network in networks {
-            // On a full disk the message goes all the same.
-            let _ = add(&file(data, network), &format!("{}\n", json!([now(), number, what])));
+            // On a full disk the message goes all the same. What was written before this
+            // may have stopped in the middle of a line then.
+            let _ = add(&file(data, network), &format!("\n{}\n", json!([now(), number, what])));
         }
     };
     // Before it goes: this program may end before it hears the answer.
@@ -90,8 +91,8 @@ pub(crate) fn forget(data: &Path, network: &str) {
 /// What the network's bridge was given since then.
 pub(crate) fn since(data: &Path, network: &str, then: i64) -> Vec<Handed> {
     let mut all: Vec<Handed> = vec![];
-    for line in read(&file(data, network)).unwrap_or_default().lines() {
-        let Ok((at, number, what)) = serde_json::from_str::<(i64, String, Value)>(line) else { continue };
+    for line in read(&file(data, network)).unwrap_or_default().split(|b| *b == b'\n') {
+        let Ok((at, number, what)) = serde_json::from_slice::<(i64, String, Value)>(line) else { continue };
         if at < then {
             continue;
         }
@@ -145,5 +146,21 @@ mod tests {
             assert_eq!(lies_at(dir.path(), "slack"), [("1".into(), Some("$1".into()))]);
             assert_eq!(lies_at(dir.path(), "signal").len(), beside_signal, "{network:?}");
         }
+    }
+
+    /// The disk was full, or something else wrote into it.
+    #[test]
+    fn a_broken_line_costs_only_itself() {
+        let (dir, store) = corvy(Some("signal"));
+        // Only one line says that these may have arrived.
+        let gives = |number: &str| hands_over(&store, "!c:x", number, || Err(crate::matrix::NoAnswer("broken off".into()).into())).unwrap_err();
+        gives("1");
+        for broken in [&b"[17"[..], b"\xff\xfe", b"\n[1,2,3]\n{}\n\n\0"] {
+            let at = file(dir.path(), "signal");
+            fs::write(&at, [fs::read(&at).unwrap(), broken.into()].concat()).unwrap();
+            gives(&format!("after {broken:?}"));
+        }
+        let all = lies_at(dir.path(), "signal");
+        assert_eq!(all.len(), 4, "{all:?}");
     }
 }

@@ -567,9 +567,9 @@ pub fn empty(at: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub fn read(at: &Path) -> io::Result<String> {
+pub fn read(at: &Path) -> io::Result<Vec<u8>> {
     let Some(me) = me() else { return real::read(at) };
-    Ok(me.world.inner().notes.get(at).cloned().unwrap_or_default())
+    Ok(me.world.inner().notes.get(at).cloned().unwrap_or_default().into())
 }
 
 // --- what is written down -----------------------------------------------------------

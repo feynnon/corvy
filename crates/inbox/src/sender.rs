@@ -256,8 +256,8 @@ pub mod real {
         open(at)?.set_len(0)
     }
 
-    pub fn read(at: &Path) -> Result<String> {
-        std::fs::read_to_string(at)
+    pub fn read(at: &Path) -> Result<Vec<u8>> {
+        std::fs::read(at)
     }
 
     /// Held as long as this is there. Without `waits` it is none if somebody else has it.

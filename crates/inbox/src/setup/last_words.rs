@@ -43,14 +43,11 @@ fn hold_up(bridges: &[&str], runs: &dyn Fn(&str) -> bool, data: &Path, index: &P
                 left.extend(has);
             }
         }
-        if !waits {
-            bridges.iter().filter(|b| !free.contains(b)).for_each(|b| forget(data, b));
-            return held;
-        }
-        if start.elapsed() >= patience {
+        if !waits || start.elapsed() >= patience {
             if let Err(e) = nobody_will_say(index, &left) {
                 eprintln!("{e:#}");
             }
+            bridges.iter().filter(|b| !free.contains(b)).for_each(|b| forget(data, b));
             return held;
         }
         thread::sleep(Duration::from_millis(100));
@@ -149,6 +146,10 @@ mod tests {
         let lost: i64 = Store::open(&index).unwrap().db.query_row("SELECT got FROM arrivals WHERE event_id = '$1'", [], |r| r.get(0)).unwrap();
         assert_eq!(lost, 0);
         assert!(holds("signal", data.path(), &index, 9000) < AT_ONCE, "nor a second time");
+        // The Mac's clock was wrong when that was written.
+        fs::write(data.path().join("bridges/signal/sending.lock"), format!("[{},\"2\",null]\n", now() + 9_000_000)).unwrap();
+        assert!(holds("signal", data.path(), &index, 300) >= Duration::from_millis(300));
+        assert!(holds("signal", data.path(), &index, 9000) < AT_ONCE, "nor for ever");
     }
 
     /// Only what may have arrived is waited for.
