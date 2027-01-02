@@ -1,7 +1,7 @@
 //! What was written and isn't sent yet, for the window: `inbox::shelf` keeps it. In a
 //! test of the built app nothing is written down (`outbox::tested`).
 
-use crate::{err, outbox, Res};
+use crate::{err, locked, outbox, Res};
 use inbox::shelf::Shelf;
 use serde_json::{json, Value};
 
@@ -14,15 +14,21 @@ pub fn keep_draft(chat_id: String, text: String, reply_to: Option<String>) -> Re
     Ok(json!(shelf.trouble()))
 }
 
-/// What stood in the fields, when the window starts.
+/// What stood in the fields, when the window starts. In those of locked chats only while the
+/// folder is open: then the window asks again.
 #[tauri::command(async)]
 pub fn drafts() -> Res {
-    match outbox::shelf() {
+    let mut all = match outbox::shelf() {
         Some(shelf) => shelf.fields(message),
         None if Shelf::path().exists() => Shelf::new(Shelf::path()).fields(message),
         None => Ok(json!({})),
     }
-    .map_err(err)
+    .map_err(err)?;
+    if let Some(all) = all.as_object_mut() {
+        let shut = locked::shut_among(all.keys().map(String::as_str)).map_err(err)?;
+        all.retain(|chat, _| !shut.contains(chat));
+    }
+    Ok(all)
 }
 
 /// What the window has to say when it starts, if some of it couldn't be read.
@@ -31,12 +37,8 @@ pub fn drafts_trouble() -> Value {
     json!(outbox::shelf().and_then(Shelf::trouble))
 }
 
-/// A message of a chat, unless it was deleted. Of one in a locked chat only its number, while
-/// the folder is shut: then what you wrote still answers it.
+/// A message of a chat, unless it was deleted.
 pub fn message(chat: &str, id: &str) -> Option<Value> {
-    if crate::locked::index().is_ok_and(|store| store.shuts(chat).unwrap_or(true)) {
-        return Some(json!({ "id": id }));
-    }
     let near = crate::with_reader(|r| r.read_chat(chat, 20, None, None, Some(id))).ok()?;
     near["messages"].as_array()?.iter().find(|m| m["id"] == id && m["deleted"] != true).cloned()
 }

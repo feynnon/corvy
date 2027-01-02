@@ -90,7 +90,8 @@ const WORDS = {
   'about-mute': ['the pointer rests on Mute', 'click it', 'New messages arrive, but the chat stays out of the way.'],
   'about-lock': ['the pointer rests on Lock chat', 'click it', 'Moves it to “Locked chats”. Opens with Touch ID or your password. Agents can’t read it.'],
   'about-unlock': ['the pointer rests on Unlock chat', 'click it', 'Moves it back to your other chats. Opens without Touch ID.'],
-  'no-mac-password': ['you lock a chat, and the Mac has no password to ask for', 'set one', 'To lock chats, first set a password for your Mac in System Settings.'],
+  'no-password-to-lock': ['you lock a chat, and the Mac has no password to ask for', 'set one', 'Chat not locked. First set a password for your Mac in System Settings.'],
+  'no-password-to-open': ['you open the locked chats, and the Mac’s password was removed', 'set one', 'To open locked chats, set a password for your Mac in System Settings.'],
 
   // --- a space gets a name (app.js) ---
   'space-there': ['you rename a space, and another one has that name', 'take another name', 'There is already a space called “{name}”.'],

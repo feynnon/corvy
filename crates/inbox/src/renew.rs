@@ -466,7 +466,7 @@ mod tests {
         let mut o = old();
         o.chat("!a:x");
         o.line("!a:x", "$l", 1, OLD_PHOTO);
-        for done in ["member_pictures", "network_mutes", "voice_taken"] {
+        for done in ["member_pictures", "network_mutes", "channels_known"] {
             o.st.set_state(done, "1").unwrap();
         }
         let news = json!({ "next_batch": "s1", "rooms": { "join": { "!a:x": { "timeline": { "events": [
@@ -561,7 +561,7 @@ mod tests {
     fn a_card_from_before_is_read_and_keeps_its_size() {
         let mut o = old();
         o.chat("!a:x");
-        for done in ["member_pictures", "network_mutes", "voice_taken"] {
+        for done in ["member_pictures", "network_mutes", "channels_known"] {
             o.st.set_state(done, "1").unwrap();
         }
         o.add("!a:x", "$jo", 1, json!({ "msgtype": "m.file", "body": "Jo.vcf", "url": "mxc://x/jo", "info": { "mimetype": "text/vcard", "size": 90 } }));

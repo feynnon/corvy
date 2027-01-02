@@ -464,9 +464,11 @@ async function renderList() {
       chatRows.put($('chats'), [...locks.top(), ...(all.length ? all : [filters().length ? el('div', { class: 'empty' }, words('nothing-found-here'), showsAll('Search all chats')) : el('div', { class: 'empty', text: words('nothing-found') })])]);
     } else if (view === 'review') {
       const chats = await invoke('list_chats', { view: 'review', network: null, query: null, workspace: null });
-      if (late()) return;
       const now = new Set(chats.map((c) => c.chat_id));
-      for (const [id, c] of state.review) if (!c.decided && !now.has(id)) state.review.delete(id);
+      // What you have decided stays, but not if that chat was locked meanwhile.
+      const shut = await Promise.all([...state.review.values()].filter((c) => c.decided && !now.has(c.chat_id)).map((c) => invoke('chat', { chatId: c.chat_id }).then((x) => x.shut && c.chat_id, () => null)));
+      if (late()) return;
+      for (const [id, c] of state.review) if (!now.has(id) && (!c.decided || shut.includes(id))) state.review.delete(id);
       for (const c of chats) state.review.set(c.chat_id, c);
       renderReview();
     } else {
@@ -873,7 +875,9 @@ let named = names();
 async function refreshStatus() {
   const s = await invoke('status').catch(() => null);
   if (!s) return; // what was last known stays
+  const counted = locks.counted(s);
   state.status = s;
+  if (counted) drawList();
   // The filter's menu may have been open since before a space went.
   const lost = state.space && !spaces().some((x) => x.id === state.space);
   if (lost) state.space = null;

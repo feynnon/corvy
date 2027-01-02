@@ -190,6 +190,9 @@ impl<'a> Indexer<'a> {
                     self.store.set_room_field(room, "network", person_or_group.then_some(id))?;
                 }
                 self.store.set_room_field(room, "bridge_bot", s(&c["bridgebot"]))?;
+                if let Some(chat) = s(&c["channel"]["id"]).filter(|id| !id.is_empty()) {
+                    self.store.is_chat(room, chat, s(&c["channel"]["fi.mau.receiver"]))?;
+                }
             }
             "com.beeper.room_features" => {
                 let (each, only) = reactions_in(c);
@@ -437,15 +440,15 @@ impl<'a> Indexer<'a> {
         if self.store.get_state("member_pictures")?.is_some() {
             return Ok(());
         }
-        self.each_chat("the pictures", |room| self.apply_joined_members(room, &client.joined_members(room)?))?;
+        self.each_chat("the pictures", self.chats()?, |room| self.apply_joined_members(room, &client.joined_members(room)?))?;
         self.store.set_state("member_pictures", "1")
     }
 
     /// Asks the server about each chat. One it gives no answer for is left out,
     /// so that it can't hold up the others and every sync; without the server
     /// all of it is done again in the next round.
-    fn each_chat(&self, what: &str, ask: impl Fn(&str) -> Result<()>) -> Result<()> {
-        for room in self.chats()? {
+    fn each_chat(&self, what: &str, rooms: Vec<String>, ask: impl Fn(&str) -> Result<()>) -> Result<()> {
+        for room in rooms {
             match ask(&room) {
                 Err(e) if e.is::<Refused>() => eprintln!("{what} of {room} are missing: {e}"),
                 done => done?,
@@ -463,22 +466,29 @@ impl<'a> Indexer<'a> {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Which reactions, files and voice messages each chat takes, once (`files_taken`
-    /// was that without the last): after that only changes
-    /// are sent. All rooms together take about a second.
+    /// The rooms of all chats, also of those you have left.
+    fn all_chats(&self) -> Result<Vec<String>> {
+        let mut st = self.store.db.prepare("SELECT room_id FROM rooms WHERE is_space = 0 AND network IS NOT NULL")?;
+        let rows = st.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Which chat of its network each room is, and which reactions, files and voice messages it
+    /// takes, once (`voice_taken` was that without the first): after that only changes are sent.
+    /// All rooms together take about a second.
     fn fill_features(&self, client: &Client) -> Result<()> {
-        if self.store.get_state("voice_taken")?.is_some() {
+        if self.store.get_state("channels_known")?.is_some() {
             return Ok(());
         }
-        self.each_chat("the reactions and files", |room| {
+        self.each_chat("the reactions and files", self.all_chats()?, |room| {
             for ev in client.state(room)?.as_array().into_iter().flatten() {
-                if s(&ev["type"]) == Some("com.beeper.room_features") {
+                if matches!(s(&ev["type"]), Some("m.bridge" | "com.beeper.room_features")) {
                     self.apply_state(room, ev)?;
                 }
             }
             Ok(())
         })?;
-        self.store.set_state("voice_taken", "1")
+        self.store.set_state("channels_known", "1")
     }
 
     /// Which chats are muted, once: after that only changes are sent.
@@ -869,7 +879,7 @@ mod tests {
 
         let gone = Client::new("http://127.0.0.1:1", "token");
         assert!(ix.fill_features(&gone).is_err() && ix.fill_pictures(&gone).is_err());
-        assert_eq!((st.get_state("voice_taken").unwrap(), st.get_state("member_pictures").unwrap()), (None, None), "again in the next round");
+        assert_eq!((st.get_state("channels_known").unwrap(), st.get_state("member_pictures").unwrap()), (None, None), "again in the next round");
 
         ix.fill_features(&client).unwrap();
         ix.fill_pictures(&client).unwrap();
@@ -877,7 +887,7 @@ mod tests {
         assert_eq!((st.files_taken("!a:x").unwrap(), st.files_taken("!b:x").unwrap().is_some()), (None, true));
         let faces: i64 = st.db.query_row("SELECT count(*) FROM members WHERE room_id = '!b:x' AND avatar IS NOT NULL", [], |r| r.get(0)).unwrap();
         assert_eq!(faces, 1);
-        assert!(st.get_state("voice_taken").unwrap().is_some() && st.get_state("member_pictures").unwrap().is_some());
+        assert!(st.get_state("channels_known").unwrap().is_some() && st.get_state("member_pictures").unwrap().is_some());
     }
 
     /// The server tells a chat's history backwards; pictures sent together,

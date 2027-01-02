@@ -32,6 +32,7 @@ pub mod ocr;
 pub mod outbox;
 pub mod picture;
 pub mod place;
+pub mod processes;
 pub mod programs;
 pub mod query;
 pub mod react;

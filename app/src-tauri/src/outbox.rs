@@ -15,7 +15,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tauri::Emitter;
 
-use crate::{attach, drafts, voice, Res};
+use crate::{attach, drafts, err, locked, voice, Res};
 
 static OUTBOX: OnceLock<Arc<Outbox>> = OnceLock::new();
 
@@ -145,11 +145,14 @@ pub fn take_back(chat_id: String, id: String, text: String) -> Res {
 
 /// Everything that isn't sent yet, when the window starts: also when only the
 /// window was loaded anew (macOS may end a page, Tauri loads it again). With the
-/// messages they answer, as the chat shows them now.
+/// messages they answer, as the chat shows them now. What is in locked chats only while
+/// the folder is open, as with the drafts.
 #[tauri::command(async)]
 pub fn outbox() -> Res {
     let Some(outbox) = OUTBOX.get() else { return Ok(json!([])) };
     let mut all = outbox.all();
+    let shut = locked::shut_among(all.iter().filter_map(|one| one["chat_id"].as_str())).map_err(err)?;
+    all.retain(|one| !one["chat_id"].as_str().is_some_and(|chat| shut.contains(chat)));
     for one in &mut all {
         let chat = one["chat_id"].as_str().unwrap_or_default().to_string();
         for out in one["out"].as_array_mut().into_iter().flatten() {

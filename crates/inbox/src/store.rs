@@ -23,6 +23,10 @@ CREATE TABLE IF NOT EXISTS rooms (
   -- bridge owns (the server's admin room, a bridge bot's management chat).
   network TEXT,
   bridge_bot TEXT,
+  -- Which chat of the network it is, as the bridge calls it, and for a chat with one
+  -- person which account of yours is in it. The same chat may get another room (locks.rs).
+  channel TEXT,
+  login TEXT,
   is_space INTEGER NOT NULL DEFAULT 0,
   is_dm INTEGER NOT NULL DEFAULT 0,
   membership TEXT NOT NULL DEFAULT 'join',
@@ -206,9 +210,12 @@ CREATE TABLE IF NOT EXISTS workspaces (
 -- Chats in the folder that opens with Touch ID (locks.rs).
 CREATE TABLE IF NOT EXISTS locks (
   room_id TEXT PRIMARY KEY,
-  locked INTEGER NOT NULL,
+  -- What you said in the window: 1 locked, 0 taken out of what is locked on the network.
+  -- NULL: nothing, then it is as there.
+  here INTEGER,
   -- What the network said last; NULL: nothing yet.
-  there INTEGER
+  there INTEGER,
+  locked INTEGER NOT NULL GENERATED ALWAYS AS (COALESCE(here, there, 0)) VIRTUAL
 );
 
 -- Where you put a chat in the list. It stays on this Mac: the networks don't
@@ -377,6 +384,7 @@ fn add_missing(db: &Connection) -> Result<()> {
         && has_in(db, "members", "avatar")?
         && has_in(db, "members", "since")?
         && has_in(db, "rooms", "muted")?
+        && has_in(db, "rooms", "channel")?
         && has_in(db, "rooms", "reactions_only")?
         && has_in(db, "rooms", "files_taken")?
         && has_in(db, "workspaces", "space_at")?
@@ -414,6 +422,9 @@ fn add_missing(db: &Connection) -> Result<()> {
     }
     if !has_in(&tx, "rooms", "muted")? {
         tx.execute_batch("ALTER TABLE rooms ADD COLUMN muted INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    if !has_in(&tx, "rooms", "channel")? {
+        tx.execute_batch("ALTER TABLE rooms ADD COLUMN channel TEXT; ALTER TABLE rooms ADD COLUMN login TEXT;")?;
     }
     if !has_in(&tx, "rooms", "reactions_only")? {
         tx.execute_batch("ALTER TABLE rooms ADD COLUMN reactions_each INTEGER; ALTER TABLE rooms ADD COLUMN reactions_only TEXT;")?;

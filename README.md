@@ -232,8 +232,9 @@ chats**, stands for all of them. That line opens with Touch ID or your Mac's pas
 It shuts when you leave it, when you close the window and when the screen is locked.
 **Unlock chat** in there brings a chat back.
 
-Agents, the command line and other programs don't see a locked chat at all, and Claude
-never checks its voice messages. Only the window can unlock one. It is a lock on Corvy,
+Agents, the command line and other programs can't list, read or find a locked chat, and
+Claude never checks its voice messages. They are told how much is left out, not what, and
+`inbox notes` says so if you lock your Note to Self. Only the window can unlock a chat. It is a lock on Corvy,
 not on the files: whoever can read your files can still read them, see
 [below](#agents-with-a-shell).
 
@@ -458,7 +459,7 @@ or a QR code for WhatsApp. No copying cookies out of browser devtools. In the ap
 
 After **Keep from agents** in a chat's menu, agents can't list, read or find that
 chat. **Let agents read it** in the same place takes it back. [Locked chats](#locked-chats)
-they never see.
+are kept from them in any case.
 
 `list_chats`, `list_contacts` and `search` take `workspace` to see only one space.
 `status` lists them: agents see what your spaces are called, except for one in which you

@@ -1,5 +1,6 @@
 // What was written and not sent yet outlasts a restart, part of ui-smoke.mjs: a
 // stand-in for drafts.rs, and what the window does with it. All made up.
+import { mayHave } from './locks.mjs';
 import { handedOver, server } from './outbox.mjs';
 import { mic } from './voice.mjs';
 
@@ -24,7 +25,7 @@ export function drafting(cmd, args) {
   if (cmd !== 'drafts') return undefined;
   // The message as it is now; what the app doesn't find is no answer any more.
   const messages = { $2: { id: '$2', from: 'me', text: 'Sounds good. Thursday 15:00?' } };
-  const was = Object.fromEntries(Object.entries(file.kept).map(([chat, d]) => [chat, { text: d.text, reply_to: messages[d.reply_to] || null }]));
+  const was = Object.fromEntries(Object.entries(file.kept).filter(([chat]) => mayHave(chat)).map(([chat, d]) => [chat, { text: d.text, reply_to: messages[d.reply_to] || null }]));
   return file.held ? file.held.then(() => was) : new Promise((r) => setTimeout(r, file.slow, was));
 }
 

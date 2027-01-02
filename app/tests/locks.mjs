@@ -1,6 +1,7 @@
 // The locked chats in the window, for ui-smoke.mjs: a stand-in for what the app knows and
 // does (app/src-tauri/src/locked.rs, crates/inbox/src/locks.rs), and the checks.
 import { join } from 'node:path';
+import { keptIn } from './drafts.mjs';
 
 const locked = new Set();
 let isOpen = false;
@@ -15,6 +16,8 @@ export function inSight(chats, { view } = {}) {
   if (!isOpen) throw 'the locked chats are shut';
   return chats.filter((c) => locked.has(c.chat_id)).map(asLocked);
 }
+// What is written down for a locked chat the window gets only with its folder.
+export const mayHave = (chat) => isOpen || !locked.has(chat);
 export const shut = (chats) => { const all = chats.filter((c) => locked.has(c.chat_id)); return { chats: all.length, unread: unread(all) }; };
 
 const ask = () => { if (typeof says === 'string') throw says; return says; };
@@ -89,11 +92,16 @@ export async function locking({ page, check, out, chats, calls, open }) {
   await folder.click();
   await page.waitForTimeout(50);
   check((await names()) === [jonas, lea].map((c) => c.title).join() && !(await page.locator('#notice').innerText()), 'without Touch ID or the password it stays shut');
-  says = '{"no":"no-mac-password","because":"Passcode not set."}';
+  says = '{"no":"no-password-to-lock","because":"Passcode not set."}';
   await menu(lea, 'Lock chat');
   await page.locator('#notice .bad').waitFor();
-  check((await page.locator('#notice').innerText()).startsWith('To lock chats, first set a password') && await shows([jonas, lea].map((c) => c.title).join()) && (await line()) === 'Locked chats 2 new', 'a Mac without a password locks none, and the chat is back');
+  check((await page.locator('#notice').innerText()).startsWith('Chat not locked. First set a password') && await shows([jonas, lea].map((c) => c.title).join()) && (await line()) === 'Locked chats 2 new', 'a Mac without a password locks none, and the chat is back');
   await page.screenshot({ path: join(out, '4-lock-no-password.png') });
+  await page.locator('#notice').getByRole('button', { name: 'Dismiss' }).click();
+  says = '{"no":"no-password-to-open","because":"Passcode not set."}';
+  await folder.click();
+  await page.locator('#notice .bad').waitFor();
+  check((await page.locator('#notice').innerText()).startsWith('To open locked chats, set a password') && await shows([jonas, lea].map((c) => c.title).join()), 'nor does one whose password is gone open them');
   await page.locator('#notice').getByRole('button', { name: 'Dismiss' }).click();
 
   says = true;
@@ -193,6 +201,32 @@ export async function locking({ page, check, out, chats, calls, open }) {
   await page.waitForFunction(() => !state.info);
   check(await nothing() && await shows(jonas.title), 'locked on the phone, an open chat goes here, too');
 
+  // What you had begun to write there before Corvy was started again comes with the folder.
+  await folder.click();
+  await shows([family, lea].map((c) => c.title).join());
+  await open(family.title);
+  await page.fill('#reply', 'the other half');
+  for (let i = 0; i < 100 && keptIn(family.chat_id) !== 'the other half'; i++) await page.waitForTimeout(20);
+  isOpen = false;
+  await page.reload();
+  await shows(jonas.title);
+  const has = () => page.evaluate((id) => drafts.get(id) ?? null, family.chat_id);
+  const early = await has();
+  await folder.click();
+  await shows([family, lea].map((c) => c.title).join());
+  await open(family.title);
+  check(early === null && (await page.waitForFunction(() => $('reply').value === 'the other half', null, { timeout: 3000 }).then(() => true, () => false)), 'a draft in a locked chat comes with the folder, not before');
+  // Taken out, it doesn't come back with the next time, however fast that is.
+  await page.fill('#reply', '');
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await shows(jonas.title);
+  await folder.click();
+  await shows([family, lea].map((c) => c.title).join());
+  check((await has()) !== 'the other half', 'and what you took out of it stays out');
+  await page.keyboard.press('Escape');
+  await shows(jonas.title);
+
   // Out again: only from the folder, or with Touch ID.
   await folder.click();
   await shows([family, lea].map((c) => c.title).join());
@@ -213,5 +247,30 @@ export async function locking({ page, check, out, chats, calls, open }) {
   await shows([family, lea].map((c) => c.title).join());
   for (const c of [family, lea]) await menu(c, 'Unlock chat');
   check(await shows(all) || (await names()) === before, 'and all is as it was');
+
+  // While you look at what an agent sorted, with its reasons.
+  await open(jonas.title);
+  for (const c of [jonas, lea]) c.sorted_by_agent = { reason: `Writes about ${c.title}`, reviewed: false };
+  await page.evaluate(() => changed());
+  await page.locator('#review button', { hasText: 'Check sorting' }).click();
+  await shows([jonas, lea].map((c) => c.title).join());
+  const space = lea.workspace;
+  await row(lea).locator('.where').click();
+  await page.locator('.menu').getByRole('menuitemradio', { name: 'Work' }).click();
+  await page.waitForSelector('.row.decided');
+  locked.add(lea.chat_id); // on the phone
+  await page.evaluate(() => changed());
+  check(await shows(jonas.title) && !(await page.locator('#chats').innerText()).includes('Writes about Lea'), 'a chat you have sorted goes from that list too when it is locked');
+  await page.getByRole('button', { name: 'More for this chat' }).click();
+  slow = 1500;
+  await page.getByRole('menuitem', { name: 'Lock chat' }).click();
+  check(await page.waitForFunction(() => !$('chats').textContent.includes('Jonas'), null, { timeout: 1000 }).then(() => true, () => false), 'and if you lock it there, before the app has answered');
+  slow = 0;
+  await page.locator('.toast', { hasText: 'Chat locked' }).waitFor();
+  locked.clear();
+  for (const c of [jonas, lea]) delete c.sorted_by_agent;
+  lea.workspace = space;
+  await page.keyboard.press('Meta+Shift+a');
+  await shows(before);
   await open(jonas.title);
 }

@@ -2,6 +2,7 @@
 // window does with a message until it is there. All made up.
 import { join } from 'node:path';
 import { breaks, keptIn } from './drafts.mjs';
+import { mayHave } from './locks.mjs';
 
 // `mood` is what becomes of what is sent: 'takes', 'away' (nobody is there),
 // 'refuses', or 'silent' (nothing is heard of it). `outs`: what waits, by chat;
@@ -86,7 +87,7 @@ export function posting(cmd, args, sent) {
       return { unsure: !!(it.unsure || it.tried) };
     }
     case 'drafts_trouble': return server.lost || null;
-    case 'outbox': return [...server.outs.keys()].filter((c) => outsOf(c).length).map(said);
+    case 'outbox': return [...server.outs.keys()].filter((c) => outsOf(c).length && mayHave(c)).map(said);
     default: return undefined;
   }
 }

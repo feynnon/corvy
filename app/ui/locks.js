@@ -9,6 +9,7 @@ const locks = (() => {
   const isOpen = () => state.view === 'locked';
   const there = () => state.status?.locked || { chats: 0, unread: 0 };
   let asks = false, others = null; // the list as it was before
+  let moving = 0; // chats that go in or out: what the app has counted is older than that
 
   async function open() {
     if (asks) return; // the question is there already
@@ -17,6 +18,7 @@ const locks = (() => {
     try { yes = await invoke('open_locked'); } catch (e) { notice(e, true); }
     asks = false;
     if (!yes || isOpen()) return;
+    readDrafts().then(() => readOutbox()); // those of locked chats come only now
     clearSearch();
     others = state.view === 'all' && !filters().length ? state.chats : null;
     setFilter({ space: null, network: null, view: 'locked' });
@@ -57,17 +59,28 @@ const locks = (() => {
       unread ? el('span', { class: 'fresh' }, el('span', { class: 'eye' }), `${unread} new`) : null))];
   }
 
+  // What the app has counted comes after the list when Corvy starts. Whether the line above
+  // the chats is another one then.
+  function counted(status) {
+    const was = there();
+    if (moving) status.locked = was;
+    const now = status.locked || was;
+    return now.chats !== was.chats || now.unread !== was.unread;
+  }
+
   // Into the folder, or out of it. The row goes at once; what the app says about it comes later.
   async function put(c, on) {
     const id = c.chat_id;
     if (on) { forward.forget(id); settingsPage.forget([id]); typing.forget([id]); }
     const done = invoke('lock_chat', { chatId: id, on }).then((did) => { if (!did) throw null; });
-    done.catch(() => {}); // heard below
+    moving++;
+    done.catch(() => {}).then(() => moving--); // heard below
     const counts = (by) => { if (state.status?.locked) state.status.locked = { chats: there().chats + by, unread: there().unread + by * (standing(c) === 'muted' ? 0 : c.unread || 0) }; };
     counts(on ? 1 : -1);
     if (on && state.chat === id) closeChat();
     await leave([id]);
     state.chats = state.chats?.filter((x) => x.chat_id !== id);
+    if (state.review.delete(id) && state.view === 'review') renderReview();
     drawList();
     try {
       await done;
@@ -87,5 +100,5 @@ const locks = (() => {
   // Whether a chat is one of them, for what is said about it somewhere else.
   const has = (id) => (isOpen() && !!state.chats?.some((c) => c.chat_id === id)) || (state.shown === id && !!state.info?.locked);
 
-  return { isOpen, has, left, top, put, shut: () => { if (isOpen()) showAll(); }, any: () => !!there().chats };
+  return { isOpen, has, left, top, put, counted, shut: () => { if (isOpen()) showAll(); }, any: () => !!there().chats };
 })();

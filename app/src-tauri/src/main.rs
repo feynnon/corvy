@@ -557,6 +557,15 @@ fn picture(mxc: &str) -> tauri::http::Response<Vec<u8>> {
 /// is the first picture of a video, once `keep_still` has it.
 fn media(path: &str, range: Option<&str>) -> tauri::http::Response<Vec<u8>> {
     let id = percent_decode(path.trim_start_matches('/'));
+    let mut answer = what_lies_at(&id, range);
+    // The page would have it still, after the folder has shut.
+    if answer.status().is_success() && locked::is_secret(id.split_once('/').map_or(&id, |(_, message)| message)) {
+        answer.headers_mut().insert("Cache-Control", tauri::http::HeaderValue::from_static("no-store"));
+    }
+    answer
+}
+
+fn what_lies_at(id: &str, range: Option<&str>) -> tauri::http::Response<Vec<u8>> {
     if let Some(mxc) = id.strip_prefix("picture/") {
         return picture(mxc);
     }
@@ -573,6 +582,10 @@ fn media(path: &str, range: Option<&str>) -> tauri::http::Response<Vec<u8>> {
         }
         .unwrap_or_default();
     }
+    // A file that waits in the field of a locked chat.
+    if id.strip_prefix("attached/").and_then(attach::chat_of).is_some_and(|chat| locked::shut_among([chat.as_str()].into_iter()).map_or(true, |shut| !shut.is_empty())) {
+        return shown(None, None, "no-store");
+    }
     if let Some(sound) = id.strip_prefix("attached/").and_then(|id| attach::sound(id.trim_end_matches("/large"))) {
         return recording(&sound, range).unwrap_or_else(|| tauri::http::Response::builder().status(404).body(Vec::new()).unwrap_or_default());
     }
@@ -583,7 +596,7 @@ fn media(path: &str, range: Option<&str>) -> tauri::http::Response<Vec<u8>> {
         let still = locked::index_of(id).and_then(|s| s.still(id)).ok().flatten();
         return shown(still.map(|jpeg| (Arc::new(jpeg), "image/jpeg")), None, "private, max-age=86400");
     }
-    let found = media_of(&id).ok().and_then(|m| {
+    let found = media_of(id).ok().and_then(|m| {
         // "audio/ogg; codecs=opus"
         let base = m.mime.split(';').next().unwrap_or("").trim();
         let mime = INLINE.into_iter().find(|t| *t == base)?;
@@ -926,7 +939,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri::plugin::Builder::<tauri::Wry, ()>::new("stays").on_navigation(|_, url| stays(url)).build())
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(locked::guarded(tauri::generate_handler![
             list_chats,
             read_chat,
             search,
@@ -1000,7 +1013,7 @@ fn main() {
             voice::discard,
             voice::show_lost,
             voice::microphone_settings
-        ])
+        ]))
         .register_asynchronous_uri_scheme_protocol("media", |_ctx, req, responder| {
             let path = req.uri().path().to_string();
             let range = req.headers().get("Range").and_then(|r| r.to_str().ok()).map(str::to_string);
@@ -1012,6 +1025,7 @@ fn main() {
                 let _ = Store::open(&config::index_path());
             }
             attach::sweep();
+            locked::listen(app.handle());
             outbox::start(app.handle());
             programs::watch(app.handle());
             typing::watch(app.handle());

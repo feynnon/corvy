@@ -874,7 +874,11 @@ impl<'a> Reader<'a> {
         Ok(all)
     }
 
+    /// Nothing if the chat isn't to be seen here, or not any more.
     pub fn reactions_to(&self, room: &str, message: &str) -> Result<Value> {
+        if self.hides(room, None)? {
+            return Ok(Value::Null);
+        }
         Ok(json!(self.reactions(&self.members(room)?, message)?))
     }
 

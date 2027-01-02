@@ -233,8 +233,6 @@ function areThere(chat, all) {
   }));
 }
 
-// What is on its way when the window starts: from before a restart, or because
-// only the window was loaded anew.
 // `kept`: the drafts are here.
 async function startOutbox(kept) {
   listen('outbox', ({ payload }) => {
@@ -243,9 +241,15 @@ async function startOutbox(kept) {
     if (payload.back) mayStillGo++;
     notice(payload.trouble, true);
   });
+  await readOutbox(kept);
+}
+// What is on its way when the window starts: from before a restart, or because
+// only the window was loaded anew.
+async function readOutbox(kept) {
+  const before = new Set([...going.values()].flat());
   (await invoke('outbox').catch(() => []))?.forEach?.(heard);
   // Nobody fetches files any more for a window that is gone.
-  const left = [...going].map(([chat, outs]) => [chat, outs.filter((o) => o.waits && !o.late && !o.shown)]).filter(([, outs]) => outs.length);
+  const left = [...going].map(([chat, outs]) => [chat, outs.filter((o) => o.waits && !o.late && !o.shown && !before.has(o))]).filter(([, outs]) => outs.length);
   await kept;
   for (const [chat, outs] of left) await takeBack(chat, outs, true);
   if (left.length) notice(words('files-late', { chat: left.map(([chat]) => titleOf(chat)).join(', ') }), true);

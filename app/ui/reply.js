@@ -6,10 +6,11 @@
 // What was started, by chat: going to another chat keeps it, and so does a
 // restart (shelf.rs). The files are in files.js; they wait only as long as Corvy
 // runs. outbox.js sends all of it.
+const inHand = new Set(); // chats about which the window knows better than what is written down
 class Started extends Map {
-  set(chat, what) { super.set(chat, what); keep(chat); return this; }
-  delete(chat) { const had = super.delete(chat); if (had) keep(chat); return had; }
-  was(chat, what) { super.set(chat, what); } // it is written down already
+  set(chat, what) { super.set(chat, what); inHand.add(chat); keep(chat); return this; }
+  delete(chat) { const had = super.delete(chat); if (had) { inHand.add(chat); keep(chat); } return had; }
+  was(chat, what) { super.set(chat, what); inHand.add(chat); } // it is written down already
 }
 const drafts = new Started(); // chat → text
 const quoted = new Started(); // chat → the message being answered
@@ -48,20 +49,23 @@ function lostSome(trouble) {
 // It was another program that found so, or the queue.
 const foundBroken = () => invoke('drafts_trouble').then(lostSome, () => {});
 
-// What was there when Corvy last ended. What was written since then counts more.
 async function startDrafts() {
   addEventListener('blur', () => { keep(); hurry(); });
+  await readDrafts();
+  lostSome(await invoke('drafts_trouble').catch(() => null));
+}
+// What was there when Corvy last ended. What was written since then counts more, also if that
+// was taken out again. What is in locked chats comes when their folder opens (locks.js).
+async function readDrafts() {
   const kept = await invoke('drafts').catch(() => {
     notice(words('drafts-closed'), true);
     return {};
   });
-  for (const [chat, { text, reply_to }] of Object.entries(kept)) {
-    if (drafts.has(chat) || quoted.has(chat)) continue;
+  for (const [chat, { text, reply_to }] of Object.entries(kept).filter(([chat]) => !inHand.has(chat))) {
     drafts.was(chat, text);
     if (reply_to) quoted.was(chat, reply_to);
     drawStarted(chat);
   }
-  lostSome(await invoke('drafts_trouble').catch(() => null));
 }
 
 function drawStarted(chat) {

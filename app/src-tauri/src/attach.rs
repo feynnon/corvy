@@ -285,6 +285,11 @@ pub fn goes(id: &str) -> bool {
     items().get(id).is_some_and(|item| item.with.is_some())
 }
 
+/// The chat in whose field a file waits, by the address of its picture.
+pub fn chat_of(address: &str) -> Option<String> {
+    items().get(address.trim_end_matches("/large")).map(|item| item.chat.clone())
+}
+
 /// The sound of a recording that waits.
 pub fn sound(id: &str) -> Option<PathBuf> {
     items().get(id).filter(|item| item.recorded).map(|item| item.folder.join("sound.wav"))

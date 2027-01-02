@@ -7,16 +7,20 @@
 //! a `Store` shows one only after `show_locked`, which the window calls once it has asked.
 //!
 //! The lock is Corvy's own, for a chat on any network. If WhatsApp says that a chat is
-//! locked there, it is locked here too: see `LOCKED_THERE`.
+//! locked there, it is locked here too: see `LOCKED_THERE`. What you locked here only you
+//! open again, whatever is said there.
+//!
+//! You lock a chat, not its room here: it gets another one when it was deleted on the phone
+//! and somebody writes again, or when the account is connected anew. See `is_chat`.
 
 use anyhow::{bail, Result};
-use rusqlite::params;
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde_json::{json, Value};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
 
 use crate::config;
+use crate::processes::{self, Process};
 use crate::query::{any_chat, Reader, ANY_CHAT_SQL, A_CHAT_SQL};
 use crate::store::Store;
 use crate::sync::server_of;
@@ -92,46 +96,143 @@ impl Store {
         Ok(!self.shows_locked && self.db.query_row(sql, [message], |r| r.get(0))?)
     }
 
+    /// The same, whether or not this connection may: what is in it is kept nowhere.
+    pub fn in_locked(&self, message: &str) -> Result<bool> {
+        let sql = concat!("SELECT EXISTS (SELECT 1 FROM events e WHERE e.event_id = ?1 AND e.room_id IN ", locked_rooms!(), ")");
+        Ok(self.db.query_row(sql, [message], |r| r.get(0))?)
+    }
+
+    /// You lock a chat or take it out, in every room it has or had: what stands in an old one
+    /// can still be found.
     pub fn lock(&self, room: &str, on: bool) -> Result<()> {
+        let rooms = self.rooms_of(room)?.all.into_iter().map(|r| r.0).collect::<Vec<_>>();
         self.db.execute(
-            "INSERT INTO locks (room_id, locked) VALUES (?1, ?2) ON CONFLICT(room_id) DO UPDATE SET locked = excluded.locked",
-            params![room, on],
+            "INSERT INTO locks (room_id, here) SELECT value, ?2 FROM json_each(?1) WHERE true
+             ON CONFLICT(room_id) DO UPDATE SET here = excluded.here",
+            params![json!(rooms).to_string(), on],
         )?;
         Ok(())
     }
 
-    /// What the network says. It counts when it changes there: a chat that the user has taken
-    /// out here isn't locked again each time the bridge repeats what was. And one that the
-    /// user has locked here doesn't open because it never was locked there.
+    /// What the network says. It counts when it changes there: a chat that you have taken out
+    /// here isn't locked again each time the bridge repeats what was. One that you have locked
+    /// here stays so. Another account of yours may have a chat with the same person, and that
+    /// one isn't meant.
     pub(crate) fn locked_there(&self, room: &str, on: bool) -> Result<()> {
+        let rooms = self.rooms_of(room)?.all.into_iter().filter(|r| r.1).map(|r| r.0).collect::<Vec<_>>();
         self.db.execute(
-            "INSERT INTO locks (room_id, locked, there) VALUES (?1, ?2, ?2)
-             ON CONFLICT(room_id) DO UPDATE SET locked = excluded.there OR (locked AND there IS NULL), there = excluded.there
+            "INSERT INTO locks (room_id, there) SELECT value, ?2 FROM json_each(?1) WHERE true
+             ON CONFLICT(room_id) DO UPDATE SET there = excluded.there, here = CASE here WHEN 1 THEN 1 END
              WHERE there IS NOT excluded.there",
-            params![room, on],
+            params![json!(rooms).to_string(), on],
         )?;
         Ok(())
+    }
+
+    /// Which chat of its network a room is, as the bridge says with the room itself. If you have
+    /// locked that chat in another room, it is locked here too, and that in the same step in
+    /// which the room comes in: nobody sees a message of it before.
+    pub(crate) fn is_chat(&self, room: &str, channel: &str, login: Option<&str>) -> Result<()> {
+        let sql = "UPDATE rooms SET channel = ?2, login = ?3 WHERE room_id = ?1 AND (channel IS NOT ?2 OR login IS NOT ?3)";
+        // The bridge says it again with each new name or picture of the chat.
+        if self.db.execute(sql, params![room, channel, login])? == 0 {
+            return Ok(());
+        }
+        let mine = "SELECT EXISTS (SELECT 1 FROM locks WHERE here = 1 AND room_id != ?1 AND room_id IN (SELECT value FROM json_each(?2)))";
+        let locked = |rooms: Vec<&String>| self.db.query_row(mine, params![room, json!(rooms).to_string()], |r| r.get::<_, bool>(0));
+        let of = self.rooms_of(room)?;
+        if locked(of.all.iter().map(|r| &r.0).collect())? || locked(of.maybe.iter().collect())? {
+            self.lock(room, true)?;
+        }
+        Ok(())
+    }
+
+    /// The rooms a chat has or had, itself among them.
+    fn rooms_of(&self, room: &str) -> Result<Rooms> {
+        let mut rooms = Rooms { all: vec![(room.into(), true)], maybe: vec![] };
+        let sql = "SELECT network, channel FROM rooms WHERE room_id = ?1 AND network IS NOT NULL AND channel IS NOT NULL";
+        let known = self.db.query_row(sql, [room], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).optional()?;
+        let Some((network, channel)) = known else { return Ok(rooms) };
+        let mut names = vec![channel.clone()];
+        if let Some(like) = other_names(&network, &channel) {
+            // Only if there is a chat under such a name the bridge is worth asking.
+            let mut st = self.db.prepare_cached("SELECT room_id FROM rooms WHERE network = ?1 AND channel GLOB ?2")?;
+            let under = st.query_map([network.as_str(), like], |r| r.get(0))?.collect::<Result<Vec<String>, _>>()?;
+            if !under.is_empty() {
+                match self.other_name(&network, &channel) {
+                    Ok(name) => names.extend(name),
+                    Err(e) => {
+                        eprintln!("which chat on {network} is the same under another name can't be read: {e}");
+                        rooms.maybe = under;
+                    }
+                }
+            }
+        }
+        let mut st = self.db.prepare_cached(
+            "SELECT r.room_id, r.login IS me.login FROM rooms r JOIN rooms me ON me.room_id = ?1
+             WHERE r.network = me.network AND r.room_id != ?1 AND r.channel IN (SELECT value FROM json_each(?2))",
+        )?;
+        let others = st.query_map([room, &json!(names).to_string()], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rooms.all.extend(others.collect::<Result<Vec<_>, _>>()?);
+        Ok(rooms)
+    }
+
+    /// What the bridge, whose database lies beside the index, calls the same person otherwise.
+    fn other_name(&self, network: &str, channel: &str) -> rusqlite::Result<Option<String>> {
+        let path = Path::new(self.db.path().unwrap_or_default()).with_file_name("bridges").join(network).join("bridge.db");
+        if !path.exists() {
+            return Ok(None); // the account was removed
+        }
+        let (sql, before, name, after) = match channel.split_once('@') {
+            Some((lid, "lid")) => ("SELECT pn FROM whatsmeow_lid_map WHERE lid = ?1", "", lid, "@s.whatsapp.net"),
+            Some((number, _)) => ("SELECT lid FROM whatsmeow_lid_map WHERE pn = ?1", "", number, "@lid"),
+            None => match channel.strip_prefix("PNI:") {
+                Some(pni) => ("SELECT aci_uuid FROM signalmeow_recipients WHERE pni_uuid = ?1 AND aci_uuid IS NOT NULL", "", pni, ""),
+                None => ("SELECT pni_uuid FROM signalmeow_recipients WHERE aci_uuid = ?1 AND pni_uuid IS NOT NULL", "PNI:", channel, ""),
+            },
+        };
+        let bridge = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        bridge.busy_timeout(std::time::Duration::from_secs(2))?;
+        Ok(bridge.query_row(sql, [name], |r| r.get::<_, String>(0)).optional()?.map(|other| format!("{before}{other}{after}")))
     }
 }
 
-/// Once, with the first lock: an agent's session (`inbox mcp`) from before this version goes
-/// on as it began, and knows nothing of locked chats. So it ends here, and the agent has no
-/// chats until its program starts a new one, some only when they are opened again. Whatever
-/// goes wrong with it is only said: the chat is locked.
+/// Where a chat is or was.
+struct Rooms {
+    /// And whether it is there with the same account of yours.
+    all: Vec<(String, bool)>,
+    /// Those that may be the same chat under another name, if the bridge couldn't be asked.
+    maybe: Vec<String>,
+}
+
+/// On WhatsApp a person has two names, their number and an id that hides it, and on Signal one
+/// that only stands for their number until they answer. What the names of the other kind look
+/// like, for GLOB.
+fn other_names(network: &str, channel: &str) -> Option<&'static str> {
+    match network {
+        "whatsapp" if channel.ends_with("@lid") => Some("*@s.whatsapp.net"),
+        "whatsapp" if channel.ends_with("@s.whatsapp.net") => Some("*@lid"),
+        "signal" if channel.starts_with("PNI:") => Some("????????-????-????-????-????????????"),
+        "signal" if channel.len() == 36 => Some("PNI:*"),
+        _ => None,
+    }
+}
+
+/// Once, with the first lock: an agent's session (`inbox mcp`), or another program's (`inbox
+/// door`), from before this version goes on as it began, and knows nothing of locked chats. So it
+/// ends here. Who started it starts it again, some only when they are opened again. Whatever
+/// goes wrong with it is only said, and the next lock tries again: the chat is locked.
 pub fn end_old_sessions(store: &Store) {
     const DONE: &str = "locks_known";
     let end = || -> Result<()> {
         if cfg!(test) || store.get_state(DONE)?.is_some() {
             return Ok(());
         }
-        let link = config::data_dir().join("bin/inbox");
-        let real = link.canonicalize()?;
+        let inbox = config::data_dir().join("bin/inbox").canonicalize()?;
         // When it came to this Mac, whenever it was built.
-        let installed = std::fs::metadata(&real)?.ctime();
-        let age = jiff::Timestamp::now().as_second() - installed;
-        let all = Command::new("/bin/ps").args(["-axo", "pid=,etime=,args="]).stdin(Stdio::null()).output()?;
-        for process in older(&String::from_utf8_lossy(&all.stdout), &[&link, &real], age) {
-            Command::new("/bin/kill").arg(process).stdin(Stdio::null()).status()?;
+        let installed = std::fs::metadata(&inbox)?.ctime();
+        for old in processes::mine()?.iter().filter(|p| serves(p, &inbox) && p.since <= installed) {
+            old.end()?;
         }
         store.set_state(DONE, "1")
     };
@@ -140,22 +241,17 @@ pub fn end_old_sessions(store: &Store) {
     }
 }
 
-/// The numbers of the processes in `ps` that serve agents with one of these programs, and
-/// have for longer than `age` seconds.
-fn older<'a>(ps: &'a str, programs: &[&Path], age: i64) -> Vec<&'a str> {
-    let seconds = |etime: &str| -> Option<i64> {
-        let (days, rest) = etime.split_once('-').unwrap_or(("0", etime));
-        let parts: Vec<i64> = rest.split(':').map(|p| p.parse().ok()).collect::<Option<_>>()?;
-        Some(parts.iter().fold(0, |sum, part| sum * 60 + part) + days.parse::<i64>().ok()? * 86_400)
-    };
-    ps.lines()
-        .filter_map(|line| {
-            let (process, rest) = line.trim_start().split_once(' ')?;
-            let (etime, args) = rest.trim_start().split_once(' ')?;
-            let program = args.trim().strip_suffix(" mcp")?;
-            (programs.iter().any(|p| Path::new(program) == *p) && seconds(etime)? > age).then_some(process)
-        })
-        .collect()
+/// Whether this is a session of the program `inbox`, by whatever name it was started: as
+/// `corvy`, say. After an update the file of an old one is gone, and then only the way it was
+/// called by tells.
+pub fn serves(process: &Process, inbox: &Path) -> bool {
+    let named = |name: &str| process.called.file_name().is_some_and(|called| called == name);
+    let ours = process.program.as_deref() == Some(inbox)
+        || match process.called.canonicalize() {
+            Ok(leads_to) => leads_to == inbox,
+            Err(_) => process.program.is_none() && (named("inbox") || named("corvy")),
+        };
+    ours && process.args.first().is_some_and(|what| what == "mcp" || what == "door")
 }
 
 impl Reader<'_> {
@@ -193,11 +289,28 @@ mod tests {
     }
 
     #[test]
-    fn only_sessions_from_before_end() {
-        let [link, real] = ["/x/Library/Application Support/local-inbox/bin/inbox", "/Applications/Corvy.app/Contents/Helpers/inbox"];
-        let ps = format!("  100       05:00 {link} mcp\n  101    02:00:00 {link} mcp\n  102 01-00:00:01 {real} mcp\n  103 03-00:00:00 {real} index\n  104 03-00:00:00 /opt/inbox mcp\n  105 03-00:00:00 grep {link} mcp\n");
-        assert_eq!(older(&ps, &[Path::new(link), Path::new(real)], 3600), ["101", "102"]);
-        assert_eq!(older(&ps, &[Path::new(link), Path::new(real)], 9 * 86_400), [""; 0]);
+    fn a_session_is_known_by_the_program_behind_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let [inbox, corvy, other, gone] = ["inbox", "corvy", "other", "gone/inbox"].map(|name| home.join(name));
+        std::fs::write(&inbox, "").unwrap();
+        std::fs::write(&other, "").unwrap();
+        std::os::unix::fs::symlink(&inbox, &corvy).unwrap();
+        let is = |program: Option<&Path>, called: &Path, args: &[&str]| {
+            serves(&Process { number: 2, program: program.map(Into::into), called: called.into(), args: args.iter().map(|a| a.to_string()).collect(), since: 0 }, &inbox)
+        };
+        for what in ["mcp", "door"] {
+            assert!(is(Some(&inbox), &inbox, &[what]) && is(Some(&inbox), &corvy, &[what]) && is(Some(&inbox), Path::new("./inbox"), &[what]));
+            // After an update: the old file is gone, or lies in the Trash.
+            assert!(is(None, &inbox, &[what]) && is(None, &corvy, &[what]) && is(Some(&other), &corvy, &[what]));
+            assert!(is(None, &gone, &[what]) && is(None, Path::new("corvy"), &[what]));
+            // Another program, whatever it calls itself or is given to read.
+            assert!(!is(Some(&other), &other, &[what]) && !is(Some(&other), &gone, &[what]) && !is(None, &home.join("gone/other"), &[what]));
+            assert!(!is(Some(&other), &other, &["corvy", what]));
+        }
+        for args in [&["index"][..], &["status", "mcp"], &[]] {
+            assert!(!is(Some(&inbox), &corvy, args));
+        }
     }
 
     #[test]
@@ -290,6 +403,125 @@ mod tests {
         st.lock("!li:x", true).unwrap();
         st.locked_there("!li:x", false).unwrap();
         assert!(st.is_locked("!li:x").unwrap());
+
+        // What you locked here stays so, whatever is said there: it was locked there too, and
+        // is taken out there.
+        here(true);
+        assert!(says(true) && says(false));
+        // The same if you had taken it out here in between.
+        here(false);
+        assert!(says(true));
+        here(false);
+        here(true);
+        assert!(says(false));
+        here(false);
+        assert!(!st.is_locked("!wa:x").unwrap(), "only you open it");
+    }
+
+    /// A room with one message, as a bridge makes it.
+    fn room(id: &str, network: &str, channel: &str, login: &str) -> Value {
+        json!({ id: {"state": {"events": [{"type": "m.bridge", "state_key": "b", "content": {"protocol": {"id": network}, "channel": {"id": channel, "fi.mau.receiver": login}}}]},
+            "timeline": {"events": [{"type": "m.room.message", "event_id": format!("$in{id}"), "sender": "@ada:x", "origin_server_ts": 5, "content": {"msgtype": "m.text", "body": "Donnerstag"}}]}}})
+    }
+
+    fn bridge(dir: &Path, network: &str, sql: &str) {
+        let home = dir.join("bridges").join(network);
+        std::fs::create_dir_all(&home).unwrap();
+        rusqlite::Connection::open(home.join("bridge.db")).unwrap().execute_batch(sql).unwrap();
+    }
+
+    #[test]
+    fn a_locked_chat_is_locked_in_its_next_room() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = Store::open(&dir.path().join("i.sqlite")).unwrap();
+        let ix = crate::sync::Indexer { store: &st, owner: "@owner:x".into() };
+        let comes = |id: &str, network: &str, channel: &str, login: &str| {
+            ix.apply_sync(&json!({"rooms": {"join": room(id, network, channel, login)}})).unwrap();
+            let r = Reader { store: &st, owner: "@owner:x".into(), blocked: Default::default(), pictures: false };
+            let found = r.search("Donnerstag", &SearchFilter { limit: 50, ..Default::default() }).unwrap().to_string().contains(&format!("\"{id}\""));
+            assert_eq!(found, !st.is_locked(id).unwrap(), "{id}");
+            !found
+        };
+        assert!(!comes("!1:x", "whatsapp", "49@lid", "me") && !comes("!2:x", "whatsapp", "50@lid", "me"));
+        st.lock("!1:x", true).unwrap();
+        // Deleted on the phone, and somebody writes again; then all is connected anew.
+        ix.apply_sync(&json!({"rooms": {"leave": {"!1:x": {}}}})).unwrap();
+        assert!(comes("!3:x", "whatsapp", "49@lid", "me") && comes("!4:x", "whatsapp", "49@lid", "me"));
+        assert!(!comes("!5:x", "whatsapp", "50@lid", "me") && !comes("!6:x", "signal", "49@lid", "me"), "another chat, another network");
+        // Also if the same person writes to a new number of yours.
+        assert!(comes("!7:x", "whatsapp", "49@lid", "my new number"));
+        // You take it out: every room of it, so that the next one is open too.
+        st.lock("!4:x", false).unwrap();
+        assert!(["!1:x", "!3:x", "!4:x", "!7:x"].iter().all(|id| !st.is_locked(id).unwrap()));
+        assert!(!comes("!8:x", "whatsapp", "49@lid", "me"));
+        // And lock it again: what was said in its old rooms is found no more.
+        st.lock("!8:x", true).unwrap();
+        assert!(["!1:x", "!3:x", "!4:x", "!7:x"].iter().all(|id| st.is_locked(id).unwrap()));
+        // A chat's new name or picture comes with the same words, and changes nothing.
+        assert!(!st.is_locked("!2:x").unwrap() && !comes("!2:x", "whatsapp", "50@lid", "me"));
+
+        // An index from before this knew rooms only. It learns which chat each is later.
+        st.db.execute_batch("INSERT INTO rooms (room_id, network) VALUES ('!old:x', 'signal'), ('!older:x', 'signal')").unwrap();
+        st.lock("!old:x", true).unwrap();
+        st.is_chat("!old:x", "group", None).unwrap();
+        st.is_chat("!older:x", "group", None).unwrap();
+        assert!(st.is_locked("!old:x").unwrap() && st.is_locked("!older:x").unwrap());
+    }
+
+    #[test]
+    fn what_the_network_says_is_about_one_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = Store::open(&dir.path().join("i.sqlite")).unwrap();
+        for (id, login) in [("!1:x", "me"), ("!2:x", "me"), ("!3:x", "my other number")] {
+            st.ensure_room(id, "join").unwrap();
+            st.set_room_field(id, "network", Some("whatsapp")).unwrap();
+            st.is_chat(id, "49@lid", Some(login)).unwrap();
+        }
+        let locked = || ["!1:x", "!2:x", "!3:x"].map(|id| st.is_locked(id).unwrap());
+        st.locked_there("!2:x", true).unwrap();
+        st.locked_there("!3:x", false).unwrap();
+        assert_eq!(locked(), [true, true, false], "the old room too, but not the chat of the other account");
+        st.locked_there("!2:x", false).unwrap();
+        assert_eq!(locked(), [false; 3]);
+    }
+
+    #[test]
+    fn a_person_with_two_names_is_one_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = Store::open(&dir.path().join("i.sqlite")).unwrap();
+        let comes = |id: &str, network: &str, channel: &str| {
+            st.ensure_room(id, "join").unwrap();
+            st.set_room_field(id, "network", Some(network)).unwrap();
+            st.is_chat(id, channel, Some("me")).unwrap();
+            st.is_locked(id).unwrap()
+        };
+        bridge(dir.path(), "whatsapp", "CREATE TABLE whatsmeow_lid_map (lid TEXT, pn TEXT); INSERT INTO whatsmeow_lid_map VALUES ('1', '12025550101'), ('2', '12025550102')");
+        bridge(dir.path(), "signal", "CREATE TABLE signalmeow_recipients (aci_uuid TEXT, pni_uuid TEXT);
+            INSERT INTO signalmeow_recipients VALUES ('aaaaaaaa-0000-0000-0000-000000000001', 'bbbbbbbb-0000-0000-0000-000000000001'), (NULL, 'bbbbbbbb-0000-0000-0000-000000000002')");
+        let [aci, pni, other] = ["aaaaaaaa-0000-0000-0000-000000000001", "PNI:bbbbbbbb-0000-0000-0000-000000000001", "PNI:bbbbbbbb-0000-0000-0000-000000000002"];
+        for (network, first, second, not) in [("whatsapp", "12025550101@s.whatsapp.net", "1@lid", "2@lid"), ("signal", pni, aci, other)] {
+            for (first, second) in [(first, second), (second, first)] {
+                st.db.execute("DELETE FROM rooms", []).unwrap();
+                st.db.execute("DELETE FROM locks", []).unwrap();
+                comes("!1:x", network, first);
+                st.lock("!1:x", true).unwrap();
+                assert!(comes("!2:x", network, second) && !comes("!3:x", network, not), "{second}");
+                st.lock("!2:x", false).unwrap();
+                assert!(!st.is_locked("!1:x").unwrap(), "{first}");
+            }
+        }
+
+        // Nobody can say who is who: then rather one locked too many. That one can be taken out.
+        bridge(dir.path(), "whatsapp", "DROP TABLE whatsmeow_lid_map");
+        assert!(!comes("!4:x", "whatsapp", "3@lid"), "there is no chat that it could be");
+        comes("!5:x", "whatsapp", "12025550103@s.whatsapp.net");
+        st.lock("!5:x", true).unwrap();
+        assert!(comes("!6:x", "whatsapp", "4@lid") && !comes("!7:x", "whatsapp", "5@g.us"));
+        st.lock("!6:x", false).unwrap();
+        assert!(!st.is_locked("!6:x").unwrap() && st.is_locked("!5:x").unwrap());
+        // The account was removed, and its database with it.
+        std::fs::remove_dir_all(dir.path().join("bridges")).unwrap();
+        assert!(!comes("!8:x", "whatsapp", "6@lid"));
     }
 
     const BRIDGE: &str = "@whatsappbot:x";

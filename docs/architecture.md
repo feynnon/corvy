@@ -171,7 +171,7 @@ installation next to the real one (`tests/setup.sh`): all five or none.
 | `~/Library/Application Support/local-inbox/tuwunel/` | server config and database |
 | `~/Library/Application Support/local-inbox/bridges/<name>/` | bridge config, registration, bridge database |
 | `~/Library/Application Support/local-inbox/appservices/` | registrations Tuwunel loads (`appservice_dir`) |
-| `~/Library/Application Support/local-inbox/index.sqlite` | the search index (WAL), and what only you can say: your spaces (`spaces`), which chat is in which (`workspaces`) and which are settled, snoozed, muted or pinned (`places`). A new sync can't bring those three tables back |
+| `~/Library/Application Support/local-inbox/index.sqlite` | the search index (WAL), and what only you can say: your spaces (`spaces`), which chat is in which (`workspaces`), which are settled, snoozed, muted or pinned (`places`) and which are locked (`locks`). A new sync can't bring those four tables back |
 | `~/Library/Application Support/local-inbox/settings.json`, `agent-access.json` | what the user has set, and what agents may not read |
 | `~/Library/Application Support/local-inbox/outbox.sqlite` (600) | what was written and not sent yet, by chat, and the numbers of all messages that went. Until the end of 2026 this was `drafts.json`, which stays there empty |
 | `~/Library/Application Support/local-inbox/window.lock`, `sending.lock` | empty; who has them locked is the window, and the program that sends |
@@ -245,11 +245,38 @@ condition for "a chat" that every query has (`A_CHAT_SQL`) leaves them out, and 
 connection to the index gives out what is in one only after `show_locked`. Only the window
 calls that, while the folder is open (`app/src-tauri/src/locked.rs`): macOS asks for Touch
 ID or the password (LocalAuthentication, `deviceOwnerAuthentication`), and it shuts when
-the user leaves it, when the window or its page goes and when the screen is locked. Nobody
+the user leaves it, when the window or its page goes and when the screen is locked, which
+macOS says at once and which is looked at again whenever something is read. Nobody
 else can open it or take a chat out, also not with `--include-hidden`. They count as left
 out for agents, so that one can say that something is missing. The Mac without a password
-locks nothing: nobody would get it out again. An agent's session from before this version
-would go on reading them, so the first lock ends those (`end_old_sessions`), once.
+locks nothing: nobody would get it out again.
+
+While the folder is shut the window can't do anything in a locked chat either. Each of its
+commands goes through `guarded`, which looks whether a chat or a message is named that is
+shut; six may go on, and `ANYWAY` has the reason for each. A test reads the list of commands
+and what they take from the code, so a new one can't forget it. Drafts, and what is on its
+way, come to the window only when the folder opens.
+
+An agent's session from before this version (`inbox mcp`, or another program's `inbox door`)
+would go on reading locked chats, so the first lock ends those, once (`end_old_sessions`). It
+finds them by the program behind a process, not by the words of its command line, and ends
+each by its number (`processes.rs`). If one can't be ended, the next lock tries again.
+
+`locks` keeps two things apart: what you said here (`here`) and what the network said last
+(`there`). `locked` is worked out from them, and the one thing to ask for:
+`SELECT room_id FROM locks WHERE locked`. What you locked here only you open again, whatever
+happens on the phone.
+
+What is locked is the chat, not its room here. A chat that was deleted on the phone gets
+another room with the next message, and so does every chat when an account is connected
+anew. Each room says which chat of its network it is (`m.bridge`, kept in `rooms.channel` and
+`rooms.login`), and if you have locked that one in another room, the new one is locked in the
+same step in which it comes in, before a message of it can be seen (`is_chat`). On WhatsApp
+a person has two ids, their number and one that hides it, and on Signal one that stands for
+their number until they answer. Which belong together only the bridge knows, so its database
+is asked; if it can't be read, the new room is locked rather than not. What is left open: two
+ids of which the bridge doesn't know yet that they are one person, and a room you had left
+before this version, if the server doesn't say any more which chat it was.
 
 WhatsApp tells every linked device which chats are locked, but the bridge drops it
 ([what WhatsApp gives](research/2027-01-01-whatsapp-data-and-presence.md)). The index
@@ -257,7 +284,8 @@ already takes it from a state event of the room, `org.local_inbox.locked` with
 `{"locked": true}`; nothing sends one yet. It has to come from the WhatsApp bridge's own
 bot, in a room of WhatsApp (`locks::heard`); anything else, and whatever isn't clear,
 opens no chat. It counts when it changes there, so a chat you have unlocked here stays
-so, and one you have locked here isn't opened by a network that never heard of it.
+so, and it is about the account that says it: another one of yours may have a chat with the
+same person.
 A new room has to bring its lock with it, among the state it is made with: until it does,
 the chat is open here.
 
