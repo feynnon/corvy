@@ -128,6 +128,17 @@ sign() {  # IDENTIFIER FILE [ARGS…]: never shows whose certificate it is
   codesign --force --options runtime "$time" --identifier "$id" --sign "$identity" "$@" "$f" 2>"$work/sign.log" \
     || { sed "s|$identity|(identity)|g" "$work/sign.log" >&2; exit 1; }
 }
+# One of these calls failed on an Intel Mac of GitHub, and the same commit went through the next
+# time. It had been told to be quiet, so nobody knows which one and why: now it says so.
+image() {  # ARGS… for hdiutil
+  local try said
+  for try in 1 2 3; do
+    if said="$(hdiutil "$@" 2>&1)"; then return; fi
+    echo "hdiutil $1, try $try: $said" >&2
+    sleep "${PAUSE:-10}"
+  done
+  return 1
+}
 notarise() {  # FILE
   local said id
   said="$(xcrun notarytool submit "$1" "${notary[@]}" --wait --timeout 45m --output-format json)" || true
@@ -158,7 +169,7 @@ for arch in "${archs[@]}"; do
   mkdir "$work/$arch/dmg"
   ditto "$app" "$work/$arch/dmg/Corvy.app"
   ln -s /Applications "$work/$arch/dmg/Applications"
-  hdiutil create -quiet -ov -volname Corvy -srcfolder "$work/$arch/dmg" -fs HFS+ -format ULMO "$out/$name.dmg"
+  image create -ov -volname Corvy -srcfolder "$work/$arch/dmg" -fs HFS+ -format ULMO "$out/$name.dmg"
   if $signed; then sign "org.local-inbox.dmg" "$out/$name.dmg"; fi
   if $official; then
     notarise "$out/$name.dmg"
@@ -178,9 +189,9 @@ for arch in "${archs[@]}"; do
   fi
 
   # As if someone had downloaded it with a browser.
-  hdiutil attach -quiet -nobrowse -readonly -mountpoint "$work/$arch/volume" "$out/$name.dmg"
+  image attach -nobrowse -readonly -mountpoint "$work/$arch/volume" "$out/$name.dmg"
   ditto "$work/$arch/volume/Corvy.app" "$work/$arch/downloaded/Corvy.app"
-  hdiutil detach -quiet "$work/$arch/volume"
+  image detach "$work/$arch/volume"
   app="$work/$arch/downloaded/Corvy.app"
   xattr -w com.apple.quarantine "0081;$(printf %x "$(date +%s)");Safari;" "$app"
   if $official; then
