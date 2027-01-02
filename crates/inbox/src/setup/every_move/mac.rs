@@ -74,8 +74,8 @@ pub struct Job {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Is {
     Running { pid: u32, answers: bool, answers_at: Option<Duration>, ends_at: Option<Duration> },
-    /// It has ended, launchd starts it again then.
-    Ended { again: Duration },
+    /// It has ended, launchd starts it again then. `by_itself`: nobody has asked for that.
+    Ended { again: Duration, by_itself: bool },
     /// It has been asked to end for good, and is gone then.
     Stopping { gone: Duration },
 }
@@ -96,6 +96,8 @@ pub struct Truth {
     /// The server went with a deleted app while there was a second copy of its data. So
     /// nobody can ask it any more whether it has run since.
     pub unasked: bool,
+    /// Another app has taken the place of the one that runs here, and nobody has seen that.
+    pub unseen: bool,
     /// Something got in the way of a start once, or it was cut off.
     pub trouble: bool,
     pub cut: bool,
@@ -422,7 +424,7 @@ fn troubles(n: usize) {
         Trouble::Refused => m.run.refused = true,
         Trouble::Deaf => m.run.deaf = For::Ever,
         Trouble::DeafOnce => m.run.deaf = For::Once,
-        Trouble::Ends(service) => m.ends(service),
+        Trouble::Ends(service) => m.ends(service, true),
         Trouble::Login if !m.now.tree.contains_key(m.data("").as_path()) => {}
         Trouble::Login => {
             let lock = m.data("login.lock");
@@ -856,9 +858,9 @@ impl Mac {
             self.now.time = self.now.time.max(at);
             self.lull = Duration::ZERO;
             match self.now.jobs[&service].is {
-                Is::Running { ends_at: Some(at), .. } if at <= self.now.time => self.ends(&service),
+                Is::Running { ends_at: Some(at), .. } if at <= self.now.time => self.ends(&service, true),
                 Is::Running { .. } => self.answers(&service),
-                Is::Ended { .. } => self.starts(&service),
+                Is::Ended { by_itself, .. } => self.starts(&service, by_itself),
                 Is::Stopping { .. } => drop(self.now.jobs.remove(&service)),
             }
         }
@@ -869,28 +871,46 @@ impl Mac {
     fn next(&self) -> Option<(Duration, String)> {
         let when = |j: &Job| match j.is {
             Is::Running { answers_at, ends_at, .. } => answers_at.into_iter().chain(ends_at).min(),
-            Is::Ended { again } => Some(again),
+            Is::Ended { again, .. } => Some(again),
             Is::Stopping { gone } => Some(gone),
         };
         self.now.jobs.iter().filter_map(|(s, j)| Some((when(j)?, s.clone()))).min()
     }
 
     /// Its process ends; launchd starts it again, ten seconds after the last time.
-    pub fn ends(&mut self, service: &str) {
+    pub fn ends(&mut self, service: &str, by_itself: bool) {
         let now = self.now.time;
         if let Some(job) = self.now.jobs.get_mut(service).filter(|j| matches!(j.is, Is::Running { .. })) {
-            job.is = Is::Ended { again: now + Duration::from_secs(9) };
+            job.is = Is::Ended { again: now + Duration::from_secs(9), by_itself };
         }
     }
 
-    fn starts(&mut self, service: &str) {
+    /// The server of another app may make the data useless. Somebody has to see to it that
+    /// there is a copy, whoever starts it. Nobody can if launchd does, before anybody has seen
+    /// that there is another app, or because the one that ran has ended. And once all has
+    /// moved, a new version is an update like any other: there is no way back from it.
+    fn starts(&mut self, service: &str, by_itself: bool) {
+        let (before, was) = (self.newest()[0], self.now.jobs[service].side.clone());
+        self.runs_now(service, by_itself);
+        let moved = super::record(self).is_some_and(|r| r["stage"] == "moved");
+        let (t, is) = (&self.now.truth, &self.now.jobs[service].side);
+        let nobody_could = t.deleted || t.unasked || by_itself && (t.unseen || !was.is_empty() && was != *is);
+        if service == SERVER && self.newest()[0] < before && !nobody_could && !moved {
+            self.wrong(format!("the server ({is}) has made the only copy with the newest messages useless"));
+        }
+        if service == SERVER {
+            self.now.truth.unseen = false;
+        }
+    }
+
+    fn runs_now(&mut self, service: &str, by_itself: bool) {
         let (now, plist) = (self.now.time, self.now.jobs[service].plist.clone());
         let side = first_argument(&plist).and_then(|p| self.text(&p)).unwrap_or_default();
         let mood = self.mood(service, &side);
         let conf = plist.split_once("<string>-c</string>").and_then(|(_, t)| t.split_once("<string>")?.1.split_once("</string>"));
         let has_conf = conf.is_none_or(|(c, _)| self.text(Path::new(c)).is_some_and(|t| !t.is_empty()));
         let is = if side.is_empty() || !has_conf || !self.opens(service, &side, mood) {
-            Is::Ended { again: now + Duration::from_secs(10) }
+            Is::Ended { again: now + Duration::from_secs(10), by_itself }
         } else {
             self.pids += 1;
             let after = |secs| Some(now + Duration::from_secs(secs));
@@ -983,24 +1003,17 @@ impl Mac {
         }
         for p in self.below(&self.root.join("agents")) {
             if p.extension().is_some_and(|e| e == "plist") {
-                self.takes(&p);
+                self.takes(&p, true);
             }
         }
     }
 
-    /// The indexer has seen that the app is another one: all that runs from it ends,
-    /// and launchd starts the new one.
-    pub fn starts_again(&mut self) {
-        let from_app: Vec<String> = self.now.jobs.iter().filter(|(_, j)| &*j.side != "old").map(|(s, _)| s.clone()).collect();
-        from_app.iter().for_each(|s| self.ends(s));
-    }
-
     /// launchd takes a file, if it is one.
-    fn takes(&mut self, file: &Path) -> bool {
+    fn takes(&mut self, file: &Path, by_itself: bool) -> bool {
         let Some(plist) = self.text(file).filter(|t| t.contains("</plist>")) else { return false };
         let name = file.file_name().and_then(|n| n.to_str()?.strip_prefix(LABELS)?.strip_prefix('.')?.strip_suffix(".plist"));
         let Some(service) = name.filter(|s| !self.now.jobs.contains_key(*s)) else { return false };
-        self.now.jobs.insert(service.into(), Job { plist, side: "".into(), is: Is::Ended { again: self.now.time } });
+        self.now.jobs.insert(service.into(), Job { plist, side: "".into(), is: Is::Ended { again: self.now.time, by_itself } });
         self.pass(Duration::ZERO);
         true
     }
@@ -1034,23 +1047,19 @@ impl Mac {
             "bootstrap" => {
                 let file = Path::new(&args[2]);
                 let of_app = self.text(file).and_then(|t| first_argument(&t)).is_some_and(|p| p.starts_with(self.root.join("Applications")));
-                let before = self.newest()[0];
-                let fine = !self.run.forbidden && !(self.run.refused && of_app) && self.takes(file);
-                // What launchd starts by itself nobody can help. And once all has moved, a
-                // new version is an update like any other: there is no way back from it.
-                let moved = super::record(self).is_some_and(|r| r["stage"] == "moved");
-                let t = &self.now.truth;
-                if self.newest()[0] < before && !t.deleted && !t.unasked && !moved {
-                    self.wrong("a server has made the only copy with the newest messages useless".into());
-                }
+                let fine = !self.run.forbidden && !(self.run.refused && of_app) && self.takes(file, false);
                 (said(fine, "Bootstrap failed: 5: Input/output error"), fine.then(|| format!("start {service}")))
             }
             "kickstart" => {
                 if is_there {
-                    self.ends(&service);
-                    self.starts(&service);
+                    self.ends(&service, false);
+                    self.starts(&service, false);
                 }
                 (said(is_there, "Could not find service"), done("start again"))
+            }
+            "kill" => {
+                self.ends(&service, false);
+                (said(is_there, "Could not find service"), done("end"))
             }
             other => panic!("launchctl {other}"),
         }

@@ -479,6 +479,18 @@ fn clear(what: &Path) {
     }
 }
 
+/// For the indexer, when another app has taken the place of this one. In the middle of a
+/// move its server gets the data only once there is a copy from right then, and the window
+/// makes that (`meet_this_app`). Until then the one before runs on, and launchd doesn't
+/// know of the new one, or it would start it with the Mac.
+pub(super) fn server_waits_for_the_window() -> bool {
+    let waits = (is_moving() || is_going_back()) && installed_program(SERVER) == Some(program_of(SERVER));
+    if waits && let Err(e) = fs::remove_file(plist_path(SERVER)) {
+        eprintln!("{e}");
+    }
+    waits
+}
+
 // --- what runs ---------------------------------------------------------------
 
 fn program_of(service: &str) -> PathBuf {
