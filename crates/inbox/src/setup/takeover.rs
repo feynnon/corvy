@@ -570,8 +570,12 @@ fn is_full(why: &anyhow::Error) -> bool {
     why.is::<NoRoom>() || format!("{why:#}").to_lowercase().contains("no space left on device")
 }
 
-/// What went wrong, and if the disk is full, always in the same words.
+/// What went wrong. If the app has gone to the Trash meanwhile or the disk is full, it is
+/// that, whatever failed first.
 fn reason(why: &anyhow::Error) -> String {
+    if config::app_bundle().is_none() {
+        return GONE.into();
+    }
     if why.is::<NoRoom>() || !is_full(why) {
         return format!("{why:#}");
     }
@@ -794,7 +798,7 @@ fn go_on(record: &mut Record, start: &[&str], say: &dyn Fn(Step)) -> Result<()> 
     stay?;
     if config::app_bundle().is_none() {
         // What runs is from before.
-        bail!("Corvy isn't in the Applications folder any more");
+        bail!(GONE);
     }
     if record.version != this_app() {
         // Another one has taken its place meanwhile, and what had moved before runs on
@@ -832,7 +836,7 @@ fn compare(before: impl Iterator<Item = (PathBuf, String)>) -> Result<()> {
 /// Looks whether it can work, and keeps what is there. Nothing runs
 /// differently yet.
 fn begin() -> Result<Record> {
-    compare(from_source().into_iter().filter_map(|s| Some((installed_program(&s)?, s)))).map_err(|e| failed(&format!("{e:#}")))?;
+    compare(from_source().into_iter().filter_map(|s| Some((installed_program(&s)?, s)))).map_err(|e| failed(&reason(&e)))?;
     room().map_err(|e| failed(&e.to_string()))?;
     let down = not_steady(&services(), PATIENCE);
     if !down.is_empty() {
@@ -880,6 +884,8 @@ fn begin() -> Result<Record> {
 fn parts(bridge: &str) -> [PathBuf; 3] {
     [registered(bridge), config::data_dir().join("bridges").join(bridge), config::secrets_dir().join(format!("provisioning-{bridge}"))]
 }
+
+const GONE: &str = "Corvy isn't in the Applications folder any more";
 
 fn failed(why: &str) -> anyhow::Error {
     anyhow!("The app could not take over what runs on this Mac: {why}. Everything goes on as before.")
