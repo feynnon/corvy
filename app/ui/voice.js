@@ -30,7 +30,7 @@ async function record(toText) {
   const chat = here(), it = live = { chat, toText, press: Math.random().toString(36).slice(2), seconds: 0, levels: [] };
   hush();
   trouble(chat);
-  drawVoice();
+  draws(drawVoice);
   $('reply').focus({ preventScroll: true });
   setTimeout(() => { if (live === it && !it.id) { it.asks = true; drawFiles(); } }, SOON);
   let id;
@@ -60,7 +60,7 @@ function stopRecording(away, because) {
   const it = live;
   if (!it) return;
   live = null;
-  drawVoice();
+  draws(drawVoice);
   const { chat, toText, press, id, seconds, levels } = it;
   if (!id) { invoke('never_mind', { press }).catch(() => {}); return; }
   const card = toText ? { id, toText, duration: seconds * 1000 } : { id, name: 'Voice message', looks: 'voice', type: 'audio/wav', words: 0, duration: seconds * 1000, bars: inBars(levels) };
@@ -98,7 +98,7 @@ function spoiled(chat, card, because) {
 function addRecording(chat, card) {
   attached.set(chat, [...cardsOf(chat), card]);
   if (card.trouble) trouble(chat, why(card.trouble, 'recording-failed'));
-  drawFiles();
+  draws(drawFiles);
 }
 
 // Off the screen, and if Corvy ends now it is gone, all in the same moment. For a

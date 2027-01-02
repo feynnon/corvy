@@ -19,7 +19,7 @@ async function writeDown(chat, it, ended) {
   it.failed = it.eager = false;
   if (!dictatedIn(chat).includes(it)) dictated.set(chat, [...dictatedIn(chat), it]);
   trouble(chat, ...because);
-  drawFiles();
+  draws(drawFiles);
   let said = null, wrong = null;
   try {
     await it.told; // it was thrown away, and you took that back
@@ -48,7 +48,7 @@ async function writeDown(chat, it, ended) {
 function notInTheField(chat, it) {
   const left = dictatedIn(chat).filter((x) => x !== it);
   if (left.length) dictated.set(chat, left); else dictated.delete(chat);
-  drawFiles();
+  draws(drawFiles);
 }
 
 // While you type, the words wait until your hands rest: else they would come into the

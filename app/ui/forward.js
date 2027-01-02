@@ -273,8 +273,7 @@ const forward = (() => {
   function send() {
     const what = now, all = [...picked];
     over = performance.now() + 400;
-    close();
-    viewer.close();
+    draws(() => { close(); viewer.close(); });
     sendPast(all, textOf(what), () => what.files.map(card));
   }
 

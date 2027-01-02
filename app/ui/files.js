@@ -25,7 +25,7 @@ const size = (n) => (n < 1e6 ? `${Math.max(1, Math.round(n / 1e3))} KB` : n < 1e
 function trouble(chat, ...what) {
   const all = what.map((w) => why(w)).filter((w, i, all) => w.text && all.findIndex((x) => x.text === w.text) === i);
   if (all.length) troubles.set(chat, all); else troubles.delete(chat);
-  drawTrouble();
+  draws(drawTrouble);
 }
 
 // `from`: 'drop', 'paste' or 'pick'. Rust knows which files that means. Or 'message':
@@ -39,7 +39,7 @@ function attach(chat, from, soon) {
   one.cards = Promise.race([bring(chat, from, one), off]).finally(() => {
     const left = (coming.get(chat) || []).filter((x) => x !== one);
     if (left.length) coming.set(chat, left); else coming.delete(chat);
-    drawFiles();
+    draws(drawFiles);
   });
   if (from === 'pick') return;
   coming.set(chat, [...(coming.get(chat) || []), one]);
@@ -60,7 +60,7 @@ async function bring(chat, from, one) {
   if (came.errors.length) trouble(chat, ...came.errors);
   if (!one.taken || came.errors.length) attached.set(chat, [...cardsOf(chat), ...came.files]);
   for (const f of came.files) makeReady(chat, f);
-  drawFiles();
+  draws(drawFiles);
   if (here() === chat && !one.taken) $('reply').focus({ preventScroll: true });
   return came.errors.length ? null : came.files;
 }
@@ -106,7 +106,7 @@ async function makeReady(chat, f) {
 function drop(chat, ids) {
   const left = cardsOf(chat).filter((f) => !ids.includes(f.id));
   if (left.length) attached.set(chat, left); else attached.delete(chat);
-  drawFiles();
+  draws(drawFiles);
 }
 
 function takeAway(chat, f) {

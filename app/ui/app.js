@@ -4,6 +4,9 @@
 
 const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args);
 const listen = (ev, f) => window.__TAURI__.event.listen(ev, f);
+// What you do is drawn first, and then Rust gets it, also if something of it can't be drawn:
+// else it would look done and never happen. The console has the error.
+const draws = (run) => { try { run(); } catch (e) { reportError(e); } };
 
 const NETWORKS = {
   linkedin: 'LinkedIn', whatsapp: 'WhatsApp', signal: 'Signal', telegram: 'Telegram', instagram: 'Instagram',

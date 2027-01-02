@@ -33,6 +33,7 @@ import { typed } from './typing.mjs';
 import { polling, voting } from './polls.mjs';
 import { grouping, groups, known } from './group.mjs';
 import { howFar, reads, ticking } from './ticks.mjs';
+import { goesAllTheSame, meantTo } from './throws.mjs';
 import { asLocked, inSight, lockable, locking, shut } from './locks.mjs';
 import { filtering, letThrough, sorted, space, spacesOf } from './spaces.mjs';
 
@@ -269,7 +270,7 @@ const errors = [];
 // What a page still asked for when it is loaded anew is broken off. That is no error
 // of the window: WebKit only calls it one, by this name.
 const brokenOff = (e) => /\/(invoke|media\/\S+) due to access control checks/.test(e);
-page.on('pageerror', (e) => { if (!brokenOff(e)) errors.push(String(e)); if (process.env.DEBUG) console.log(e); });
+page.on('pageerror', (e) => { if (!brokenOff(e) && !meantTo(e)) errors.push(String(e)); if (process.env.DEBUG) console.log(e); });
 const missing = [];
 page.on('response', (r) => { if (r.status() >= 400 && !r.url().includes('/media/')) missing.push(r.url()); });
 let failed = false;
@@ -767,6 +768,7 @@ if (!REAL) {
   await ticking({ page, check, out, answers: slowly, chats: CHATS, open });
   await sending({ page, check, out, sent, chats: CHATS, open, calls });
   await forwarding({ page, check, out, sent, answers: slowly, chats: CHATS, open });
+  await goesAllTheSame({ page, check, answers: slowly, family: CHATS[1], open, calls });
 
   mapsAreOn(() => isOn('maps'));
   await locations({ page, check, out, chats: CHATS, slowly, switchMaps: (on) => switchTo('maps', on), open: async (name) => { await page.locator('#chats .row', { hasText: name }).locator('.main').click(); await title(name); } });

@@ -67,7 +67,7 @@ async function give(m, emoji) {
   waiting.set(id, now);
   state.fresh = false;
   trouble(chatId);
-  drawReactions(id);
+  draws(() => drawReactions(id));
   announce(on ? `You reacted with ${emoji}` : `${emoji} taken back`);
   const sent = lastGiven.then(() => invoke('react', { chatId, messageId: id, emoji, on }));
   lastGiven = sent.catch(() => {});

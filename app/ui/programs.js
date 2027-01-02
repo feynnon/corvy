@@ -37,7 +37,7 @@ const programs = (() => {
   // At once in the picture; if it didn't work it is as before, and says so.
   async function answer(p, may, how, failed) {
     now.chosen.set(p.key, { may, until: null, at: Date.now() });
-    draw();
+    draws(draw);
     let done;
     try { done = await how(); } catch (e) { notice(words(failed, { name: p.name, why: why(e, 'again') }), true); }
     now.chosen.delete(p.key);

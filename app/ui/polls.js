@@ -38,7 +38,7 @@ const polls = (() => {
     const on = going.get(m.id);
     going.set(m.id, { want, ts: Date.now() });
     trouble(chat);
-    check(m);
+    draws(() => check(m));
     announce(want.includes(id) ? 'Voted' : 'Vote taken back');
     if (on) return; // the one on its way takes it along
     try {

@@ -118,6 +118,7 @@ const glide = (() => {
     $('msgs').style.overflowAnchor = 'none';
     if (now.by) now.on.set($('rows'), move($('rows'), now.by));
     for (const { row, k } of all) if (now.own.has(k)) now.on.set(row, move(row, now.own.get(k)));
+    if (!now.on.size) return land(); // what moved by itself is gone meanwhile, and the rest stands
     first().onfinish = land;
   }
   // All by one clock, also what joins later.

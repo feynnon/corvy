@@ -52,7 +52,8 @@ function sendNow(chat, typed) {
   const text = typed.trim(), cards = inOrder(cardsOf(chat)), late = coming.get(chat) || [], to = quoted.get(chat) || null;
   if (!text && !cards.length && !late.length) return;
   const at = Date.now(), press = pressNumber(at);
-  const was = here() === chat && glide.from(); // before anything of it changes
+  let was = null;
+  draws(() => { was = here() === chat && glide.from(); }); // before anything of it changes
   // The place for files that aren't here yet: Photos may fetch one first.
   const outs = late.length ? [{ id: press, at, text, to, cards, late, waits: true }] : inParts(press, at, text, cards, to);
   for (const f of cards) f.img = document.querySelector(`#files [data-id="${f.id}"] img`);
@@ -65,14 +66,15 @@ function sendNow(chat, typed) {
   quoted.delete(chat);
   attached.delete(chat);
   coming.delete(chat);
-  if (here() === chat) {
+  draws(() => {
+    if (here() !== chat) return;
     $('reply').value = '';
     if ($('quoted').firstChild) drawQuoted();
     if ($('files').firstChild) drawFiles();
     if (troubles.has(chat)) trouble(chat);
     drawAtEnd(was);
-  }
-  drawList();
+  });
+  draws(drawList);
 
   hand(chat, outs);
   lookAgain(chat, outs);
@@ -104,8 +106,8 @@ function sendPast(chats, text, soon) {
     lastSent.set(chat, shown.at(-1));
     return { chat, press, cards, place, outs, shown };
   });
-  if (chats.includes(here())) drawAtEnd(glide.from());
-  drawList();
+  draws(() => { if (chats.includes(here())) drawAtEnd(glide.from()); });
+  draws(drawList);
   for (const { chat, press, cards, place, outs, shown } of all) {
     hand(chat, outs, null, true);
     lookAgain(chat, shown);
@@ -325,7 +327,7 @@ async function takeBack(chat, all, keep) {
     if (text) drafts.set(chat, now.trim() ? `${text}\n${now}` : text);
     if (to && !quoted.has(chat)) quoted.set(chat, to);
     if (cards.length) attached.set(chat, [...cards, ...cardsOf(chat)]);
-    drawStarted(chat);
+    draws(() => drawStarted(chat));
   }
   lastIs(chat);
   redrawSent(chat);
@@ -358,8 +360,8 @@ function lookAgain(chat, outs) {
   for (const ms of [SOON, LONG]) setTimeout(() => { if (outs.some((o) => seenIn(chat).includes(o) && onItsWay(o) && (ms === LONG || prepares(o)))) redrawSent(chat); }, ms + 1);
 }
 function redrawSent(chat) {
-  if (here() === chat) { const was = glide.from(); drawSent(calm); textCard.follow(); frameQuoted(); stay(); glide.to(was, true); }
-  drawList();
+  draws(() => { if (here() === chat) { const was = glide.from(); drawSent(calm); textCard.follow(); frameQuoted(); stay(); glide.to(was, true); } });
+  draws(drawList);
   if (settingsPage.isOpen()) programs.drawAnew(); // it says who left something here
 }
 

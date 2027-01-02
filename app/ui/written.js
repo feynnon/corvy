@@ -159,7 +159,7 @@ async function setFix(m, index, on) {
   const now = { text: wholeWords(text, from).reverse().reduce((t, i) => t.slice(0, i) + to + t.slice(i + from.length), text),
     fixes: fixes.map((x) => (x === f ? { ...f, state: on ? 'done' : 'undone' } : x)) };
   corrected.set(m.id, now);
-  drawSaid(m);
+  draws(() => drawSaid(m));
   const set = lastFix.then(() => invoke('set_fix', { messageId: m.id, index, on }));
   lastFix = set.catch(() => {});
   try { Object.assign(latest(m), await set); } catch (e) { notice(e, true); }

@@ -6,6 +6,7 @@ const it = { list: [], sent: [], broken: null, slow: 0, told: [], below: [] };
 export const below = () => it.below; // the card below the question, for `status`
 const PAGE = 5; // fifty in the app
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+export const areThere = (...all) => { it.list = all; };
 
 export function programming(cmd, args) {
   switch (cmd) {

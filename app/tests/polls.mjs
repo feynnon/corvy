@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 const asked = []; // what `vote` was called with
 let refuse = null, slow = 0, messages = [];
+export const votesOn = (...all) => { messages = all; };
 
 export function voting(cmd, args) {
   if (cmd !== 'vote') return undefined;
