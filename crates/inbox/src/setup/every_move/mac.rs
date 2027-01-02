@@ -113,7 +113,12 @@ pub struct State {
     pub truth: Truth,
     pub time: Duration,
     pub days: i64,
+    /// The app that somebody opens: in which of the PLACES.
+    pub app_in: usize,
 }
+
+/// For everybody on this Mac, and only for this user.
+pub const PLACES: [&str; 2] = ["Applications/Corvy.app", "home/Applications/Corvy.app"];
 
 /// How a program behaves.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -165,6 +170,8 @@ pub struct Run {
     came: bool,
     /// The app was there when it began.
     pub from_app: bool,
+    /// It isn't the window but the indexer, from the app in this place.
+    pub indexer_in: Option<usize>,
     /// Somebody typed `inbox setup` for the programs from source. That waits for nobody.
     pub from_terminal: bool,
     /// One inside another: a second Corvy at the same time.
@@ -221,7 +228,7 @@ pub fn var(name: &str) -> Option<Option<OsString>> {
 /// from source, which lies in none.
 pub fn this_program() -> Option<PathBuf> {
     here(|m| {
-        let window = m.root.join("Applications/Corvy.app/Contents/MacOS/Corvy");
+        let window = m.app_in(m.run.indexer_in.unwrap_or(m.now.app_in)).join("Contents/MacOS/Corvy");
         if m.run.from_app && m.now.tree.contains_key(window.as_path()) { window } else { m.root.clone() }
     })
 }
@@ -230,7 +237,7 @@ pub fn this_program() -> Option<PathBuf> {
 
 impl Mac {
     pub fn new(root: PathBuf, moods: BTreeMap<(String, String), Mood>) -> Mac {
-        let now = State { tree: Tree::new(), jobs: BTreeMap::new(), truth: Truth::default(), time: Duration::ZERO, days: 0 };
+        let now = State { tree: Tree::new(), jobs: BTreeMap::new(), truth: Truth::default(), time: Duration::ZERO, days: 0, app_in: 0 };
         let mut mac = Mac { root, now, moods: Rc::new(moods), on_disk: Tree::new(), live: false, pids: 0, lull: Duration::ZERO, login: None, run: Run::default() };
         // The folder itself is there.
         mac.now.tree.insert(mac.root.as_path().into(), Node::Folder);
@@ -467,9 +474,23 @@ impl Mac {
         *self.moods.get(&(service.to_string(), side.to_string())).unwrap_or(&usual)
     }
 
-    /// The version of the app that is there.
+    pub fn app_in(&self, place: usize) -> PathBuf {
+        self.root.join(PLACES[place])
+    }
+
+    /// The version of the app that somebody opens.
     pub fn app(&self) -> Option<Arc<str>> {
-        self.text(&self.root.join("Applications/Corvy.app/Contents/Helpers/inbox"))
+        self.version_in(self.now.app_in)
+    }
+
+    pub fn version_in(&self, place: usize) -> Option<Arc<str>> {
+        self.text(&self.app_in(place).join("Contents/Helpers/inbox"))
+    }
+
+    /// The place of the app that a launchd file names, if it names one.
+    pub fn place_of(&self, plist: &str) -> Option<usize> {
+        let program = first_argument(plist)?;
+        (0..PLACES.len()).find(|i| program.starts_with(self.app_in(*i)))
     }
 
     /// What a store of the server has, if both its files are there and belong together.
@@ -1046,7 +1067,7 @@ impl Mac {
             }
             "bootstrap" => {
                 let file = Path::new(&args[2]);
-                let of_app = self.text(file).and_then(|t| first_argument(&t)).is_some_and(|p| p.starts_with(self.root.join("Applications")));
+                let of_app = self.text(file).is_some_and(|t| self.place_of(&t).is_some());
                 let fine = !self.run.forbidden && !(self.run.refused && of_app) && self.takes(file, false);
                 (said(fine, "Bootstrap failed: 5: Input/output error"), fine.then(|| format!("start {service}")))
             }
