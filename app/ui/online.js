@@ -23,5 +23,7 @@ const online = (() => {
     now = said;
     typing.head();
   }
-  return { line, told };
+  // These chats are locked from now on, or their folder was shut.
+  const forget = (chats) => { if (chats.includes(now?.chat_id)) now = null; };
+  return { line, told, forget };
 })();

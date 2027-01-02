@@ -241,8 +241,8 @@ Claude never checks its voice messages. They are told how much is left out, not 
 not on the files: whoever can read your files can still read them, see
 [below](#agents-with-a-shell).
 
-A chat you have locked in WhatsApp isn't locked here by itself yet: the bridge doesn't pass
-that on.
+A chat you have locked in WhatsApp is locked here too, and opens here when you unlock it
+there. One that you have locked here stays locked, whatever you do there.
 
 The idea and most of the rules come from the threads in
 [T3 Code](https://github.com/pingdotgg/t3code) (MIT).

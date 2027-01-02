@@ -33,8 +33,8 @@ macro_rules! locked_rooms {
 }
 pub(crate) use locked_rooms;
 
-/// What a room says about the lock on WhatsApp: `{"locked": true}`, from the bridge. Nothing
-/// sets it yet; the bridge as it is leaves it out.
+/// What a room says about the lock on WhatsApp: `{"locked": true}`, from the bridge's bot. The
+/// program that starts the bridge has it say so (bridges/whatsapp/locks.go and bot.go).
 pub(crate) const LOCKED_THERE: &str = "org.local_inbox.locked";
 
 /// Takes it, if it is the bridge's word: anyone else who could write into the room would open

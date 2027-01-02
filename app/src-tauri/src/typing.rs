@@ -10,7 +10,7 @@ use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::Duration;
 use tauri::Emitter;
 
-use crate::{viewing, Res};
+use crate::{locked, viewing, Res};
 
 static SEEN: Mutex<bool> = Mutex::new(true);
 static SEEN_AGAIN: Condvar = Condvar::new();
@@ -58,8 +58,7 @@ fn listen(app: &tauri::AppHandle) -> anyhow::Result<()> {
         drop(SEEN_AGAIN.wait_while(seen, |on| !*on));
         since = typing::round(&client, &since, |room, who| {
             // Of a locked chat the window hears nothing while its folder is shut.
-            let shut = crate::locked::index().and_then(|now| now.shuts(room)).unwrap_or(true);
-            if let (false, Ok(people)) = (shut, typing::people(&store, &owner.user_id, room, who)) {
+            if let (false, Ok(people)) = (locked::is_hidden(room), typing::people(&store, &owner.user_id, room, who)) {
                 let _ = app.emit("typing", json!({ "chat_id": room, "people": people }));
             }
         })?;

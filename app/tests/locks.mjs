@@ -148,14 +148,17 @@ export async function locking({ page, check, out, chats, calls, open }) {
   await page.evaluate(() => {
     notice(words('not-sent-in', { chat: titleOf(state.shown) }), true);
     window.__heard.typing({ payload: { chat_id: state.shown, people: [{ name: 'Paula Weber', picture: null }] } });
+    window.__heard.person({ payload: { chat_id: state.shown, online: true, last_seen: 0 } });
     locations.open({ id: '$far', from: 'Paula', at: new Date().toISOString(), place: { at: [52.5, 13.4], name: 'Paula’s garden' } });
   });
   check((await page.locator('#notice').innerText()).startsWith('In a locked chat: Not sent.'), 'what went wrong in a locked chat doesn’t say in which');
   await page.locator('.atlas[open]').waitFor();
   const types = () => page.evaluate((id) => typing.line({ chat_id: id, kind: 'group' }), family.chat_id);
-  const typed = await types();
+  const is = () => page.evaluate((id) => online.line(id), family.chat_id);
+  const typed = await types(), here = await is();
   await page.evaluate(() => window.__heard['locked-shut']());
   check(typed === 'Paula is typing…' && (await types()) === '', 'who was typing in one is forgotten: ' + typed);
+  check(here === 'online' && (await is()) === '', 'and who was online: ' + here);
   check(!(await page.locator('.atlas[open]').count()) && !(await page.locator('.atlas').textContent()).includes('garden'), 'a large map goes with the folder');
   await page.evaluate(() => $('notice').replaceChildren());
   await open(lea.title);

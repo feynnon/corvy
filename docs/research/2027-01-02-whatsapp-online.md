@@ -53,6 +53,14 @@ How long the user stays online after the chat is closed, on the made-up network:
   which chats are locked is read once more then. It also doesn't pass on changes that take an entry away.
 - **The bridge's log has every question to its provisioning API**, with the room. Ours about a person goes past that log,
   behind the same secret.
+- **A question that waits holds up the end of the bridge.** `http.Server.Shutdown` waits up to 5 seconds for what is being
+  answered, before the bridge takes leave of WhatsApp, and after 5 seconds launchd kills it (`exit timeout = 5` in
+  `launchctl print`). With a chat open there is always a question of ours waiting, for up to 25 seconds. It now ends with
+  the bridge: 0.1 seconds instead of 5.0.
+- **The lock on the phone and the one in Corvy, together:** the real bridge with a made-up phone, a real server and the real
+  index. Deleted and written to again, five times: each new room was locked before a word of it could be seen, in 2200
+  looks. Without the event in the new room, 1475 of 3323 looks saw it. What is locked here stays locked when it is opened
+  on the phone, in a new room too.
 - **Two commands of the window can overtake each other** if they are `async` in Tauri. Where the last one counts, they
   mustn't be.
 

@@ -64,6 +64,8 @@ const (
 	// WhatsApp isn't asked more often than that, whoever asks here and how. The window
 	// waits as long before a chat counts as open (app/src-tauri/src/viewing.rs).
 	apart = time.Second
+	// So often a question looks whether the bridge ends.
+	looks = 200 * time.Millisecond
 )
 
 func newPeople() *people {
@@ -256,12 +258,36 @@ func (e *everybody) answers(br *bridgev2.Bridge, router *http.ServeMux, prov *ma
 			return
 		}
 		n, _ := strconv.Atoi(r.URL.Query().Get("after"))
-		now, err := e.of(login.ID).question(r.Context(), portal.MXID, knownAs(r.Context(), login, portal.OtherUserID), n, cli.SubscribePresence)
+		ctx, done := untilItEnds(r.Context(), br.IsStopping)
+		defer done()
+		now, err := e.of(login.ID).question(ctx, portal.MXID, knownAs(ctx, login, portal.OtherUserID), n, cli.SubscribePresence)
 		if err != nil {
 			login.Log.Warn().Err(err).Msg("WhatsApp couldn't be asked whether somebody is online")
 		}
 		exhttp.WriteJSONResponse(w, http.StatusOK, now)
 	})))
+}
+
+// untilItEnds: when the bridge ends it waits for what is still being answered, and only then
+// takes leave of WhatsApp. macOS gives it 5 seconds for all of it. It tells nobody that it
+// ends, so this looks.
+func untilItEnds(ctx context.Context, ends func() bool) (context.Context, context.CancelFunc) {
+	ctx, done := context.WithCancel(ctx)
+	go func() {
+		look := time.NewTicker(looks)
+		defer look.Stop()
+		for {
+			select {
+			case <-look.C:
+				if ends() {
+					done()
+				}
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return ctx, done
 }
 
 // knownAs: WhatsApp may answer with the number or with the hidden id of the same person.

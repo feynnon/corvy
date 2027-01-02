@@ -20,6 +20,7 @@ const FORGETS: Duration = Duration::from_secs(60);
 
 /// How it is at this moment.
 pub struct Now<'a> {
+    /// The user has turned it on, and the chat isn't a locked one whose folder is shut.
     pub wanted: bool,
     /// The WhatsApp chat that is open in the window, while that has the keyboard.
     pub chat: Option<&'a str>,

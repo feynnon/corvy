@@ -4,7 +4,7 @@
 use inbox::config::{self, Owner, Settings};
 use inbox::store::Store;
 use inbox::viewing::{tell_bridge, Heard, Now, Viewing, NETWORK};
-use crate::person;
+use crate::{locked, person};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -73,7 +73,8 @@ fn look(app: &tauri::AppHandle, chat: Option<&str>) -> bool {
     // Held from the start: if the Mac goes to sleep now, that comes before or after all of it.
     let mut viewing = held(&VIEWING);
     let Some(viewing) = viewing.as_mut() else { return false };
-    let now = Now { wanted: chat.is_some() && Settings::load().whatsapp_online, chat, untouched: mac::untouched(), dark: mac::is_dark() };
+    let wanted = chat.is_some_and(|chat| Settings::load().whatsapp_online && !locked::is_hidden(chat));
+    let now = Now { wanted, chat, untouched: mac::untouched(), dark: mac::is_dark() };
     viewing.looks_at(now.looks_at(), Instant::now());
     person::in_chat(app, now.looks_at());
     chat.is_some() || viewing.is_open()

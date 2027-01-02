@@ -41,7 +41,7 @@ const SHUT: &str = "this chat is locked";
 const ANYWAY: [(&str, &str); 6] = [
     ("lock_chat", "puts it in, and asks the user before it takes it out"),
     ("chat", "says that it is shut, and nothing else"),
-    ("in_sight", "which one you see: says nothing"),
+    ("in_sight", "which one you see: says nothing, and viewing.rs looks whether it is shut"),
     ("post", "what you wrote is sent, also if the folder shuts in that moment"),
     ("keep_draft", "what you were writing isn't lost, also then"),
     ("put_back", "takes back what you did while it was open, and says nothing"),
@@ -115,6 +115,11 @@ pub fn shut_among<'a>(chats: impl Iterator<Item = &'a str>) -> anyhow::Result<BT
     }
     let store = index()?;
     chats.filter_map(|chat| store.shuts(chat).map(|shut| shut.then(|| chat.to_string())).transpose()).collect()
+}
+
+/// Whether the window hears nothing of this chat now. In doubt it doesn't.
+pub fn is_hidden(chat: &str) -> bool {
+    index().and_then(|store| store.shuts(chat)).unwrap_or(true)
 }
 
 /// Whether the message is in a locked chat, open or not: then what is in it is kept nowhere.

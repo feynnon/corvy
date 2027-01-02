@@ -10,11 +10,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/rs/zerolog"
@@ -162,6 +165,52 @@ func TestListensToTheBridgesOwnConnection(t *testing.T) {
 	w.login.Metadata.(*waid.UserLoginMetadata).WADeviceID = 0
 	if err := w.LoadUserLogin(t.Context(), w.login); err != nil || connection(w.login) != nil {
 		t.Error(err)
+	}
+}
+
+// With a chat open there is always a question waiting. The bridge waits for it when it ends,
+// and macOS ends it the hard way after 5 seconds: WhatsApp would hear of nothing.
+func TestAQuestionDoesntHoldUpTheEnd(t *testing.T) {
+	w := start(t)
+	room := w.makes(t, ben)
+	// Connected, as far as anybody can tell who asks the library.
+	is := reflect.ValueOf(connection(w.login)).Elem().FieldByName("isLoggedIn")
+	(*atomic.Bool)(is.Addr().UnsafePointer()).Store(true)
+	owner, _ := w.br.GetUserByMXID(t.Context(), "@owner:up")
+	owner.Permissions.Login = true
+	ours := w.br.Matrix.(*matrix.Connector)
+	ours.Config.Provisioning.SharedSecret = strings.Repeat("made-up-", 5)
+	router := http.NewServeMux()
+	w.people.answers(w.br, router, ours.Provisioning)
+	server := httptest.NewServer(router)
+	defer server.Close()
+	ask := func(after int) (now said) {
+		question, _ := http.NewRequest("GET", fmt.Sprintf("%s/_matrix/provision/corvy/person/%s?user_id=@owner:up&after=%d", server.URL, url.PathEscape(string(room)), after), nil)
+		question.Header.Set("Authorization", "Bearer "+ours.Config.Provisioning.SharedSecret)
+		answer, err := http.DefaultClient.Do(question)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer answer.Body.Close()
+		if err = json.NewDecoder(answer.Body).Decode(&now); err != nil || answer.StatusCode != 200 {
+			t.Error(answer.Status, err)
+		}
+		return now
+	}
+	now := ask(-1)
+	done := make(chan said, 1)
+	go func() { done <- ask(now.N) }()
+	select {
+	case said := <-done:
+		t.Fatalf("there was nothing new to say, and yet: %+v", said)
+	case <-time.After(2 * looks):
+	}
+	w.br.Stop()
+	select {
+	case <-done:
+	case <-time.After(4 * time.Second):
+		t.Error("the question is still waiting")
 	}
 }
 

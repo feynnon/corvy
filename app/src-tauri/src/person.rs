@@ -8,6 +8,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
+use crate::locked;
 use crate::viewing::{self, held};
 
 /// The chat that is asked about, and how many there were before.
@@ -43,6 +44,8 @@ fn listen(app: &AppHandle, chat: &str, turn: u64) {
                 return;
             }
             match &said {
+                // Nothing of a locked chat while its folder is shut. viewing.rs ends this soon.
+                Ok(Some(_)) if locked::is_hidden(chat) => tell(app, None, &Said::default()),
                 Ok(Some(said)) if said.n != asks.after => tell(app, Some(chat), said),
                 Ok(Some(_)) => {}
                 Ok(None) | Err(_) => tell(app, None, &Said::default()),

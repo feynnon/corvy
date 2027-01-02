@@ -216,7 +216,8 @@ only to somebody who is online too. So there is a switch for it (`whatsapp-onlin
 first, because of what it costs: others see the user online, and their phone gets no
 notifications meanwhile. `viewing.rs` has the bridge told (`viewing_chat`) only while a
 WhatsApp chat is open in a window with the keyboard, and somebody is there: no key and no
-mouse for a minute, a locked or dark screen and sleep end it. It is said again every 40
+mouse for a minute, a locked or dark screen and sleep end it, and so does the folder of the
+locked chats when it shuts, if the chat is one of them. It is said again every 40
 seconds; if Corvy is gone all at once, the bridge ends it a minute after the last time it
 answered. If the bridge takes longer than 3 seconds to close the chat, it may break off and
 not tell WhatsApp, and it ignores being told the same again. So then the chat is opened and
@@ -240,9 +241,11 @@ made of stands in it: `build-app.sh` builds it anew if that is another one, and
   most once a second, however fast somebody goes through their chats. What it says is kept
   only in memory, until the connection is gone or nobody has asked for a while, and neither
   that nor the question is in the bridge's log. `person.rs` asks as long as the bridge has
-  the chat open. After a new connection the bridge says that the user is offline;
-  `connection` changes then, and the app opens the chat anew before it asks again. From the
-  ordinary bridge comes a 404, and the window shows nothing.
+  the chat open, and tells the window nothing of a locked chat whose folder is shut. When
+  the bridge ends, it waits for what is still being answered, and macOS gives it 5 seconds
+  for all of it, so a question ends then at once. After a new connection the bridge says
+  that the user is offline; `connection` changes then, and the app opens the chat anew
+  before it asks again. From the ordinary bridge comes a 404, and the window shows nothing.
 - **Locked chats** (`locks.go`): a state event `org.local_inbox.locked` from the bridge's
   bot in the chat's room, `{"locked": true}` or `false`, with each change. What was
   locked before is read once per login, from the collection in which WhatsApp keeps it,
@@ -333,15 +336,14 @@ open: a room you had left before this version, if the server doesn't say any mor
 it was.
 
 WhatsApp tells every linked device which chats are locked, but the bridge drops it
-([what WhatsApp gives](research/2027-01-01-whatsapp-data-and-presence.md)). The index
-already takes it from a state event of the room, `org.local_inbox.locked` with
-`{"locked": true}`; nothing sends one yet. It has to come from the WhatsApp bridge's own
-bot, in a room of WhatsApp (`locks::heard`); anything else, and whatever isn't clear,
-opens no chat. It counts when it changes there, so a chat you have unlocked here stays
-so, and it is about the account that says it: another one of yours may have a chat with the
-same person.
-A new room has to bring its lock with it, among the state it is made with: until it does,
-the chat is open here.
+([what WhatsApp gives](research/2027-01-01-whatsapp-data-and-presence.md)). So our start of
+the bridge listens for it and says it in the room (`locks.go` and `bot.go`, above), and the
+index takes it from there: a state event `org.local_inbox.locked` with `{"locked": true}`.
+It has to come from the WhatsApp bridge's own bot, in a room of WhatsApp (`locks::heard`);
+anything else, and whatever isn't clear, opens no chat. It counts when it changes there, so
+a chat you have unlocked here stays so, and it is about the account that says it: another
+one of yours may have a chat with the same person. A new room brings its lock with it, among
+the state it is made with: until it is said, the chat is open here.
 
 Pictures stay on the Matrix server. The index holds their addresses (`mxc://…`):
 a chat's in `rooms.avatar`, a person's in `members.avatar`. The app asks the

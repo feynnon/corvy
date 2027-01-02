@@ -88,6 +88,7 @@ const typing = (() => {
   // These chats are locked from now on, or their folder was shut.
   function forget(chats) {
     for (const id of chats) { clearTimeout(now.get(id)?.timer); now.delete(id); }
+    online.forget(chats);
   }
   return { line, head, dots, told, watch, forget };
 })();
