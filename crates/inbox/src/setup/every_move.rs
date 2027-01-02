@@ -604,6 +604,7 @@ fn plan(words: &str) -> Plan {
             "setup" => p.acts.push(Act::Setup),
             "undo" => p.acts.push(Act::Undo),
             "B" => p.acts.push(Act::New("B")),
+            "C" => p.acts.push(Act::New("C")),
             "beside" => p.acts.push(Act::Beside("B")),
             "connect" => p.acts.push(Act::Connect),
             "scripts" => p.acts.push(Act::Scripts),
@@ -865,8 +866,12 @@ struct Case {
 
 fn case(dice: &mut Dice) -> Case {
     let mut moods = Vec::new();
+    if dice.below(3) == 0 {
+        // Neither side runs as a whole then, so the move stays open, and more can go wrong.
+        moods.push("A.signal=breaks".to_string());
+    }
     for _ in 0..dice.below(4) {
-        let side = dice.one(&["A", "A", "B", "old"]);
+        let side = dice.one(&["A", "A", "B", "C", "old"]);
         let service = dice.one(&["server", "server", "signal", "whatsapp", "index"]);
         let does = dice.one(&["end", "once", "brief", "hang", "late", "later", "older", "renews", "breaks", "opens-0"]);
         // The new ones open what the ones before have left, and only a new one can
@@ -1031,6 +1036,8 @@ fn every_order_of_the_move() {
         // The server from before doesn't open what the new one has left.
         "open cuts=0 A.signal=end A.server=renews old.server=opens-0",
         "open connect undo setup B cuts=0",
+        // Two updates while the move is open, and nobody opens the window.
+        "open B C cuts=0 A.signal=breaks B.server=breaks C.server=breaks",
     ];
     assert_eq!(all_ways(&plans), 0);
 }
@@ -1273,6 +1280,58 @@ fn the_indexer_gives_no_other_server_the_data() {
     goes_well(moods, &[(Act::Open, &[]), (Act::Days, &[]), (Act::New("B"), &[])]);
     // Or the Mac started again before somebody opened it.
     goes_well(moods, &[(Act::Open, &[]), (Act::New("B"), &[]), (Act::Open, &[("", ThePowerGoes)])]);
+}
+
+const ALL_BREAK: &str = "A.signal=breaks B.server=breaks C.server=breaks";
+
+/// The window had begun with the next version and taken its server out of launchd's folder,
+/// but found no room for the second copy. The indexer of the version before looked only after
+/// that. It saw nothing to keep and ended the server, and launchd started the new one, which
+/// has the same path.
+#[test]
+fn nor_after_the_window_found_no_room() {
+    for what in [Trouble::Full, Trouble::FullOnce] {
+        goes_well(ALL_BREAK, &[(Act::Open, &[]), (Act::New("B"), &[("", AtOnce)]), (Act::Open, &[("", Comes(what))])]);
+    }
+}
+
+/// The same when Corvy was quit right after that file had gone.
+#[test]
+fn nor_after_the_window_was_cut_off() {
+    for what in [ItEnds, ThePowerGoes] {
+        goes_well(ALL_BREAK, &[(Act::Open, &[]), (Act::New("B"), &[("", AtOnce)]), (Act::Open, &[("delete agents/tuwunel.plist", what)])]);
+    }
+}
+
+/// Or when two updates came, and nobody opened the window.
+#[test]
+fn nor_after_two_updates() {
+    goes_well(ALL_BREAK, &[(Act::Open, &[]), (Act::New("B"), &[]), (Act::New("C"), &[])]);
+}
+
+/// Somebody took the server out of launchd by hand, or only its file, before the move was
+/// done. An update then does neither more nor less than without that.
+#[test]
+fn a_server_taken_away_by_hand_comes_back_with_the_window() {
+    for (job_too, moods) in [(false, "A.signal=breaks"), (true, "A.signal=breaks"), (false, "A.signal=breaks B.server=breaks"), (true, "A.signal=breaks B.server=breaks")] {
+        let folder = Folder::new();
+        let first = from_scripts(&folder.0);
+        here(|m| m.moods = Rc::new(plan(moods).moods));
+        let state = go_on(&first, Way::calm(Act::Open), &mut Vec::new()).unwrap().0;
+        here(|m| {
+            m.put(state);
+            let file = m.root.join(format!("agents/{}.{SERVER}.plist", mac::LABELS));
+            m.place(&file, None);
+            if job_too {
+                m.now.jobs.remove(SERVER);
+            }
+        });
+        let state = here(|m| m.now.clone()).unwrap();
+        let mut told = Vec::new();
+        let state = go_on(&state, Way::calm(Act::New("B")), &mut told).unwrap().0;
+        assert_eq!(here(|m| runs(m, SERVER)).unwrap(), !job_too, "{told:#?}");
+        rest(&state, &mut told).unwrap_or_else(|wrong| panic!("{}\n=> {wrong}", told.join("\n")));
+    }
 }
 
 /// The move wasn't done, and the next version lay in the other Applications folder. Its
