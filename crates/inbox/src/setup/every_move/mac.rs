@@ -182,6 +182,8 @@ pub struct Run {
     full: For,
     unmoved: For,
     deaf: For,
+    /// Asked for a service, `launchctl` says something else.
+    odd: For,
     /// macOS doesn't start a service, or none of the app's.
     forbidden: bool,
     refused: bool,
@@ -433,6 +435,7 @@ fn troubles(n: usize) {
         Trouble::Refused => m.run.refused = true,
         Trouble::Deaf => m.run.deaf = For::Ever,
         Trouble::DeafOnce => m.run.deaf = For::Once,
+        Trouble::OddOnce => m.run.odd = For::Once,
         Trouble::Ends(service) => m.ends(service, true),
         Trouble::Login if !m.now.tree.contains_key(m.data("").as_path()) => {}
         Trouble::Login => {
@@ -1055,7 +1058,8 @@ impl Mac {
                     Some(Is::Running { pid, .. }) => format!("\tpid = {pid}\n"),
                     _ => String::new(),
                 };
-                (said(is_there, &pid), None)
+                let code = if self.run.odd.now() { 112 } else if is_there { 0 } else { 113 };
+                (said_with(code, &pid), None)
             }
             "bootout" => {
                 let now = self.now.time;
@@ -1113,8 +1117,12 @@ impl Mac {
 }
 
 fn said(fine: bool, text: &str) -> Output {
+    said_with(if fine { 0 } else { 5 }, text)
+}
+
+fn said_with(code: i32, text: &str) -> Output {
     use std::os::unix::process::ExitStatusExt;
-    let status = std::process::ExitStatus::from_raw(if fine { 0 } else { 5 << 8 });
+    let status = std::process::ExitStatus::from_raw(code << 8);
     Output { status, stdout: text.into(), stderr: Vec::new() }
 }
 
