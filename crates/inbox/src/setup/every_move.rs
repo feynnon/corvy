@@ -235,7 +235,7 @@ fn from(m: &Mac, service: &str) -> Option<&'static str> {
 }
 
 fn runs(m: &Mac, service: &str) -> bool {
-    if service == INDEX { matches!(m.now.jobs.get(INDEX), Some(j) if matches!(j.is, Is::Running { .. })) } else { m.does_answer(service) }
+    matches!(m.now.jobs.get(service), Some(j) if matches!(j.is, Is::Running { answers, ends_at: None, .. } if answers || service == INDEX))
 }
 
 /// Whether what `stage.json` says is so.
@@ -287,12 +287,16 @@ fn takes_for(app: &str) -> String {
 
 /// Whether all the programs of one side would run with the data as it is now.
 fn could_run(m: &Mac, side: &str) -> bool {
-    wanted(m).iter().all(|s| {
+    could_all_run(m, &wanted(m), side)
+}
+
+fn could_all_run(m: &Mac, services: &[&str], side: &str) -> bool {
+    services.iter().all(|s| {
         let mood = m.mood(s, side);
         let program = if side == "old" { m.data("bin").join(s) } else { m.app_in(m.now.app_in).join("Contents/Helpers").join(s) };
         let is_there = *s == INDEX || m.text(&program).is_some();
         let format = mac::store(s).and_then(|f| m.text(&m.data("").join(f))).map_or(0, |t| numbers_in(&t).0);
-        is_there && format <= mood.opens && !matches!(mood.does, Does::End | Does::Hang | Does::Answer { after: 101.. })
+        is_there && format <= mood.opens && !matches!(mood.does, Does::End | Does::Brief | Does::Hang | Does::Answer { after: 101.. })
     })
 }
 
@@ -349,6 +353,12 @@ fn is_fine(m: &Mac, said: &Result<(), String>, at_rest: bool) -> Result<(), Stri
     let hangs = r["only_on"] == true && m.app().is_some_and(|a| matches!(m.mood(SERVER, &a).does, Does::Hang | Does::Answer { after: 600.. }));
     if !moved && !t.trouble && !t.cut && !hangs && down.contains(&SERVER) && matches!(old.does, Does::Answer { .. }) && m.now.tree.keys().any(|p| is_whole(p)) {
         return Err(format!("the server from before would run with a copy, and doesn't get it: {what}"));
+    }
+    // Without a server nothing arrives. So it doesn't stay with one that ends again and again
+    // and has never run, if the one from before would.
+    let ends = m.app().is_some_and(|a| matches!(m.mood(SERVER, &a).does, Does::End | Does::Brief) && r["version"] == takes_for(&a).as_str());
+    if !moved && r["answered"] == false && down.contains(&SERVER) && ends && could_all_run(m, &[SERVER], "old") {
+        return Err(format!("the server from before would run, and doesn't: {what}"));
     }
     // Before it changes anything, it wants to see everything run. Once those from before
     // didn't, for whatever reason, it stays with the app; or with them, if somebody asked
@@ -437,7 +447,7 @@ fn rest(state: &State, told: &mut Vec<String>) -> Result<(), String> {
     for _ in 0..8 {
         let (next, said) = go_on(&state, Way::calm(Act::Open), told)?;
         // One that is only slow still comes. Nobody asks the indexer.
-        let comes = next.jobs.iter().any(|(s, j)| s != INDEX && matches!(j.is, Is::Running { answers: false, answers_at: Some(_), .. }));
+        let comes = next.jobs.iter().any(|(s, j)| s != INDEX && matches!(j.is, Is::Running { answers_at: Some(_), ends_at: None, .. }));
         let at_rest = key(&next) == key(&state) && !comes;
         here(|m| is_fine(m, &said.unwrap(), at_rest)).unwrap()?;
         if at_rest {
@@ -512,7 +522,7 @@ fn key(s: &State) -> u64 {
     for (service, job) in &s.jobs {
         let is = match job.is {
             // One that ends again and again is between two starts, or right after one.
-            Is::Running { answers: false, ends_at: Some(_), .. } | Is::Ended { .. } => 0,
+            Is::Running { ends_at: Some(_), .. } | Is::Ended { .. } => 0,
             Is::Running { answers, .. } => 1 + u8::from(answers),
             Is::Stopping { .. } => 3,
         };
@@ -595,6 +605,7 @@ fn plan(words: &str) -> Plan {
                         match how {
                             "end" => mood.does = Does::End,
                             "once" => mood.does = Does::EndOnce,
+                            "brief" => mood.does = Does::Brief,
                             "hang" => mood.does = Does::Hang,
                             "late" => mood.does = Does::Answer { after: 100 },
                             "later" => mood.does = Does::Answer { after: 700 },
@@ -813,7 +824,7 @@ fn case(dice: &mut Dice) -> Case {
     for _ in 0..dice.below(4) {
         let side = dice.one(&["A", "A", "B", "old"]);
         let service = dice.one(&["server", "server", "signal", "whatsapp", "index"]);
-        let does = dice.one(&["end", "once", "hang", "late", "later", "older", "renews", "breaks", "opens-0"]);
+        let does = dice.one(&["end", "once", "brief", "hang", "late", "later", "older", "renews", "breaks", "opens-0"]);
         // The new ones open what the ones before have left, and only a new one can
         // leave something else.
         if (does == "opens-0" && side != "old") || (does == "renews" || does == "breaks") && (side == "old" || service == "index") {
@@ -1007,8 +1018,10 @@ enum Then {
     Comes(Trouble),
     ThePowerGoes,
     ItEnds,
+    /// The next start comes a second after this one, before the indexer has looked.
+    AtOnce,
 }
-use Then::{Comes, ItEnds, ThePowerGoes};
+use Then::{AtOnce, Comes, ItEnds, ThePowerGoes};
 
 /// Goes this way: what is done, and what happens after which step. Then only the window
 /// is opened. Nothing may go wrong on it.
@@ -1029,6 +1042,7 @@ fn goes_well(moods: &str, ways: &[(Act, &[(&str, Then)])]) {
                 Comes(trouble) => way.trouble = Some((n, *trouble)),
                 ThePowerGoes => way.end = End::Power(n),
                 ItEnds => way.end = End::Crash(n),
+                AtOnce => way.at_once = true,
             }
         }
         match go_on(&state, way, &mut told) {
@@ -1272,6 +1286,22 @@ fn a_server_that_does_not_come_is_not_waited_for_long() {
 #[test]
 fn the_copy_stays_after_two_weeks_if_no_server_answers() {
     goes_well("B.server=breaks", &[(Act::Open, &[]), (Act::New("B"), &[]), (Act::Days, &[])]);
+}
+
+/// The same with a server that answers, ends three seconds later, and begins again: one
+/// answer in those was enough for the last copy that another one opens.
+#[test]
+fn a_server_that_answers_and_ends_does_not_run() {
+    let moods = "old.server=opens-0 B.server=renews B.server=brief";
+    goes_well(moods, &[(Act::Open, &[]), (Act::New("B"), &[]), (Act::Days, &[])]);
+    // Before the move was done, it cost the second copy.
+    for (new, open) in [(&[] as &[_], &[] as &[_]), (&[("", AtOnce)], &[]), (&[], &[("start tuwunel", ItEnds)])] {
+        goes_well(&format!("{moods} A.signal=end old.signal=end"), &[(Act::Open, &[]), (Act::New("B"), new), (Act::Open, open)]);
+    }
+    // Nor does it count as one that has answered: then the app would be the better one.
+    goes_well("A.server=brief old.signal=end", &[(Act::Open, &[])]);
+    goes_well("A.signal=end B.server=brief old.signal=end", &[(Act::Open, &[]), (Act::New("B"), &[])]);
+    goes_well("old.server=brief", &[(Act::Open, &[])]);
 }
 
 /// Somebody goes back, the programs from before don't run, and by then the app is another
