@@ -448,6 +448,11 @@ pub fn store(service: &str) -> Option<PathBuf> {
     }
 }
 
+/// The server's store is two files, and only both together are one.
+pub fn second(store: &Path) -> PathBuf {
+    store.with_file_name("store-2")
+}
+
 /// The format of the data, and how new it is.
 pub fn numbers_in(text: &str) -> (u32, u32) {
     let mut all = text.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse().ok());
@@ -465,15 +470,27 @@ impl Mac {
         self.text(&self.root.join("Applications/Corvy.app/Contents/Helpers/inbox"))
     }
 
+    /// What a store of the server has, if both its files are there and belong together.
+    pub fn whole(&self, store: &Path) -> Option<(u32, u32)> {
+        let text = self.text(store)?;
+        (self.text(&second(store)).as_ref() == Some(&text)).then(|| numbers_in(&text))
+    }
+
+    pub fn have_store(&mut self, text: &str) {
+        let store = self.data("tuwunel/db/store");
+        self.have(second(&store), text);
+        self.have(store, text);
+    }
+
     /// The newest messages that some copy has: one that isn't broken, and one that a
     /// server opens that is on this Mac and answers.
     fn newest(&self) -> [u32; 2] {
         let sides = [Some("old".into()), self.app()].into_iter().flatten();
         let moods: Vec<Mood> = sides.map(|s| self.mood(SERVER, &s)).filter(|m| !matches!(m.does, Does::End | Does::Hang)).collect();
         let mut newest = [0, 0];
-        for (_, node) in self.now.tree.iter().filter(|(p, _)| p.ends_with("db/store")) {
-            let Node::File { text, .. } = node else { continue };
-            let (format, messages) = numbers_in(text);
+        // What is being deleted is no copy any more.
+        let stores = self.now.tree.keys().filter(|p| p.ends_with("db/store") && !p.components().any(|c| c.as_os_str() == ".gone"));
+        for (format, messages) in stores.filter_map(|p| self.whole(p)) {
             if format < BROKEN {
                 newest[0] = newest[0].max(messages);
             }
@@ -901,7 +918,9 @@ impl Mac {
         if format > mood.opens {
             return false;
         }
-        if has < known {
+        if is_server && (self.text(&store).is_some() || self.text(&second(&store)).is_some()) && self.whole(&store).is_none() {
+            self.wrong(format!("the server ({side}) runs with half a store"));
+        } else if has < known {
             self.wrong(match is_server {
                 true => format!("the server ({side}) runs with {has} messages, and {known} have come"),
                 false => format!("{service} ({side}) runs with an older state than it had: its login is lost"),
@@ -915,8 +934,11 @@ impl Mac {
         if !is_server {
             self.now.truth.logins.insert(service.into(), has);
         }
-        let name = if is_server { "messages" } else { "login" };
-        self.have(store, &format!("format {}, {name} {has}", format.max(mood.leaves)));
+        let format = format.max(mood.leaves);
+        match is_server {
+            true => self.have_store(&format!("format {format}, messages {has}")),
+            false => self.have(store, &format!("format {format}, login {has}")),
+        }
         true
     }
 
@@ -944,7 +966,7 @@ impl Mac {
         let store = self.data("tuwunel/db/store");
         let (format, _) = self.text(&store).map_or((0, 0), |t| numbers_in(&t));
         self.now.truth.messages += 1;
-        self.have(store, &format!("format {format}, messages {}", self.now.truth.messages));
+        self.have_store(&format!("format {format}, messages {}", self.now.truth.messages));
     }
 
     pub fn does_answer(&self, service: &str) -> bool {
@@ -1038,7 +1060,8 @@ impl Mac {
     fn copies(&mut self, from: &Path, to: &Path, first: bool) -> Output {
         self.nobody_has(from, "copied");
         let all = self.below(from);
-        let half = all.len() / 2;
+        // Of the store one file, without the other.
+        let half = if all.len() > 1 { all.len().div_ceil(2) } else { 0 };
         if all.is_empty() || first && half == 0 {
             return said(false, "No such file or directory");
         }
@@ -1171,7 +1194,11 @@ pub fn post(url: &str, _: Value) -> Result<(bool, Value)> {
 }
 
 pub fn now() -> i64 {
-    here(|m| 1_800_000_000 + m.now.days * DAY).unwrap_or_else(|| nobody("the date"))
+    here(|m| now_of(m)).unwrap_or_else(|| nobody("the date"))
+}
+
+pub fn now_of(m: &Mac) -> i64 {
+    1_800_000_000 + m.now.days * DAY
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]

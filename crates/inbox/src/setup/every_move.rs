@@ -13,6 +13,7 @@ use mac::{BROKEN, Does, Is, Mac, Mood, Node, Run, State, here, numbers_in};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 /// What somebody does with Corvy.
@@ -118,7 +119,7 @@ fn from_scripts(root: &Path) -> State {
         m.have(m.data("bin").join(p), "old");
     }
     m.have(m.data("tuwunel/tuwunel.toml"), "[global]\nserver_name = \"inbox.localhost\"\n");
-    m.have(m.data("tuwunel/db/store"), "format 0, messages 1");
+    m.have_store("format 0, messages 1");
     m.have(m.data("index.sqlite"), "");
     let secrets = m.root.join("secrets/local-inbox");
     m.have(secrets.join("owner.json"), r#"{"homeserver":"http://127.0.0.1:29300","user_id":"@owner:inbox.localhost","access_token":"x"}"#);
@@ -214,6 +215,7 @@ fn stands(m: &Mac) -> Result<(), String> {
     let version = r["version"].as_str().unwrap_or_default();
     match r["stage"].as_str().unwrap_or_default() {
         "moved" if !all("app") => return Err("stage.json says that all is with the app, and it isn't".into()),
+        "moved" => copy_is_whole(m, &r)?,
         // Unless it was taken away and has come again.
         "back" if !all("old") && !m.now.truth.deleted => return Err("stage.json says that all is as before, and it isn't".into()),
         _ => {}
@@ -224,6 +226,27 @@ fn stands(m: &Mac) -> Result<(), String> {
         return Err(format!("stage.json says that the server of {version} has answered, and it never has"));
     }
     Ok(())
+}
+
+/// Whether this stage began more than two weeks ago.
+fn is_old(m: &Mac, r: &serde_json::Value) -> bool {
+    mac::now_of(m) - r["at"].as_i64().unwrap_or(0) > 14 * 24 * 3600
+}
+
+/// Once all has moved, there is a copy of everything from before, for two weeks: whoever
+/// wants to go back by hand finds all of it, or the folder isn't there.
+fn copy_is_whole(m: &Mac, r: &serde_json::Value) -> Result<(), String> {
+    let copy = m.data("before-app/data");
+    if !m.now.tree.contains_key(&*copy) && is_old(m, r) {
+        return Ok(());
+    }
+    let parts = ["appservices/signal.yaml", "appservices/whatsapp.yaml", "bridges/signal/bridge.db", "bridges/whatsapp/bridge.db", "index.sqlite"];
+    let missing = parts.into_iter().find(|p| m.text(&copy.join(p)).is_none());
+    let store = copy.join("tuwunel/db/store");
+    match missing.or(m.whole(&store).is_none().then_some("tuwunel")) {
+        Some(part) => Err(format!("the copy from before the app lacks {part}")),
+        None => Ok(()),
+    }
 }
 
 /// What `this_app` says about a version.
@@ -261,10 +284,15 @@ fn is_fine(m: &Mac, said: &Result<(), String>, at_rest: bool) -> Result<(), Stri
     if m.now.truth.wants_back && sides.contains(&Some("app")) {
         return Err("somebody has gone back for good, and it runs from the app".into());
     }
+    let r = record(m).unwrap_or_default();
+    let is_over = (r["stage"] == "moved" || r["stage"] == "back") && is_old(m, &r);
+    let chats = |p: &Arc<Path>| ["store", "store-2", "bridge.db", "index.sqlite"].iter().any(|f| p.ends_with(f));
+    if at_rest && is_over && runs(m, SERVER) && let Some(p) = m.below(&m.data("before-app")).into_iter().find(chats) {
+        return Err(format!("{} is still there after two weeks", p.display()));
+    }
     if down.is_empty() && sides.windows(2).all(|two| two[0] == two[1]) {
         return Ok(());
     }
-    let r = record(m).unwrap_or_default();
     let what = format!("{r} (runs from {sides:?}, {down:?} down)");
     let (as_before, moved) = (sides.iter().all(|s| *s == Some("old")), r["stage"] == "moved");
     // One of them doesn't start again after all is as before, or is only slow when the
@@ -286,7 +314,7 @@ fn is_fine(m: &Mac, said: &Result<(), String>, at_rest: bool) -> Result<(), Stri
     // Nobody knows after a cut whether a copy lacks something. But without any trouble,
     // the start that made it can put it in place. Once all has moved it is over.
     let (t, old) = (&m.now.truth, m.mood(SERVER, "old"));
-    let is_whole = |p: &Path| p.ends_with("db/store") && m.text(p).is_some_and(|c| numbers_in(&c).0 <= old.opens && numbers_in(&c).1 == t.messages);
+    let is_whole = |p: &Path| p.ends_with("db/store") && m.whole(p).is_some_and(|(format, has)| format <= old.opens && has == t.messages);
     // An app whose server only doesn't answer may be at work on a large store.
     let hangs = r["only_on"] == true && m.app().is_some_and(|a| matches!(m.mood(SERVER, &a).does, Does::Hang | Does::Answer { after: 600.. }));
     if !moved && !t.trouble && !t.cut && !hangs && down.contains(&SERVER) && matches!(old.does, Does::Answer { .. }) && m.now.tree.keys().any(|p| is_whole(p)) {
@@ -397,7 +425,7 @@ fn key(s: &State) -> u64 {
     let mut newest: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
     let mut add = |of: &'static str, n: u32| newest.entry(of).or_default().push(n);
     let kind = |p: &Path| match () {
-        _ if p.ends_with("db/store") => Some(SERVER),
+        _ if p.ends_with("db/store") || p.ends_with("db/store-2") => Some(SERVER),
         _ if p.ends_with("signal/bridge.db") => Some(SIGNAL),
         _ if p.ends_with("whatsapp/bridge.db") => Some(WHATSAPP),
         _ if p.ends_with("slack/bridge.db") => Some(SLACK),
@@ -947,8 +975,9 @@ fn the_made_up_mac_takes_over_and_goes_back() {
 enum Then {
     Comes(Trouble),
     ThePowerGoes,
+    ItEnds,
 }
-use Then::{Comes, ThePowerGoes};
+use Then::{Comes, ItEnds, ThePowerGoes};
 
 /// Goes this way: what is done, and what happens after which step. Then only the window
 /// is opened. Nothing may go wrong on it.
@@ -968,6 +997,7 @@ fn goes_well(moods: &str, ways: &[(Act, &[(&str, Then)])]) {
             match what {
                 Comes(trouble) => way.trouble = Some((n, *trouble)),
                 ThePowerGoes => way.end = End::Power(n),
+                ItEnds => way.end = End::Crash(n),
             }
         }
         match go_on(&state, way, &mut told) {
@@ -1197,6 +1227,46 @@ fn an_answer_does_not_count_on_the_way_back() {
     goes_well("old.signal=end B.server=end", &[(Act::Open, &[]), (Act::New("B"), &[]), (Act::Undo, &[("copy half of appservices", ThePowerGoes)])]);
 }
 
+/// Somebody quit Corvy while it made the copy from before: that had the list of the bridges,
+/// and not the store. It counted as whole, and stayed so. The store went into the second
+/// copy, which goes when the server answers, and no chat was left in the first.
+#[test]
+fn the_copy_from_before_has_everything() {
+    for step in ["move before-app/data/.half → before-app/data/appservices", "copy half of tuwunel"] {
+        goes_well("", &[(Act::Open, &[(step, ItEnds)])]);
+        goes_well("B.server=breaks", &[(Act::Open, &[(step, ItEnds)]), (Act::Open, &[]), (Act::New("B"), &[])]);
+    }
+    // Or while the server from before got it.
+    goes_well("A.server=breaks", &[(Act::Open, &[("move before-app/data/appservices → appservices", ThePowerGoes)]), (Act::New("B"), &[])]);
+}
+
+/// The power went while an old copy was deleted. What is left of it is none.
+#[test]
+fn half_a_copy_is_none() {
+    for step in ["move before-app/data/tuwunel → before-app/.gone", "delete before-app/.gone/db/store-2"] {
+        goes_well("", &[
+            (Act::Open, &[("move before-app/data/.half → before-app/data/tuwunel", ThePowerGoes)]),
+            (Act::Open, &[(step, ThePowerGoes)]),
+        ]);
+    }
+}
+
+/// The power went while the copy was deleted after two weeks. The rest goes the next time:
+/// it holds chats.
+#[test]
+fn the_rest_of_a_copy_goes_as_well() {
+    let folder = Folder::new();
+    let first = from_scripts(&folder.0);
+    let mut state = go_on(&first, Way::calm(Act::Open), &mut Vec::new()).unwrap().0;
+    state.days += 15;
+    here(|m| m.put(state));
+    let ran = mac::start(None, takeover::clear_old_copy).1;
+    assert!(ran.steps.len() > 10, "{:?}", ran.steps);
+    for after in ran.after {
+        rest(&after, &mut Vec::new()).unwrap();
+    }
+}
+
 /// The server from before is to get the copy, and that fails halfway: everything is where
 /// it was, right away and not only at the next start, and so is what was set aside the
 /// last time. Whoever starts the scripts from before now finds no empty place.
@@ -1297,7 +1367,9 @@ fn a_later_app_leaves_a_finished_move_alone() {
         let ran = mac::start(None, || if window { go(Act::Open).unwrap() } else { takeover::clear_old_copy() }).1;
         println!("{:?}", ran.steps);
         assert_eq!(ran.wrong, None);
-        assert!(!ran.steps.is_empty() && ran.steps.iter().all(|s| s.starts_with("delete before-app/")), "{:?}", ran.steps);
+        let (first, rest) = ran.steps.split_first().unwrap();
+        assert_eq!(first, "move before-app/data → before-app/.gone");
+        assert!(!rest.is_empty() && rest.iter().all(|s| s.starts_with("delete before-app/.gone")), "{rest:?}");
         let left: Vec<_> = before.iter().filter(|f| !f.contains("/before-app/data")).cloned().collect();
         assert_eq!(kept(), left);
         here(|m| is_fine(m, &Ok(()), true)).unwrap().unwrap();

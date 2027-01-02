@@ -236,7 +236,7 @@ fn copy_again() -> PathBuf {
 }
 
 fn is_copied_again() -> bool {
-    copy_again().join("tuwunel").exists()
+    is_in(&copy_again(), SERVER)
 }
 
 /// The copy of the server's data that this run has made, as long as no server has
@@ -262,14 +262,20 @@ fn replaced() -> PathBuf {
     kept().join("replaced")
 }
 
-/// What a service writes to, in the data folder. The server's store comes last: without
-/// it no server starts, so none ever runs with a store and without knowing its bridges.
+/// What a service writes to, in the data folder. What is always there comes last: a copy
+/// that has it has all. And without its store no server starts, so none ever runs with a
+/// store and without knowing its bridges.
 fn data_of(service: &str) -> Vec<PathBuf> {
     match service.strip_prefix("mautrix-") {
         Some(bridge) => vec![Path::new("bridges").join(bridge)],
         None if service == SERVER => vec!["appservices".into(), "tuwunel".into()],
-        None => ["index.sqlite", "index.sqlite-wal", "settings.json", "agent-access.json"].map(PathBuf::from).to_vec(),
+        None => ["index.sqlite-wal", "settings.json", "agent-access.json", "index.sqlite"].map(PathBuf::from).to_vec(),
     }
+}
+
+/// Whether a copy has all that this service writes to. One that was cut off doesn't count.
+fn is_in(copy: &Path, service: &str) -> bool {
+    data_of(service).last().is_some_and(|p| copy.join(p).exists())
 }
 
 /// Copies what a service writes to, if this is the takeover and its program
@@ -282,7 +288,7 @@ pub(super) fn keep_copy(service: &str) -> Result<()> {
     // program has been running again since then. But once the app has had the data,
     // it is the one from before all this, and stays. The server's does anyway:
     // `look_whether_copies_are_old` has taken it away if it may go.
-    let stays = (r.only_on || service == SERVER) && data_of(service).iter().any(|p| copy().join(p).exists());
+    let stays = (r.only_on || service == SERVER) && is_in(&copy(), service);
     match service {
         SERVER if stays => copy_data(service, &copy_again()),
         _ if stays => Ok(()),
@@ -309,13 +315,14 @@ fn copy_data(service: &str, copy: &Path) -> Result<()> {
     } else {
         None
     };
+    // What is there is from another time.
+    for part in data_of(service).iter().rev() {
+        delete(&copy.join(part))?;
+    }
     for part in data_of(service) {
         let (from, to) = (config::data_dir().join(&part), copy.join(&part));
         if !from.exists() {
             continue;
-        }
-        if to.exists() {
-            remove_all(&to)?;
         }
         let folder = to.parent().context("no folder")?;
         private(copy)?;
@@ -389,7 +396,7 @@ fn use_copy(copy: &Path) -> Result<()> {
             let _ = fs::rename(to, from);
         }
     } else if this_time.exists() {
-        delete(&last_time.into_iter().map(|(_, dir)| dir).collect::<Vec<_>>());
+        last_time.iter().for_each(|(_, dir)| clear(dir));
         // Only if nothing is in it any more.
         let _ = fs::remove_dir(copy);
     }
@@ -400,9 +407,13 @@ fn use_copy(copy: &Path) -> Result<()> {
 /// place. It comes back. Without this, everything would start empty.
 pub(super) fn put_data_back() -> Result<()> {
     let is_there = |p: &PathBuf| p.symlink_metadata().is_ok();
+    // A copy that has given a part already gives the rest. It isn't one any more.
+    let gives = |copy: &PathBuf| is_in(copy, SERVER) && !data_of(SERVER).iter().all(|p| copy.join(p).exists());
+    let given = [copy_again(), copy()].into_iter().find(gives);
     for part in data_of(SERVER) {
         let data = config::data_dir().join(&part);
-        let mut from = set_aside().into_iter().rev().map(|(_, dir)| dir).chain([copy_again(), copy()]).map(|dir| dir.join(&part));
+        let aside = set_aside().into_iter().rev().map(|(_, dir)| dir);
+        let mut from = given.clone().into_iter().chain(aside).chain([copy_again(), copy()]).map(|dir| dir.join(&part));
         if !is_there(&data) && let Some(from) = from.find(is_there) {
             eprintln!("the server was cut off from its data; it comes back from {}", from.display());
             fs::rename(from, data)?;
@@ -427,23 +438,44 @@ pub(super) fn clear_old_copy() {
     // Not as long as the server doesn't run: perhaps no other data can be opened.
     let runs = |r: &Record| r.only_on && r.answered || matches!(r.stage, Stage::Moved | Stage::Back);
     let old = || Record::load().is_some_and(|r| runs(&r) && is_past(r.at, COPY_KEPT));
-    if !old() || !copy().exists() && !replaced().exists() {
+    let all = [copy(), copy_again(), replaced(), half_gone()];
+    if !old() || !all.iter().any(|dir| dir.exists()) {
         return;
     }
     let Some(_alone) = alone_now() else { return };
     // It may have run then, and not any more since an update.
     if old() && server_answers() {
-        delete(&[copy(), copy_again(), replaced()]);
+        all.iter().for_each(|dir| clear(dir));
     }
 }
 
-fn delete(dirs: &[PathBuf]) {
-    for dir in dirs {
-        if let Err(e) = fs::remove_dir_all(dir)
-            && dir.exists()
-        {
-            eprintln!("{} can't be deleted: {e}", dir.display());
+/// What is being deleted. One that is cut off there goes with the next.
+fn half_gone() -> PathBuf {
+    kept().join(".gone")
+}
+
+/// Deletes something in `before-app`, if it is there. First it gets another name: what is
+/// half gone must not count as a copy.
+fn delete(what: &Path) -> Result<()> {
+    let is_there = |p: &Path| p.symlink_metadata().is_ok();
+    let gone = half_gone();
+    let done = || -> std::io::Result<()> {
+        if is_there(&gone) {
+            remove_all(&gone)?;
         }
+        if what != gone && is_there(what) {
+            fs::rename(what, &gone)?;
+            remove_all(&gone)?;
+        }
+        Ok(())
+    };
+    done().with_context(|| format!("{} can't be deleted", what.display()))
+}
+
+/// The same where it may also go later.
+fn clear(what: &Path) {
+    if let Err(e) = delete(what) {
+        eprintln!("{e:#}");
     }
 }
 
@@ -602,11 +634,11 @@ pub(super) fn take_over(start: &[&str], say: &dyn Fn(Step)) -> Result<()> {
 fn look_whether_copies_are_old(r: &Record) {
     let answers = || wait_for_server_with(|lives| if lives { 120 } else { 0 }).is_ok();
     // Once the app has had the data, the first one is for the user.
-    let first = !r.only_on && runs_from_source(SERVER) && copy().join("tuwunel").exists();
+    let first = !r.only_on && runs_from_source(SERVER) && is_in(&copy(), SERVER);
     if (first || is_copied_again()) && loaded(SERVER).unwrap_or(true) && answers() {
-        delete(&[copy_again()]);
+        clear(&copy_again());
         if first {
-            delete(&data_of(SERVER).iter().map(|p| copy().join(p)).collect::<Vec<_>>());
+            data_of(SERVER).iter().rev().for_each(|p| clear(&copy().join(p)));
         }
     }
 }
@@ -635,7 +667,7 @@ fn meet_this_app(record: &mut Record) -> Result<()> {
         fs::remove_file(plist_path(s))?;
         load(s, &text)?;
         wait_for_server()?;
-        delete(&[copy_again()]);
+        clear(&copy_again());
         record.answered = true;
     }
     record.version = app;
@@ -653,7 +685,7 @@ fn go_on(record: &mut Record, start: &[&str], say: &dyn Fn(Step)) -> Result<()> 
         say(step);
     });
     if answered.get() {
-        delete(&[copy_again()]);
+        clear(&copy_again());
         record.answered = true;
         record.forget_if_replaced();
         if let Err(e) = record.save() {
@@ -726,7 +758,9 @@ fn begin() -> Result<Record> {
     if let Some(mut r) = Record::load().filter(|r| r.stage == Stage::GoingBack) {
         r.enter(Stage::Back)?;
     }
-    delete(&[copy(), copy_again()]);
+    for old in [copy(), copy_again()] {
+        delete(&old).map_err(|e| failed(&format!("{e:#}")))?;
+    }
     let link = config::data_dir().join("bin/inbox");
     if services().iter().all(|s| installed_program(s).is_none_or(|p| config::bundle_of(&p).is_none())) {
         // Nothing runs from the app: what is kept from an earlier time is over.
@@ -814,7 +848,7 @@ fn go_back(mut record: Record, silent: bool) -> Result<Now> {
     if trouble.is_empty() {
         (record.made, record.only_on) = (Vec::new(), false);
         record.note(Stage::Back);
-        delete(&[copy()]);
+        clear(&copy());
         return Ok(Now::AsBefore);
     }
     let why = trouble.iter().map(|e| format!("{e:#}")).collect::<Vec<_>>().join("; ");
@@ -866,7 +900,7 @@ fn back(record: &Record) -> (Vec<String>, Vec<anyhow::Error>) {
         trouble.insert(0, anyhow!(did_not_start(&late)));
     }
     if !late.iter().any(|s| s == SERVER) {
-        delete(&[copy_again()]);
+        clear(&copy_again());
     }
     (late, trouble)
 }
