@@ -24,7 +24,7 @@ pub(super) fn let_finish(services: &[String]) -> Vec<impl Sized + use<>> {
 fn hold_up(bridges: &[&str], data: &Path, index: &Path, owner: &str, patience: Duration) -> Vec<impl Sized + use<>> {
     let (start, mut quiet) = (Instant::now(), Instant::now());
     let (mut held, mut free) = (Vec::new(), bridges.to_vec());
-    while !bridges.is_empty() && quiet.elapsed() < MOMENT {
+    while !bridges.is_empty() {
         free.retain(|b| match at_the_bridge(data, b, For::One) {
             Ok(None) => true,
             Ok(Some(lock)) => {
@@ -38,6 +38,9 @@ fn hold_up(bridges: &[&str], data: &Path, index: &Path, owner: &str, patience: D
         let left = left().unwrap_or_default();
         if !free.is_empty() || !left.is_empty() {
             quiet = Instant::now();
+        } else if quiet.elapsed() >= MOMENT {
+            // Seen now, not only long ago: a sleep may take longer than that.
+            break;
         }
         if start.elapsed() >= patience {
             if !left.is_empty()
