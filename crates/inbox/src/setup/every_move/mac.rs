@@ -106,8 +106,10 @@ pub struct Truth {
     /// What `stage.json` was when the scripts ran. They don't know of it: until an app writes
     /// it anew, it says nothing.
     pub before_scripts: Option<Arc<str>>,
-    pub scripts_ran: bool,
-    /// They got only some of them, and said so. The next copy from before has only those.
+    /// The programs from source were set up once more. They write their new lines into the
+    /// configs themselves.
+    pub own_lines: bool,
+    /// The scripts got only some of them, and said so. The next copy from before has only those.
     pub scripts_failed: bool,
     /// The scripts have put the others back to their programs, and Slack ran on from the app.
     pub slack_beside: bool,
@@ -1336,7 +1338,8 @@ struct Held(String);
 impl Drop for Held {
     fn drop(&mut self) {
         here(|m| {
-            (m.held.remove(&self.0), m.letters.remove(&self.0));
+            m.held.remove(&self.0);
+            m.letters.remove(&self.0);
             let service = bridge_service(&self.0);
             let ends = match m.now.jobs.get(&service).map(|j| &j.is) {
                 Some(Is::Running { pid, .. }) => m.asked.get(&service) == Some(pid),
@@ -1394,7 +1397,15 @@ pub fn nobody_will_say(index: &Path, networks: &[String]) -> Result<()> {
     if none_here() {
         return this_mac::nobody_will_say(index, networks);
     }
-    here(|m| networks.iter().for_each(|n| m.letters.get_mut(n).unwrap().given_up = true));
+    here(|m| {
+        for n in networks {
+            let letter = m.letters.get_mut(n).unwrap();
+            letter.given_up = true;
+            if letter.given.is_none_or(|at| m.now.time < at + Duration::from_secs(25)) {
+                m.wrong(format!("a message to {n} is given up too early"));
+            }
+        }
+    });
     Ok(())
 }
 

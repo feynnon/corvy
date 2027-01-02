@@ -83,6 +83,7 @@ pub fn go(act: Act) -> Result<(), String> {
             here(|m| {
                 m.now.truth.wants_back = false;
                 m.run.from_terminal = !m.run.from_app;
+                m.now.truth.own_lines |= m.run.from_terminal;
             });
             run(&[], &|_| {})
         }
@@ -99,7 +100,7 @@ pub fn go(act: Act) -> Result<(), String> {
                 (m.run.from_app, m.run.from_terminal) = (false, true);
                 let over = record(m).is_some_and(|r| r["stage"] == "moved" || r["stage"] == "back");
                 m.now.truth.slack_beside = over && from(m, SLACK) == Some("app");
-                m.now.truth.scripts_ran = true;
+                m.now.truth.own_lines = true;
                 m.now.truth.before_scripts = m.text(&m.data("before-app/stage.json"));
             });
             let done = run(&["signal", "whatsapp"], &|_| {});
@@ -369,7 +370,7 @@ fn could_all_run(m: &Mac, services: &[&str], side: &str) -> bool {
 fn configs_are_right(m: &Mac, r: &serde_json::Value, at_rest: bool) -> Result<(), String> {
     let t = &m.now.truth;
     let other = || m.confs.iter().find(|(conf, before)| m.text(conf).as_ref() != Some(before));
-    if r["stage"] == "back" && !t.trouble && !t.scripts_ran && let Some((conf, _)) = other() {
+    if r["stage"] == "back" && !t.trouble && !t.own_lines && let Some((conf, _)) = other() {
         return Err(format!("all is as before, and {} isn't", conf.display()));
     }
     let knows = |b: &str| m.text(&m.data(&format!("bridges/{b}/status-events.json"))).is_some_and(|t| !t.contains("asked"));
@@ -622,7 +623,7 @@ fn key(s: &State) -> u64 {
     let t = &s.truth;
     (s.app_in, rank(SERVER, t.messages), &t.answered, &t.once).hash(&mut h);
     (t.deleted, t.trouble, t.cut, t.unasked, t.unseen, t.wants_back).hash(&mut h);
-    (&t.before_scripts, t.scripts_ran, t.scripts_failed, t.slack_beside).hash(&mut h);
+    (&t.before_scripts, t.own_lines, t.scripts_failed, t.slack_beside).hash(&mut h);
     for (service, n) in &s.truth.logins {
         (service, rank(service, *n)).hash(&mut h);
     }
@@ -930,7 +931,7 @@ fn case(dice: &mut Dice) -> Case {
     for _ in 0..dice.below(4) {
         let side = dice.one(&["A", "A", "B", "C", "old"]);
         let service = dice.one(&["server", "server", "signal", "whatsapp", "index"]);
-        let does = dice.one(&["end", "once", "brief", "hang", "late", "later", "older", "renews", "breaks", "opens-0"]);
+        let does = dice.one(&["end", "once", "brief", "hang", "late", "later", "older", "renews", "breaks", "opens-0", "slow", "stuck"]);
         // The new ones open what the ones before have left, and only a new one can
         // leave something else.
         if (does == "opens-0" && side != "old") || (does == "renews" || does == "breaks") && (side == "old" || service == "index") {
@@ -938,7 +939,7 @@ fn case(dice: &mut Dice) -> Case {
         }
         moods.push(format!("{side}.{service}={does}"));
     }
-    let acts = [Act::Open, Act::Open, Act::Open, Act::Setup, Act::Undo, Act::Undo, Act::New("B"), Act::New("C"), Act::Beside("B"), Act::Connect, Act::Scripts, Act::Days, Act::Delete, Act::Gone];
+    let acts = [Act::Open, Act::Open, Act::Open, Act::Setup, Act::Undo, Act::Undo, Act::New("B"), Act::New("C"), Act::Beside("B"), Act::Connect, Act::Scripts, Act::Days, Act::Look, Act::Delete, Act::Gone];
     let mut ways = Vec::new();
     for _ in 0..1 + dice.below(6) {
         let act = dice.one(&acts);
