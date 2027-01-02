@@ -15,7 +15,7 @@ const MOMENT: Duration = Duration::from_secs(1);
 /// bridges. What they haven't sent by now nobody knows anything about.
 #[must_use]
 pub(super) fn let_finish(services: &[String]) -> Vec<impl Sized + use<>> {
-    let runs = |b: &&str| services.contains(&bridge_service(b)) && takeover::process(&bridge_service(b)).is_some();
+    let runs = |b: &&str| services.contains(&bridge_service(b)) && takeover::may_run(&bridge_service(b));
     let bridges: Vec<&str> = BRIDGES.into_iter().filter(runs).collect();
     let Ok(owner) = Owner::load() else { return Vec::new() };
     hold_up(&bridges, &config::data_dir(), &config::index_path(), &owner.user_id, PATIENCE)

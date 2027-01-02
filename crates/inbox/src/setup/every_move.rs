@@ -1109,6 +1109,13 @@ fn a_bridge_is_looked_at_once_more_before_it_ends() {
     goes_well("A.whatsapp=stuck", &[(Act::Open, &[]), (Act::New("B"), &[])]);
 }
 
+/// `launchctl` couldn't be started for a moment, and that counted as "doesn't run": the
+/// bridge was ended without a word.
+#[test]
+fn a_bridge_nobody_can_ask_about_sends_what_it_has_too() {
+    goes_well("", &[(Act::Open, &[("write agents/mautrix-whatsapp.plist.new", Comes(Trouble::DeafOnce))])]);
+}
+
 /// The first versions of the app kept the configs as a whole, with the keys in them. Of
 /// those only the lines stay, whatever cuts that off, and with them there is a way back.
 #[test]
