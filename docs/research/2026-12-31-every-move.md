@@ -10,8 +10,9 @@ the task was [sending](2026-12-31-every-order.md).
 after the first nineteen were repaired. They showed what the made-up Mac and its rules lacked; with that put right it found
 the gravest four itself, and four more. A second reading found one more hole in one of the repairs. Each is repaired, with the shortest order that shows it as a test. But for
 no. 8 and 9 they take a disk that is full, a power cut, a broken version of the app or several of these, so on a
-Mac where all is well the takeover did already what it should. The merge gate goes through nine plans in nine seconds: 2,107
-starts, cut off at 532 places, and 100 cases at random.
+Mac where all is well the takeover did already what it should. The merge gate goes through ten plans, 2,555 starts, cut off at
+540 places, and 100 cases at random. That takes ten and a half seconds, and up to 17 while
+the Mac is busy with other builds.
 
 ## What must hold
 
@@ -50,7 +51,7 @@ And before the next start, and after the window was opened:
   are and which number a process has make no difference.
 - `every_move.rs` has what may be done: open the window, `inbox setup`, `--undo`, another version of the app, in its place or
   in the other Applications folder, the scripts once more, connecting one more network, more than two weeks, deleting Corvy,
-  the app into the Trash. And what may get in the way, after any step: a full disk, for good or for one file; a file that
+  the app into the Trash. And what may get in the way, after any step: a full disk, for good or for one file, or one that is only nearly full; a file that
   can't be moved; macOS doesn't start services, or none of the app's; no program can be started, for good or once;
   `launchctl` answers something else once; a service ends; somebody connects an account; a second Corvy does something at the
   same time.
@@ -120,7 +121,7 @@ complete, nobody looked at what launchd and the indexer start by themselves, and
 place, 20, 21, 22 and 24 were found without a hint; 21 by a plan that the merge gate had all along. 23, 30, 31 and 33 were new,
 all found at random, the first three by the rule about the copy. 32 came from reading the repair of 21, and more than
 10,000 cases at random didn't find it: a plan for two updates is in the merge gate now. After all
-repairs 25,000 cases at random found nothing more.
+repairs 37,000 cases at random found nothing more.
 
 Found and left as it was: who types `inbox setup` for the programs from source while an account is being connected in another
 terminal may interrupt that, if the services ran from an app that is gone. So may who opens Corvy from the other Applications
@@ -138,23 +139,28 @@ configs, logins and choices were untouched, and the way back still worked after 
 
 ## Does it find mistakes?
 
-Built in one at a time, the plans of the merge gate run, taken out again:
+Built in one at a time, the plans of the merge gate and the fixed tests run, taken out again. What no plan finds, a test for
+that very thing does:
 
 | Built in | Found |
 |---|---|
 | doesn't wait until a service has stopped | 8 plans and at random |
-| changes launchd's file before the service has stopped | 4 plans and at random |
-| copies right into its place, not beside it | 1 plan |
-| writes into the file itself, not beside it | 4 plans and at random |
+| changes launchd's file before the service has stopped | 6 plans and at random |
+| copies right into its place, not beside it | 2 plans |
+| writes into the file itself, not beside it | 6 plans and at random |
 | doesn't ask the disk to keep what was written | 2 plans and at random |
 | a bridge gets the copy as well | 5 plans and at random |
-| the copy goes when going back has failed | 3 plans |
-| a copy that is there is always written over | 3 plans |
-| the second copy is written over | 1 plan |
+| the copy goes when going back has failed | 2 plans |
+| a copy that is there is always written over | 2 plans and at random |
+| a copy counts as whole if any part of it is there | 2 plans and at random |
+| the second copy is written over | by a test of its own |
 | another app's server gets the data without a second copy | 1 plan |
-| the copies go without asking whether the server answers | 1 plan |
+| the indexer ends the server in the middle of a move as well, and launchd starts the next one | 2 plans |
+| it leaves the server alone only as long as launchd's file is there | 1 plan |
+| the copies go without asking whether the server answers | by a test of its own |
 | going back deletes the second copy, whether the server runs or not | 1 plan |
-| after 14 days the copies go, whether the server runs or not | 1 plan |
+| after 14 days the copies go, whether the server runs or not | by three fixed tests |
+| after 14 days they go although not all has moved | by a test of its own |
 | the copy is used although a server has answered since | 1 plan |
 | data that was set aside isn't put back after a cut | 1 plan |
 | what is set aside gets a number that is there already | 1 plan |
@@ -163,9 +169,9 @@ Built in one at a time, the plans of the merge gate run, taken out again:
 | doesn't look whether what has moved runs | at random |
 | a bridge that runs counts, whether it answers or not | at random |
 | begins although not everything runs | at random |
-| doesn't go on after a cut on the way there | 1 plan |
-| doesn't go on after a cut on the way back | 1 plan and at random |
-| `--undo` begins before it has written that down | 1 plan |
+| doesn't go on after a cut on the way there | 2 plans |
+| doesn't go on after a cut on the way back | 2 plans and at random |
+| `--undo` begins before it has written that down | 1 plan and at random |
 | `--undo` doesn't note that somebody asked for it | 1 plan and at random |
 | going back leaves running what wasn't there before | 1 plan |
 | goes on with another app, and the answer of the one before counts | 1 plan |
@@ -183,7 +189,7 @@ data would begin again.
 ³ Nor this: the next start puts back what was set aside. But the scripts from before, started meanwhile, would find no store.
 ⁴ A folder was gone, or not empty, that nobody else should have touched.
 
-Each of the thirty-one repairs was taken out again as well: its own test fails.
+Each of the thirty-three repairs was taken out again as well: its own test fails.
 
 ## What it doesn't see
 
