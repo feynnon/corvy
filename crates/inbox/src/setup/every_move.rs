@@ -1405,6 +1405,8 @@ fn the_copy_from_before_has_everything() {
     }
     // Or while the server from before got it.
     goes_well("A.server=breaks", &[(Act::Open, &[("move before-app/data/appservices → appservices", ThePowerGoes)]), (Act::New("B"), &[])]);
+    // Nor does it go after two weeks if not all has moved yet.
+    goes_well("", &[(Act::Open, &[("start mautrix-whatsapp", ThePowerGoes)]), (Act::Days, &[])]);
 }
 
 /// Everything had stayed with the app although not all of it ran, for two weeks. So the copy
