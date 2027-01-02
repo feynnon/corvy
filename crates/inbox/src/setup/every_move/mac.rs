@@ -106,6 +106,8 @@ pub struct Truth {
     /// What `stage.json` was when the scripts ran. They don't know of it: until an app writes
     /// it anew, it says nothing.
     pub before_scripts: Option<Arc<str>>,
+    /// They got only some of them, and said so. The next copy from before has only those.
+    pub scripts_failed: bool,
     /// The scripts have put the others back to their programs, and Slack ran on from the app.
     pub slack_beside: bool,
 }
@@ -1068,7 +1070,9 @@ impl Mac {
             }
             "bootout" => {
                 let now = self.now.time;
-                if is_there && self.login.is_some() && !self.now.truth.deleted && !self.run.from_terminal {
+                // Who opens an app in the other folder ends what belongs to this one.
+                let elsewhere = self.now.jobs.get(&service).and_then(|j| self.place_of(&j.plist)).is_some_and(|p| p != self.now.app_in);
+                if is_there && self.login.is_some() && !self.now.truth.deleted && !self.run.from_terminal && !elsewhere {
                     self.wrong(format!("{service} is stopped while somebody connects an account"));
                 }
                 if let Some(job) = self.now.jobs.get_mut(&service) {
