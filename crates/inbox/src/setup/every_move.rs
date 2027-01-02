@@ -1116,6 +1116,13 @@ fn a_bridge_nobody_can_ask_about_sends_what_it_has_too() {
     goes_well("", &[(Act::Open, &[("write agents/mautrix-whatsapp.plist.new", Comes(Trouble::DeafOnce))])]);
 }
 
+/// Signal's bridge had just ended, and came back while WhatsApp's was waited for. It got
+/// new messages, and was ended without a word.
+#[test]
+fn a_bridge_that_comes_back_meanwhile_gets_nothing_new() {
+    goes_well("A.whatsapp=stuck", &[(Act::Open, &[]), (Act::Delete, &[("", Comes(Trouble::Ends(SIGNAL)))])]);
+}
+
 /// The first versions of the app kept the configs as a whole, with the keys in them. Of
 /// those only the lines stay, whatever cuts that off, and with them there is a way back.
 #[test]

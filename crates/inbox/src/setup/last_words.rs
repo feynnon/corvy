@@ -15,13 +15,18 @@ const MOMENT: Duration = Duration::from_secs(1);
 /// bridges. What they haven't sent by now nobody knows anything about.
 #[must_use]
 pub(super) fn let_finish(services: &[String]) -> Vec<impl Sized + use<>> {
-    let runs = |b: &&str| services.contains(&bridge_service(b)) && takeover::may_run(&bridge_service(b));
-    let bridges: Vec<&str> = BRIDGES.into_iter().filter(runs).collect();
+    let runs = |b: &str| takeover::may_run(&bridge_service(b));
+    let mut bridges: Vec<&str> = BRIDGES.into_iter().filter(|b| services.contains(&bridge_service(b))).collect();
+    if !bridges.iter().any(|b| runs(b)) {
+        bridges.clear();
+    }
     let Ok(owner) = Owner::load() else { return Vec::new() };
-    hold_up(&bridges, &config::data_dir(), &config::index_path(), &owner.user_id, PATIENCE)
+    hold_up(&bridges, &runs, &config::data_dir(), &config::index_path(), &owner.user_id, PATIENCE)
 }
 
-fn hold_up(bridges: &[&str], data: &Path, index: &Path, owner: &str, patience: Duration) -> Vec<impl Sized + use<>> {
+/// One that doesn't run may come back while another is waited for, so it gets nothing new
+/// either. What is there for it already it sends when it starts.
+fn hold_up(bridges: &[&str], runs: &dyn Fn(&str) -> bool, data: &Path, index: &Path, owner: &str, patience: Duration) -> Vec<impl Sized + use<>> {
     let (start, mut quiet) = (Instant::now(), Instant::now());
     let (mut held, mut free) = (Vec::new(), bridges.to_vec());
     while !bridges.is_empty() {
@@ -34,8 +39,8 @@ fn hold_up(bridges: &[&str], data: &Path, index: &Path, owner: &str, patience: D
             Err(_) => false, // as if nobody was there
         });
         // An index from before all this has no messages on their way.
-        let left = || Ok::<_, anyhow::Error>(bridges.iter().map(|b| on_its_way(index, b, owner)).collect::<Result<Vec<_>>>()?.concat());
-        let left = left().unwrap_or_default();
+        let of = |b: &&str| on_its_way(index, b, owner).unwrap_or_default();
+        let left: Vec<String> = bridges.iter().map(|b| (b, of(b))).filter(|(b, left)| !left.is_empty() && runs(b)).flat_map(|(_, left)| left).collect();
         if !free.is_empty() || !left.is_empty() {
             quiet = Instant::now();
         } else if quiet.elapsed() >= MOMENT {
@@ -101,7 +106,7 @@ mod tests {
         // This one is being handed over just now.
         let hands_over = at_the_bridge(data.path(), "signal", For::All).unwrap();
         thread::scope(|t| {
-            let ends = t.spawn(|| hold_up(&["signal"], data.path(), &index, ME, Duration::from_secs(60)));
+            let ends = t.spawn(|| hold_up(&["signal"], &|_| true, data.path(), &index, ME, Duration::from_secs(60)));
             thread::sleep(Duration::from_millis(1300));
             drop(hands_over);
             comes(&index, json!([message("$2")]));
@@ -121,7 +126,7 @@ mod tests {
     fn what_hangs_is_not_waited_for_for_ever() {
         let (data, index) = corvy();
         comes(&index, json!([message("$1"), sent("$1"), message("$2")]));
-        let _held = hold_up(&["signal"], data.path(), &index, ME, Duration::from_millis(1500));
+        let _held = hold_up(&["signal"], &|_| true, data.path(), &index, ME, Duration::from_millis(1500));
         let store = Store::open(&index).unwrap();
         assert!(store.on_its_way("signal", ME).unwrap().is_empty());
         let lost: i64 = store.db.query_row("SELECT got FROM arrivals WHERE event_id = '$2'", [], |r| r.get(0)).unwrap();
@@ -133,8 +138,8 @@ mod tests {
     fn where_nothing_is_nothing_waits() {
         let data = tempfile::tempdir().unwrap();
         let start = Instant::now();
-        drop(hold_up(&["signal"], data.path(), &data.path().join("index.sqlite"), ME, Duration::from_secs(60)));
-        drop(hold_up(&[], data.path(), &data.path().join("index.sqlite"), ME, Duration::from_secs(60)));
+        drop(hold_up(&["signal"], &|_| true, data.path(), &data.path().join("index.sqlite"), ME, Duration::from_secs(60)));
+        drop(hold_up(&[], &|_| true, data.path(), &data.path().join("index.sqlite"), ME, Duration::from_secs(60)));
         assert!(start.elapsed() < Duration::from_secs(5));
         assert_eq!(fs::read_dir(data.path()).unwrap().count(), 0);
     }
