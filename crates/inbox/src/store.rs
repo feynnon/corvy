@@ -534,6 +534,11 @@ impl Store {
         Ok(Store { db, shows_locked: false })
     }
 
+    /// Where this index lies, and everything else with it.
+    pub(crate) fn folder(&self) -> Option<&Path> {
+        Path::new(self.db.path()?).parent()
+    }
+
     /// Every chat of a network, also those the user has left.
     pub fn rooms_on(&self, network: &str) -> Result<Vec<String>> {
         let mut st = self.db.prepare("SELECT room_id FROM rooms WHERE network = ?1")?;

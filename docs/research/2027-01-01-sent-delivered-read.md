@@ -137,7 +137,19 @@ one message; a second one waited behind it. "Before" is the same without `setup/
 
 The server isn't the reason: it gives a bridge that is away what came meanwhile once it is back. What is lost is what it
 had given to the bridge already. So the queue waits as well, until the bridge has ended. Not covered: a crash, a power
-cut, and somebody who ends a bridge by hand.
+cut, somebody who ends a bridge by hand, and an app in the Trash.
+
+**An index that hears late.** Same day, found by a second reader. If the server starts again too, as when the app was moved,
+the index asks for it after 1, 2, 4 … 60 seconds. A message that goes out before that is unknown to it, and asked what is on
+its way, it said: nothing. Tried with a message through the door the moment the server was back, a start of three seconds and
+a network that takes three seconds for it, the app moved each time:
+
+| | gone without a word | the setup took |
+|---|---|---|
+| what is on its way comes from the index | 3 of 6 | 8 s, or 37 s: it waited for the one that was gone |
+| it is written down beside the bridge (`handed.rs`) | 0 of 6 | 10 s |
+
+With it came reactions, votes and notes, which the bridges lose in the same way.
 
 ## Should agents see it?
 

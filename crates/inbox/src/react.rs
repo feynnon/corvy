@@ -10,6 +10,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 
+use crate::handed::hands_over;
 use crate::matrix::{maybe_done, settled, Client};
 use crate::outbox::Reacts;
 use crate::store::{Reaction, Store, FAILED};
@@ -87,7 +88,7 @@ impl Reacting<'_> {
             return Ok(there.into());
         }
         if how["gives"] == true {
-            let id = self.client.react(room, &what.to, &what.emoji, number)?;
+            let id = hands_over(self.store, room, number, || self.client.react(room, &what.to, &what.emoji, number))?;
             let reaction = Reaction {
                 event_id: id.clone(),
                 room_id: room.into(),
@@ -102,7 +103,7 @@ impl Reacting<'_> {
         let mut last = String::new();
         for (n, id) in how["takes"].as_array().context("nobody said how")?.iter().filter_map(Value::as_str).enumerate() {
             let number = if n == 0 { number.to_string() } else { format!("{number}-{n}") };
-            last = self.client.redact(room, id, &number)?;
+            last = hands_over(self.store, room, &number, || self.client.redact(room, id, &number))?;
             noted(self.store.take_back(id, &last));
         }
         Ok(last)
@@ -206,7 +207,10 @@ fn txn() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::handed::{at_the_bridge, since};
+    use crate::matrix::Away;
     use crate::query::Reader;
+    use crate::sender::For;
     use crate::store::Event;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
@@ -266,6 +270,7 @@ mod tests {
             chat["messages"][0]["reactions"].as_array().into_iter().flatten().map(|x| x["emoji"].as_str().unwrap().to_string()).collect::<Vec<_>>()
         };
 
+        std::fs::create_dir_all(dir.path().join("bridges/signal")).unwrap();
         assert!(r.react("!r:x", "$m", "👍").is_err(), "nothing known about this chat");
         store.set_reactions_allowed("!r:x", 1, None).unwrap();
         for no in ["", "ok", "👍 👍", "👍\n", &"👍".repeat(30)] {
@@ -293,6 +298,13 @@ mod tests {
         r.take_back("!r:x", "$m", "❤").unwrap();
         assert_eq!(calls(), ["%21r%3Ax/redact/%24e0 {}", "%21r%3Ax/redact/%24e1 {}"]);
         assert!(shown().is_empty());
+        // If the bridge ends now, it gets time for all of these. Meanwhile it gets no other.
+        let has: Vec<String> = since(dir.path(), "signal", 0).into_iter().filter_map(|h| h.event).collect();
+        assert_eq!(has, ["$e0", "$e1", "$e2", "$e3"]);
+        let ends = at_the_bridge(dir.path(), "signal", For::One).unwrap();
+        assert!(ends.is_some() && r.react("!r:x", "$m", "👍").unwrap_err().is::<Away>());
+        assert!(calls().is_empty() && shown().is_empty());
+        drop(ends);
 
         // Where one person can give several, each comes and goes alone.
         store.set_reactions_allowed("!r:x", 2, Some(&["👍".into(), "❤".into(), "🎉".into()])).unwrap();

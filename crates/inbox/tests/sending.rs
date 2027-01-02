@@ -8,11 +8,13 @@ mod corvy;
 
 use corvy::{until, Program, Server, ADA};
 use inbox::config::Owner;
+use inbox::handed::hands_over;
 use inbox::matrix::{text_message, Client};
 use inbox::outbox::{Code, Field, File, Out, Outbox, Pace, Packed, Way, PACE};
 use inbox::programs::May;
 use inbox::sender;
 use inbox::shelf::{Known, Shelf};
+use inbox::store::Store;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
@@ -102,7 +104,11 @@ impl Way for Window {
     }
     fn send(&self, chat: &str, out: &Out, content: &Value) -> anyhow::Result<String> {
         let owner: Owner = serde_json::from_str(&std::fs::read_to_string(self.folder.join("owner.json"))?)?;
-        Client::new(&owner.homeserver, &owner.access_token).send_message(chat, content, &out.id)
+        let gives = || Client::new(&owner.homeserver, &owner.access_token).send_message(chat, content, &out.id);
+        match Store::open_read(&self.folder.join("index.sqlite")) {
+            Ok(store) => hands_over(&store, chat, &out.id, gives),
+            Err(_) => gives(),
+        }
     }
     fn still(&self, _: &str, file: &str, message: &str) -> bool {
         file == message || self.files.lock().unwrap().iter().any(|of| of == message)
@@ -171,12 +177,7 @@ fn nothing_goes_to_a_bridge_that_is_being_ended() {
     let _service = corvy.service();
     corvy.hands_over("1");
     until("it goes, and the index knows the network", || corvy.went("1"));
-    let bridge = |network: &str| {
-        let dir = corvy.folder().join("bridges").join(network);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::File::create(dir.join("sending.lock")).unwrap()
-    };
-    let (ends, other) = (bridge("whatsapp"), bridge("signal"));
+    let (ends, other) = (bridge(&corvy, "whatsapp"), bridge(&corvy, "signal"));
     other.lock().unwrap();
     corvy.hands_over("2");
     until("another network's has nothing to do with it", || corvy.went("2"));
@@ -184,9 +185,24 @@ fn nothing_goes_to_a_bridge_that_is_being_ended() {
     corvy.hands_over("3");
     std::thread::sleep(Duration::from_secs(1));
     assert!(!corvy.went("3") && corvy.server.seen().asked == ["1", "2"]);
+    // A window that opens meanwhile takes over at once, so that the other networks go on.
+    let mut window = corvy.window();
+    presses(&mut window, "file4");
+    let signals = Out { by: Some("Phone".into()), ..out("5") };
+    drop(other);
+    assert!(corvy.door.post(corvy::BEN, vec![signals], None, Field::Stays));
+    until("the window sends", || corvy.went("5"));
+    assert!(!corvy.went("3"), "its bridge hasn't ended");
     drop(ends);
-    until("it runs again", || corvy.went("3"));
-    assert_eq!(corvy.server.seen().asked, ["1", "2", "3"]);
+    until("it runs again", || corvy.went("3") && corvy.went("file4"));
+    assert_eq!(corvy.server.seen().asked, ["1", "2", "5", "3", "file4"]);
+}
+
+/// The file by which one program alone ends this network's bridge.
+fn bridge(corvy: &Corvy, network: &str) -> std::fs::File {
+    let dir = corvy.folder().join("bridges").join(network);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::File::create(dir.join("sending.lock")).unwrap()
 }
 
 #[test]

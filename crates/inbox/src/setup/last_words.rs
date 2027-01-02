@@ -1,35 +1,29 @@
 //! What a bridge has taken from the server and not sent yet is gone when it ends, and
 //! nobody hears of it (docs/research/2027-01-01-sent-delivered-read.md). So before Corvy
-//! ends a bridge, it gets a moment to send what it has, and nothing new comes in.
+//! ends a bridge, it gets a moment to send what it has, and nothing new comes in
+//! (handed.rs).
 
 use super::*;
 use crate::sender::For;
-use mac::{at_the_bridge, nobody_will_say, on_its_way};
+use mac::{at_the_bridge, forget, nobody_will_say, on_its_way};
 
-/// So long at most: a message may hang for good.
+/// So long at most: something may hang for good.
 const PATIENCE: Duration = Duration::from_secs(30);
-/// The index hears of a message a moment after it was handed over.
-const MOMENT: Duration = Duration::from_secs(1);
 
 /// As long as this is there nothing is handed over to those of these services that are
-/// bridges. What they haven't sent by now nobody knows anything about.
+/// bridges. What one gets once it has ended waits for it at the server.
 #[must_use]
 pub(super) fn let_finish(services: &[String]) -> Vec<impl Sized + use<>> {
+    let bridges: Vec<&str> = BRIDGES.into_iter().filter(|b| services.contains(&bridge_service(b))).collect();
     let runs = |b: &str| takeover::may_run(&bridge_service(b));
-    let mut bridges: Vec<&str> = BRIDGES.into_iter().filter(|b| services.contains(&bridge_service(b))).collect();
-    if !bridges.iter().any(|b| runs(b)) {
-        bridges.clear();
-    }
-    let Ok(owner) = Owner::load() else { return Vec::new() };
-    hold_up(&bridges, &runs, &config::data_dir(), &config::index_path(), &owner.user_id, PATIENCE)
+    hold_up(&bridges, &runs, &config::data_dir(), &config::index_path(), PATIENCE)
 }
 
-/// One that doesn't run may come back while another is waited for, so it gets nothing new
-/// either. What is there for it already it sends when it starts.
-fn hold_up(bridges: &[&str], runs: &dyn Fn(&str) -> bool, data: &Path, index: &Path, owner: &str, patience: Duration) -> Vec<impl Sized + use<>> {
-    let (start, mut quiet) = (Instant::now(), Instant::now());
-    let (mut held, mut free) = (Vec::new(), bridges.to_vec());
-    while !bridges.is_empty() {
+/// One that doesn't run isn't waited for. But it may come back while another one is, so it
+/// gets nothing new either.
+fn hold_up(bridges: &[&str], runs: &dyn Fn(&str) -> bool, data: &Path, index: &Path, patience: Duration) -> Vec<impl Sized + use<>> {
+    let (start, mut held, mut free) = (Instant::now(), Vec::new(), bridges.to_vec());
+    loop {
         free.retain(|b| match at_the_bridge(data, b, For::One) {
             Ok(None) => true,
             Ok(Some(lock)) => {
@@ -38,109 +32,152 @@ fn hold_up(bridges: &[&str], runs: &dyn Fn(&str) -> bool, data: &Path, index: &P
             }
             Err(_) => false, // as if nobody was there
         });
-        // An index from before all this has no messages on their way.
-        let of = |b: &&str| on_its_way(index, b, owner).unwrap_or_default();
-        let left: Vec<String> = bridges.iter().map(|b| (b, of(b))).filter(|(b, left)| !left.is_empty() && runs(b)).flat_map(|(_, left)| left).collect();
-        if !free.is_empty() || !left.is_empty() {
-            quiet = Instant::now();
-        } else if quiet.elapsed() >= MOMENT {
-            // Seen now, not only long ago: a sleep may take longer than that.
-            break;
+        let (mut waits, mut left) = (false, vec![]);
+        for b in bridges {
+            let has = on_its_way(data, index, b).unwrap_or_else(|e| {
+                eprintln!("nobody knows what {b}'s bridge still has: {e:#}");
+                vec![]
+            });
+            if (free.contains(b) || !has.is_empty()) && runs(b) {
+                waits = true;
+                left.extend(has);
+            }
+        }
+        if !waits {
+            bridges.iter().filter(|b| !free.contains(b)).for_each(|b| forget(data, b));
+            return held;
         }
         if start.elapsed() >= patience {
-            if !left.is_empty()
-                && let Err(e) = nobody_will_say(index, &left)
-            {
+            if let Err(e) = nobody_will_say(index, &left) {
                 eprintln!("{e:#}");
             }
-            break;
+            return held;
         }
         thread::sleep(Duration::from_millis(100));
     }
-    held
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::handed::{since, to};
+    use crate::matrix::{NoAnswer, Refused};
+    use crate::outbox::now;
     use crate::store::Store;
     use serde_json::{json, Value};
+    use std::time::Instant;
     use std::{fs, thread};
 
-    const ME: &str = "@owner:x";
-
-    fn comes(index: &Path, events: Value) {
+    /// What the index hears from the server.
+    fn hears(index: &Path, events: Value) {
         let state = json!([{"type":"m.bridge","state_key":"b","content":{"protocol":{"id":"signal"},"bridgebot":"@bot:x"}}]);
         let sync = json!({"next_batch":"s","rooms":{"join":{"!c:x":{"state":{"events":state},"timeline":{"events":events}}}}});
         let store = Store::open(index).unwrap();
-        crate::sync::Indexer { store: &store, owner: ME.into() }.apply_sync(&sync).unwrap();
+        crate::sync::Indexer { store: &store, owner: "@owner:x".into() }.apply_sync(&sync).unwrap();
     }
 
-    fn now() -> i64 {
-        jiff::Timestamp::now().as_millisecond()
+    fn sent(event: &str) -> Value {
+        json!({"type":"com.beeper.message_send_status","event_id":format!("{event} status"),"sender":"@bot:x","origin_server_ts":now() - 1000,
+            "content":{"m.relates_to":{"rel_type":"m.reference","event_id":event},"status":"SUCCESS"}})
     }
 
-    fn message(id: &str) -> Value {
-        json!({"type":"m.room.message","event_id":id,"sender":ME,"origin_server_ts":now(),"content":{"msgtype":"m.text","body":"Marrows"},"unsigned":{"transaction_id":id}})
-    }
-
-    fn sent(id: &str) -> Value {
-        json!({"type":"com.beeper.message_send_status","event_id":format!("{id} status"),"sender":"@bot:x","origin_server_ts":now() - 1000,
-            "content":{"m.relates_to":{"rel_type":"m.reference","event_id":id},"status":"SUCCESS"}})
-    }
-
+    /// An index that knows that Signal's bridge tells.
     fn corvy() -> (tempfile::TempDir, PathBuf) {
         let data = tempfile::tempdir().unwrap();
-        for b in ["signal", "whatsapp"] {
+        for b in ["signal", "whatsapp", "telegram"] {
             fs::create_dir_all(data.path().join("bridges").join(b)).unwrap();
         }
         let index = data.path().join("index.sqlite");
+        hears(&index, json!([sent("$before")]));
         (data, index)
     }
+
+    fn gives(data: &Path, network: &str, number: &str) -> Result<String> {
+        to(data, network, number, || Ok(format!("${number}")))
+    }
+
+    fn holds(bridge: &str, data: &Path, index: &Path, patience: u64) -> Duration {
+        let start = Instant::now();
+        drop(hold_up(&[bridge], &|_| true, data, index, Duration::from_millis(patience)));
+        start.elapsed()
+    }
+
+    const AT_ONCE: Duration = Duration::from_secs(1);
 
     #[test]
     fn a_bridge_sends_what_it_has_before_it_is_ended_and_gets_nothing_new() {
         let (data, index) = corvy();
-        let free = |network: &str| at_the_bridge(data.path(), network, For::All).unwrap().is_some();
-        comes(&index, json!([message("$1"), sent("$1")]));
+        let data = data.path();
         // This one is being handed over just now.
-        let hands_over = at_the_bridge(data.path(), "signal", For::All).unwrap();
         thread::scope(|t| {
-            let ends = t.spawn(|| hold_up(&["signal"], &|_| true, data.path(), &index, ME, Duration::from_secs(60)));
-            thread::sleep(Duration::from_millis(1300));
-            drop(hands_over);
-            comes(&index, json!([message("$2")]));
-            thread::sleep(Duration::from_millis(1300));
+            let (goes, went) = std::sync::mpsc::channel::<()>();
+            t.spawn(move || to(data, "signal", "1", || { went.recv().unwrap(); Ok("$1".into()) }).unwrap());
+            let noted = || !since(data, "signal", 0).is_empty();
+            assert!((0..500).any(|_| noted() || { thread::sleep(Duration::from_millis(10)); false }), "before it goes");
+            let ends = t.spawn(|| hold_up(&["signal", "telegram"], &|b| b == "signal", data, &index, Duration::from_secs(60)));
+            thread::sleep(Duration::from_millis(300));
+            goes.send(()).unwrap();
+            thread::sleep(Duration::from_millis(300));
+            // The index hears of the message much later than it went, or not at all: it was
+            // waiting for the server, which has started anew.
             assert!(!ends.is_finished(), "it is still on its way");
-            assert!(!free("signal"), "nothing new");
-            assert!(free("whatsapp"));
-            comes(&index, json!([sent("$2")]));
+            assert!(gives(data, "signal", "2").unwrap_err().is::<crate::matrix::Away>(), "nothing new");
+            assert!(gives(data, "telegram", "4").is_err(), "nor to one that may come back meanwhile");
+            gives(data, "whatsapp", "3").unwrap();
+            hears(&index, json!([sent("$1")]));
             let held = ends.join().unwrap();
-            assert!(!free("signal"), "until it has ended");
+            assert!(since(data, "signal", 0).is_empty() && !since(data, "whatsapp", 0).is_empty(), "the list doesn't grow for ever");
+            assert!(gives(data, "signal", "2").is_err(), "until it has ended");
             drop(held);
-            assert!(free("signal"));
+            gives(data, "signal", "2").unwrap();
         });
     }
 
     #[test]
     fn what_hangs_is_not_waited_for_for_ever() {
         let (data, index) = corvy();
-        comes(&index, json!([message("$1"), sent("$1"), message("$2")]));
-        let _held = hold_up(&["signal"], &|_| true, data.path(), &index, ME, Duration::from_millis(1500));
-        let store = Store::open(&index).unwrap();
-        assert!(store.on_its_way("signal", ME).unwrap().is_empty());
-        let lost: i64 = store.db.query_row("SELECT got FROM arrivals WHERE event_id = '$2'", [], |r| r.get(0)).unwrap();
+        let start = Instant::now();
+        gives(data.path(), "signal", "1").unwrap();
+        drop(hold_up(&["signal"], &|_| false, data.path(), &index, Duration::from_secs(9)));
+        assert!(start.elapsed() < AT_ONCE, "it doesn't run");
+        gives(data.path(), "signal", "1").unwrap();
+        assert!(holds("signal", data.path(), &index, 700) >= Duration::from_millis(700));
+        let lost: i64 = Store::open(&index).unwrap().db.query_row("SELECT got FROM arrivals WHERE event_id = '$1'", [], |r| r.get(0)).unwrap();
         assert_eq!(lost, 0);
+        assert!(holds("signal", data.path(), &index, 9000) < AT_ONCE, "nor a second time");
+    }
+
+    /// Only what may have arrived is waited for.
+    #[test]
+    fn without_an_answer_it_may_have_arrived() {
+        let (data, index) = corvy();
+        let data = data.path();
+        let waits = || holds("signal", data, &index, 300) >= Duration::from_millis(300);
+        let no = || to(data, "signal", "1", || Err(Refused(403, "{}".into()).into())).unwrap_err();
+        no();
+        assert!(!waits());
+        to(data, "signal", "1", || Err(NoAnswer("broken off".into()).into())).unwrap_err();
+        no();
+        assert!(waits(), "the first time");
+        gives(data, "signal", "1").unwrap();
+        hears(&index, json!([sent("$1")]));
+        assert!(!waits(), "asked again, it was the same");
+        let goes = at_the_bridge(data, "signal", For::All).unwrap();
+        assert!(goes.is_some() && waits(), "on a full disk nobody can note it");
+        drop(goes);
+        // Its program was killed meanwhile.
+        let dies = || to(data, "signal", "2", || panic!("it dies"));
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(dies)).unwrap_err();
+        assert!(waits());
     }
 
     /// Before there is an index, or a bridge: nothing is in the way.
     #[test]
     fn where_nothing_is_nothing_waits() {
         let data = tempfile::tempdir().unwrap();
-        let start = Instant::now();
-        drop(hold_up(&["signal"], &|_| true, data.path(), &data.path().join("index.sqlite"), ME, Duration::from_secs(60)));
-        drop(hold_up(&[], &|_| true, data.path(), &data.path().join("index.sqlite"), ME, Duration::from_secs(60)));
-        assert!(start.elapsed() < Duration::from_secs(5));
+        assert!(holds("signal", data.path(), &data.path().join("index.sqlite"), 9000) < AT_ONCE);
+        assert_eq!(gives(data.path(), "signal", "1").unwrap(), "$1");
         assert_eq!(fs::read_dir(data.path()).unwrap().count(), 0);
+        assert!(hold_up(&[], &|_| true, data.path(), data.path(), PATIENCE).is_empty());
     }
 }

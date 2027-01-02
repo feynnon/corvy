@@ -87,6 +87,8 @@ struct Inner {
     awake: Duration,
     wall: Duration,
     files: BTreeMap<PathBuf, Vec<u8>>,
+    /// What lies beside the bridges (handed.rs).
+    notes: BTreeMap<PathBuf, String>,
     /// Nothing can be written down.
     full: bool,
     /// No thread can read what is written down. The test itself can.
@@ -549,6 +551,25 @@ impl Drop for Lock {
             me.world.inner().locked.retain(|(.., n)| n != number);
         }
     }
+}
+
+/// Writes this behind what is in the file. That changes nothing for anybody who doesn't
+/// have the file's lock alone, so nobody has to come in between.
+pub fn add(at: &Path, what: &str) -> io::Result<()> {
+    let Some(me) = me() else { return real::add(at, what) };
+    me.world.inner().notes.entry(at.into()).or_default().push_str(what);
+    Ok(())
+}
+
+pub fn empty(at: &Path) -> io::Result<()> {
+    let Some(me) = me() else { return real::empty(at) };
+    me.world.inner().notes.remove(at);
+    Ok(())
+}
+
+pub fn read(at: &Path) -> io::Result<String> {
+    let Some(me) = me() else { return real::read(at) };
+    Ok(me.world.inner().notes.get(at).cloned().unwrap_or_default())
 }
 
 // --- what is written down -----------------------------------------------------------

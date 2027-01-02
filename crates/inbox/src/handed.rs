@@ -1,0 +1,100 @@
+//! Handing something over to a network's bridge. What a bridge has taken and not sent yet
+//! is gone when it ends, and nobody hears of it. So whoever gives it something writes down
+//! beside it what that is, and whoever ends one looks there, gives it time, and lets
+//! nobody give it anything meanwhile (setup/last_words.rs). Both are one file, the
+//! bridge's `sending.lock`: who has it, and what lies in it.
+
+use crate::matrix::{maybe_done, Away};
+use crate::outbox::now;
+use crate::sender::For;
+use crate::store::Store;
+use anyhow::{bail, Result};
+use serde_json::{json, Value};
+use std::io;
+use std::path::{Path, PathBuf};
+
+#[cfg(not(test))]
+use crate::sender::real::{add, empty, lock, read};
+#[cfg(test)]
+use crate::turns::{add, empty, lock, read};
+
+/// What a bridge was given last.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Handed {
+    /// A message's or a reaction's, with which it can be asked for again (outbox.rs).
+    pub number: String,
+    pub at: i64,
+    /// What the server calls it. None if it gave no answer: then it may have it or not.
+    pub event: Option<String>,
+}
+
+fn file(data: &Path, network: &str) -> PathBuf {
+    data.join("bridges").join(network).join("sending.lock")
+}
+
+/// Held by all who hand something over to a network's bridge, or by one alone who ends it.
+/// None if it isn't free.
+pub(crate) fn at_the_bridge(data: &Path, network: &str, how: For) -> io::Result<Option<impl Sized + use<>>> {
+    lock(&file(data, network), how, false)
+}
+
+/// The same for a test, which waits until it is free.
+#[cfg(test)]
+pub(crate) fn waits_for(data: &Path, network: &str) -> Option<impl Sized + use<>> {
+    lock(&file(data, network), For::One, true).ok().flatten()
+}
+
+/// `does` gives the server something for this chat, under this number, and returns what the
+/// server calls it. While the chat's bridge is being ended nobody is there for it.
+pub fn hands_over(store: &Store, chat: &str, number: &str, does: impl FnOnce() -> Result<String>) -> Result<String> {
+    match (store.folder(), store.network(chat).unwrap_or_default()) {
+        (Some(data), Some(network)) => to(data, &network, number, does),
+        _ => does(),
+    }
+}
+
+pub(crate) fn to(data: &Path, network: &str, number: &str, does: impl FnOnce() -> Result<String>) -> Result<String> {
+    let _goes = match at_the_bridge(data, network, For::All) {
+        Ok(None) => bail!(Away("Corvy is being set up anew".into())),
+        goes => goes, // if there is no such file, there is no bridge to end
+    };
+    let notes = |what: Value| {
+        // On a full disk the message goes all the same.
+        let _ = add(&file(data, network), &format!("{}\n", json!([now(), number, what])));
+    };
+    // Before it goes: this program may end before it hears the answer.
+    notes(Value::Null);
+    let done = does();
+    match &done {
+        Ok(event) => notes(json!(event)),
+        Err(e) if maybe_done(e) => {}
+        Err(_) => notes(json!(false)),
+    }
+    done
+}
+
+/// It has sent all of this, and ends.
+pub(crate) fn forget(data: &Path, network: &str) {
+    let _ = empty(&file(data, network));
+}
+
+/// What the network's bridge was given since then.
+pub(crate) fn since(data: &Path, network: &str, then: i64) -> Vec<Handed> {
+    let mut all: Vec<Handed> = vec![];
+    for line in read(&file(data, network)).unwrap_or_default().lines() {
+        let Ok((at, number, what)) = serde_json::from_str::<(i64, String, Value)>(line) else { continue };
+        if at < then {
+            continue;
+        }
+        match what {
+            Value::String(event) => {
+                all.retain(|h| h.number != number);
+                all.push(Handed { number, at, event: Some(event) });
+            }
+            // That try came to nothing. An earlier one may have arrived.
+            Value::Bool(_) => drop(all.iter().rposition(|h| h.number == number).map(|n| all.remove(n))),
+            _ => all.push(Handed { number, at, event: None }),
+        }
+    }
+    all
+}

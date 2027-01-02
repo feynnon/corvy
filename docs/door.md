@@ -76,7 +76,7 @@ or `no`. What happens later comes by itself, as `is` without `n`.
 | `state` | |
 |---|---|
 | `asks` | It lies in the chat and waits for the user: it is from an agent, or from a program whose key has ended. |
-| `waits` | It is on the disk and goes by itself. With `code: away` somebody isn't there right now, and `why` says who: Corvy's server, the disk if it is full, or the window if a voice message stands before it that only the window can make ready. |
+| `waits` | It is on the disk and goes by itself. With `code: away` somebody isn't there right now, and `why` says who: Corvy's server, the network's bridge while Corvy is being set up anew, the disk if it is full, or the window if a voice message stands before it that only the window can make ready. |
 | `sent` | The server has it. That isn't the last word: the network can still refuse it. |
 | `failed` | It stands there until somebody decides. |
 | `gone` | Taken back, here or in the window, or the user said no. |

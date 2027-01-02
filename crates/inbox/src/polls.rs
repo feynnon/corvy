@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::bridged::split_header;
+use crate::handed::hands_over;
 use crate::kinds::in_a_line;
 use crate::matrix::{settled, Client};
 use crate::react::nobody_knows;
@@ -229,7 +230,7 @@ impl Voting<'_> {
         }
         (self.ready)(&network)?;
         let number = format!("app{}", jiff::Timestamp::now().as_nanosecond());
-        let event_id = settled(|| self.client.vote(room, message, &chosen, &number)).map_err(|e| nobody_knows(e, "vote", !chosen.is_empty()))?;
+        let event_id = settled(|| hands_over(self.store, room, &number, || self.client.vote(room, message, &chosen, &number))).map_err(|e| nobody_knows(e, "vote", !chosen.is_empty()))?;
         let vote = Vote {
             event_id,
             room_id: room.into(),

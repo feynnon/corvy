@@ -253,6 +253,23 @@ message twice and none lost. It found these, each with a test that failed before
 Reading 80 messages takes 0.06 ms in an index of 300,000, 60,000 of them lines of a bridge, and a search that finds
 everything 160 ms (0.04 and 80 before): what a bridge says about a deleted message is left out while reading.
 
+### When Corvy ends a bridge
+
+Date: 2027-01-02. What a bridge has taken and not sent is lost when it ends
+([why](2027-01-01-sent-delivered-read.md#what-is-on-its-way-when-a-bridge-ends)), so the queue and whoever ends one have to agree
+(`handed.rs`). New word: `swaps`, a program that ends the bridge of one chat while everything else goes on. What must hold
+as well:
+
+21. While somebody has a bridge for itself alone, nothing new goes to it.
+22. Whoever has it knows of everything it was given, also if the answer was lost or the program that gave it was killed.
+
+Eight plans with it go through all orders with each check (23,500 states), two long ones held 5,000 times each. That the other
+chats go on meanwhile has a test with the real programs (`tests/sending.rs`): before, the window waited with everything
+because the program that always runs stood at that bridge.
+
+19 mistakes were built in, one at a time. 17 were found at once, two are by now: the bridge ended while somebody was still
+handing something over and couldn't note it, and the list was never emptied.
+
 ## Does it find mistakes?
 
 Built in one at a time, tests run, taken out again:

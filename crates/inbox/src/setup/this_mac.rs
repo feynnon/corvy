@@ -3,6 +3,8 @@
 //! (every_move/mac.rs).
 #![cfg_attr(test, allow(dead_code, unused_imports))]
 
+use crate::handed::{Handed, since};
+use crate::marks::LONG;
 use crate::store::Store;
 use anyhow::{Result, anyhow};
 use serde_json::Value;
@@ -11,7 +13,7 @@ use std::path::Path;
 use std::time::Duration;
 
 pub use crate::matrix::{bridge_logout, bridge_whoami};
-pub(crate) use crate::sender::at_the_bridge;
+pub(crate) use crate::handed::{at_the_bridge, forget};
 pub use crate::speech::forget_cache;
 pub use std::os::unix::fs::OpenOptionsExt as Mode;
 pub use std::process::Command;
@@ -32,13 +34,19 @@ pub fn now() -> i64 {
     jiff::Timestamp::now().as_second()
 }
 
-/// The messages of a network that its bridge has, without having said what became of them.
-pub fn on_its_way(index: &Path, network: &str, owner: &str) -> Result<Vec<String>> {
-    Store::open_read(index)?.on_its_way(network, owner)
+/// What a bridge was given and may not have sent yet.
+pub fn on_its_way(data: &Path, index: &Path, network: &str) -> Result<Vec<Handed>> {
+    let mut left = vec![];
+    for what in since(data, network, crate::outbox::now() - LONG) {
+        if Store::open_read(index)?.is_on_its_way(network, &what)? {
+            left.push(what);
+        }
+    }
+    Ok(left)
 }
 
-pub fn nobody_will_say(index: &Path, messages: &[String]) -> Result<()> {
-    Store::open(index)?.nobody_will_say(messages)
+pub fn nobody_will_say(index: &Path, left: &[Handed]) -> Result<()> {
+    Store::open(index)?.nobody_will_say(left)
 }
 
 /// Whether another program has this port.

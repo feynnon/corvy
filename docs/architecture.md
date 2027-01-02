@@ -71,11 +71,18 @@ Corvy.app/Contents
   while a bridge doesn't run nothing is touched, and it looks again an hour later.
 - **Before Corvy ends a bridge itself**, for an update, a new line or a move, it lets it
   send what it has (`setup/last_words.rs`): what a bridge has taken and not sent yet is
-  gone when it ends, and nobody hears of it. It takes the bridge's `sending.lock`, so the
-  queue hands nothing new over to this network, and waits until the bridge has told of each
-  message from here, 30 seconds at most. What hangs for longer gets no state in the window.
-  From a bridge that doesn't tell, it waits five seconds after the last message. A crash and
-  a power cut can still cost what is on its way.
+  gone when it ends, and nobody hears of it. Whoever gives a bridge something, a message,
+  a reaction, a vote or a note, writes its number and then the server's name for it into the
+  bridge's `sending.lock` (`handed.rs`). Whoever ends the bridge takes that lock for
+  itself alone and waits until the bridge has told of all that is in there, 30 seconds at
+  most. The index may hear of a message only after that, if the server has just started
+  again; the list doesn't depend on it. What hangs for longer gets no state in the window.
+  From a bridge that doesn't tell, it waits five seconds after the last message. A bridge
+  that doesn't run isn't waited for, but gets nothing new either, since it may come back
+  meanwhile. Until the bridge has ended, messages for its network stay in the queue and
+  all others go; a reaction, a vote or a note fails and says why. Not covered: a crash, a power
+  cut, somebody who ends a bridge by hand, and an app that was put in the Trash, whose
+  services end at once.
 - **Who sets up, goes back or uninstalls** while a bridge gets its line waits for it, five
   minutes at most. From source there is no such indexer: there `inbox setup` looks itself
   whether the bridges run.

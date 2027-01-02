@@ -1,5 +1,8 @@
 use super::*;
+use crate::handed::{at_the_bridge, since};
+use crate::matrix::Away;
 use crate::query::Reader;
+use crate::sender::For;
 use crate::sync::message_from;
 use std::io::{Read, Write};
 
@@ -12,7 +15,7 @@ fn start(most: u64, ids: [&str; 3]) -> Value {
         START: { "kind": "org.matrix.msc3381.poll.disclosed", "max_selections": most, "question": { TEXT: "When?" }, "answers": answers } })
 }
 
-struct Chat(Store, #[expect(dead_code, reason = "the index is in there")] tempfile::TempDir);
+struct Chat(Store, tempfile::TempDir);
 
 impl Chat {
     fn with(content: Value) -> Chat {
@@ -217,9 +220,16 @@ fn voting_sends_all_that_is_chosen_and_shows_it_at_once() {
     assert!(v.vote(ROOM, "$poll", &pick(&["z"])).is_err(), "not one of its answers");
     assert!(v.vote(ROOM, "$other", &pick(&["a"])).is_err());
     assert!(Voting { ready: &|_| bail!("log in first"), ..v }.vote(ROOM, "$poll", &pick(&["a"])).is_err());
+    // While its bridge is being ended nobody gets a vote, and before that it gets time for it.
+    std::fs::create_dir_all(c.1.path().join("bridges/whatsapp")).unwrap();
+    let ends = at_the_bridge(c.1.path(), "whatsapp", For::One).unwrap();
+    let why = Voting { store: &c.0, client: &client, owner: "@owner:x", ready: &can }.vote(ROOM, "$poll", &pick(&["a"])).unwrap_err();
+    assert!(ends.is_some() && why.is::<Away>() && c.now() == ["", "", ""]);
+    drop(ends);
     let v = Voting { store: &c.0, client: &client, owner: "@owner:x", ready: &can };
     v.vote(ROOM, "$poll", &pick(&["c", "a"])).unwrap();
     assert_eq!(c.now(), ["me", "", "me"]);
+    assert_eq!(since(c.1.path(), "whatsapp", 0)[0].event.as_deref(), Some("$mine"));
     let asked = asked.join().unwrap();
     assert!(asked.starts_with("PUT /_matrix/client/v3/rooms/") && asked.contains("/send/org.matrix.msc3381.poll.response/app"));
     let sent: Value = serde_json::from_str(&asked[asked.find("\r\n\r\n").unwrap() + 4..]).unwrap();

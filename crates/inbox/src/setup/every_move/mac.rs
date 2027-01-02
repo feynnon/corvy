@@ -8,7 +8,8 @@
 
 use super::{Trouble, go};
 use crate::config::{self, BRIDGES};
-use crate::sender::{self, For as How};
+use crate::handed::{self, Handed};
+use crate::sender::For as How;
 use crate::setup::{INDEX, SERVER, bridge_service, first_argument, this_mac};
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
@@ -1363,7 +1364,7 @@ impl Drop for Held {
 /// For whoever ends a bridge. Somebody is always just handing something over.
 pub fn at_the_bridge(data: &Path, network: &str, how: How) -> io::Result<Option<Box<dyn Any + Send>>> {
     if none_here() {
-        return Ok(sender::at_the_bridge(data, network, how)?.map(|lock| Box::new(lock) as Box<dyn Any + Send>));
+        return Ok(handed::at_the_bridge(data, network, how)?.map(|lock| Box::new(lock) as Box<dyn Any + Send>));
     }
     here(|m| {
         if !m.now.tree.contains_key(data.join("bridges").join(network).as_path()) {
@@ -1385,35 +1386,42 @@ pub fn at_the_bridge(data: &Path, network: &str, how: How) -> io::Result<Option<
     .unwrap()
 }
 
-/// As the index has it: only while it runs.
-pub fn on_its_way(index: &Path, network: &str, owner: &str) -> Result<Vec<String>> {
+/// What it was given stands beside it. Whether that has gone only the index knows, if it
+/// hears of it.
+pub fn on_its_way(data: &Path, index: &Path, network: &str) -> Result<Vec<Handed>> {
     if none_here() {
-        return this_mac::on_its_way(index, network, owner);
+        return this_mac::on_its_way(data, index, network);
     }
     Ok(here(|m| {
         let now = m.now.time;
-        let given = m.letters.get(network).and_then(|l| l.given).filter(|at| *at <= now && m.hears());
+        let given = m.letters.get(network).and_then(|l| l.given).filter(|at| *at <= now);
         // One that hasn't said anything yet gets five seconds.
-        let waits = given.is_some_and(|at| if m.speaks(network) { m.letters[network].sent.is_none_or(|sent| sent > now) } else { now < at + Duration::from_secs(5) });
-        waits.then(|| network.to_string()).into_iter().collect()
+        let waits = given.is_some_and(|at| if m.speaks(network) { !m.hears() || m.letters[network].sent.is_none_or(|sent| sent > now) } else { now < at + Duration::from_secs(5) });
+        waits.then(|| Handed { number: network.into(), at: 0, event: None }).into_iter().collect()
     })
     .unwrap())
 }
 
-pub fn nobody_will_say(index: &Path, networks: &[String]) -> Result<()> {
+pub fn nobody_will_say(index: &Path, left: &[Handed]) -> Result<()> {
     if none_here() {
-        return this_mac::nobody_will_say(index, networks);
+        return this_mac::nobody_will_say(index, left);
     }
     here(|m| {
-        for n in networks {
-            let letter = m.letters.get_mut(n).unwrap();
+        for Handed { number: network, .. } in left {
+            let letter = m.letters.get_mut(network).unwrap();
             letter.given_up = true;
             if letter.given.is_none_or(|at| m.now.time < at + Duration::from_secs(25)) {
-                m.wrong(format!("a message to {n} is given up too early"));
+                m.wrong(format!("a message to {network} is given up too early"));
             }
         }
     });
     Ok(())
+}
+
+pub fn forget(data: &Path, network: &str) {
+    if none_here() {
+        this_mac::forget(data, network);
+    }
 }
 
 impl Mac {
@@ -1438,7 +1446,7 @@ impl Mac {
         let letter = self.letters.get(network);
         if !self.held.contains(network) && letter.is_none_or(|l| l.given.is_some()) {
             self.wrong(format!("{service} is ended, and may just be getting a message"));
-        } else if letter.is_some_and(|l| !l.given_up && l.given.is_some() && l.sent.is_none_or(|at| at > self.now.time)) && self.hears() && self.speaks(network) {
+        } else if letter.is_some_and(|l| !l.given_up && l.given.is_some() && l.sent.is_none_or(|at| at > self.now.time)) && self.speaks(network) {
             self.wrong(format!("{service} is ended, and still has a message to send"));
         }
     }

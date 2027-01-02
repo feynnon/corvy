@@ -36,6 +36,7 @@ docs/design.md how it looks and speaks.
 | `crates/inbox/src/marks.rs` | how far what you wrote got: sent, delivered, read; what nobody said isn't claimed ([what each network tells](docs/research/2027-01-01-sent-delivered-read.md)) |
 | `crates/inbox/src/locks.rs` | locked chats: away from every query by themselves; `app/src-tauri/src/locked.rs` asks for Touch ID, opens the folder and stands before every command of the window (`guarded`), `app/ui/locks.js` shows it |
 | `crates/inbox/src/processes.rs` | which programs of yours run, and ending one by its number |
+| `crates/inbox/src/handed.rs` | what a bridge was given: whoever gives one something (`hands_over`) writes it down there, and `setup/last_words.rs` waits for it before it ends one |
 | `crates/inbox/src/watch.rs` | tells the window when the index changes |
 | `crates/inbox/src/says.rs` | the word Rust gives the window if something didn't work, and the log with what was behind it |
 | `crates/inbox/src/typing.rs` | who is typing, from the server straight to the window: never in the index |

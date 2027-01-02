@@ -1042,9 +1042,11 @@ fn swap(name: &str, text: &str, meanwhile: impl FnOnce() -> Result<()>) -> Resul
     // Before anything stops: on a full disk the service goes on as it is. The
     // file changes only once it has stopped, so the two always belong together.
     let new = if fs::read_to_string(&file).is_ok_and(|t| t == text) { None } else { Some(write_beside(&file, text, 0o644)?) };
-    let _held = last_words::let_finish(&[name.into()]);
+    let held = last_words::let_finish(&[name.into()]);
     let _between = BETWEEN.lock();
-    let done = unload(name).and_then(|()| meanwhile()).and_then(|()| match &new {
+    let ended = unload(name);
+    drop(held);
+    let done = ended.and_then(|()| meanwhile()).and_then(|()| match &new {
         Some(new) => fs::rename(new, &file).with_context(|| format!("{} can't be written", file.display())),
         None => Ok(()),
     });

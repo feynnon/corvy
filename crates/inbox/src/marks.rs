@@ -8,6 +8,7 @@ use anyhow::Result;
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 
+use crate::handed::Handed;
 use crate::matrix::Client;
 use crate::store::Store;
 use crate::sync::Indexer;
@@ -69,6 +70,9 @@ fn tells_more(network: &str, direct: bool) -> bool {
     }
 }
 
+/// What a bridge hasn't spoken of for so many milliseconds hangs, and isn't waited for.
+pub(crate) const LONG: i64 = 600_000;
+
 impl Store {
     fn set_got(&self, message: &str, got: Got) -> Result<()> {
         self.db.prepare_cached(
@@ -106,25 +110,23 @@ impl Store {
         Ok(())
     }
 
-    /// Own messages that a network's bridge may have and not have sent yet: of which it
-    /// hasn't spoken, and which didn't come from the network. As long as it doesn't speak
-    /// of any, those of the last moments. Also those in locked chats: they are sent like all
-    /// others, and only their numbers are given out here.
-    pub(crate) fn on_its_way(&self, network: &str, owner: &str) -> Result<Vec<String>> {
-        let now = jiff::Timestamp::now().as_millisecond();
-        let (from, silent) = match self.get_state(&since_key(network))? {
-            Some(_) => (now - 600_000, "AND NOT EXISTS (SELECT 1 FROM arrivals a WHERE a.event_id = e.event_id)"),
-            None => (now - 5_000, ""),
+    /// Whether a network's bridge may have this and not have sent it yet. A bridge that
+    /// tells speaks of everything it was given, also of a reaction. Until the index has
+    /// heard of that, it counts as not sent.
+    pub(crate) fn is_on_its_way(&self, network: &str, what: &Handed) -> Result<bool> {
+        let most = match &what.event {
+            _ if self.get_state(&since_key(network))?.is_none() => 5_000,
+            // Whoever gave it asks the server again in a moment, if they still can.
+            None => 30_000,
+            Some(event) if self.db.prepare_cached("SELECT 1 FROM arrivals WHERE event_id = ?1")?.exists([event])? => return Ok(false),
+            Some(_) => LONG,
         };
-        let sql = format!("SELECT e.event_id FROM rooms r JOIN events e ON e.room_id = r.room_id WHERE r.network = ?1 AND e.sender = ?2 AND e.ts > ?3 {silent}");
-        let mut st = self.db.prepare(&sql)?;
-        let all = st.query_map(params![network, owner, from], |r| r.get(0))?.collect::<Result<_, _>>()?;
-        Ok(all)
+        Ok(crate::outbox::now() - what.at < most)
     }
 
-    /// Their bridge ends now.
-    pub(crate) fn nobody_will_say(&self, messages: &[String]) -> Result<()> {
-        messages.iter().try_for_each(|m| self.set_got(m, Got::Lost))
+    /// The bridge that has these ends now.
+    pub(crate) fn nobody_will_say(&self, left: &[Handed]) -> Result<()> {
+        left.iter().filter_map(|h| h.event.as_ref()).try_for_each(|event| self.set_got(event, Got::Lost))
     }
 
     /// Before each round. A version that knows nothing of all this may have gone on with the
@@ -658,25 +660,25 @@ mod tests {
     /// the message isn't on its way for ever.
     #[test]
     fn what_a_bridge_had_when_it_was_ended_is_not_on_its_way() {
-        let now = 3600 * 1000;
-        let left = |c: &Chat| c.store.on_its_way("whatsapp", ME).unwrap();
+        let gave = |event: Option<&str>, ago: i64| Handed { number: "1".into(), at: crate::outbox::now() - ago, event: event.map(String::from) };
         let c = Chat::new("whatsapp", &["@ada:x"], true);
-        // It doesn't tell yet: only what is from this moment may be on its way.
-        c.come(json!([from_the_phone("$0", now - 30_000), says("$1", ME, now - 20_000), says("$2", ME, now - 1000)]));
-        assert_eq!(left(&c), ["$2"]);
-        c.come(json!([status("$2", now, "SUCCESS", &[]), says("$3", ME, now - 900_000), says("$4", ME, now - 30_000), from_the_phone("$5", now), says("$6", "@ada:x", now)]));
-        assert_eq!(left(&c), ["$1", "$4"], "what hangs for long isn't waited for");
-        assert!(c.store.on_its_way("signal", ME).unwrap().is_empty());
-        c.store.nobody_will_say(&["$4".into(), "$2".into()]).unwrap();
-        assert_eq!(left(&c), ["$1"]);
-        c.come(json!([says("$7", ME, now + 1), says("$8", ME, now + 2)]));
-        assert_eq!(c.shown(&["$2", "$4", "$7"]), "sent, -, waiting");
-        c.store.nobody_will_say(&["$7".into()]).unwrap();
-        c.reads("@ada:x", "$8");
-        assert_eq!(c.shown(&["$7", "$8"]), "-, read");
+        let left = |what: Handed| c.store.is_on_its_way("whatsapp", &what).unwrap();
+        // It doesn't tell yet: only what it got in this moment may be on its way.
+        assert!(left(gave(Some("$1"), 1000)) && !left(gave(Some("$1"), 20_000)));
+        c.come(json!([says("$1", ME, 2000), status("$1", 2100, "SUCCESS", &[]), says("$2", ME, 3000)]));
+        assert!(!left(gave(Some("$1"), 1000)));
+        assert!(left(gave(Some("$2"), 20_000)) && !left(gave(Some("$2"), 700_000)), "what hangs for long isn't waited for");
+        assert!(left(gave(Some("$3"), 20_000)), "the index hears of it later");
+        assert!(left(gave(None, 20_000)) && !left(gave(None, 40_000)), "nobody knows what became of it");
+        c.store.nobody_will_say(&[gave(Some("$1"), 0), gave(Some("$2"), 0), gave(None, 0)]).unwrap();
+        assert!(!left(gave(Some("$2"), 0)));
+        c.come(json!([says("$4", ME, 4000)]));
+        assert_eq!(c.shown(&["$1", "$2", "$4"]), "sent, -, waiting");
+        c.reads("@ada:x", "$4");
+        assert_eq!(c.shown(&["$1", "$2", "$4"]), "read, -, read");
         // It had it from the network after all.
-        c.come(json!([status("$7", now + 9, "SUCCESS", &[])]));
-        assert_eq!(c.shown(&["$7"]), "read");
+        c.come(json!([status("$2", 5000, "SUCCESS", &[])]));
+        assert_eq!(c.shown(&["$2"]), "read");
     }
 
     /// The bridge speaks of each message. Of one it didn't speak of, a later mark says
@@ -960,7 +962,8 @@ mod tests {
 
         let index = c._dir.path().join("i.sqlite");
         let outside = Store::open_read(&index).unwrap();
-        assert_eq!(outside.on_its_way("whatsapp", ME).unwrap(), ["$2"]);
+        let gave = Handed { number: "1".into(), at: crate::outbox::now(), event: Some("$2".into()) };
+        assert!(outside.is_on_its_way("whatsapp", &gave).unwrap() && outside.network("!c:x").unwrap().is_some());
         let open = Chat { store: Store::open_read(&index).unwrap().show_locked(), _dir: tempfile::tempdir().unwrap() };
         assert_eq!(open.got(), "read, waiting", "it goes on while it is shut");
         assert_eq!(open.reader(true).read_by("!c:x", "$1").unwrap().len(), 1);

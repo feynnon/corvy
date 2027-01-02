@@ -9,6 +9,7 @@ pub mod contacts;
 pub mod door;
 pub mod drafts;
 pub mod files;
+pub mod handed;
 /// Reads any sound from memory. It is the code of `corvy-speech`, which has to do
 /// without files for the same reason.
 #[path = "../../speech/src"]

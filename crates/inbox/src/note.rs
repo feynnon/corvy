@@ -6,6 +6,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde_json::Value;
 
 use crate::config::{self, AgentAccess, Owner};
+use crate::handed::hands_over;
 use crate::matrix::{self, Client};
 use crate::query::Reader;
 use crate::store::Store;
@@ -44,11 +45,17 @@ pub fn write(owner: &Owner, text: &str, html: Option<&str>) -> Result<String> {
         bail!("empty note");
     }
     let room = open(owner)?;
-    Store::open(&config::index_path())?.set_state("note_room", &room)?;
+    let store = Store::open(&config::index_path())?;
+    store.set_state("note_room", &room)?;
+    gives(&store, &Client::new(&owner.homeserver, &owner.access_token), &room, text, html)
+}
+
+fn gives(store: &Store, client: &Client, room: &str, text: &str, html: Option<&str>) -> Result<String> {
     let txn = format!("note{}", jiff::Timestamp::now().as_nanosecond());
-    let client = Client::new(&owner.homeserver, &owner.access_token);
-    let sent = client.send_html(&room, &marked(text), html.map(marked).as_deref(), &txn)?;
-    sent["event_id"].as_str().map(String::from).ok_or_else(|| anyhow!("the note got no id"))
+    hands_over(store, room, &txn, || {
+        let sent = client.send_html(room, &marked(text), html.map(marked).as_deref(), &txn)?;
+        sent["event_id"].as_str().map(String::from).ok_or_else(|| anyhow!("the note got no id"))
+    })
 }
 
 /// What the user wrote there lately, oldest first. Fails if they keep it from
@@ -102,6 +109,19 @@ mod tests {
         assert_eq!(connected(&login("CONNECTED")), Some("u1"));
         assert_eq!(connected(&login("BAD_CREDENTIALS")), None);
         assert_eq!(connected(&json!({ "logins": [] })), None);
+    }
+
+    /// It fails then, so the caller can take another way, instead of being lost.
+    #[test]
+    fn no_note_goes_to_a_bridge_that_is_being_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("bridges/signal")).unwrap();
+        let store = Store::open(&dir.path().join("i.sqlite")).unwrap();
+        store.ensure_room("!me:x", "join").unwrap();
+        store.db.execute("UPDATE rooms SET network = 'signal'", []).unwrap();
+        let _ends = crate::handed::at_the_bridge(dir.path(), BRIDGE, crate::sender::For::One).unwrap();
+        let why = gives(&store, &Client::new("http://127.0.0.1:1", "token"), "!me:x", "Done", None).unwrap_err();
+        assert!(why.to_string().contains("is being set up anew"), "{why}");
     }
 
     #[test]

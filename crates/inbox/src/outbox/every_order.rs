@@ -14,6 +14,7 @@
 
 use super::*;
 use crate::door::{self, No};
+use crate::handed;
 use crate::programs::{May as Right, Program};
 use crate::sender;
 use crate::turns::{self, At, Go, World};
@@ -95,6 +96,8 @@ struct May {
     login: u8,
     /// What is written down breaks.
     spoils: u8,
+    /// Corvy ends Ada's bridge, which is lost with what it has (handed.rs).
+    swaps: u8,
 }
 
 #[derive(Clone, Default, Debug)]
@@ -158,6 +161,8 @@ enum Who {
     Serves(&'static str),
     /// Where that program finds in the index what has arrived.
     Finds,
+    /// Whoever ends Ada's bridge.
+    Setup,
     Index,
     Start,
     End,
@@ -168,6 +173,7 @@ use Who::*;
 const WINDOW: usize = 0;
 const SERVICE: usize = 1;
 const DOOR: usize = 2;
+const SETUP: usize = 3;
 /// Where these have their locks.
 const FOLDER: &str = "/in-memory";
 
@@ -214,6 +220,7 @@ enum Step {
     Open,
     /// What is written down is broken from now on.
     Spoils,
+    Swaps,
 }
 use Step::*;
 
@@ -306,6 +313,8 @@ struct Street {
     /// How often Corvy got a new login, and which numbers the server doesn't know any more.
     logins: usize,
     forgotten: BTreeSet<String>,
+    /// A bridge may be ended.
+    bridges: bool,
     /// The first that isn't as it must be.
     wrong: Option<String>,
 }
@@ -362,7 +371,9 @@ impl Everyone {
                 street.wrong.get_or_insert(format!("{id} goes, although the key of its program has ended"));
             }
         }
-        let done = self.asks(chat, content, id, login);
+        let bridges = self.street().bridges;
+        let asks = || self.asks(chat, content, id, login);
+        let done = if bridges { handed::to(Path::new(FOLDER), chat, id, asks) } else { asks() };
         let mut street = self.street();
         let mine = street.out.iter().position(|other| *other == program).unwrap();
         street.out.remove(mine);
@@ -642,6 +653,7 @@ impl<'a> Run<'a> {
             tried: None,
             steps: vec![],
         };
+        run.everyone.street().bridges = plan.may.swaps > 0;
         if plan.service {
             let phone = Program { key: KEY.into(), name: PHONE.into(), may: Right::Yes, asked: 0, at: 0 };
             run.world.within(|| shelf().programs(|all| all.push(phone))).unwrap();
@@ -736,6 +748,7 @@ impl<'a> Run<'a> {
         let program = match who {
             Service | Finds => SERVICE,
             Other | Doubt | Undo | Retry | Ending if self.plan.service => DOOR,
+            Setup => SETUP,
             _ => WINDOW,
         };
         self.who.insert(who, self.world.spawn(program, f));
@@ -954,6 +967,9 @@ impl<'a> Run<'a> {
         }
         if may.login > 0 {
             steps.push(Relogs);
+        }
+        if may.swaps > 0 && !self.who.contains_key(&Setup) {
+            steps.push(Swaps);
         }
         if self.plan.service {
             // One after the other, as in one conversation. Only the same number may come from two.
@@ -1282,6 +1298,24 @@ impl<'a> Run<'a> {
                 let all: Vec<String> = street.got.iter().map(|(_, id, _)| id.clone()).collect();
                 street.forgotten.extend(all);
             }
+            // As setup/last_words.rs does it, which also waits until the bridge has sent it all.
+            Swaps => {
+                self.may.swaps -= 1;
+                let everyone = self.everyone.clone();
+                self.sets_out(Setup, move || {
+                    let (folder, ada) = (Path::new(FOLDER), "ada");
+                    let Some(_held) = handed::waits_for(folder, ada) else { return };
+                    let given = || everyone.street().got.iter().filter(|(chat, ..)| *chat == ada).map(|(_, id, _)| id.clone()).collect::<BTreeSet<_>>();
+                    let (has, noted) = (given(), handed::since(folder, ada, 0));
+                    if let Some(id) = has.iter().find(|id| noted.iter().all(|h| h.number != **id)) {
+                        everyone.wrong(format!("the bridge has {id}, and whoever ends it doesn't know"));
+                    }
+                    turns::stop("ends the bridge");
+                    if let Some(id) = given().difference(&has).next() {
+                        everyone.wrong(format!("{id} goes to a bridge that is being ended"));
+                    }
+                });
+            }
             Come(id) => {
                 let (Written { chat, words, files, .. }, at) = self.places.remove(id).unwrap();
                 let mut parts = self.parts(id, words, files);
@@ -1570,7 +1604,7 @@ impl<'a> Run<'a> {
         }
         *self.outbox.lock().unwrap() = None;
         let others = self.plan.service;
-        self.forget(|who| !others || !matches!(who, Service | Serves(_) | Finds | Other | Doubt | Undo | Retry | Ending));
+        self.forget(|who| *who != Setup && (!others || !matches!(who, Service | Serves(_) | Finds | Other | Doubt | Undo | Retry | Ending)));
         self.works[WINDOW].clear();
         self.places.clear();
         (self.last, self.typed) = (None, false);
@@ -1912,7 +1946,13 @@ impl<'a> Run<'a> {
             (self.may, self.pressed, self.others, self.typed, self.places.keys().collect::<Vec<_>>(), last, (self.full, self.shut, self.wrote)),
             (self.tried.is_some(), self.world.locked(), self.closed(), self.came.is_some(), self.next_out.is_some()),
             (&street.never, &street.ended, &street.released, street.logins, &street.forgotten),
+            self.mark_of_what_the_bridge_has(),
         ))
+    }
+
+    fn mark_of_what_the_bridge_has(&self) -> u64 {
+        let has = self.world.within(|| handed::since(Path::new(FOLDER), "ada", 0));
+        mark(has.into_iter().map(|h| (h.number, h.event)).collect::<BTreeSet<_>>())
     }
 
     fn mark_of_outs(&self, outs: &[Out]) -> u64 {
@@ -1956,7 +1996,7 @@ impl<'a> Run<'a> {
 
 impl Drop for Run<'_> {
     fn drop(&mut self) {
-        [WINDOW, SERVICE, DOOR].into_iter().for_each(|program| self.world.crash(program));
+        [WINDOW, SERVICE, DOOR, SETUP].into_iter().for_each(|program| self.world.crash(program));
     }
 }
 
@@ -2046,8 +2086,10 @@ fn all_orders(plan: &Plan, most: usize) -> Result<Tried, Broken> {
             let mark = run.mark();
             if !known.insert(mark) {
                 // Back where it was on this very way, and nobody else did anything. Only
-                // what can't be written down is tried again and again, for a while.
-                if let Some(from) = path.iter().position(|(.., m)| *m == mark).filter(|_| !(plan.service && (run.full || run.shut)))
+                // what can't be written down is tried again and again, for a while, and what
+                // is for a bridge that is being ended.
+                let for_a_while = (plan.service && (run.full || run.shut)) || run.who.contains_key(&Setup);
+                if let Some(from) = path.iter().position(|(.., m)| *m == mark).filter(|_| !for_a_while)
                     && path[from..].iter().all(|(may, which, _)| matches!(may[*which], Goes(To(_) | Serves(_), _) | TimeUp(To(_) | Serves(_)))) {
                     return Err((run.steps.clone(), "it goes round in circles".into()));
                 }
@@ -2196,7 +2238,7 @@ fn plan(asked: &str) -> Plan {
         trouble: many("trouble"), crash: many("crash"), back: many("back"), anew: many("anew"), again: many("again"),
         patience: many("patience"), sleep: many("sleep"), twice: many("twice"), full: many("full"), shut: many("shut"), quit: many("quit"),
         close: many("close"), dies: many("dies"), doubt: many("doubt"), undo: many("undo"), early: many("early"), retry: many("retry"), finds: many("finds"),
-        ends: many("ends"), login: many("login"), spoils: many("spoils"),
+        ends: many("ends"), login: many("login"), spoils: many("spoils"), swaps: many("swaps"),
     };
     let (written, others): (Vec<_>, Vec<_>) = (written.collect(), others.collect());
     assert!(many("service") == 0 || others.iter().all(|w| w.files.is_empty()), "the door has made a file ready before it hands it in");
@@ -2247,8 +2289,13 @@ const ONE_FOR_THE_OTHER: [&str; 3] = ["service hi close", "service away too", "s
 const BROKEN: [&str; 7] = [
     "hi spoils back", "hi spoils trouble crash", "hi spoils full back", "voice spoils back", "service too spoils ends", "service too spoils back doubt", "service hi too spoils",
 ];
+/// Corvy ends a bridge: nothing goes to it meanwhile, and whoever ends it knows what it has.
+const BRIDGES: [&str; 8] = [
+    "hi ho trouble swaps", "hi yo swaps", "hi trouble crash swaps", "hi patience back swaps",
+    "service hi swaps", "service thumb swaps", "service too trouble swaps", "service too dies swaps",
+];
 /// Too many orders to go through all of them.
-const MIXED: [&str; 16] = [
+const MIXED: [&str; 18] = [
     "hi picture song voice yo later ho trouble trouble trouble trouble trouble crash crash back back back anew anew again again again patience sleep twice",
     "hi voice ho broken song trouble trouble trouble back back anew anew again again patience crash",
     "typed hi ho hey yo trouble trouble trouble crash crash back back anew anew again again",
@@ -2265,6 +2312,8 @@ const MIXED: [&str; 16] = [
     "service away too hi voice thumb close dies ends login trouble trouble trouble retry again back finds finds",
     "service hi ho too spoils spoils back anew trouble trouble close dies doubt undo retry again",
     "service hi too yo spoils full back anew again close trouble trouble doubt",
+    "hi ho yo voice trouble trouble swaps swaps crash back again patience",
+    "service hi too yo thumb close close dies crash trouble trouble swaps swaps undo retry back again patience",
 ];
 
 #[test]
@@ -2305,6 +2354,11 @@ fn one_program_goes_on_where_the_other_has_ended_in_every_order() {
 #[test]
 fn what_waits_goes_into_the_next_file_when_one_breaks_in_every_order() {
     holds_in_every_order(&BROKEN);
+}
+
+#[test]
+fn a_bridge_that_is_being_ended_gets_nothing_and_what_it_has_is_known_in_every_order() {
+    holds_in_every_order(&BRIDGES);
 }
 
 #[test]
