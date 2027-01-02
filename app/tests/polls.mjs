@@ -156,6 +156,20 @@ export async function polling({ page, check, out, answers, family, open }) {
   const twice = [await press(), await press()].join();
   await page.waitForTimeout(400);
   check(twice === ',' && (await press()) === 'none', 'nor does the second click of a double one that closed something above it; the one after that takes the vote back');
+  // The same in a chat that is too short to scroll, where something above gets taller. Long
+  // after that the first click counts.
+  await show(say('$t0', 1, { text: 'Hi' }), say('$boat', 60, { text: 'Poll: Who rows?', poll: poll(1, 'Who rows?', ['Ada'], ['Ben'], ['Mira'], ['Tom'], ['Paula']) }));
+  const second = await line('$boat', 1).boundingBox(), here = [second.x + second.width / 2, second.y + second.height / 2];
+  const taller = async (text) => { messages[0].text = text; await page.evaluate(() => refreshMessages()); return which(...here); };
+  await page.mouse.move(...here);
+  await page.waitForTimeout(400);
+  const short = await page.evaluate(() => $('msgs').scrollHeight <= $('msgs').clientHeight), now = await taller('Hi\nAnd\nmore');
+  const atOnce = await press();
+  await page.waitForTimeout(400);
+  const then = await taller('Hi');
+  await page.waitForTimeout(400);
+  const later = await press();
+  check(short && now !== 'b' && then === 'b' && atOnce === '' && later === 'b', `in a short chat, too, and some time later the first click votes: ${[short, now, atOnce, then, later]}`);
   const sums = asked.length;
   messages = lake;
 

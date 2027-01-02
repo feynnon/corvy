@@ -89,11 +89,15 @@ const meant = (() => {
       is(e);
       other = moved.some((m) => m.was !== under && Math.hypot(x - m.x, y - m.y) < RESTS);
     }, true);
-    // What can move them. Nothing says so when a click or a key closes what lay above them.
+    // What can move them. Nothing says so when a click or a key closes what lay above them, or
+    // when something above them is drawn anew and the chat is too short to scroll (`drawn`).
+    // It looks once for all of that, when it stands where it will be seen.
+    let soon = false;
+    const drawn = () => { if (!soon) requestAnimationFrame(() => { soon = false; looks(); }); soon = true; };
     for (const type of ['scroll', 'load', 'resize']) addEventListener(type, looks, { capture: true, passive: true });
-    for (const type of ['click', 'keyup']) addEventListener(type, () => requestAnimationFrame(looks), true);
+    for (const type of ['click', 'keyup']) addEventListener(type, drawn, true);
     for (const type of ['wheel', 'keydown']) addEventListener(type, () => { mine = performance.now(); }, { capture: true, passive: true });
-    return { by: (e) => !e.detail || !other };
+    return { drawn, by: (e) => !e.detail || !other };
   }
 
   return { place, cards, among };

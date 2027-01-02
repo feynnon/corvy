@@ -121,5 +121,8 @@ const polls = (() => {
     box.focus({ preventScroll: true });
   }
 
-  return { parts, check };
+  // The chat was drawn. Without a poll there is nothing to look at.
+  const look = () => { if (state.messages?.some((m) => m.poll)) aimed.drawn(); };
+
+  return { parts, check, drawn: look };
 })();

@@ -525,6 +525,7 @@ function player(m, file) {
 function stay() {
   const box = $('msgs');
   if (box && (state.stick || state.fresh)) toEnd(box);
+  polls.drawn();
 }
 // And where it was, when something at its upper edge gets another height.
 function inPlace(e, change) {
@@ -674,6 +675,7 @@ function drawMessages() {
   bubbles.put($('msgs'), [...(more ? [more] : []), ...withDays(withSent(state.messages)), ...typing.dots()]);
   textCard.follow();
   frameQuoted();
+  polls.drawn();
 }
 // Only the end of it, for ↩: a long chat takes no longer than a short one.
 function drawSent() {
