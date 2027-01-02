@@ -91,6 +91,7 @@ pub fn go(act: Act) -> Result<(), String> {
                 for p in programs.iter().map(String::as_str).chain(["MacOS/Corvy"]) {
                     m.have(m.root.join(APP).join(p), version);
                 }
+                m.now.truth.unseen = true;
             });
             Ok(())
         }
@@ -157,8 +158,13 @@ fn settle(at_once: bool) -> Result<(), String> {
             here(|m| m.now.truth.unasked |= m.now.tree.contains_key(m.data("before-app/again/tuwunel").as_path()));
             mac::start(None, gone).1
         } else if app != Some(version) {
-            here(|m| m.starts_again());
-            Run::default()
+            let ran = mac::start(None, || {
+                let _nobody = takeover::nobody_connects();
+                start_the_next_app();
+            });
+            // And itself the last.
+            here(|m| (m.ends(INDEX, false), m.now.truth.unseen = false));
+            ran.1
         } else {
             let looks = || {
                 takeover::clear_old_copy();
@@ -488,7 +494,7 @@ fn key(s: &State) -> u64 {
         };
         (service, &job.plist, &job.side, is).hash(&mut h);
     }
-    (rank(SERVER, s.truth.messages), &s.truth.answered, &s.truth.once, s.truth.deleted, s.truth.trouble, s.truth.cut, s.truth.unasked, s.truth.wants_back).hash(&mut h);
+    (rank(SERVER, s.truth.messages), &s.truth.answered, &s.truth.once, s.truth.deleted, s.truth.trouble, s.truth.cut, s.truth.unasked, s.truth.unseen, s.truth.wants_back).hash(&mut h);
     for (service, n) in &s.truth.logins {
         (service, rank(service, *n)).hash(&mut h);
     }
@@ -1157,6 +1163,19 @@ fn the_networks_come_back_when_the_app_was_gone() {
 #[test]
 fn a_network_that_could_not_start_is_not_forgotten() {
     goes_well("", &[(Act::Open, &[]), (Act::Gone, &[]), (Act::New("B"), &[]), (Act::Open, &[("start tuwunel", Comes(Trouble::FullOnce))])]);
+}
+
+/// The move wasn't done: Signal runs neither with the app nor as before. The next version
+/// came, and nobody opened the window. The indexer saw it and ended everything, launchd
+/// started the new server, and that made the data useless. There was no copy of the messages
+/// since the move, and after two weeks none at all.
+#[test]
+fn the_indexer_gives_no_other_server_the_data() {
+    let moods = "A.signal=breaks B.server=breaks";
+    goes_well(moods, &[(Act::Open, &[]), (Act::New("B"), &[])]);
+    goes_well(moods, &[(Act::Open, &[]), (Act::Days, &[]), (Act::New("B"), &[])]);
+    // Or the Mac started again before somebody opened it.
+    goes_well(moods, &[(Act::Open, &[]), (Act::New("B"), &[]), (Act::Open, &[("", ThePowerGoes)])]);
 }
 
 /// Another version of the app took the place of the one that was taking over. What had

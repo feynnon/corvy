@@ -1194,15 +1194,23 @@ fn watch(app: &Path, every: Duration, patience: u32) {
                 continue;
             }
             eprintln!("{} was updated; starting again", app.display());
-            let others: Vec<String> = services().into_iter().filter(|s| s != INDEX).collect();
-            let _held = last_words::let_finish(&others);
-            let before: Vec<_> = others.iter().map(|s| (s, takeover::process(s))).collect();
-            others.iter().for_each(|s| ask_to_end(s));
-            let _ = wait(20, || before.iter().all(|(s, was)| takeover::process(s) != *was));
+            start_the_next_app();
             std::process::exit(0);
         }
         before = now;
     }
+}
+
+/// The bridges send what they have. Asked to end, each service closes its database; launchd
+/// starts the new one. Until then no bridge gets anything new. The indexer itself ends after
+/// that.
+fn start_the_next_app() {
+    let waits = takeover::server_waits_for_the_window();
+    let others: Vec<String> = services().into_iter().filter(|s| s != INDEX && !(waits && s == SERVER)).collect();
+    let _held = last_words::let_finish(&others);
+    let before: Vec<_> = others.iter().map(|s| (s, takeover::process(s))).collect();
+    others.iter().for_each(|s| ask_to_end(s));
+    let _ = wait(20, || before.iter().all(|(s, was)| takeover::process(s) != *was));
 }
 
 // --- taking everything away -------------------------------------------------------------
