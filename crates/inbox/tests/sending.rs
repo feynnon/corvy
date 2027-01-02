@@ -159,7 +159,9 @@ fn what_others_hand_over_goes_without_a_window_and_once_if_the_program_dies() {
     let _service = corvy.service();
     until("the same goes again", || corvy.went("3") && corvy.went("4"));
     assert_eq!(corvy.server.got(), ["Hi 1", "Hi 2", "Hi 3", "Hi 4"]);
-    assert_eq!(corvy.server.seen().asked, ["1", "2", "3", "3", "4"]);
+    // Not even the third is asked for again if the index hears of it first.
+    let asked = corvy.server.seen().asked.clone();
+    assert!(asked == ["1", "2", "3", "3", "4"] || asked == ["1", "2", "3", "4"], "each once, but for the one it was killed with: {asked:?}");
 }
 
 /// Before Corvy ends a bridge: what it gets then would be lost (setup/last_words.rs).
