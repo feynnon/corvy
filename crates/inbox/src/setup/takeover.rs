@@ -509,10 +509,12 @@ fn clear(what: &Path) {
 /// Another app has taken the place of the one that runs here. In the middle of a move its
 /// server gets the data only once there is a copy from right then, which the window makes
 /// (`keep_copy`). Until that launchd must not start it, not even with the Mac, so it
-/// doesn't get to know of it. What runs goes on. False if there is no move.
+/// doesn't get to know of it. What runs goes on. True if that must not be ended: also if
+/// the file has gone already, since launchd still starts what it was told to.
 pub(super) fn keep_server_from_launchd() -> bool {
-    let waits = (is_moving() || is_going_back()) && installed_program(SERVER) == Some(program_of(SERVER));
-    if waits && let Err(e) = fs::remove_file(plist_path(SERVER)) {
+    let program = installed_program(SERVER);
+    let waits = (is_moving() || is_going_back()) && program.as_ref().is_none_or(|p| *p == program_of(SERVER));
+    if waits && program.is_some() && let Err(e) = fs::remove_file(plist_path(SERVER)) {
         eprintln!("{e}");
     }
     waits
