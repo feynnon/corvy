@@ -689,15 +689,18 @@ function drawSent(from = end) {
   if (from?.of !== state.messages || from.node.parentNode !== $('rows') || (from === calm && first >= 0 && first <= from.i)) { drawMessages(); return; }
   if (from === calm) for (const [id, m] of pictures) if (m.out) pictures.delete(id);
   bubbles.put($('rows'), [...withDays(all, from), ...typing.dots()], from.node);
+  polls.drawn();
   drawNear();
 }
 
 // Nothing is open, and nothing of what was is kept.
 function closeChat() {
+  glide.land();
   textCard.close();
   stopRecording();
   for (const box of players.values()) box.audio.pause();
-  for (const all of [bubbles, looks, pictures, players]) all.clear();
+  for (const all of [bubbles, looks, pictures, players, near]) all.clear();
+  end = calm = null;
   Object.assign(state, { chat: null, shown: null, info: null, messages: null, more: false });
   menuFor(null);
   if (!settingsPage.isOpen()) $('chat').replaceChildren(grip(), el('div', { class: 'empty', text: words('pick') }));

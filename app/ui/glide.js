@@ -113,6 +113,9 @@ const glide = (() => {
     above();
   }
   function start(all) {
+    // WebKit holds what you see in its place when something above it gets taller (scroll
+    // anchoring). It takes this for that, and would scroll away from the end.
+    $('msgs').style.overflowAnchor = 'none';
     if (now.by) now.on.set($('rows'), move($('rows'), now.by));
     for (const { row, k } of all) if (now.own.has(k)) now.on.set(row, move(row, now.own.get(k)));
     first().onfinish = land;
@@ -145,8 +148,10 @@ const glide = (() => {
     const { on, over, shown } = now;
     now = null;
     for (const a of on.values()) a.cancel();
+    $('msgs')?.style.removeProperty('overflow-anchor');
     for (const k of shown) (typeof k === 'string' ? $(k) : k)?.classList.remove('above');
     over?.remove();
+    polls.drawn(); // another answer may stand below the pointer only now
   }
   // Whoever scrolls meanwhile has the chat in hand at once.
   addEventListener('wheel', (e) => { if (now && e.target.closest?.('.chat')) land(); }, { capture: true, passive: true });

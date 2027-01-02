@@ -97,6 +97,17 @@ export async function gliding({ page, say, start, pause }) {
   await run(() => theirs(1));
   const both = (await times())[0];
   say(both?.on && both.glides && both.jump <= 1 && both.kept > 3, `and so it does if someone writes in that moment (${both?.jump} px)`);
+  // A message above gets taller, and while that glides in something there is drawn anew.
+  await page.waitForFunction(() => !glide.isOn());
+  const redrawn = await run(async () => {
+    const m = world.messages.at(-3), ends = [], words = () => document.createTreeWalker(document.querySelectorAll('#msgs .msg')[70], 4).nextNode();
+    m.text += '\nand\nsome\nmore\nlines';
+    await refreshMessages();
+    for (let i = 0; i < 10 && glide.isOn(); i++) { await new Promise((r) => setTimeout(r, 150)); const w = words(); w.data = w.data.slice(0, -1) + 'nu'[i % 2]; await new Promise(requestAnimationFrame); await new Promise(requestAnimationFrame); ends.push(fromEnd($('msgs'))); }
+    return { on: glide.isOn(), most: Math.max(...ends), times: ends.length };
+  });
+  await times();
+  say(redrawn.on && redrawn.times === 10 && redrawn.most < 1, `nor does it end, or leave the end of the chat, when something there is drawn anew: ${redrawn.times}, ${redrawn.most} px`);
   await page.mouse.move(700, 300);
   await page.mouse.wheel(0, -200);
   await page.waitForFunction(() => !glide.isOn());

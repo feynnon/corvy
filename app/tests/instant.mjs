@@ -260,6 +260,9 @@ await page.evaluate(() => {
 });
 await page.waitForSelector('.poll');
 await page.evaluate(() => { state.info.votes = true; drawMessages(); world.silent = true; });
+// The poll glides into its place, and a click that was for what stood there before doesn't count (polls.mjs).
+await page.waitForFunction(() => !glide.isOn());
+await pause(350);
 const poll = "[...document.querySelectorAll('.poll .choice')].map((c) => c.ariaPressed + c.querySelector('.count').textContent + c.querySelector('.share > span').style.width).join()";
 const voted = async () => {
   const all = [];

@@ -85,7 +85,10 @@ const polls = (() => {
     if (drawn.get(box) === sign) return;
     drawn.set(box, sign);
     box.classList.toggle('open', can);
-    box.querySelector('.how').textContent = p.ended ? 'Final results' : p.most === 1 ? 'Select one' : 'Select one or more';
+    // Only if it is another: a line that is written anew has no height for a moment, in which a
+    // chat at its end would move by as much.
+    const how = box.querySelector('.how'), says = p.ended ? 'Final results' : p.most === 1 ? 'Select one' : 'Select one or more';
+    if (how.textContent !== says) how.textContent = says;
     for (const [i, line] of [...box.querySelectorAll('.choice')].entries()) {
       const a = p.answers[i], mine = a.by.some(isYou);
       line.ariaPressed = String(mine);

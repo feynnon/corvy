@@ -76,6 +76,12 @@ on the way.
 - **The rows aren't in order of where you see them** while your message is ahead of the rest. Looking for the last one
   in sight by halves has to go by their places; before, one in fifteen messages from further up set out with the rest
   and wasn't in sight.
+- **WebKit takes a glide for something that got taller** (scroll anchoring): whenever anything in the chat was laid out
+  again meanwhile, it scrolled 2 to 5 px away from the end to hold its place, and that ended the glide with a jump. Found
+  with a poll: 43 of 320 votes given in the first 200 ms came to nothing, on main none. So `overflow-anchor` is off as
+  long as something glides; without it 3 of 160, where what was pressed had moved on by itself before the button was let go.
+- **What stands below the pointer changes when the glide ends**, not when the message is drawn. So `polls.js` looks
+  again then (`land`), or a click on an answer would count for nothing long afterwards.
 - **With more than 1,000 rows loaded there is no motion.** With 3,000 it still takes 20 ms to start, and the message
   would wait for that.
 

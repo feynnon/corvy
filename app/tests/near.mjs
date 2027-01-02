@@ -27,6 +27,8 @@ export async function nearAndFar(page) {
         const at = differ(near, far);
         if (at >= 0) bad.push(`${called(row)} ${called(all[at])}: ${near[at]} and ${far[at]}`);
         looked.push(...all.map(called));
+        // The faces in a poll or on a map have nothing of the one beside a message.
+        for (const e of row.querySelectorAll(':not(.msg) > .avatar')) { const s = getComputedStyle(e); if (s.float !== 'none' || s.marginTop !== '0px') bad.push(`${called(row)} ${called(e.parentNode)}: its face is moved`); }
         // The face hangs beside the bubble and takes no room in it.
         if (!face?.checkVisibility()) continue;
         const [m, f] = [row, face].map((e) => e.getBoundingClientRect());

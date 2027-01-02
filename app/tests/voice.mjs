@@ -109,6 +109,7 @@ export async function recording({ page, check, out, sent, open }) {
   await page.keyboard.press('Enter');
   const called_off = await page.evaluate(() => live === null && !document.getElementById('files').firstChild);
   await press();
+  await until(() => asked('never_mind').some((a) => a.press === first.press)); // a busy Mac tells it later
   answered();
   mic.asks = null;
   check(called_off && (await listens()) && (await there(running)) && asked('never_mind').at(-1).press === first.press && asked('record').length === 2 && last() === v1 && first.chatId === '!lea:x' && posted() === before, '↩ meanwhile calls it off and sends nothing, and the next press starts anew');
@@ -268,6 +269,7 @@ export async function recording({ page, check, out, sent, open }) {
   mic.short = false;
   const [breaks, broke] = waits();
   mic.slow = breaks.then(() => { throw 'recording-gone'; });
+  mic.slow.catch(() => {}); // it may break before the window asks
   await record();
   await page.keyboard.press('Enter');
   broke();

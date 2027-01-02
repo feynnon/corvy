@@ -23,7 +23,7 @@ export function voting(cmd, args) {
 }
 
 export async function polling({ page, check, out, answers, family, open }) {
-  const start = new Date(Date.now() - 36e5).setMilliseconds(0);
+  const start = new Date((await page.evaluate(() => Date.now())) - 6e5).setMilliseconds(0); // the window's clock may be another by now
   const say = (id, s, more) => ({ id, from: 'Paula Weber', at: new Date(start + s * 1000).toISOString(), ts: start + s * 1000, ...more });
   const by = (...names) => names.map((from, i) => ({ from, picture: from === 'Ben Weber' ? 'mxc://x/ben' : null, ts: start + 6e4 * (i + 1) }));
   const poll = (most, question, ...all) => ({ question, most, voters: new Set(all.flatMap(([, ...names]) => names)).size, answers: all.map(([text, ...names], i) => ({ id: 'abcde'[i], text, votes: names.length, by: by(...names) })) });
@@ -130,25 +130,35 @@ export async function polling({ page, check, out, answers, family, open }) {
   const lake = messages;
   const talk = (n) => Array.from({ length: n }, (_, i) => say(`$t${i}`, i, { text: `Let’s see, ${i}` }));
   const which = (x, y) => page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('.choice')?.dataset.answer ?? null, [x, y]);
-  const comes = async (n, tall) => {
-    messages.push(say(`$n${n}`, 90 + n, { text: tall ? 'Two\nlines' : 'Me too' }));
+  const comes = async (n, tall, onItsWay) => {
+    const now = await page.evaluate(() => Date.now()); // what is older doesn't glide
+    messages.push({ ...say(`$n${n}`, 90 + n, { text: tall ? 'Two\nlines' : 'Me too' }), at: new Date(now).toISOString(), ts: now });
     await page.evaluate(() => refreshMessages());
     await page.waitForFunction((n) => !!document.getElementById(`m-$n${n}`), n);
+    if (!onItsWay) await landed();
   };
-  const press = async () => { const n = asked.length; await page.mouse.down(); await page.mouse.up(); await page.waitForTimeout(40); return asked.slice(n).map((a) => a || 'none').join('|'); };
+  const landed = () => page.waitForFunction(() => !glide.isOn()).then(() => page.evaluate(() => new Promise((seen) => requestAnimationFrame(() => requestAnimationFrame(seen)))));
+  // For the window no time goes by here, so it can't be too long ago, however busy the Mac is.
+  const clock = (stands) => page.evaluate((stands) => { delete performance.now; if (stands) { const now = performance.now(); performance.now = () => now; } }, stands);
+  const press = async () => { const n = asked.length; await page.mouse.down(); await page.mouse.up(); await page.evaluate(() => new Promise(requestAnimationFrame)); await page.waitForTimeout(40); return asked.slice(n).map((a) => a || 'none').join('|'); };
   await show(...talk(30), say('$boat', 60, { text: 'Poll: Who rows?', poll: poll(1, 'Who rows?', ['Ada'], ['Ben'], ['Mira'], ['Tom'], ['Paula']) }));
   await page.evaluate(() => { const box = $('msgs'); box.scrollTop = box.scrollHeight; });
-  const { x, y, width, height } = await line('$boat', 3).boundingBox();
+  const { x, y, width, height } = await line('$boat', 2).boundingBox();
   const spot = [x + width / 2, y + height / 2];
   await page.mouse.move(...spot);
   await page.waitForTimeout(400);
   const aimed = await which(...spot);
+  await clock(true);
   await comes(1, true);
   const moved = await which(...spot);
   const stray = await press();
-  check(aimed === 'd' && moved !== 'd' && stray === '' && (await becomes('$boat', '')), `a click in the moment in which a message moves another answer there votes for none: ${aimed}, ${moved}, “${stray}”`);
+  await clock(false);
+  check(aimed === 'c' && moved !== 'c' && stray === '' && (await becomes('$boat', '')), `a click in the moment in which a message moves another answer there votes for none: ${aimed}, ${moved}, “${stray}”`);
   await page.waitForTimeout(350);
-  check((await press()) === (moved ?? '') && !!moved, 'the next one does');
+  const next = await press();
+  check(next === moved && !!moved, `the next one does: ${moved}, “${next}”`);
+  const off = await page.evaluate(() => fromEnd($('msgs')));
+  check(off < 1, `and the chat stays at its end: ${off} px`);
   await page.evaluate(() => { $('msgs').scrollTop -= 60; });
   await page.waitForTimeout(400);
   const last = await line('$boat', 1).boundingBox();
@@ -160,9 +170,32 @@ export async function polling({ page, check, out, answers, family, open }) {
   const fresh = await line('$boat', 3).boundingBox();
   await page.mouse.move(fresh.x + fresh.width / 2, fresh.y + fresh.height / 2);
   check((await press()) === 'd', 'and who has moved the pointer since has aimed anew');
+  // On the way (glide.js, here so slow that a busy Mac keeps up) what you see is what you click,
+  // and it counts for nothing once another stands there than the one you were on.
+  const lasts = (time) => page.evaluate((time) => { for (const x of ['--glide', '--glide-most']) document.documentElement.style.setProperty(x, time); }, time);
+  await page.evaluate(() => { const box = $('msgs'); box.scrollTop = box.scrollHeight; });
+  const top = await middle('$boat', 0);
+  await page.mouse.move(...top);
+  await page.waitForTimeout(400);
+  await lasts('8000ms');
+  await comes(3, false, true);
+  const sets = await page.evaluate(() => glide.isOn()), first = await press();
+  await landed();
+  const third = await middle('$boat', 2);
+  await page.mouse.move(...third);
+  await page.waitForTimeout(400);
+  await comes(4, true, true);
+  await page.waitForFunction(([x, y]) => glide.isOn() && [y - 8, y].every((y) => document.elementFromPoint(x, y)?.closest('.choice')?.dataset.answer === 'd'), third);
+  const halfway = await press();
+  await landed();
+  await page.waitForTimeout(400);
+  const there = await which(...third), after = await press();
+  await lasts('');
+  await tap('$boat', 'abcde'.indexOf(there));
+  await becomes('$boat', '');
+  check(sets && first === 'a', `while a message glides in, a click votes for what you see: “${first}”`);
+  check(halfway === '' && there !== 'c' && after === there, `not if another has come there by then, and once it stands the next click does: “${halfway}”, ${there}, “${after}”`);
   // Two quick clicks on two answers both count, also where the pointer rested when they moved.
-  // For the window no time goes by here, so it can't be too long ago, however busy the Mac is.
-  const clock = (stands) => page.evaluate((stands) => { delete performance.now; if (stands) { const now = performance.now(); performance.now = () => now; } }, stands);
   const two = async (n, move) => {
     const rests = await middle('$boat', n);
     await page.mouse.move(...rests);
@@ -191,11 +224,12 @@ export async function polling({ page, check, out, answers, family, open }) {
   // after that the first click counts.
   await show(say('$t0', 1, { text: 'Hi' }), say('$boat', 60, { text: 'Poll: Who rows?', poll: poll(1, 'Who rows?', ['Ada'], ['Ben'], ['Mira'], ['Tom'], ['Paula']) }));
   const second = await line('$boat', 1).boundingBox(), here = [second.x + second.width / 2, second.y + second.height / 2];
-  const taller = async (text) => { messages[0].text = text; await page.evaluate(() => refreshMessages()); return which(...here); };
+  const taller = async (text) => { messages[0].text = text; await page.evaluate(() => refreshMessages()); await landed(); return which(...here); };
   await page.mouse.move(...here);
   await page.waitForTimeout(400);
-  const short = await page.evaluate(() => $('msgs').scrollHeight <= $('msgs').clientHeight), now = await taller('Hi\nAnd\nmore');
+  const short = await page.evaluate(() => $('msgs').scrollHeight <= $('msgs').clientHeight), now = await clock(true).then(() => taller('Hi\nAnd\nmore'));
   const atOnce = await press();
+  await clock(false);
   await page.waitForTimeout(400);
   const then = await taller('Hi');
   await page.waitForTimeout(400);
