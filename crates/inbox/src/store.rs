@@ -503,26 +503,49 @@ fn add_missing(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// The chats of an index from before Corvy knew that some bridges call their network
-/// something else (`config::network`), and what it had noted under that name.
+/// What the chats of an index from before Corvy knew that some bridges call their network
+/// something else (`config::network`) say, by which bot, and what it has to be.
+fn called_otherwise(db: &Connection) -> Result<Vec<(String, Option<String>, String)>> {
+    let mut st = db.prepare("SELECT DISTINCT network, bridge_bot FROM rooms WHERE network NOT IN (SELECT value FROM json_each(?1))")?;
+    let all = st.query_map([json!(BRIDGES).to_string()], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<Vec<(String, Option<String>)>, _>>()?;
+    let named = all.into_iter().map(|(called, bot)| (network(&called, bot.as_deref()).to_string(), called, bot));
+    Ok(named.filter(|(name, called, _)| name != called).map(|(name, called, bot)| (called, bot, name)).collect())
+}
+
+/// Puts that right, and what was noted under such a name.
 fn rename_networks(db: &Connection) -> Result<()> {
-    let otherwise = |db: &Connection| -> Result<Vec<(String, Option<String>, String)>> {
-        let mut st = db.prepare("SELECT DISTINCT network, bridge_bot FROM rooms WHERE network NOT IN (SELECT value FROM json_each(?1))")?;
-        let all = st.query_map([json!(BRIDGES).to_string()], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<Vec<(String, Option<String>)>, _>>()?;
-        let named = all.into_iter().map(|(called, bot)| (network(&called, bot.as_deref()).to_string(), called, bot));
-        Ok(named.filter(|(name, called, _)| name != called).map(|(name, called, bot)| (called, bot, name)).collect())
-    };
-    if otherwise(db)?.is_empty() {
+    if called_otherwise(db)?.is_empty() {
         return Ok(());
     }
     let tx = rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
-    for (called, bot, name) in otherwise(&tx)? {
+    for (called, bot, name) in called_otherwise(&tx)? {
         tx.execute("UPDATE rooms SET network = ?3 WHERE network = ?1 AND bridge_bot IS ?2", params![called, bot, name])?;
         for note in ["status_since:", "changed:agents."] {
             tx.execute("UPDATE OR REPLACE state SET key = ?1 || ?3 WHERE key = ?1 || ?2", [note, &called, &name])?;
         }
     }
     tx.commit()?;
+    Ok(())
+}
+
+/// The same for somebody who only reads, if nobody could write yet: `rooms` is a view then
+/// in which that is right. Else an agent sees what is kept from it, under the other name.
+fn read_networks(db: &Connection) -> Result<()> {
+    // The queue is opened like this, too (watch.rs), and has no chats.
+    let has_chats: bool = db.query_row("SELECT EXISTS (SELECT 1 FROM pragma_table_info('rooms'))", [], |r| r.get(0))?;
+    let all = if has_chats { called_otherwise(db)? } else { vec![] };
+    if all.is_empty() {
+        return Ok(());
+    }
+    db.execute_batch("CREATE TEMP TABLE names (called, bot, name)")?;
+    for one in all {
+        db.execute("INSERT INTO names VALUES (?1, ?2, ?3)", one)?;
+    }
+    let mut st = db.prepare("SELECT name FROM pragma_table_info('rooms', 'main')")?;
+    let columns = st.query_map([], |r| r.get(0))?.collect::<Result<Vec<String>, _>>()?;
+    let right = "COALESCE((SELECT n.name FROM names n WHERE n.called = r.network AND n.bot IS r.bridge_bot), r.network) AS network";
+    let columns = columns.iter().map(|c| if c == "network" { right.into() } else { format!("r.{c}") }).collect::<Vec<_>>().join(", ");
+    db.execute_batch(&format!("CREATE TEMP VIEW rooms AS SELECT {columns} FROM main.rooms r"))?;
     Ok(())
 }
 
@@ -556,6 +579,7 @@ impl Store {
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         db.busy_timeout(std::time::Duration::from_secs(10))?;
+        read_networks(&db)?;
         Ok(Store { db, shows_locked: false })
     }
 
@@ -1924,10 +1948,24 @@ mod tests {
         for (note, says) in [("status_since:slackgo", "7"), ("status_since:signal", "8"), ("changed:agents.slackgo", "9")] {
             st.set_state(note, says).unwrap();
         }
+        // Somebody writes, for longer than anybody waits: who reads gets them all the same.
+        let right = ["!a:x slack", "!b:x slack", "!c:x instagram", "!d:x new-name", "!e:x -", "!f:x signal", "!r:x whatsapp"];
+        st.db.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let reads = Store::open_read(Path::new(&path)).unwrap();
+        assert_eq!((chats(&reads), chats(&st)[0].as_str()), (right.map(String::from).to_vec(), "!a:x slackgo"));
+        let blocked = AgentAccess { networks: vec!["slack".into()], chats: vec![] };
+        let agent = crate::query::Reader { store: &reads, owner: "@owner:x".into(), blocked, pictures: false };
+        let seen = agent.list_chats(&crate::query::ChatFilter { limit: 9, ..Default::default() }).unwrap();
+        let mut seen: Vec<_> = seen.as_array().unwrap().iter().map(|c| c["chat_id"].as_str().unwrap()).collect();
+        seen.sort();
+        assert_eq!(seen, ["!c:x", "!d:x", "!f:x", "!r:x"]);
+        assert!(agent.read_chat("!a:x", 9, None, None, None).is_err() && agent.read_chat("!c:x", 9, None, None, None).is_ok());
+        st.db.execute_batch("COMMIT").unwrap();
         drop(st);
         for _ in 0..2 {
             let st = Store::open(Path::new(&path)).unwrap();
-            assert_eq!(chats(&st), ["!a:x slack", "!b:x slack", "!c:x instagram", "!d:x new-name", "!e:x -", "!f:x signal", "!r:x whatsapp"]);
+            assert_eq!(chats(&st), right);
+            assert_eq!(chats(&reads), right);
             let notes = ["status_since:slack", "status_since:signal", "changed:agents.slack", "status_since:slackgo"].map(|n| st.get_state(n).unwrap());
             assert_eq!(notes, [Some("7".into()), Some("8".into()), Some("9".into()), None]);
         }
