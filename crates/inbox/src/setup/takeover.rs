@@ -132,11 +132,18 @@ struct Record {
     /// What was there before doesn't run any more. So it stays on the way to the
     /// app, if need be until there is one that works.
     only_on: bool,
+    /// The copy from before has gone, after two weeks with the app. What is there now isn't
+    /// from before, so no other takes its place.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    copy_gone: bool,
 }
 
 impl Record {
     fn load() -> Option<Record> {
-        serde_json::from_str(&fs::read_to_string(kept().join("stage.json")).ok()?).ok()
+        let mut r: Record = serde_json::from_str(&fs::read_to_string(kept().join("stage.json")).ok()?).ok()?;
+        let had_one = r.stage == Stage::Moved || r.only_on && is_past(r.at, COPY_KEPT);
+        r.copy_gone |= had_one && !copy().exists();
+        Some(r)
     }
 
     /// From here on it is about the app that is there now. Of another one's server
@@ -305,11 +312,9 @@ fn copy_for(service: &str) -> Option<PathBuf> {
     // it is the one from before all this, and stays. The server's does anyway:
     // `look_whether_copies_are_old` has taken it away if it may go.
     let stays = (r.only_on || service == SERVER) && is_in(&copy(), service);
-    // After two weeks with the app it has gone, and what is there now isn't from before.
-    let stays = stays || r.only_on && is_past(r.at, COPY_KEPT) && !copy().exists();
     match service {
-        SERVER if stays => Some(copy_again()),
-        _ if stays => None,
+        SERVER if stays || r.copy_gone => Some(copy_again()),
+        _ if stays || r.copy_gone => None,
         _ => Some(copy()),
     }
 }
