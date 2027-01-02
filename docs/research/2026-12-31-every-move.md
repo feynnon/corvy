@@ -1,13 +1,15 @@
 # Every order of the takeover
 
-Date: 2026-12-31. Task: when the app takes over an installation from source, or goes back (`setup.rs`,
+Date: 2026-12-31, continued on 2027-01-02. Task: when the app takes over an installation from source, or goes back (`setup.rs`,
 `setup/takeover.rs`), it promises that no login and no message is lost, whatever comes in between. `tests/takeover-trouble.sh`
 goes through 36 cases that somebody thought of, with real programs, in hours. Go through all orders of a few starts, over the
 code itself and not a model of it, with a crash or a power cut after each step, and repair what turns up. The other half of
 the task was [sending](2026-12-31-every-order.md).
 
-**Result:** nineteen mistakes, two of which could have cost all chats. Each is repaired, with the shortest order that shows it
-as a test. But for no. 8 and 9 they take a disk that is full, a power cut, a broken version of the app or several of these, so on a
+**Result:** thirty-one mistakes, two of which could have cost all chats. Nine of them were found by somebody who read the code
+after the first nineteen were repaired. They showed what the made-up Mac and its rules lacked; with that put right it found
+the gravest four itself, and three more. Each is repaired, with the shortest order that shows it as a test. But for
+no. 8 and 9 they take a disk that is full, a power cut, a broken version of the app or several of these, so on a
 Mac where all is well the takeover did already what it should. The merge gate goes through nine plans in nine seconds: 2,107
 starts, cut off at 532 places, and 100 cases at random.
 
@@ -17,8 +19,8 @@ Looked at in every step:
 
 1. The data of a service is only copied, moved or deleted while launchd doesn't have it.
 2. A bridge never runs with an older state of its login than it last had. A server never runs with fewer messages than have
-   come, nor without knowing its bridges.
-3. The last copy with the newest messages is never deleted, written over or given to a server that spoils it, nor the last
+   come, nor without knowing its bridges. That counts for what launchd starts by itself and what the indexer starts, too.
+3. Another app's server never gets the data while nobody has a second copy of it. The last copy with the newest messages is never deleted, written over or given to a server that spoils it, nor the last
    one that a server opens.
 4. Nothing moves unless all services ran before. Nobody is interrupted who connects an account, unless Corvy is deleted or
    somebody types `inbox setup` for the programs from source.
@@ -26,10 +28,13 @@ Looked at in every step:
 And before the next start, and after the window was opened:
 
 5. What `stage.json` says is so: "moved" and "back" only if all services run from there, `answered` only if the server of this
-   very app has.
+   very app has. Once it says "moved", the copy from before the app has everything, or there is none; and after two weeks no
+   chat is left in `before-app`.
 6. All services run from one side. Or the window names the one that doesn't, and then there is no side from which all would
    run. *But:* once an old program has failed, it stays with the app, and after `--undo` with the programs from before. And if
    the server from before runs, it doesn't leave that for one that hasn't run yet, before there is another version of the app.
+   Nor does it stay with a server that ends again and again and has never run, if the one from before would. "Nothing is lost"
+   is said only if it is so.
 7. After `--undo` nothing goes to the app by itself. Once Corvy is deleted, nothing runs.
 8. When the window is opened again and again, it comes to rest after eight times at most.
 
@@ -37,18 +42,22 @@ And before the next start, and after the window was opened:
 
 - `setup/this_mac.rs` is all that setting up wants from the Mac: files that change, programs, answers, time. In the app that
   is the standard library. In tests `every_move/mac.rs` takes its place. Its files are real ones, in a folder of its own,
-  because the code asks for them in many places; launchd, the services, their answers and the clock are made up. Two minutes
+  because the code asks for them in many places; launchd, the services, their answers and the clock are made up. The store of
+  the server is two files there, so that half a copy is one that lacks something. Two minutes
   of waiting take no time, and nothing depends on how busy the Mac is.
 - After each step it keeps what there is. One start gives all the places where it could be cut off: around 90, each with
   the power staying on or going. A state that was there before isn't followed again; how late it is, how many messages there
   are and which number a process has make no difference.
-- `every_move.rs` has what may be done: open the window, `inbox setup`, `--undo`, another version of the app, connecting one
-  more network, more than two weeks, deleting Corvy, the app into the Trash. And what may get in the way, after any step: a
-  full disk, for good or for one file; a file that can't be moved; macOS doesn't start services, or none of the app's; no
-  program can be started, for good or once; a service ends; somebody connects an account; a second Corvy does something at
-  the same time.
-- The programs of each version are fine, or end always, or once, or never answer, or late; a server writes its data in a new
-  way that older ones don't open, or makes it useless.
+- `every_move.rs` has what may be done: open the window, `inbox setup`, `--undo`, another version of the app, in its place or
+  in the other Applications folder, the scripts once more, connecting one more network, more than two weeks, deleting Corvy,
+  the app into the Trash. And what may get in the way, after any step: a full disk, for good or for one file; a file that
+  can't be moved; macOS doesn't start services, or none of the app's; no program can be started, for good or once;
+  `launchctl` answers something else once; a service ends; somebody connects an account; a second Corvy does something at the
+  same time.
+- Between two starts the indexer does what it does in the app, with its own code: it sees another version and has that
+  started, sees that the app is gone, or looks whether everything runs and the copy may go.
+- The programs of each version are fine, or end always, or once, or after they have answered (`brief`), or never answer, or
+  late; a server writes its data in a new way that older ones don't open, or makes it useless.
 - Cases at random have up to six starts of these, from fixed numbers. One that goes wrong is made as short as it gets, and
   printed with every step.
 
@@ -60,7 +69,8 @@ PLANS="random 5000 2000" cargo test -p inbox moves_around -- --nocapture     # f
 ```
 
 `cuts` and `trouble` say how often a start may be cut off, or something gets in its way; `after=60` leaves the first 60 steps
-alone, `most` stops after so many states, and what stands before `then` is done first, with nothing in its way.
+alone, `most` stops after so many states, and what stands before `then` is done first, with nothing in its way. `beside` puts
+version B into the other Applications folder, `scripts` runs them once more.
 
 ## What was found
 
@@ -86,14 +96,31 @@ alone, `most` stops after so many states, and what stands before `then` is done 
 | 18 | **Everything began empty.** The power went while the store was set aside for the copy. The app went to the Trash, and `inbox setup` of the scripts made a new server instead of putting the store back. The chats were still there, in `before-app` | a server that spoils the store, a power cut between two renames, and deleting the app |
 | 19 | The app went to the Trash and came back. When the window started everything again, WhatsApp couldn't be started. It said so once; the next start took WhatsApp for a network that was never there, and nobody said that nothing arrives | a disk that is full for a moment |
 
+| 20 | **The copy from before the app was without the chats.** The power went while it was made, between the list of the bridges and the store. The next start took it for whole. Who went back by hand later would have found nothing | a power cut within the same second |
+| 21 | **The next app's server got the data without a second copy.** The indexer sees an update before the window does. It ended everything, and launchd started the new server at once | an update before the move is done, and a server that spoils the store |
+| 22 | The next version lay in the other Applications folder, or had another name. It didn't count as another one, so its server got the data without a second copy | the same, in another folder |
+| 23 | Everything had stayed with the app although not all of it ran, and after two weeks the copy from before went. When the rest ran after all, a new one "from before" was made, without the chats | a broken version, and two weeks |
+| 24 | **One answer was enough to delete the last copy a server opens**, after two weeks or when the next app came. A server that answers, ends three seconds later and begins again gives one each time | a server that keeps ending |
+| 25 | There was no room for the second copy. The server had been stopped for it and stood still, and a newer version was to put that right | a full disk, before the move is done |
+| 26 | The app went to the Trash while it took over. It said so after 39 of 82 steps, and after the others which file couldn't be found | |
+| 27 | Slack was connected with the app, and then the scripts put the others back to their programs. The next app couldn't take them over, so all was to go on as before. Slack was stopped, and nobody said so | the scripts once more, and a broken version |
+| 28 | `launchctl` couldn't say whether a service runs, for instance because there is no session. That counted as "is gone", as in no. 1 | |
+| 29 | An update had spoiled the store when the move was long done. It said "Nothing is lost" | an update that spoils the store |
+| 30 | After two weeks the copy from before had gone. Somebody wanted to go back then, and only the server did, so everything went to the app again. A new copy "from before" was made on the way, of the server's data only | launchd stops taking orders in the middle of `--undo` |
+| 31 | A move that was cut off began anew. Of the first copy the store couldn't be deleted, but the list of its bridges could, and the rest counted as whole | a power cut, and a file that can't be moved |
+
 No bridge ever ran with an older login. 2 was found by plans that were only there to show that a mistake built in on purpose
 does no harm: trouble and a cut in one and the same start. 9 to 19 turned up only in longer runs, of 700,000 cases at random
-and plans with 760,000 starts: a cut, a broken update and another app, all before the move was done. The last 50,000 cases and
-22,552 starts of them, over what is here now, found nothing more, and neither did the 36 cases with real programs on GitHub's
-Macs, on both kinds of processor.
+and plans with 760,000 starts: a cut, a broken update and another app, all before the move was done.
+
+20 to 22 and 24 to 29 came from reading. None of them had turned up because no rule asked whether the copy from before is
+complete, nobody looked at what launchd and the indexer start by themselves, and no program answered and ended. With that in
+place, 20, 21, 22 and 24 were found without a hint; 21 by a plan that the merge gate had all along. 23, 30 and 31 were new:
+the rule about the copy found them at random. After all repairs 33,000 cases at random found nothing more.
 
 Found and left as it was: who types `inbox setup` for the programs from source while an account is being connected in another
-terminal may interrupt that, if the services ran from an app that is gone. The login has to be done again; nothing is lost.
+terminal may interrupt that, if the services ran from an app that is gone. So may who opens Corvy from the other Applications
+folder meanwhile, once all has moved. The login has to be done again; nothing is lost.
 
 **Where the move is done already**, by an app without these repairs (the code of 4fd8a80, tried on 2027-01-01): it leaves the same
 files as this one does, `stage.json` included. A later app then only starts its own programs in the same places. Opening the
@@ -149,7 +176,7 @@ data would begin again.
 ³ Nor this: the next start puts back what was set aside. But the scripts from before, started meanwhile, would find no store.
 ⁴ A folder was gone, or not empty, that nobody else should have touched.
 
-Each of the nineteen repairs was taken out again as well: its own test fails.
+Each of the thirty-one repairs was taken out again as well: its own test fails.
 
 ## What it doesn't see
 
@@ -159,8 +186,13 @@ Each of the nineteen repairs was taken out again as well: its own test fails.
   out is found. That the steps before the cut are there without gaps is an assumption about APFS. So is that a clone
   (`cp -c`) that was finished has its content.
 - **A copy** can be cut off halfway, with some of its files there and others not. A single file is there whole or not at all.
-- **The databases.** They are one line that says how many messages they have and who opens them. What Tuwunel and the bridges
+- **Whose server it is.** What answers at the port counts as the server. If another user of the same Mac has a Corvy running
+  there, and this one's doesn't run, nobody notices.
+- **The moment before the indexer looks.** It sees an update within twenty seconds. If the server ends by itself before that, or
+  the indexer isn't from the app yet, launchd starts the next one without a second copy.
+- **The databases.** They are one or two lines that say how many messages they have and who opens them. What Tuwunel and the bridges
   do with theirs is for `tests/takeover-trouble.sh`.
+- **The scripts** are never cut off: who ends them sees that in the terminal.
 - **launchd.** It starts a service again after ten seconds and takes a while to stop one, as on macOS 26. That it was set to
   not start something in System Settings is there only for one start of Corvy.
 - **Two at the same time** take turns only at the steps: a second Corvy does all of its work after one step of the first. If
