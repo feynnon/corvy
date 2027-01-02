@@ -635,8 +635,9 @@ function bubble(m, goesOn, named, all = [m]) {
 // The first message you haven't seen: the line "New" stands above it as long
 // as the chat stays open.
 function firstNew(msgs, unread) {
-  const theirs = msgs.filter((m) => m.from !== 'me');
-  return unread ? (theirs[theirs.length - unread] || theirs[0] || {}).id : null;
+  if (!unread) return null;
+  const theirs = msgs.filter((m) => m.from !== 'me'), drawn = new Set(refused.drawn(msgs));
+  return theirs.slice(Math.max(0, theirs.length - unread)).find((m) => drawn.has(m))?.id;
 }
 
 // Who a chat is with, if only one person writes in it: they need no name and no
@@ -672,7 +673,7 @@ function withDays(msgs, from = START) {
     if (m.from === 'me') ticks.check(b, parts, state.isGroup);
     out.push(b);
     if (m.poll) polls.check(m, b);
-    const below = parts.some((p) => p.out) ? belowSent(parts) : ticks.below(parts);
+    const below = parts.some((p) => p.out) ? belowSent(parts) : refused.below(parts);
     if (below) line(`below ${m.id} ${m.stands} ${below.textContent}`, () => below);
     for (const p of parts) { pictures.delete(p.id); if (shows(p)) pictures.set(p.id, p); }
     end.node = out[first];
@@ -689,7 +690,7 @@ function drawMessages() {
   end = calm = null;
   $('msgs').classList.toggle('faces', !onlyWriter(state.messages));
   const more = state.more && bubbles.get('more', '', () => el('div', { class: 'more' }, el('button', { class: 'btn', type: 'button', text: 'Older messages', onclick: loadOlder })));
-  bubbles.put($('rows'), [...(more ? [more] : []), ...withDays(withSent(state.messages)), ...typing.dots()]);
+  bubbles.put($('rows'), [...(more ? [more] : []), ...withDays(withSent(refused.drawn(state.messages, true))), ...typing.dots()]);
   textCard.follow();
   frameQuoted();
   polls.drawn();
@@ -698,7 +699,7 @@ function drawMessages() {
 // Only the end of it, for ↩: a long chat takes no longer than a short one. From `calm` on
 // it is all that you sent, for when one of those is another now.
 function drawSent(from = end) {
-  const all = withSent(state.messages), first = all.findIndex((m) => m.out);
+  const all = withSent(refused.drawn(state.messages)), first = all.findIndex((m) => m.out);
   if (from?.of !== state.messages || from.node.parentNode !== $('rows') || (from === calm && first >= 0 && first <= from.i)) { drawMessages(); return; }
   if (from === calm) for (const [id, m] of pictures) if (m.out) pictures.delete(id);
   bubbles.put($('rows'), [...withDays(all, from), ...typing.dots()], from.node);

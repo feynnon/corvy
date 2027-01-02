@@ -34,6 +34,7 @@ import { polling, voting } from './polls.mjs';
 import { grouping, groups, known } from './group.mjs';
 import { howFar, reads, ticking } from './ticks.mjs';
 import { goesAllTheSame, meantTo } from './throws.mjs';
+import { refusals, refusing } from './refused.mjs';
 import { asLocked, inSight, lockable, locking, shut } from './locks.mjs';
 import { filtering, letThrough, sorted, space, spacesOf } from './spaces.mjs';
 
@@ -137,7 +138,7 @@ function made(cmd, args) {
     case 'connect': return first.connect(args.bridge);
     case 'react': return reactor(cmd, args, GROUP);
     case 'reactions': return reactor(cmd, args, GROUP).then((now) => ({ ...now, got: howFar(args.chatId) }));
-    default: return drafting(cmd, args) ?? posting(cmd, args, sent) ?? programming(cmd, args) ?? setting(cmd, args) ?? locating(cmd, args) ?? attaching(cmd, args) ?? recorder(cmd, args) ?? keeping(cmd, args) ?? space(cmd, args, CHATS) ?? lockable(cmd, args) ?? voting(cmd, args) ?? groups(cmd, args) ?? reads(cmd, args) ?? {};
+    default: return drafting(cmd, args) ?? posting(cmd, args, sent) ?? programming(cmd, args) ?? setting(cmd, args) ?? locating(cmd, args) ?? attaching(cmd, args) ?? recorder(cmd, args) ?? keeping(cmd, args) ?? space(cmd, args, CHATS) ?? lockable(cmd, args) ?? voting(cmd, args) ?? groups(cmd, args) ?? reads(cmd, args) ?? refusing(cmd, args) ?? {};
   }
 }
 const REAL = process.env.REAL === '1';
@@ -769,6 +770,7 @@ if (!REAL) {
   await sending({ page, check, out, sent, chats: CHATS, open, calls });
   await forwarding({ page, check, out, sent, answers: slowly, chats: CHATS, open });
   await goesAllTheSame({ page, check, answers: slowly, family: CHATS[1], open, calls });
+  await refusals({ page, check, out, sent, answers: slowly, chats: CHATS, open, find: (hits) => { found = hits; } });
 
   mapsAreOn(() => isOn('maps'));
   await locations({ page, check, out, chats: CHATS, slowly, switchMaps: (on) => switchTo('maps', on), open: async (name) => { await page.locator('#chats .row', { hasText: name }).locator('.main').click(); await title(name); } });

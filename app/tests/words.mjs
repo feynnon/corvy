@@ -195,6 +195,11 @@ const expected = [
   [said('/x/a.plist can\'t be written', 'maybe-down'), 'New messages may not be arriving. Try again, or restart your Mac.'],
   [said('the store for your chats and Signal did not start after Corvy was updated. Nothing new arrives. A newer version may put that right.'), 'No new messages are arriving. Try again, or restart your Mac.'],
   [said('⚠️ Your message was not bridged: the file is too large'), '⚠️ Your message wasn’t sent. The file is too large for this chat.'],
+  [said('⚠️ Your message was not bridged: this Slack channel is archived'), '⚠️ Your message wasn’t sent. You can’t write in this chat.'],
+  [said('⚠️ Your message was not bridged: log in to Facebook again to send media'), '⚠️ Your message wasn’t sent. You were logged out.'],
+  [said('⚠️ Your message was not bridged: not connected to WhatsApp'), '⚠️ Your message wasn’t sent. There was no connection.'],
+  [said('⚠️ Your message was not bridged: unexpected error from Slack'), '⚠️ Your message may not have been sent. Look on your phone.'],
+  [said('⚠️ Your message may not have been bridged: took too long'), '⚠️ Your message may not have been sent. Look on your phone.'],
   [said('⚠️ Your vote didn’t arrive: timed out'), 'Your vote wasn’t sent.'],
   [table.fromBridge('Hello'), null],
 ];

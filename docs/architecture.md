@@ -434,7 +434,7 @@ beside one at a message that isn't here yet. It counts for an earlier message on
 one arrived: the bridge said so, somebody's mark was at that very message, or it came from
 the network. Where nobody said so, nothing is claimed: a wrong "read" is worse than none.
 What a bridge says about one message (`com.beeper.message_send_status`: sent, delivered,
-failed) is in `arrivals`. Neither is a message: nothing in `events`, no chat's time, no
+failed, or failed without saying how sure it is) is in `arrivals`. Neither is a message: nothing in `events`, no chat's time, no
 count of unread ones and no place in the list changes for it. From both the window gets
 `got` with each message of yours, and in a group how many have read it, counting only who
 was in it by then (`members.since`); who it was it asks for when you click (`read_by`).
@@ -447,6 +447,16 @@ still send what is on its way there. The marks of every chat are asked for, 40 c
 round, when an older version has gone on with the index and passed them over: `marks_heard`
 is the `next_batch` up to which this one has heard it all. What each network tells:
 [research](research/2027-01-01-sent-delivered-read.md).
+
+What its **network refused** is `failed` if the bridge is sure of it, else `unsure`: no
+answer came, or one that doesn't say (`marks::NOT_SURE`). `app/ui/refused.js` says so
+below the message, and leaves out the bridge's own line about it, but only while both
+are loaded; agents go on reading that line. Once the message arrives after all, the
+index has the line no more (`still_says`). *Try again* hands the same words and files to
+the queue as a new message with a new number, and then takes the old one out; *Delete*
+only takes it out (`marks::take_out`). No bridge has a number of the network for such a
+message, so taking it out deletes nothing anywhere else, and since nobody ever had it,
+no "Message deleted" stays. Both are refused for what is `unsure`.
 
 A **place** in a message is its coordinates in `events.geo`, checked once
 (`place.rs`), and the name and address the bridge wrote into its text. Agents get it

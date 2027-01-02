@@ -11,6 +11,7 @@
 //   forward.whole(m)      the album a message is in, or it alone
 //   forward.rows(m)       its lines in the menu of a message
 //   forward.button(m)     the one beside it, or null if it can't go
+//   forward.card(m)       the file of a message as it goes, for sendPast (outbox.js)
 //   forward.dragged(at)   whether a picture from a chat is on the list (files.js)
 'use strict';
 
@@ -326,5 +327,5 @@ const forward = (() => {
     onclick: () => open(whole(m)) },
     el('span', { class: 'act' }, drawing('forward'), kbd(COMMANDS.forward.key, 'hold'))));
 
-  return { open, close, whole, knows, forget, target, rows, button, dragged, name: (chat) => everyone?.find((c) => c.chat_id === chat)?.title, get box() { return box; } };
+  return { open, close, whole, knows, forget, target, rows, button, card, dragged, name: (chat) => everyone?.find((c) => c.chat_id === chat)?.title, get box() { return box; } };
 })();

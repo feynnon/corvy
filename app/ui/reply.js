@@ -245,15 +245,17 @@ function messageMenu(m, at, all = [m]) {
     files.length && { text: one ? 'Save' : `Save all ${files.length}`, key: '⌘S', sign: 'save', run: async () => {
       for (const { id } of files) try { await invoke('save_attachment', { messageId: id }); } catch (x) { notice(x, true); }
     } },
+    ...refused.rows(all),
   ].filter(Boolean));
 }
 
 // To a message, loading older ones on the way: the one a quote is about, or
 // one that was found.
 async function goTo(id) {
-  for (let i = 0; !$('m-' + id) && state.more && i < 12; i++) await loadOlder();
+  const there = () => standsAt(refused.saidAt(id));
+  for (let i = 0; !there() && state.more && i < 12; i++) await loadOlder();
   for (const b of document.querySelectorAll('#msgs .found')) b.classList.remove('found');
-  const b = standsAt(id);
+  const b = there();
   if (!b) { notice(words('too-far-back')); return; }
   b.scrollIntoView({ block: 'center' });
   b.classList.add('found');

@@ -258,6 +258,15 @@ fn react(chat_id: String, message_id: String, emoji: String, on: bool) -> Res {
     with_reader(|r| r.reactions_to(&chat_id, &message_id))
 }
 
+/// Takes a message of the user's out of the chat that its network refused.
+#[tauri::command(async)]
+fn take_out(chat_id: String, message_id: String) -> Result<(), String> {
+    let owner = Owner::load().map_err(err)?;
+    let client = Client::new(&owner.homeserver, &owner.access_token);
+    let store = Store::open(&config::index_path()).map_err(err)?;
+    inbox::marks::take_out(&store, &client, &owner.user_id, &chat_id, &message_id).map_err(err)
+}
+
 /// The user chooses these answers in a poll, or none. Returns how it stands now.
 #[tauri::command(async)]
 fn vote(chat_id: String, message_id: String, answers: Vec<String>) -> Res {
@@ -1011,6 +1020,7 @@ fn main() {
             vote,
             group,
             read_by,
+            take_out,
             set_agent_access,
             locked::open_locked,
             locked::close_locked,

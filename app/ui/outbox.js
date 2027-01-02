@@ -94,12 +94,13 @@ function drawAtEnd(was) {
 // Into several chats at once, past their fields (forward.js): what is written or waits
 // there stays. `soon`: makes the cards of the files that go; Rust gets those after this,
 // and holds a place for them until then.
-function sendPast(chats, text, soon) {
+// `to`: what it answers. True in the end if Rust has it all.
+function sendPast(chats, text, soon, to = null) {
   const at = Date.now(), failed = new Map(); // chat → why
   const all = chats.map((chat) => {
-    const press = pressNumber(at), cards = inOrder(soon()), place = { id: press, at, text, to: null, cards: [], waits: true };
+    const press = pressNumber(at), cards = inOrder(soon()), place = { id: press, at, text, to, cards: [], waits: true };
     for (const f of cards) f.img = f.shows;
-    const shown = inParts(cards.length ? `${press}-soon` : press, at, text, cards, null);
+    const shown = inParts(cards.length ? `${press}-soon` : press, at, text, cards, to);
     if (cards.length) for (const o of place.shown = shown) o.place = place;
     const outs = cards.length ? [place] : shown;
     setGoing(chat, [...goingIn(chat), ...outs]);
@@ -108,28 +109,29 @@ function sendPast(chats, text, soon) {
   });
   draws(() => { if (chats.includes(here())) drawAtEnd(glide.from()); });
   draws(drawList);
-  for (const { chat, press, cards, place, outs, shown } of all) {
-    hand(chat, outs, null, true);
+  return Promise.all(all.map(({ chat, press, cards, place, outs, shown }) => {
+    const has = hand(chat, outs, null, true);
     lookAgain(chat, shown);
-    if (cards.length) passOn(chat, cards).then((files) => {
+    return !cards.length ? has : passOn(chat, cards).then((files) => {
       // Without what was taken back meanwhile.
       const stay = goingIn(chat).includes(place) ? place.shown : [];
       const goes = files.filter((f) => stay.some((o) => o.file?.of === f.of));
       files.filter((f) => !goes.includes(f)).forEach(detach);
-      if (!stay.length) return;
-      const now = inParts(press, at, stay.some((o) => o.text) ? text : '', goes, null);
+      if (!stay.length) return true;
+      const now = inParts(press, at, stay.some((o) => o.text) ? text : '', goes, to);
       for (const o of stay) o.became = now.filter((n) => (o.file ? n.file?.of === o.file.of : n.text));
-      fill(chat, place, now);
+      return fill(chat, place, now);
     }, (e) => {
-      if (!goingIn(chat).includes(place)) return;
+      if (!goingIn(chat).includes(place)) return true;
       giveUp(chat, place);
       redrawSent(chat);
       failed.set(chat, why(e));
       const reasons = [...failed.values()].filter((w, i, all) => all.findIndex((x) => x.text === w.text) === i);
       const where = (w) => chats.filter((c) => failed.get(c)?.text === w.text).map(titleOf).join(', ');
       notice(reasons.map((w) => words('not-sent-in', { chat: where(w), why: w })), true);
+      return false;
     });
-  }
+  })).then((has) => has.every(Boolean));
 }
 
 // The files that were still coming are here, or they never will be: then
@@ -151,9 +153,10 @@ function fill(chat, place, outs) {
   arrived.add(place.id);
   setGoing(chat, goingIn(chat).flatMap((o) => (o === place ? outs : [o])));
   if ([place, ...(place.shown || [])].includes(lastSent.get(chat))) lastSent.set(chat, outs.at(-1));
-  hand(chat, outs, place.failed ? null : place.id, true); // Rust has none if it failed
+  const has = hand(chat, outs, place.failed ? null : place.id, true); // Rust has none if it failed
   lookAgain(chat, outs);
   redrawSent(chat);
+  return has;
 }
 // Nothing comes of it.
 function giveUp(chat, place) {
@@ -176,13 +179,14 @@ const inTurn = (cmd, args) => (lastOne = lastOne.catch(() => {}).then(() => invo
 
 const plainFile = ({ id, name, size, looks, picture, type, w, h, duration, words }) => ({ id, name, size, looks, picture, type, w, h, duration, words });
 // `stays`: it isn't what stood in the field, so that is still there. Else it is empty from
-// now on, in the same step (shelf.rs).
+// now on, in the same step (shelf.rs). True in the end if Rust has it.
 function hand(chat, outs, instead = null, stays = false) {
   const parts = outs.map((o) => ({ id: o.id, at: o.at, text: o.text, reply_to: o.to?.id ?? null, file: o.file ? plainFile(o.file) : null, waits: !!o.waits }));
-  inTurn('post', { chatId: chat, parts, instead, stays }).then(heard, (e) => {
+  return inTurn('post', { chatId: chat, parts, instead, stays }).then((now) => { heard(now); return true; }, (e) => {
     for (const o of outs) o.failed = String(e);
     failedIn(chat, outs[0]);
     redrawSent(chat);
+    return false;
   });
 }
 
@@ -395,20 +399,24 @@ function withSent(all) {
   return out;
 }
 
-// Below its bubble: why it wasn't sent, or what it waits for. `parts`: the
-// pictures of an album fail and go together.
+// Below a bubble: why it wasn't sent, and what can be done about it, [text, what it does].
+const lineButton = ([text, run]) => el('button', { type: 'button', text, onclick: run });
+const unsentLine = (says, ...does) => el('div', { class: 'unsent bad' }, el('span', { text: says, title: says.title }), ...does.filter(Boolean).flatMap((one) => [' ', lineButton(one)]));
+
+// The same of what is on its way, or what it waits for. `parts`: the pictures of an album
+// fail and go together.
 function belowSent(parts) {
   const mine = parts.filter((m) => m.out), outs = mine.map((m) => m.out), chat = state.shown, [o] = outs;
-  const button = (text, run) => el('button', { type: 'button', text, onclick: run });
   if (o?.failed) {
-    return el('div', { class: 'unsent bad', role: 'alert' }, el('span', { text: howFailed(o), title: howFailed(o).title }), ' ',
-      outs.some((x) => !x.lost) && button(anew(o), () => tryAgain(chat, outs.filter((x) => !x.lost))), ' ', button('Delete', () => takeBack(chat, mine)));
+    const line = unsentLine(howFailed(o), outs.some((x) => !x.lost) && [anew(o), () => tryAgain(chat, outs.filter((x) => !x.lost))], ['Delete', () => takeBack(chat, mine)]);
+    line.setAttribute('role', 'alert');
+    return line;
   }
   const slow = outs.filter(prepares);
   if (!slow.length) return null;
   const percent = slow.find((x) => x.file?.percent)?.file.percent;
   return el('div', { class: 'unsent', role: 'status' }, el('span', { class: 'how', 'data-id': slow[0].file?.id, text: slow[0].waits ? words('getting-files') : words('preparing', { percent: percent && `${percent} %` }) }), ' ',
-    button('Cancel', () => takeBack(chat, mine.filter((m) => slow.includes(m.out)), true)));
+    lineButton(['Cancel', () => takeBack(chat, mine.filter((m) => slow.includes(m.out)), true)]));
 }
 
 const sentMenu = (m, at) => menu(at, 'Message', [

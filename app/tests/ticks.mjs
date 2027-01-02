@@ -78,14 +78,10 @@ export async function ticking({ page, check, out, answers, chats, open }) {
   shows(lea, all);
   await news();
   const under = () => page.evaluate(() => { const b = document.getElementById('m-$k9'), next = b.nextElementSibling; return [b === window.stays, next?.matches('.unsent.bad') ? next.textContent : next?.querySelector('.text')?.textContent || ''].join(); });
-  check((await sign('$k9')) === 'failed,Not sent,-' && (await inList('Lea')) === 'none,Not sent: Is the oven on?' && (await under()) === 'true,Not sent.', 'not sent is said at once, in words in the list and below it ' + [await inList('Lea'), await under()].join('|'));
+  check((await sign('$k9')) === 'failed,Not sent,-' && (await inList('Lea')) === 'none,Not sent: Is the oven on?' && (await under()) === 'true,', 'not sent is said at once, in words in the list ' + [await inList('Lea'), await under()].join('|'));
+  await page.waitForSelector('#msgs .unsent.bad');
+  check((await under()) === 'true,Not sent. Try again Delete', 'and in a moment below it ' + (await under()));
   await shot('t2-not-sent.png');
-  // Where the bridge writes why, that is enough.
-  shows(lea, [...all, theirs('$k10', 0, 'Signal bridge bot', '⚠️ Your message was not bridged: message too long', { kind: 'notice', reply_to: { id: '$k9', from: 'me', text: 'Is the oven on?' } })]);
-  await news();
-  check((await page.locator('#msgs .unsent').count()) === 0 && (await sign('$k9')) === 'failed,Not sent,-' && (await page.locator('#msgs').innerText()).includes('It is too long for this chat.'), 'it isn’t said twice where the bridge writes why ' + (await under()));
-  shows(lea, all);
-  await news();
 
   // While you read further up it goes on too.
   const long = [...Array.from({ length: 40 }, (_, i) => mine(`$l${i}`, 200 - i, `Line ${i + 1}`, 'delivered')), ...all];

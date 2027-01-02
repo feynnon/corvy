@@ -116,7 +116,7 @@ const WORDS = {
   'too-far-back': ['you clicked a quote, and the message isn’t found', 'scroll up', 'That message is further up. Scroll up to find it.'],
 
   // --- you wrote something (outbox.js, reply.js) ---
-  'not-sent': ['a message wasn’t sent', 'click Try again or Delete below it; if the network refused it, write it again', 'Not sent. {why}'],
+  'not-sent': ['a message wasn’t sent', 'click Try again or Delete below it', 'Not sent. {why}'],
   'maybe-sent': ['nobody knows whether it was sent', 'look there, so it doesn’t go twice', 'This may not have been sent. Look in {net} before you try again.'],
   'not-sent-in': ['a message in another chat wasn’t sent', 'open that chat', '{chat}: Not sent. {why}'],
   'maybe-sent-in': ['the same, and nobody knows whether it was sent', 'open that chat', '{chat}: Your message may not have been sent. Open the chat to check.'],
@@ -281,6 +281,10 @@ const WORDS = {
   'refused': ['the network didn’t take a message of yours', 'send it again', '⚠️ Your message wasn’t sent. {why}'],
   'refused-large': ['the same, and the network says so', 'send a smaller file', 'The file is too large for this chat.'],
   'refused-long': ['the same, and the network says so', 'send a shorter one', 'It is too long for this chat.'],
+  'refused-closed': ['the same, and only some may write there', 'write somewhere else', 'You can’t write in this chat.'],
+  'refused-login': ['the same, and the account was logged out', 'connect it, then send it again', 'You were logged out.'],
+  'refused-offline': ['the same, and the network couldn’t be reached', 'send it again', 'There was no connection.'],
+  'unsure': ['the network gave no answer', 'look on your phone', 'This may not have been sent. Look on your phone.'],
   'maybe-refused': ['the network gave no answer', 'look on your phone', '⚠️ Your message may not have been sent. Look on your phone.'],
   'getting-words': ['what was heard is being fetched', 'wait', 'Getting the words…'],
   'getting-files': ['another app still hands over the files', 'wait, or stop it', 'Getting the files…'],
@@ -436,8 +440,8 @@ const FULL = /no space left|os error 28|disk is full/i;
 const noted = new Set();
 function why(e, or = 'failed', put = {}) {
   if (e instanceof Words) return e;
-  const said = String(e), refused = fromBridge(said);
-  if (refused) return refused;
+  const said = String(e), bridge = fromBridge(said);
+  if (bridge) return bridge;
   let id = said, values = {};
   if (said.startsWith('{')) try { ({ no: id, ...values } = JSON.parse(said)); } catch { /* it was none */ }
   if (!Object.hasOwn(WORDS, id)) {
@@ -455,13 +459,27 @@ function why(e, or = 'failed', put = {}) {
   return out;
 }
 
-// What a bridge writes into the chat if the network didn't take something: in the words of
-// the window. Null if it is about something else.
-function fromBridge(text) {
+// What a bridge writes into the chat if the network didn't take something: whether that is
+// sure, the reason, which of ours it is, and whether the same would be refused again. Null if
+// it is about something else.
+const REASONS = [
+  [/too large/i, 'refused-large', true],
+  [/(?<!took )too long/i, 'refused-long', true],
+  [/permission to do that|only (community )?admins|have access to this|is archived/i, 'refused-closed', true],
+  [/not logged in|logged out|^log in to/i, 'refused-login'],
+  [/not connected to/i, 'refused-offline'],
+];
+function refusal(text) {
   const [, sure, because] = /^⚠️ Your message (was not|may not have been) bridged(?:: (.*))?$/s.exec(text || '') || [];
   if (!sure) return null;
-  const known = /too large/i.test(because) ? 'refused-large' : /too long/i.test(because) ? 'refused-long' : '';
-  const out = words(sure === 'was not' ? 'refused' : 'maybe-refused', { why: words(known) });
-  out.title = because;
+  const [, known = '', lasts = false] = REASONS.find(([like]) => like.test(because)) || [];
+  return { sure: sure === 'was not' && because !== 'unexpected error from Slack', because, known, lasts }; // that one: NOT_SURE in marks.rs
+}
+// The same in the words of the window.
+function fromBridge(text) {
+  const said = refusal(text);
+  if (!said) return null;
+  const out = words(said.sure ? 'refused' : 'maybe-refused', { why: words(said.known) });
+  out.title = said.because;
   return out;
 }

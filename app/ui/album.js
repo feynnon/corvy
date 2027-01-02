@@ -41,7 +41,7 @@ function reach(msgs, i) {
     // to something else, starts another. A message with several is complete.
     if (whole || oneMessage(m, msgs[k + 1]) || onlyText(before)) break;
     if (writer(m) !== writer(first) || sentAt(m) - sentAt(before) > APART) break;
-    if ((m.out?.failed || '') !== (first.out?.failed || '')) break; // what wasn't sent stands on its own
+    if ((m.out?.failed || refused.why(m)) !== (first.out?.failed || refused.why(first))) break; // what wasn't sent stands on its own
     if (new Date(sentAt(m)).toDateString() !== new Date(sentAt(first)).toDateString() || m.id === state.newFrom) break;
     if ((wordsIn(m) && ++texts > 1) || (m.reply_to && m.reply_to.id !== first.reply_to?.id)) break;
   }

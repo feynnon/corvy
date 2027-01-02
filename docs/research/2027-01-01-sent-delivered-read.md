@@ -69,7 +69,7 @@ moves, counts as unread or comes back, and the window isn't woken more often by 
   the made-up network: one message hung, a second waited behind it, the bridge was stopped and started again. Neither
   went out, there was no line and no status, and a third one was read.
 - **"May not have been bridged"** is the line for a message of which the network said nothing in time. It may have arrived
-  or not: nothing is claimed, unless a mark is at it.
+  or not, and that is what the window says, unless a mark is at it.
 - **In a group only those count who were in it when the message was written.** For an index from before that is known
   only from the time of their last change of name or picture on; until then the count may be too low, never too high.
   Who leaves and comes back while this Mac is off: the server then hands over only how it ended, in a sync that says
@@ -118,10 +118,54 @@ on this Mac.
 
 ## A failure that nobody heard of
 
-Slack, Instagram, Facebook, LinkedIn and Telegram hand some errors on as they are, for example when the network answers
-"500". The bridge then says nothing in the chat, and the message looks as if it had been sent. With the status it is
-known. Tried with the made-up network: an error with a notice gives a notice and `FAIL_RETRIABLE`, a plain one only
-`FAIL_RETRIABLE`.
+Some errors a bridge hands on as they are. It then writes nothing into the chat, and the message looks as if it had been
+sent. With the status it is known. Tried with the made-up network: an error with a notice gives a notice and
+`FAIL_RETRIABLE`, a plain one only `FAIL_RETRIABLE`. Which ones, see the next section.
+
+## What the network refused: may it go again, and what does deleting take away?
+
+2027-01-02. Question: the window shows the reason below the message itself instead of the bridge's line. Can it offer Try
+again and Delete there, on every network, without anything arriving twice or vanishing for others? Read in the sources
+of all seven bridges and the library (versions below), then tried with the made-up network.
+
+**How sure a bridge is** stands only in its line: "was not bridged" or "may not have been bridged". The status event has
+no field for it.
+
+| | what it means | Try again | Delete |
+|---|---|---|---|
+| "was not" | nothing was handed over, or the network said no: not connected, logged out, no permission, asked too often, a file that couldn't be made ready, too long, too large | sends it once | takes it away here; nobody else ever had it |
+| "may not have been" | no answer, "failed to reach …", trouble on the other side (500 and up), anything unexpected | might send it twice | only here, while others may have it |
+
+- All seven set the first one by hand, and it holds everywhere but in one place. Messenger's even takes it back where an
+  earlier attempt may have gone through ("httpclient retries after request errors").
+- **The one place: Slack's "unexpected error from Slack".** Its bridge calls every answer sure that it has no words for.
+  Among them are `internal_error` and `fatal_error`, and of both Slack writes: "It's possible some aspect of the
+  operation succeeded before the error was raised." Corvy treats this one as not sure (`marks::NOT_SURE`).
+- So with a new message under a new number nothing can arrive twice, and there is a button only where it is sure.
+- **`FAIL_PERMANENT` is always sure:** of the 53 places that set it, 52 also say so, and the last is a file that is too large
+  to be fetched.
+- **`FAIL_RETRIABLE` without a line is not.** In Slack, Messenger, Instagram and WhatsApp a plain error comes only before
+  anything is sent. But **Telegram's bridge never writes a line** about a message it couldn't send
+  (`humaniseSendError`), also not for "failed to reach Telegram", where no answer came. The first version of the ticks said
+  "Not sent." there, which may have been wrong; now it says "This may not have been sent."
+- **Deleting one** is a redaction. The bridge looks for the message in its own table, where it is only once it was sent,
+  finds none (`handleMatrixRedaction`, `ErrTargetMessageNotFound`) and says nothing in the chat. If the message arrived
+  after all, the bridge has a number for it and would delete it for everybody: so Corvy asks its index right before, and
+  refuses if the message is known by then.
+- **Trying again with the same number** does nothing: the server knows it and gives the bridge nothing new.
+- It would be refused again if it is too long, too large, or only some may write there, so there is only Delete.
+- **The status event comes a few milliseconds before the line.** Drawn at once, the text would change under one's eyes, from
+  "may not have been sent" to "Not sent" with its reason. So in an open chat it waits up to a second for the line.
+
+Tried with the server, the index and the bridge library of above and the made-up network (its bridge refused with
+"was not", and for good without a line):
+
+| | what happened |
+|---|---|
+| the same message, same number | the server gave the same id back, the bridge was asked nothing |
+| the same message, new number | the network got it once |
+| the refused one redacted | the network was asked to delete nothing, the bridge wrote no second line |
+| for comparison, one that arrived redacted | the network deleted it for everybody |
 
 ## What is on its way when a bridge ends
 
@@ -176,8 +220,8 @@ differently from the drawing:
   people have read it.
 - **A message the network doesn't take for two seconds gets a clock** where its tick will be, until it has it. Without it
   there would be nothing at all to see, and that is also what a message from before looks like.
-- **A message the network refused without a reason has "Not sent." below it.** Somebody who saw only the picture nearly
-  missed the ring with "!". Where the bridge writes why, its line in the chat is enough.
+- **A message the network refused has "Not sent." below it.** Somebody who saw only the picture nearly missed the ring
+  with "!". It says why and what can be done about it, as with a message that never left the Mac.
 
 A tick that comes or changes draws no bubble and no row anew, so what somebody has selected, a card that is open and a
 glide go on (`app/tests/ticks.mjs`, `glide.mjs`).
@@ -195,8 +239,9 @@ from agents. Whatever they get, they can't send anything.
 ## Sources
 
 - mautrix-go v0.34.0: [`bridgev2/portal.go`](https://github.com/mautrix/go/blob/v0.34.0/bridgev2/portal.go)
-  (`handleRemoteDeliveryReceipt`, `handleRemoteReadReceipt`),
+  (`handleRemoteDeliveryReceipt`, `handleRemoteReadReceipt`, `handleMatrixRedaction`),
   [`bridgev2/messagestatus.go`](https://github.com/mautrix/go/blob/v0.34.0/bridgev2/messagestatus.go) (the line in the chat: `ToNoticeEvent`),
+  [`bridgev2/errors.go`](https://github.com/mautrix/go/blob/v0.34.0/bridgev2/errors.go) (the library's own),
   [`event/beeper.go`](https://github.com/mautrix/go/blob/v0.34.0/event/beeper.go) (the event `com.beeper.message_send_status`),
   [`bridgev2/matrix/connector.go`](https://github.com/mautrix/go/blob/v0.34.0/bridgev2/matrix/connector.go) (`SendMessageStatus`)
 - The bridges in the versions of `versions.env`, `pkg/connector`:
@@ -209,5 +254,9 @@ from agents. Whatever they get, they can't send anything.
   [LinkedIn](https://github.com/mautrix/linkedin/blob/v0.2611.0/pkg/connector/handlelinkedin.go),
   [Telegram](https://github.com/mautrix/telegram/blob/v0.2612.0/pkg/connector/handletelegram.go) (`updateReadReceipt`),
   [Slack](https://github.com/mautrix/slack/blob/v0.2612.0/pkg/connector/handleslack.go) (`wrapReadReceipt`: only one's own);
+  what they can't send: `pkg/connector/errors.go` of WhatsApp, Signal, Meta and LinkedIn,
+  [Telegram](https://github.com/mautrix/telegram/blob/v0.2612.0/pkg/connector/handlematrix.go) (`humaniseSendError`),
+  [Slack](https://github.com/mautrix/slack/blob/v0.2612.0/pkg/connector/handlematrix.go) (`wrapSlackMatrixError`);
   what they call themselves: `GetName` in each one's `connector.go`, as [Slack's](https://github.com/mautrix/slack/blob/v0.2612.0/pkg/connector/connector.go)
+- Slack: [the errors of `chat.postMessage`](https://docs.slack.dev/reference/methods/chat.postMessage), read on 2027-01-02
 - Matrix: [receipts](https://spec.matrix.org/latest/client-server-api/#receipts)

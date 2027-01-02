@@ -4,11 +4,11 @@
 //! comes back for it. What nobody said stays unsaid, see `Marks::add_to`.
 //! What each network tells: docs/research/2027-01-01-sent-delivered-read.md.
 
-use anyhow::Result;
+use anyhow::{bail, Result};
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 
-use crate::handed::Handed;
+use crate::handed::{hands_over, Handed};
 use crate::matrix::Client;
 use crate::store::Store;
 use crate::sync::Indexer;
@@ -20,11 +20,15 @@ pub(crate) const STATUS: &str = "com.beeper.message_send_status";
 /// up and the network takes it after all.
 #[derive(Clone, Copy, PartialEq)]
 enum Got {
+    /// Its bridge gave up, and says nothing about how sure it is: it says the same where no
+    /// answer came back.
+    Unsure = -1,
     /// Its bridge was ended while it had it. Nobody will say what became of it.
     Lost = 0,
     /// It came from the network, so it was sent with another device. Whether it was
     /// delivered is known only since the bridge tells.
     Elsewhere = 1,
+    /// The network hasn't got it.
     Failed = 2,
     Sent = 3,
     Delivered = 4,
@@ -74,6 +78,51 @@ fn tells_more(network: &str, direct: bool) -> bool {
 /// for it from the start. Not before the network's bridge has told about a first one.
 pub(crate) fn shown(store: &Store, network: &str, direct: bool) -> Result<bool> {
     Ok(tells_more(network, direct) && store.get_state(&since_key(network))?.is_some())
+}
+
+/// Slack's bridge writes "was not" here too, but among these are `internal_error` and
+/// `fatal_error`, of which Slack says that it may have done some of it.
+pub(crate) const NOT_SURE: &str = ": unexpected error from Slack";
+
+/// What the bridge wrote below a message of yours that it couldn't send: "⚠️ Your message
+/// was not bridged: …", or "may not have been" if nothing came back in time. 1 if it was sure
+/// of it each time, else 0. Needs `events e`.
+fn given_up() -> String {
+    format!("(SELECT min(n.body LIKE '⚠️ Your message was not %' AND n.body NOT LIKE '%{NOT_SURE}%') FROM events n JOIN rooms b ON b.room_id = n.room_id AND b.bridge_bot = n.sender
+        WHERE n.reply_to = e.event_id AND n.kind = 'notice' AND n.body LIKE '⚠️ Your message % bridged%')")
+}
+
+/// What is said of a message that the network has.
+const ARRIVED: [Got; 3] = [Got::Elsewhere, Got::Sent, Got::Delivered];
+
+fn is(event: &str, got: &[Got]) -> String {
+    let got = got.iter().map(|got| (*got as i64).to_string()).collect::<Vec<_>>().join(", ");
+    format!("EXISTS (SELECT 1 FROM arrivals a WHERE a.event_id = {event} AND a.got IN ({got}))")
+}
+
+/// Whether the network has the message with this id, as far as its bridge said.
+pub(crate) fn arrived(event: &str) -> String {
+    is(event, &ARRIVED)
+}
+
+/// Whether nobody but you has ever had this message: the network refused it. The same as
+/// "failed" in `Marks::add_to`. Needs `events e`.
+pub(crate) fn nobody_had_it() -> String {
+    format!("(NOT {} AND COALESCE({}, {}))", arrived("e.event_id"), given_up(), is("e.event_id", &[Got::Failed]))
+}
+
+/// Takes a message out of its chat that the network refused. Nobody else has it, and its
+/// bridge doesn't know it, so nothing is deleted anywhere but here. One that may have arrived
+/// stays: its bridge would delete it for everybody.
+pub fn take_out(store: &Store, client: &Client, owner: &str, room: &str, message: &str) -> Result<()> {
+    let mut m = json!({});
+    Marks::of(store, owner, room)?.add_to(&mut m, message)?;
+    if m["got"] != "failed" {
+        bail!("maybe-gone");
+    }
+    let number = format!("{message}-out");
+    hands_over(store, room, &number, || client.redact(room, message, &number))?;
+    Ok(())
 }
 
 /// What a bridge hasn't spoken of for so many milliseconds hangs, and isn't waited for.
@@ -173,7 +222,8 @@ impl Indexer<'_> {
         let got = match c["status"].as_str() {
             Some("SUCCESS") if c["delivered_to_users"].as_array().is_some_and(|all| !all.is_empty()) => Got::Delivered,
             Some("SUCCESS") => Got::Sent,
-            Some("FAIL_RETRIABLE" | "FAIL_PERMANENT") => Got::Failed,
+            Some("FAIL_RETRIABLE") => Got::Unsure,
+            Some("FAIL_PERMANENT") => Got::Failed, // all bridges are sure of it then
             _ => return Ok(()),
         };
         self.store.set_got(message, got)?;
@@ -275,7 +325,6 @@ pub(crate) struct Marks<'a> {
     room: &'a str,
     direct: bool,
     network: String,
-    bot: String,
     /// Since when the bridge tells about each message.
     told_since: Option<i64>,
     /// Since when this has heard it all.
@@ -310,19 +359,18 @@ impl<'a> Marks<'a> {
             told_since: time(&since_key(&network))?,
             heard_since: time(COMPLETE_SINCE)?.unwrap_or_default(),
             now: jiff::Timestamp::now().as_millisecond(),
-            store, owner, room, network, bot, marks,
+            store, owner, room, network, marks,
         })
     }
 
     fn yours(&self, id: &str) -> Result<Option<Yours>> {
-        // What the bridge wrote: "⚠️ Your message was not bridged: …", or "may not have
-        // been" if nothing came back in time.
-        let sql = "SELECT e.ts, e.rowid, a.got, e.txn IS NOT NULL,
-               (SELECT max(n.body LIKE '⚠️ Your message was not %') FROM events n WHERE n.reply_to = e.event_id AND n.kind = 'notice'
-                 AND n.sender = ?3 AND n.body LIKE '⚠️ Your message % bridged%')
+        let sql = format!(
+            "SELECT e.ts, e.rowid, a.got, e.txn IS NOT NULL, {}
              FROM events e LEFT JOIN arrivals a ON a.event_id = e.event_id
-             WHERE e.event_id = ?1 AND e.sender = ?2 AND e.redacted = 0";
-        let one = self.store.db.prepare_cached(sql)?.query_row([id, self.owner, &self.bot], |r| {
+             WHERE e.event_id = ?1 AND e.sender = ?2 AND e.redacted = 0",
+            given_up()
+        );
+        let one = self.store.db.prepare_cached(&sql)?.query_row([id, self.owner], |r| {
             Ok(Yours { at: (r.get(0)?, r.get(1)?), got: r.get(2)?, from_here: r.get(3)?, given_up: r.get(4)? })
         });
         Ok(one.optional()?)
@@ -337,7 +385,7 @@ impl<'a> Marks<'a> {
     /// sent yet is gone when it ends, without a word. A mark doesn't say it either, except
     /// for the one message it is at.
     fn arrived(&self, m: &Yours) -> bool {
-        m.got.is_some() && !m.is(Got::Failed) && !m.is(Got::Lost)
+        ARRIVED.iter().any(|got| m.is(*got))
     }
 
     /// Who has read a message. In a group only those who were in it by then: a mark says
@@ -348,17 +396,19 @@ impl<'a> Marks<'a> {
     }
 
     /// Adds to a message of yours how far it got, as far as somebody said so: `got` is
-    /// waiting, sent, delivered, read or failed, and `readers` says in a group how many
-    /// have read it. Without `got` it isn't known: the message is from before the bridge
-    /// told, or the network doesn't.
+    /// waiting, sent, delivered, read, failed or unsure, and `readers` says in a group how
+    /// many have read it. What failed never got to the network, what is unsure may have.
+    /// Without `got` it isn't known: the message is from before the bridge told, or the
+    /// network doesn't.
     pub(crate) fn add_to(&self, message: &mut Value, id: &str) -> Result<()> {
         let Some(m) = self.yours(id)? else { return Ok(()) };
         let heard = self.was_told(&m) && self.heard_since <= m.at.0;
         let readers = self.readers(&m).count();
-        let word = if !self.arrived(&m) && m.given_up == Some(false) {
-            return Ok(());
-        } else if !self.arrived(&m) && (m.is(Got::Failed) || m.given_up == Some(true)) {
+        let (arrived, sure) = (self.arrived(&m), m.given_up.unwrap_or(m.is(Got::Failed)));
+        let word = if !arrived && sure {
             "failed"
+        } else if !arrived && (m.given_up.is_some() || m.is(Got::Unsure)) {
+            "unsure"
         } else if readers > 0 {
             "read"
         } else if !tells_more(&self.network, self.direct) {
@@ -641,6 +691,8 @@ mod tests {
         let c = Chat::new("whatsapp", &["@ada:x"], true);
         c.come(json!([says("$1", ME, 2000), status("$1", 2100, "FAIL_RETRIABLE", &[]), says("$2", ME, 3000), status("$2", 3100, "SUCCESS", &[])]));
         c.reads("@ada:x", "$2");
+        assert_eq!(c.got(), "unsure, read");
+        c.come(json!([status("$1", 3900, "FAIL_PERMANENT", &[])]));
         assert_eq!(c.got(), "failed, read");
         c.come(json!([status("$1", 4000, "SUCCESS", &[])]));
         assert_eq!(c.got(), "read, read");
@@ -653,21 +705,35 @@ mod tests {
     #[test]
     fn a_message_the_bridge_has_given_up_in_the_chat_is_not_read_by_a_later_mark() {
         let line = |about: &str, ts: i64, says: &str| {
-            json!({"type":"m.room.message","event_id":format!("line about {about}"),"sender":BOT,"origin_server_ts":at(ts),
+            json!({"type":"m.room.message","event_id":format!("line about {about} {ts}"),"sender":BOT,"origin_server_ts":at(ts),
                 "content":{"msgtype":"m.notice","body":format!("⚠️ Your {says} bridged: no answer"),"m.relates_to":{"m.in_reply_to":{"event_id":about}}}})
         };
         let c = Chat::new("whatsapp", &["@ada:x"], true);
         c.come(json!([says("$1", ME, 2000), says("$2", ME, 2100), line("$2", 2200, "message was not"), says("$3", ME, 2300), line("$3", 2400, "message may not have been"), says("$4", ME, 3000)]));
-        assert_eq!(c.shown(&["$1", "$2", "$3", "$4"]), "-, failed, -, -");
+        assert_eq!(c.shown(&["$1", "$2", "$3", "$4"]), "-, failed, unsure, -");
         c.reads("@ada:x", "$4");
-        assert_eq!(c.shown(&["$1", "$2", "$3", "$4"]), "-, failed, -, read");
+        assert_eq!(c.shown(&["$1", "$2", "$3", "$4"]), "-, failed, unsure, read");
         // The bridge says both, and its event alone doesn't say how sure it is.
         c.come(json!([says("$5", ME, 4000), status("$5", 4100, "FAIL_RETRIABLE", &[]), line("$5", 4200, "message may not have been"), says("$6", ME, 4300), status("$6", 4400, "SUCCESS", &[])]));
         c.reads("@ada:x", "$6");
-        assert_eq!(c.shown(&["$5", "$6"]), "-, read");
+        assert_eq!(c.shown(&["$5", "$6"]), "unsure, read");
+        c.come(json!([says("$7", ME, 4500), status("$7", 4600, "FAIL_RETRIABLE", &[]), line("$7", 4700, "message was not")]));
+        assert_eq!(c.shown(&["$7"]), "failed");
+        c.come(json!([line("$7", 4800, "message may not have been")]));
+        assert_eq!(c.shown(&["$7"]), "unsure", "one of its tries may have arrived");
+        let mut slack = line("$8", 4950, "message was not");
+        slack["content"]["body"] = json!("⚠️ Your message was not bridged: unexpected error from Slack");
+        c.come(json!([says("$8", ME, 4900), slack]));
+        assert_eq!(c.shown(&["$8"]), "unsure", "Slack itself isn't sure of it");
+        assert!(c.store.refusal("$8").unwrap().unwrap().1 && !c.store.refusal("$2").unwrap().unwrap().1);
         // It got there after all.
         c.come(json!([status("$3", 5000, "SUCCESS", &[]), status("$5", 5000, "SUCCESS", &[])]));
         assert_eq!(c.shown(&["$2", "$3", "$5"]), "failed, read, read");
+        let lines = || {
+            let chat = c.reader(true).read_chat("!c:x", 50, None, None, None).unwrap();
+            chat["messages"].as_array().unwrap().iter().filter(|m| m["kind"] == "notice").map(|m| m["reply_to"]["id"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(lines(), ["$2", "$7", "$7", "$8"], "then the bridge's line isn't true any more");
 
         // Not what the bridge says about a reaction to it, nor what anybody else writes.
         let c = Chat::new("whatsapp", &["@ada:x"], true);
@@ -675,6 +741,32 @@ mod tests {
         hers["sender"] = json!("@ada:x");
         c.come(json!([says("$1", ME, 2000), hers, says("$2", ME, 2050), line("$2", 2100, "👍 didn’t arrive, and was not")]));
         assert_eq!(c.shown(&["$1", "$2"]), "-, -");
+    }
+
+    /// What the network refused can be taken out of the chat, and nothing stays of it. What
+    /// may have arrived can't: its bridge would delete it for everybody.
+    #[test]
+    fn only_what_nobody_had_is_taken_out() {
+        let c = Chat::new("whatsapp", &["@ada:x"], true);
+        let all = json!([says("$1", ME, 2000), status("$1", 2100, "FAIL_PERMANENT", &[]), says("$2", ME, 3000), status("$2", 3100, "FAIL_RETRIABLE", &[]),
+            says("$3", ME, 4000), status("$3", 4100, "SUCCESS", &[]), says("$4", ME, 5000), says("$5", ME, 6000), status("$5", 6100, "FAIL_PERMANENT", &[]), status("$5", 6200, "SUCCESS", &[])]);
+        c.come(all);
+        assert_eq!(c.got(), "failed, unsure, sent, waiting, sent");
+        let (client, asked) = server_with(vec![json!({"event_id":"$out"})]);
+        for stays in ["$2", "$3", "$4", "$5", "$nowhere"] {
+            assert_eq!(take_out(&c.store, &client, ME, "!c:x", stays).unwrap_err().to_string(), "maybe-gone", "{stays}");
+        }
+        take_out(&c.store, &client, ME, "!c:x", "$1").unwrap();
+        let asked = asked.lock().unwrap().iter().map(|a| plain(a)).collect::<Vec<_>>();
+        assert_eq!(asked, ["PUT /_matrix/client/v3/rooms/!c:x/redact/$1/$1-out HTTP/1.1"]);
+
+        let redacted = |of: &str| json!({"type":"m.room.redaction","event_id":format!("{of} out"),"sender":ME,"origin_server_ts":at(7000),"redacts":of,"content":{"redacts":of}});
+        for of in ["$1", "$2", "$3", "$5"] {
+            c.come(json!([redacted(of)]));
+        }
+        let left = c.reader(true).read_chat("!c:x", 50, None, None, None).unwrap();
+        let left: Vec<_> = left["messages"].as_array().unwrap().iter().map(|m| (m["id"].as_str().unwrap(), m["deleted"] == true)).collect();
+        assert_eq!(left, [("$2", true), ("$3", true), ("$4", false), ("$5", true)]);
     }
 
     /// What a bridge has when Corvy ends it is lost. It gets time for it, and after that
@@ -711,7 +803,7 @@ mod tests {
         c.reads("@ada:x", "$2");
         assert_eq!(c.got(), "read, waiting, read");
         c.come(json!([status("$1", 4000, "FAIL_RETRIABLE", &[])]));
-        assert_eq!(c.got(), "read, failed, read");
+        assert_eq!(c.got(), "read, unsure, read");
 
         // An older version went on meanwhile, and passed over what the bridge said of $3.
         c.come(json!([says("$3", ME, 5000)]));
@@ -719,10 +811,10 @@ mod tests {
         c.store.after_a_gap(at(6000)).unwrap();
         c.come(json!([says("$4", ME, 7000), status("$4", 7100, "SUCCESS", &["@ada:x"])]));
         c.reads("@ada:x", "$4");
-        assert_eq!(c.got(), "read, failed, read, -, read");
+        assert_eq!(c.got(), "read, unsure, read, -, read");
         // Who reads this very message has got it, and that stays known.
         c.reads("@ada:x", "$3");
-        assert_eq!(c.got(), "read, failed, read, read, read");
+        assert_eq!(c.got(), "read, unsure, read, read, read");
         let c = Chat::new("whatsapp", &["@ada:x"], true);
         c.come(json!([status("$0", 1100, "SUCCESS", &[]), says("$1", ME, 2000)]));
         c.reads("@ada:x", "$1");

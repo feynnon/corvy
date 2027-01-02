@@ -9,7 +9,6 @@
 //
 //   ticks.check(b, parts, count)  the sign in the bubble `b` of these messages; `count`: in a group
 //   ticks.again(id)               a message got further
-//   ticks.below(parts)           the line below it if the network refused it without a reason
 //   ticks.goesIn(c)               whether one stands in the row of the chat `c`, in place of "You:"
 //   ticks.inRow(row, c)           and that one
 //   ticks.stillWaits(m, chat)     the index has it, and it had its clock already
@@ -61,13 +60,6 @@ const ticks = (() => {
     if (count && m.readers) return el('button', { type: 'button', class: 'ticks', 'data-got': m.got, 'aria-label': `Read by ${m.readers}`, ...opens((e) => readBy(least(shown.get(b).of[0]), e.currentTarget)) }, n, sign);
     return el('span', { class: 'ticks', 'data-got': m.got, role: says && 'img', 'aria-label': says }, n, sign);
   }
-  // Some bridges keep to themselves that the network took no message. If one writes why, its
-  // line in the chat is enough.
-  function below(parts) {
-    const no = parts.filter((m) => m.got === 'failed').map((m) => m.id);
-    if (!no.length || state.messages.some((n) => n.kind === 'notice' && no.includes(n.reply_to?.id))) return null;
-    return el('div', { class: 'unsent bad', text: words('not-sent', { why: '' }) });
-  }
   function again(id) {
     const b = standsAt(id)?.closest('.msg');
     if (!b || !shown.has(b)) return;
@@ -77,7 +69,7 @@ const ticks = (() => {
 
   // --- in the list -------------------------------------------------------------------------
 
-  const goesIn = ({ unsent, last_message: last }) => !unsent && !!last?.got && last.got !== 'failed';
+  const goesIn = ({ unsent, last_message: last }) => !unsent && !!last?.got && !['failed', 'unsure'].includes(last.got);
   function inRow(row, c) {
     if (goesIn(c) && row.querySelector('.ticks')) check(row, [{ ...c.last_message, out: c.last_message.out, id: c.chat_id, ts: c.ts }]);
     return row;
@@ -106,5 +98,5 @@ const ticks = (() => {
     }, (e) => { people.textContent = why(e); });
   }
 
-  return { check, again, below, goesIn, inRow, stillWaits: (m, chat) => { clocked.add(m.id).add(chat); } };
+  return { check, again, goesIn, inRow, stillWaits: (m, chat) => { clocked.add(m.id).add(chat); } };
 })();

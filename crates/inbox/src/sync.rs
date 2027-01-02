@@ -874,6 +874,7 @@ mod tests {
     }
 
     /// The list of chats shows the last line, and “Older messages” is there only for some.
+    /// Nobody else ever had a message that was refused, so it says no “Message deleted”.
     #[test]
     fn a_line_that_went_with_its_message_is_no_last_and_no_older_one() {
         let (_d, st) = store();
@@ -883,7 +884,14 @@ mod tests {
         let r = crate::query::Reader { store: &st, owner: "@owner:x".into(), blocked: Default::default(), pictures: false };
         let last = || r.list_chats(&Default::default()).unwrap()[0]["last_message"].clone();
         assert_eq!(last()["text"], "⚠️ Your message was not bridged: it is too long");
+        let before = r.read_chat("!r:x", 1, None, None, None).unwrap();
+        assert_eq!(before["more_before"], true);
         c.redact("$x1", "@owner:x", "$mine");
+        assert_eq!((&last()["deleted"], last()["text"] == "Seven is fine"), (&Value::Null, false));
+        // One that may have arrived was there for others too.
+        c.0.apply_timeline("!r:x", &msg("$late", "@owner:x", 3, "Eight then")).unwrap();
+        c.notice("$n2", "@bot:x", "$late", "⚠️ Your message may not have been bridged: no answer");
+        c.redact("$x2", "@owner:x", "$late");
         assert_eq!((&last()["deleted"], &last()["text"]), (&json!(true), &Value::Null));
         // Only the line is older than what follows, and it isn't there any more.
         st.db.execute("DELETE FROM events WHERE event_id = '$m'", []).unwrap();

@@ -291,6 +291,7 @@ kbd.hold { display: none; }
 /* Below it, if there is something to say: it wasn't sent, or its files take a while. */
 .unsent { align-self: flex-end; max-width: 75%; margin-top: 4px; color: var(--muted); font-size: var(--size-small); line-height: 18px; text-align: right; overflow-wrap: anywhere; }
 .unsent.bad { color: var(--alert); }
+.unsent + .msg.again { margin-top: 12px; } /* it belongs to what is above it */
 .unsent button { all: unset; display: inline-block; margin: -3px -4px -3px 6px; padding: 3px 4px; border-radius: var(--r-tag); color: var(--text); font-weight: 500; text-decoration: underline; text-underline-offset: 3px; }
 .unsent button:hover { color: var(--accent); }
 /* Nothing that stands far above or below is a layer of its own, unless it has to be: with 3,000
