@@ -65,7 +65,7 @@ func sent(t *testing.T, pages ...[]appstate.MutationInfo) []*appstate.PatchList 
 	var state appstate.HashState
 	var out []*appstate.PatchList
 	for n, changes := range pages {
-		text, err := phone.EncodePatch(t.Context(), keyID, state, appstate.PatchInfo{Type: appstate.WAPatchRegularLow, Mutations: changes})
+		text, err := phone.EncodePatch(t.Context(), keyID, state, appstate.PatchInfo{Type: appstate.WAPatchRegularLow, Mutations: changes, Timestamp: time.UnixMilli(int64(n + 1))})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -81,6 +81,17 @@ func sent(t *testing.T, pages ...[]appstate.MutationInfo) []*appstate.PatchList 
 		out = append(out, list)
 	}
 	return out
+}
+
+// shut are those that are locked.
+func shut(all map[string]*lock) (names []string) {
+	for name, is := range all {
+		if is.Locked {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
 }
 
 func TestReadsWhatWasLockedBefore(t *testing.T) {
@@ -105,7 +116,7 @@ func TestReadsWhatWasLockedBefore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(all) != 2 || all[0] != ben || all[1] != group {
+	if !slices.Equal(shut(all), []string{group.String(), ben.String()}) {
 		t.Fatalf("Ben and the group are locked, not %v", all)
 	}
 	if len(asked) != 3 {
@@ -158,12 +169,26 @@ type house struct {
 	login *bridgev2.UserLogin
 	cli   *whatsmeow.Client
 	rooms map[types.JID]id.RoomID
+	names names
 	told  map[id.RoomID][]bool
 	later map[time.Duration][]func()
 	// What WhatsApp answers, and how often it was asked.
 	pages []*appstate.PatchList
 	err   error
 	asked int
+}
+
+// names has the other name of somebody: for a number the hidden id, and for that the number.
+type names struct {
+	store.LIDStore // the rest nobody needs
+	other          map[types.JID]types.JID
+}
+
+func (n names) GetPNForLID(_ context.Context, id types.JID) (types.JID, error) {
+	return n.other[id], nil
+}
+func (n names) GetLIDForPN(_ context.Context, number types.JID) (types.JID, error) {
+	return n.other[number], nil
 }
 
 // version is how far the bridge has read.
@@ -184,8 +209,8 @@ func build(t *testing.T, path string, at uint64) *house {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &house{locks: newLocks(), rooms: map[types.JID]id.RoomID{}, told: map[id.RoomID][]bool{}, later: map[time.Duration][]func(){}}
-	h.cli = &whatsmeow.Client{Store: &store.Device{ID: &jid, AppStateKeys: oneKey{t}, AppState: &version{is: at}}}
+	h := &house{locks: newLocks(), rooms: map[types.JID]id.RoomID{}, names: names{other: map[types.JID]types.JID{}}, told: map[id.RoomID][]bool{}, later: map[time.Duration][]func(){}}
+	h.cli = &whatsmeow.Client{Store: &store.Device{ID: &jid, AppStateKeys: oneKey{t}, AppState: &version{is: at}, LIDs: h.names}}
 	h.login = &bridgev2.UserLogin{
 		UserLogin: &database.UserLogin{ID: "491700000009"},
 		Client:    &connector.WhatsAppClient{Client: h.cli},
@@ -195,11 +220,13 @@ func build(t *testing.T, path string, at uint64) *house {
 		t.Fatal(err)
 	}
 	h.here = func(*whatsmeow.Client) bool { return true }
-	h.room = func(_ context.Context, _ *bridgev2.UserLogin, chat types.JID) (id.RoomID, error) {
-		if h.rooms[chat] == "" {
-			return "", errNoRoom
+	h.room = func(ctx context.Context, login *bridgev2.UserLogin, chat types.JID) (id.RoomID, error) {
+		for _, name := range namesOf(ctx, login, chat) {
+			if h.rooms[name] != "" {
+				return h.rooms[name], nil
+			}
 		}
-		return h.rooms[chat], nil
+		return "", errNoRoom
 	}
 	h.tell = func(_ context.Context, room id.RoomID, locked bool) error {
 		h.told[room] = append(h.told[room], locked)
@@ -357,10 +384,112 @@ func TestWhatWasReadAnewCounts(t *testing.T) {
 	h.is(ben, true)
 	h.is(paula, true)
 	// A new login: Ben's was opened while nobody listened, the group's locked.
-	h.are(t.Context(), h.login, []types.JID{paula, group})
+	h.are(t.Context(), h.login, map[string]*lock{paula.String(): {Locked: true}, group.String(): {Locked: true}})
 	h.knows(t, "!ben", true, false)
 	h.knows(t, "!paula", true)
 	h.knows(t, "!group", true)
+}
+
+// WhatsApp names somebody by their number or by their hidden id, and a lock that was heard
+// under the one may be heard later under the other. It is one chat, and the last word counts.
+func TestBothNamesAreOneChat(t *testing.T) {
+	hidden := types.NewJID("100000000000001", types.HiddenUserServer)
+	meets := func(h *house) { h.names.other[ben], h.names.other[hidden] = hidden, ben }
+	for _, which := range []struct{ first, then types.JID }{{ben, hidden}, {hidden, ben}} {
+		name := which.first.Server + " first"
+		room := func() *house {
+			h := build(t, in(t), 5)
+			meets(h)
+			h.rooms[ben] = "!ben"
+			h.is(which.first, true)
+			h.knows(t, "!ben", true)
+			return h
+		}
+		reads := func(h *house, pages ...[]appstate.MutationInfo) {
+			h.pages, h.asked = sent(t, pages...), 0
+			h.changes(h.login, (*loginLocks).forgetsAsking)
+			h.asksOnce(t.Context(), h.login, h.cli)
+			if h.asked != 1 {
+				t.Fatalf("%s: asked %d times", name, h.asked)
+			}
+		}
+		t.Run(name, func(t *testing.T) {
+			// All is read anew, and it is under the other name there.
+			h := room()
+			reads(h, []appstate.MutationInfo{locking(which.then, true)})
+			h.tellRooms(t.Context(), h.login)
+			h.knows(t, "!ben", true)
+
+			// The phone has both, and the later one counts.
+			h = room()
+			reads(h, []appstate.MutationInfo{locking(which.first, true)}, []appstate.MutationInfo{locking(which.then, false)})
+			reads(h, []appstate.MutationInfo{locking(which.first, true)}, []appstate.MutationInfo{locking(which.then, false)})
+			h.knows(t, "!ben", true, false)
+			reads(h, []appstate.MutationInfo{locking(which.first, false)}, []appstate.MutationInfo{locking(which.then, true)})
+			h.knows(t, "!ben", true, false, true)
+
+			// It is opened under the other name: nothing of before stays, whether there is a room
+			// or not, and the next room is open.
+			for _, h = range []*house{build(t, in(t), 5), room()} {
+				meets(h)
+				h.is(which.first, true)
+				h.is(which.then, false)
+				h.known(h.login, func(k *loginLocks) {
+					if len(k.Chats) != 1 || k.Chats[which.then.String()] == nil {
+						t.Errorf("%d are known", len(k.Chats))
+					}
+				})
+			}
+			h.rooms[ben] = "!new"
+			h.tellRooms(t.Context(), h.login)
+			h.knows(t, "!ben", true, true, false)
+			h.knows(t, "!new")
+
+			// And locked again.
+			h.is(which.first, true)
+			h.knows(t, "!new", true)
+		})
+	}
+
+	// The phone took the one away, so the other counts, however old it is.
+	all := map[string]*lock{}
+	for _, change := range []appstate.Mutation{
+		{Operation: waServerSync.SyncdMutation_SET, Index: []string{"lock", hidden.String()}, Action: &waSyncAction.SyncActionValue{Timestamp: proto.Int64(1), LockChatAction: &waSyncAction.LockChatAction{Locked: proto.Bool(true)}}},
+		{Operation: waServerSync.SyncdMutation_SET, Index: []string{"lock", ben.String()}, Action: &waSyncAction.SyncActionValue{Timestamp: proto.Int64(2)}},
+	} {
+		notes(all, change)
+	}
+	last := func() bool {
+		_, is := (&loginLocks{Chats: all}).last([]types.JID{ben, hidden})
+		return is.Locked
+	}
+	if last() {
+		t.Error("it was opened later")
+	}
+	notes(all, appstate.Mutation{Operation: waServerSync.SyncdMutation_REMOVE, Index: []string{"lock", ben.String()}, Action: &waSyncAction.SyncActionValue{Timestamp: proto.Int64(3)}})
+	if !last() {
+		t.Error("only the lock is left")
+	}
+	// If it isn't clear which was later, it stays locked.
+	all[ben.String()] = &lock{Heard: 1}
+	if !last() {
+		t.Error("nobody knows, and yet it is open")
+	}
+
+	// That both are the same turns out only later.
+	h := build(t, in(t), 5)
+	h.rooms[ben] = "!ben"
+	h.is(ben, true)
+	h.is(hidden, false)
+	h.knows(t, "!ben", true)
+	meets(h)
+	h.passes(triesAgain)
+	h.knows(t, "!ben", true, false)
+	h.tellRooms(t.Context(), h.login)
+	h.knows(t, "!ben", true, false)
+	if waits := len(h.later[triesAgain]); waits != 0 {
+		t.Errorf("%d still wait for a room", waits)
+	}
 }
 
 // From the first connection on: what was locked before is asked for once, a minute later.
@@ -532,7 +661,7 @@ func TestReadsASnapshot(t *testing.T) {
 		snapshot.Records = append(snapshot.Records, change.Record)
 	}
 	all := &appstate.PatchList{Name: appstate.WAPatchRegularLow, Snapshot: snapshot, Patches: lists[1].Patches}
-	reads := func() ([]types.JID, error) {
+	reads := func() (map[string]*lock, error) {
 		return lockedBefore(t.Context(), oneKey{t}, waLog.Noop, func(from uint64, snapshot bool) (*appstate.PatchList, error) {
 			if from != 0 || !snapshot {
 				t.Fatal("once is enough")
@@ -540,11 +669,11 @@ func TestReadsASnapshot(t *testing.T) {
 			return all, nil
 		})
 	}
-	if is, err := reads(); err != nil || !slices.Equal(is, []types.JID{ben}) {
+	if is, err := reads(); err != nil || !slices.Equal(shut(is), []string{ben.String()}) {
 		t.Fatalf("Ben's is locked, not %v: %v", is, err)
 	}
 	all.Patches = nil
-	if is, err := reads(); err != nil || !slices.Equal(is, []types.JID{ben, paula}) {
+	if is, err := reads(); err != nil || !slices.Equal(shut(is), []string{ben.String(), paula.String()}) {
 		t.Fatalf("both are locked, not %v: %v", is, err)
 	}
 	snapshot.Mac[0]++

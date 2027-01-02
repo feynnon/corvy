@@ -130,6 +130,15 @@ func (w *whole) makes(t *testing.T, chat types.JID) id.RoomID {
 	return portal.MXID
 }
 
+// deletes the chat here, as the bridge does when it is deleted on the phone.
+func (w *whole) delete(t *testing.T, chat types.JID) error {
+	portal, err := w.br.GetExistingPortalByKey(t.Context(), networkid.PortalKey{ID: waid.MakePortalID(chat), Receiver: w.login.ID})
+	if err == nil {
+		err = portal.Delete(t.Context())
+	}
+	return err
+}
+
 func (w *whole) done() { (&house{locks: w.locks}).done() }
 
 // What the bridge's own connection says comes here too.
@@ -215,6 +224,28 @@ func TestTheRoomOfALockedChatSaysSoFromTheStart(t *testing.T) {
 	w.makes(t, miaToo)
 	if !marks(w.saw("/createRoom")) {
 		t.Error("Mia's chat is open")
+	}
+	// It is opened under that, and the next room is open.
+	w.locks.is(t.Context(), w.login, miaToo, false)
+	if err := w.delete(t, miaToo); err != nil {
+		t.Fatal(err)
+	}
+	w.saw("")
+	w.makes(t, miaToo)
+	if marks(w.saw("/createRoom")) {
+		t.Error("Mia's chat is locked")
+	}
+	// Also if it turned out only now that both are the same.
+	leo, leoToo := types.NewJID("491700000006", types.DefaultUserServer), types.NewJID("100000000000006", types.HiddenUserServer)
+	w.locks.is(t.Context(), w.login, leo, true)
+	w.locks.is(t.Context(), w.login, leoToo, false)
+	if err := connection(w.login).Store.LIDs.PutLIDMapping(t.Context(), leoToo, leo); err != nil {
+		t.Fatal(err)
+	}
+	w.saw("")
+	w.makes(t, leo)
+	if marks(w.saw("/createRoom")) {
+		t.Error("Leo's chat is locked")
 	}
 	// Whatever goes wrong with us, there is a room: here the lock is never given back.
 	w.locks.lock.Lock()

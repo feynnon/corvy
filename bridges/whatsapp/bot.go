@@ -108,15 +108,12 @@ func (b *bot) looks(ctx context.Context, portal networkid.PortalID, receiver net
 		if receiver != "" && login.ID != receiver {
 			continue // a group is the same room for every login
 		}
-		for _, name := range namesOf(ctx, login, chat) {
-			locked := false
-			b.locks.known(login, func(k *loginLocks) {
-				known := k.Chats[name.String()]
-				locked = known != nil && known.Locked
-			})
-			if locked {
-				return login, name.String()
-			}
+		names := namesOf(ctx, login, chat)
+		var name string
+		var is lock
+		b.locks.known(login, func(k *loginLocks) { name, is = k.last(names) })
+		if is.Locked {
+			return login, name
 		}
 	}
 	return nil, ""
@@ -127,7 +124,7 @@ func (b *bot) looks(ctx context.Context, portal networkid.PortalID, receiver net
 func (l *locks) hasTold(login *bridgev2.UserLogin, name string, room id.RoomID) {
 	l.changes(login, func(k *loginLocks) {
 		if known := k.Chats[name]; known != nil && known.Locked {
-			k.Chats[name] = &lock{Locked: true, Told: room}
+			known.Told = room
 		}
 	})
 }

@@ -252,6 +252,8 @@ made of stands in it: `build-app.sh` builds it anew if that is another one, and
   collection anew, and when the ordinary bridge ran in between. `corvy-locks.json` beside
   the bridge's database has what is known and which room was told; whoever deletes it only
   makes it read once more. A room that doesn't exist yet is looked for every 5 minutes.
+  WhatsApp names somebody by their number or by a hidden id, and a lock that came under the
+  one may be opened under the other: it is one chat, and what was said last counts.
 - **A new room for a locked chat** (`bot.go`), say after it was deleted, has that event from
   the start, or it would be open until it is told. For this our program stands in for the
   bridge's bot and adds the event where it makes a room; all else the bot does itself. If
@@ -261,6 +263,8 @@ made of stands in it: `build-app.sh` builds it anew if that is another one, and
 - **What stays open:** after a new login the rooms are there about a minute before it is known
   which chats are locked. And whatsmeow doesn't pass on a change that takes an entry away
   instead of setting it to open; such a chat stays locked until all of it is read anew.
+  If all is read anew and a lock is now under a name of which the bridge doesn't know yet
+  whose it is, the chat is open until it does; it learns that with a message at the latest.
 
 **Contacts** (`contacts.rs`) are worked out when asked for, from the members and
 messages in the index and from the address books in the WhatsApp and Signal bridges'

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"runtime/debug"
@@ -49,17 +50,33 @@ type loginLocks struct {
 	Version uint64 `json:"version"`
 	// By chat, as WhatsApp names it.
 	Chats map[string]*lock `json:"chats"`
+	// Counts what is heard.
+	Heard int64 `json:"heard"`
 }
 
 type lock struct {
 	Locked bool `json:"locked"`
 	// The room that knows. A chat that was deleted gets another one with its next message.
 	Told id.RoomID `json:"told,omitempty"`
+	// What was heard later counts more.
+	Heard int64 `json:"heard"`
 }
 
 // looks: its room may not know it yet, or may be another one by now. One that isn't locked
 // needs nothing from a new room.
 func (l *lock) looks() bool { return l.Locked || l.Told == "" }
+
+// last is what was heard last of a chat, and under which of its names: with one person
+// WhatsApp may say it now under the one and later under the other.
+func (k *loginLocks) last(names []types.JID) (name string, is lock) {
+	for _, one := range names {
+		known := k.Chats[one.String()]
+		if known != nil && (name == "" || known.Heard > is.Heard || known.Heard == is.Heard && known.Locked) {
+			name, is = one.String(), *known
+		}
+	}
+	return name, is
+}
 
 type locks struct {
 	lock   sync.Mutex
@@ -321,7 +338,10 @@ func (l *locks) hasRead(ctx context.Context, login *bridgev2.UserLogin, cli *wha
 }
 
 func (l *locks) is(ctx context.Context, login *bridgev2.UserLogin, chat types.JID, locked bool) {
-	l.changes(login, func(k *loginLocks) { k.Chats[chat.String()] = &lock{Locked: locked} })
+	l.changes(login, func(k *loginLocks) {
+		k.Heard++
+		k.Chats[chat.String()] = &lock{Locked: locked, Heard: k.Heard}
+	})
 	l.tellRoom(ctx, login, chat)
 	l.looksAgain(ctx, login)
 }
@@ -383,15 +403,21 @@ func (l *locks) tellRooms(ctx context.Context, login *bridgev2.UserLogin) {
 	l.looksAgain(ctx, login)
 }
 
-// tellRoom tells the room this chat has now, unless it was told.
+// tellRoom tells the room this chat has now, unless it was told. What is still known under
+// another name of the chat is forgotten.
 func (l *locks) tellRoom(ctx context.Context, login *bridgev2.UserLogin, chat types.JID) {
-	var is *lock
+	names, known := namesOf(ctx, login, chat), 0
+	var name string
+	var is lock
 	l.known(login, func(k *loginLocks) {
-		if known := k.Chats[chat.String()]; known != nil {
-			is = &lock{Locked: known.Locked, Told: known.Told}
+		name, is = k.last(names)
+		for _, one := range names {
+			if k.Chats[one.String()] != nil {
+				known++
+			}
 		}
 	})
-	if is == nil {
+	if known == 0 {
 		return
 	}
 	room, err := l.room(ctx, login, chat)
@@ -404,8 +430,14 @@ func (l *locks) tellRoom(ctx context.Context, login *bridgev2.UserLogin, chat ty
 		login.Log.Err(err).Msg("A room couldn't be told that its chat is locked or open")
 		return
 	}
-	if room != is.Told {
-		l.changes(login, func(k *loginLocks) { k.Chats[chat.String()] = &lock{Locked: is.Locked, Told: room} })
+	if room != is.Told || known > 1 {
+		is.Told = room
+		l.changes(login, func(k *loginLocks) {
+			for _, one := range names {
+				delete(k.Chats, one.String())
+			}
+			k.Chats[name] = &is
+		})
 	}
 }
 
@@ -436,7 +468,7 @@ func (l *locks) asksOnce(ctx context.Context, login *bridgev2.UserLogin, cli *wh
 		login.Log.Err(err).Bool("tries_again", more).Msg("Which chats were locked before isn't known")
 		return
 	}
-	login.Log.Info().Int("locked", len(all)).Msg("Read which chats were locked before")
+	login.Log.Info().Int("chats", len(all)).Msg("Read which chats were locked before")
 	l.are(ctx, login, all)
 	l.changes(login, func(k *loginLocks) { k.Tries = 0 })
 	l.hasRead(ctx, login, cli)
@@ -451,34 +483,34 @@ func broke(err error) bool {
 		errors.Is(err, whatsmeow.ErrIQTimedOut) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, context.Canceled)
 }
 
-// are: these are locked, and no others. What changed since was heard after it and comes
-// after it.
-func (l *locks) are(ctx context.Context, login *bridgev2.UserLogin, all []types.JID) {
-	before := map[string]bool{}
-	l.known(login, func(k *loginLocks) {
-		for chat, known := range k.Chats {
-			before[chat] = known.Locked
+// are: so it is for all chats, and the others aren't locked. What changed since was heard
+// after it and comes after it.
+func (l *locks) are(ctx context.Context, login *bridgev2.UserLogin, all map[string]*lock) {
+	chats := maps.Clone(all)
+	l.known(login, func(k *loginLocks) { maps.Copy(chats, k.Chats) })
+	for name := range chats {
+		chat, err := types.ParseJID(name)
+		if err != nil {
+			continue
 		}
-	})
-	for _, chat := range all {
-		if !before[chat.String()] {
-			l.is(ctx, login, chat, true)
-		}
-		delete(before, chat.String())
-	}
-	for name, locked := range before {
-		if chat, err := types.ParseJID(name); err == nil && locked {
-			l.is(ctx, login, chat, false)
+		// Both are asked about the person, whatever name each of them has.
+		names := namesOf(ctx, login, chat)
+		_, is := (&loginLocks{Chats: all}).last(names)
+		var was lock
+		l.known(login, func(k *loginLocks) { _, was = k.last(names) })
+		if is.Locked != was.Locked {
+			l.is(ctx, login, chat, is.Locked)
 		}
 	}
 }
 
 // lockedBefore reads the whole state from the start, for itself: what the bridge has of it,
-// and up to where, stays as it is. Only its keys are read.
-func lockedBefore(ctx context.Context, keys store.AppStateSyncKeyStore, log waLog.Logger, page func(from uint64, snapshot bool) (*appstate.PatchList, error)) ([]types.JID, error) {
+// and up to where, stays as it is. Only its keys are read. What is there about a chat under
+// two names was heard when the phone says so.
+func lockedBefore(ctx context.Context, keys store.AppStateSyncKeyStore, log waLog.Logger, page func(from uint64, snapshot bool) (*appstate.PatchList, error)) (map[string]*lock, error) {
 	reader := appstate.NewProcessor(&store.Device{Log: log, AppStateKeys: keys, AppState: &inMemory{}}, log)
 	var state appstate.HashState
-	locked, order := map[types.JID]bool{}, []types.JID{}
+	all := map[string]*lock{}
 	for n := 0; ; n++ {
 		if n == pages {
 			return nil, fmt.Errorf("more than %d pages", pages)
@@ -493,12 +525,7 @@ func lockedBefore(ctx context.Context, keys store.AppStateSyncKeyStore, log waLo
 			return nil, err
 		}
 		for _, change := range changes {
-			if chat, is, ok := lockIn(change); ok {
-				if _, seen := locked[chat]; !seen {
-					order = append(order, chat)
-				}
-				locked[chat] = is
-			}
+			notes(all, change)
 		}
 		if !list.HasMorePatches {
 			break
@@ -509,13 +536,21 @@ func lockedBefore(ctx context.Context, keys store.AppStateSyncKeyStore, log waLo
 	if state.Version == 0 {
 		return nil, errors.New("WhatsApp sent nothing")
 	}
-	var out []types.JID
-	for _, chat := range order {
-		if locked[chat] {
-			out = append(out, chat)
-		}
+	return all, nil
+}
+
+// notes what a change says. With one that is taken away only the chat's other name still says
+// something, if any.
+func notes(all map[string]*lock, change appstate.Mutation) {
+	chat, is, ok := lockIn(change)
+	if !ok {
+		return
 	}
-	return out, nil
+	if change.Operation == waServerSync.SyncdMutation_REMOVE {
+		delete(all, chat.String())
+	} else {
+		all[chat.String()] = &lock{Locked: is, Heard: change.Action.GetTimestamp()}
+	}
 }
 
 // inMemory stands in for the bridge's own notes of how far it is.
