@@ -61,12 +61,13 @@ moves, counts as unread or comes back, and the window isn't woken more often by 
 - A read mark says "everything up to here", so the newest per person and chat is enough. Time and row of the message it
   is at decide, as they do for the order in the chat. It only goes forward: a receipt for an older message may come late.
 - **But not that everything up to there arrived.** Nobody reads what never got to them. So a later mark makes a message
-  "read" only if that one went out: the bridge said so, it came from the network, or somebody's mark was once at this very
-  message (a bridge sets one only at a message that it has a number of the network for). Not if the bridge's line "Your
-  message was not bridged" is below it, and not if it was sent from here and the bridge, which already told of each
-  message, said nothing of it. For the time before the bridges told: WhatsApp's and Signal's write a line for every error
-  (`WithSendNotice(true)`), so no line means it went out. The others don't (see "A failure that nobody heard of"), so with
-  them a message from that time is read only if a mark was at it.
+  "read" only if somebody said that one went out: the bridge, the network it came from, or a mark that was once at this
+  very message (a bridge sets one only at a message that it has a number of the network for). Of a message from before
+  the bridges told, only such a mark says anything, also in WhatsApp and Signal. Their bridges do write a line for every
+  error of the network, but not when they are stopped while they send: the library then drops the result
+  (`handleSingleEvent`, "if portal.backgroundCtx.Err() != nil"), and what waits behind it lies only in memory. Tried with
+  the made-up network: one message hung, a second waited behind it, the bridge was stopped and started again. Neither
+  went out, there was no line and no status, and a third one was read.
 - **"May not have been bridged"** is the line for a message of which the network said nothing in time. It may have arrived
   or not: nothing is claimed, unless a mark is at it.
 - **In a group only those count who were in it when the message was written.** For an index from before that is known

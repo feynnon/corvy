@@ -41,12 +41,6 @@ fn read_marks(ev: &Value) -> Vec<(&str, &str)> {
     marks
 }
 
-/// Whether a network's bridge says in the chat what it couldn't send, and always has. The
-/// others passed over some errors before they told about each message.
-fn says_what_failed(network: &str) -> bool {
-    matches!(network, "whatsapp" | "signal")
-}
-
 /// Since when a network's bridge tells about messages (ms).
 fn since_key(network: &str) -> String {
     format!("status_since:{network}")
@@ -307,13 +301,11 @@ impl<'a> Marks<'a> {
         self.told_since.is_some_and(|since| since <= m.at.0)
     }
 
-    /// Whether the network has it: somebody said so, or nobody said that it failed who
-    /// would have. A mark doesn't say it, except for the one message it is at.
+    /// Whether the network has it. Only if somebody said so: what a bridge has taken and not
+    /// sent yet is gone when it ends, without a word. A mark doesn't say it either, except
+    /// for the one message it is at.
     fn arrived(&self, m: &Yours) -> bool {
-        match m.got {
-            Some(got) => got != Got::Failed as i64,
-            None => m.given_up.is_none() && (!m.from_here || !self.was_told(m) && says_what_failed(&self.network)),
-        }
+        m.got.is_some_and(|got| got != Got::Failed as i64)
     }
 
     /// Who has read a message. In a group only those who were in it by then: a mark says
@@ -556,9 +548,9 @@ mod tests {
         c.come(json!([says("$4", ME, 3000), status("$4", 3100, "SUCCESS", &[]), from_the_phone("$5", 3200)]));
         assert_eq!(c.got(), "-, -, -, sent, sent", "what comes from the network was sent");
         c.reads("@ada:x", "$2");
-        assert_eq!(c.got(), "read, read, -, sent, sent");
+        assert_eq!(c.got(), "-, read, -, sent, sent");
         c.come(json!([status("$5", 3300, "SUCCESS", &["@ada:x"]), status("$5", 3400, "PENDING", &[])]));
-        assert_eq!(c.got(), "read, read, -, sent, delivered");
+        assert_eq!(c.got(), "-, read, -, sent, delivered");
     }
 
     #[test]
@@ -621,7 +613,7 @@ mod tests {
         c.come(json!([says("$1", ME, 2000), says("$2", ME, 2100), line("$2", 2200, "message was not"), says("$3", ME, 2300), line("$3", 2400, "message may not have been"), says("$4", ME, 3000)]));
         assert_eq!(c.shown(&["$1", "$2", "$3", "$4"]), "-, failed, -, -");
         c.reads("@ada:x", "$4");
-        assert_eq!(c.shown(&["$1", "$2", "$3", "$4"]), "read, failed, -, read", "nobody knows what became of the third");
+        assert_eq!(c.shown(&["$1", "$2", "$3", "$4"]), "-, failed, -, read");
         // The bridge says both, and its event alone doesn't say how sure it is.
         c.come(json!([says("$5", ME, 4000), status("$5", 4100, "FAIL_RETRIABLE", &[]), line("$5", 4200, "message may not have been"), says("$6", ME, 4300), status("$6", 4400, "SUCCESS", &[])]));
         c.reads("@ada:x", "$6");
@@ -634,9 +626,8 @@ mod tests {
         let c = Chat::new("whatsapp", &["@ada:x"], true);
         let mut hers = line("$1", 2200, "message was not");
         hers["sender"] = json!("@ada:x");
-        c.come(json!([says("$1", ME, 2000), hers, line("$2", 2100, "👍 didn’t arrive, and was not"), says("$2", ME, 3000)]));
-        c.reads("@ada:x", "$2");
-        assert_eq!(c.shown(&["$1", "$2"]), "read, read");
+        c.come(json!([says("$1", ME, 2000), hers, says("$2", ME, 2050), line("$2", 2100, "👍 didn’t arrive, and was not")]));
+        assert_eq!(c.shown(&["$1", "$2"]), "-, -");
     }
 
     /// The bridge speaks of each message. Of one it didn't speak of, a later mark says
@@ -669,15 +660,18 @@ mod tests {
         assert_eq!(c.got(), "read, read, read", "also if the mark was there before its message");
     }
 
-    /// Some bridges passed over an error before they told about each message: then it looks
-    /// as if it had been sent.
+    /// What was on its way when a bridge ended is gone, without a word from anybody, in
+    /// every network. And of one that is in an index without the number it was sent with
+    /// nobody knows where it came from.
     #[test]
-    fn where_a_failure_may_have_gone_unsaid_only_its_own_mark_counts() {
-        for (network, want) in [("whatsapp", "read, read, read"), ("signal", "read, read, read"), ("telegram", "-, read, read"), ("instagram", "-, read, read")] {
+    fn of_what_nobody_speaks_only_its_own_mark_counts() {
+        for network in ["whatsapp", "signal", "telegram", "instagram"] {
             let c = Chat::new(network, &["@ada:x"], true);
-            c.come(json!([says("$1", ME, 2000), from_the_phone("$2", 2100), says("$3", ME, 3000)]));
-            c.reads("@ada:x", "$3");
-            assert_eq!(c.got(), want, "{network}");
+            let mut old = says("$2", ME, 2100);
+            old["unsigned"] = json!({});
+            c.come(json!([says("$1", ME, 2000), old, from_the_phone("$3", 2200), says("$4", ME, 3000)]));
+            c.reads("@ada:x", "$4");
+            assert_eq!(c.got(), "-, -, read, read", "{network}");
         }
     }
 
@@ -715,9 +709,9 @@ mod tests {
     #[test]
     fn who_left_and_came_back_within_a_gap_was_not_there_in_between() {
         let c = Chat::new("whatsapp", &["@ada:x", "@ben:x"], false);
-        c.come(json!([says("$1", ME, 2000)]));
+        c.come(json!([from_the_phone("$1", 2000)]));
         c.sync(json!({"rooms":{"join":{"!c:x":{"state":{"events":[joined("@ben:x", 8000)]},
-            "timeline":{"limited":true,"prev_batch":"p","events":[says("$2", ME, 3000), says("$3", ME, 9000)]}}}}}));
+            "timeline":{"limited":true,"prev_batch":"p","events":[from_the_phone("$2", 3000), from_the_phone("$3", 9000)]}}}}}));
         c.reads("@ben:x", "$3");
         c.reads("@ada:x", "$3");
         assert_eq!(c.got(), "read 1, read 1, read 2");
