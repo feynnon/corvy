@@ -184,31 +184,37 @@ pub(super) fn tell_all() {
     let app = this_app();
     let mut left = BRIDGES.to_vec();
     loop {
-        let mut busy = false;
-        left.retain(|bridge| {
-            let (dir, service) = (dir(bridge), bridge_service(bridge));
-            if Stage::of(&dir).is_some_and(|s| s.is_settled(&app)) || !plist_path(&service).exists() {
-                return false;
-            }
-            // Whoever waits to connect an account gets their turn.
-            thread::sleep(Duration::from_secs(1));
-            let (Some(_alone), Ok(_nobody)) = (alone_now(), nobody_connects()) else {
-                busy = true;
-                return true;
-            };
-            if takeover::is_moving() || takeover::is_going_back() || free_space(&dir).is_some_and(|free| free < ROOM) {
-                return true;
-            }
-            !tell(&Service(service), &dir, &app).unwrap_or_else(|e| {
-                eprintln!("{bridge} doesn't say yet how far messages got: {e:#}");
-                false
-            })
-        });
+        let busy = tell_once(&mut left, &app);
         if left.is_empty() {
             return;
         }
         thread::sleep(Duration::from_secs(if busy { 10 } else { 3600 }));
     }
+}
+
+/// Those that are left are for later. True if somebody else was at it.
+pub(super) fn tell_once(left: &mut Vec<&str>, app: &str) -> bool {
+    let mut busy = false;
+    left.retain(|bridge| {
+        let (dir, service) = (dir(bridge), bridge_service(bridge));
+        if Stage::of(&dir).is_some_and(|s| s.is_settled(app)) || !plist_path(&service).exists() {
+            return false;
+        }
+        // Whoever waits to connect an account gets their turn.
+        thread::sleep(Duration::from_secs(1));
+        let (Some(_alone), Ok(_nobody)) = (alone_now(), nobody_connects()) else {
+            busy = true;
+            return true;
+        };
+        if takeover::is_moving() || takeover::is_going_back() || free_space(&dir).is_some_and(|free| free < ROOM) {
+            return true;
+        }
+        !tell(&Service(service), &dir, app).unwrap_or_else(|e| {
+            eprintln!("{bridge} doesn't say yet how far messages got: {e:#}");
+            false
+        })
+    });
+    busy
 }
 
 #[cfg(test)]

@@ -36,6 +36,8 @@ pub enum Act {
     Connect,
     /// More than two weeks go by.
     Days,
+    /// The indexer starts and looks around, and is cut off in it.
+    Look,
     /// Takes Corvy off the Mac, from its settings, or only the app to the Trash.
     Delete,
     Gone,
@@ -97,6 +99,7 @@ pub fn go(act: Act) -> Result<(), String> {
                 (m.run.from_app, m.run.from_terminal) = (false, true);
                 let over = record(m).is_some_and(|r| r["stage"] == "moved" || r["stage"] == "back");
                 m.now.truth.slack_beside = over && from(m, SLACK) == Some("app");
+                m.now.truth.scripts_ran = true;
                 m.now.truth.before_scripts = m.text(&m.data("before-app/stage.json"));
             });
             let done = run(&["signal", "whatsapp"], &|_| {});
@@ -104,6 +107,13 @@ pub fn go(act: Act) -> Result<(), String> {
             done
         }
         Act::Connect => connecting().and_then(|_until_the_end| start_bridge("slack")),
+        Act::Look => {
+            if let Some((place, _)) = indexer() {
+                here(|m| m.run.indexer_in = Some(place));
+                looks();
+            }
+            Ok(())
+        }
         Act::Delete => {
             here(|m| m.now.truth.deleted = true);
             uninstall().map(drop)
@@ -167,12 +177,36 @@ fn from_scripts(root: &Path) -> State {
     let (done, ran) = mac::start(None, || super::run(&["signal", "whatsapp"], &|_| {}));
     done.unwrap();
     assert_eq!(ran.wrong, None);
-    // As the versions before the app wrote it.
-    let conf = here(|m| (m.data("bridges/whatsapp/config.yaml"), m.text(&m.data("bridges/whatsapp/config.yaml")).unwrap())).unwrap();
-    here(|m| m.have(conf.0, &conf.1.replace(" auto_request_media: false\n", " auto_request_media: true\n")));
+    // As the versions before the app wrote them.
+    here(|m| {
+        for b in ["signal", "whatsapp"] {
+            let conf = m.data(&format!("bridges/{b}/config.yaml"));
+            let before = m.text(&conf).unwrap().replace(" auto_request_media: false\n", " auto_request_media: true\n");
+            m.have(conf.clone(), &before.replace(" message_status_events: true\n", " message_status_events: false\n"));
+            m.place(&conf.with_file_name("status-events.json"), None);
+        }
+        let all = ["tuwunel/tuwunel.toml", "bridges/signal/config.yaml", "bridges/whatsapp/config.yaml"].map(|c| m.data(c));
+        m.confs = Rc::new(all.into_iter().map(|c| (c.clone(), m.text(&c).unwrap())).collect());
+    });
     go(Act::New("A")).unwrap();
     settle(false).unwrap();
     here(|m| m.now.clone()).unwrap()
+}
+
+/// The indexer that runs from an app: in which place, and its version.
+fn indexer() -> Option<(usize, Arc<str>)> {
+    here(|m| {
+        let job = m.now.jobs.get(INDEX).filter(|j| matches!(j.is, Is::Running { .. }))?;
+        Some((m.place_of(&job.plist)?, job.side.clone()))
+    })
+    .unwrap()
+}
+
+/// What the indexer does when it starts, besides its work.
+fn looks() {
+    takeover::clear_old_copy();
+    update::look();
+    status::tell_once(&mut BRIDGES.to_vec(), &takeover::this_app());
 }
 
 /// Time goes by until the next start, and what runs from the app does what it does
@@ -184,11 +218,7 @@ fn settle(at_once: bool) -> Result<(), String> {
         return Ok(());
     }
     for _ in 0..3 {
-        let index = here(|m| {
-            let job = m.now.jobs.get(INDEX).filter(|j| matches!(j.is, Is::Running { .. }))?;
-            Some((m.place_of(&job.plist)?, job.side.clone()))
-        });
-        let Some((place, version)) = index.unwrap() else { return Ok(()) };
+        let Some((place, version)) = indexer() else { return Ok(()) };
         let app = here(|m| m.version_in(place)).unwrap();
         // The one of the next version looks as soon as it runs.
         let is_last = app.as_ref().is_none_or(|a| *a == version);
@@ -197,7 +227,7 @@ fn settle(at_once: bool) -> Result<(), String> {
             let there = here(|m| m.app_in(place)).unwrap();
             let gone = || {
                 itself();
-                alone().is_ok_and(|_alone| remove(|p| p.starts_with(&there)).is_ok())
+                alone_now().is_some_and(|_alone| remove(|p| p.starts_with(&there)).is_ok())
             };
             here(|m| m.now.truth.unasked |= m.now.tree.contains_key(m.data("before-app/again/tuwunel").as_path()));
             mac::start(None, gone).1
@@ -211,12 +241,11 @@ fn settle(at_once: bool) -> Result<(), String> {
             here(|m| (m.ends(INDEX, false), m.now.truth.unseen = false));
             ran.1
         } else {
-            let looks = || {
+            let starts = || {
                 itself();
-                takeover::clear_old_copy();
-                update::look();
+                looks();
             };
-            mac::start(None, looks).1
+            mac::start(None, starts).1
         };
         if let Some(wrong) = ran.wrong {
             return Err(format!("the indexer: {wrong}"));
@@ -335,6 +364,21 @@ fn could_all_run(m: &Mac, services: &[&str], side: &str) -> bool {
     })
 }
 
+/// Once all is as before, so are the configs. And once all has moved and the indexer has
+/// looked, each bridge runs with its new line, or is known not to.
+fn configs_are_right(m: &Mac, r: &serde_json::Value, at_rest: bool) -> Result<(), String> {
+    let t = &m.now.truth;
+    let other = || m.confs.iter().find(|(conf, before)| m.text(conf).as_ref() != Some(before));
+    if r["stage"] == "back" && !t.trouble && !t.scripts_ran && let Some((conf, _)) = other() {
+        return Err(format!("all is as before, and {} isn't", conf.display()));
+    }
+    let knows = |b: &str| m.text(&m.data(&format!("bridges/{b}/status-events.json"))).is_some_and(|t| !t.contains("asked"));
+    if at_rest && r["stage"] == "moved" && let Some(b) = BRIDGES.iter().find(|b| runs(m, &bridge_service(b)) && !knows(b)) {
+        return Err(format!("nobody knows whether {b} says what became of a message"));
+    }
+    Ok(())
+}
+
 /// After the window was opened: everything runs, and from one side; or it says that not
 /// everything does. `at_rest`: if it says so each time, it names what doesn't run, and
 /// there is no side from which everything would.
@@ -367,7 +411,7 @@ fn is_fine(m: &Mac, said: &Result<(), String>, at_rest: bool) -> Result<(), Stri
         return Err(format!("{} is still there after two weeks", p.display()));
     }
     if down.is_empty() && sides.windows(2).all(|two| two[0] == two[1]) {
-        return Ok(());
+        return configs_are_right(m, &r, at_rest);
     }
     let what = format!("{r} (runs from {sides:?}, {down:?} down)");
     let (as_before, moved) = (sides.iter().all(|s| *s == Some("old")), r["stage"] == "moved");
@@ -555,6 +599,11 @@ fn key(s: &State) -> u64 {
                     let age = 1_800_000_000 + s.days * 24 * 3600 - r["at"].as_i64().unwrap_or(0);
                     r["at"] = (age > 14 * 24 * 3600).into();
                     r.to_string().hash(&mut h);
+                } else if p.ends_with("status-events.json") && let Some(asked) = text.split_once("asked") {
+                    // Whether the bridge has started since.
+                    let runs = s.jobs.iter().find(|(name, _)| name.strip_prefix("mautrix-").is_some_and(|b| p.parent().unwrap().ends_with(b)));
+                    let pid = runs.and_then(|(_, j)| if let Is::Running { pid, .. } = j.is { Some(pid.to_string()) } else { None });
+                    ("asked", pid.is_some_and(|pid| asked.1.contains(&format!("\"{pid}\"")))).hash(&mut h);
                 } else {
                     text.hash(&mut h);
                 }
@@ -573,7 +622,7 @@ fn key(s: &State) -> u64 {
     let t = &s.truth;
     (s.app_in, rank(SERVER, t.messages), &t.answered, &t.once).hash(&mut h);
     (t.deleted, t.trouble, t.cut, t.unasked, t.unseen, t.wants_back).hash(&mut h);
-    (&t.before_scripts, t.scripts_failed, t.slack_beside).hash(&mut h);
+    (&t.before_scripts, t.scripts_ran, t.scripts_failed, t.slack_beside).hash(&mut h);
     for (service, n) in &s.truth.logins {
         (service, rank(service, *n)).hash(&mut h);
     }
@@ -613,6 +662,7 @@ fn plan(words: &str) -> Plan {
             "connect" => p.acts.push(Act::Connect),
             "scripts" => p.acts.push(Act::Scripts),
             "days" => p.acts.push(Act::Days),
+            "look" => p.acts.push(Act::Look),
             "delete" => p.acts.push(Act::Delete),
             "gone" => p.acts.push(Act::Gone),
             "full" => p.troubles.push(Trouble::Full),
@@ -649,8 +699,7 @@ fn plan(words: &str) -> Plan {
                             "index" => INDEX,
                             _ => panic!("what is {word:?}?"),
                         };
-                        let usual = Mood { does: Does::Answer { after: 1 }, opens: BROKEN - 1, leaves: 0, version: u32::from(side != "old") };
-                        let mood = p.moods.entry((service.into(), side.into())).or_insert(usual);
+                        let mood = p.moods.entry((service.into(), side.into())).or_insert(Mood::usual(side));
                         match how {
                             "end" => mood.does = Does::End,
                             "once" => mood.does = Does::EndOnce,
@@ -659,6 +708,9 @@ fn plan(words: &str) -> Plan {
                             "late" => mood.does = Does::Answer { after: 100 },
                             "later" => mood.does = Does::Answer { after: 700 },
                             "older" => mood.version = 0,
+                            // It takes long to send a message, or never does.
+                            "slow" => mood.sends = Some(20),
+                            "stuck" => mood.sends = None,
                             // It writes a format that only the newer ones open …
                             "renews" => mood.leaves = 1,
                             // … like this one.
@@ -1041,10 +1093,43 @@ fn every_order_of_the_move() {
         // The server from before doesn't open what the new one has left.
         "open cuts=0 A.signal=end A.server=renews old.server=opens-0",
         "open connect undo setup B cuts=0",
+        // What the indexer does for each bridge is cut off, and somebody goes back.
+        "open then look undo cuts=1",
         // Two updates while the move is open, and nobody opens the window.
         "open B C cuts=0 A.signal=breaks B.server=breaks C.server=breaks",
     ];
     assert_eq!(all_ways(&plans), 0);
+}
+
+/// The first versions of the app kept the configs as a whole, with the keys in them. Of
+/// those only the lines stay, whatever cuts that off, and with them there is a way back.
+#[test]
+fn what_an_older_version_kept_of_the_configs_goes_back_too() {
+    let folder = Folder::new();
+    let first = from_scripts(&folder.0);
+    let moved = go_on(&first, Way::calm(Act::Open), &mut Vec::new()).unwrap().0;
+    let whole = |m: &Mac| m.below(&m.data("before-app")).into_iter().filter(|p| p.extension().is_some_and(|e| e == "config")).count();
+    let older = here(|m| {
+        m.put(moved);
+        for (conf, before) in m.confs.clone().iter() {
+            let of = conf.parent().unwrap().file_name().unwrap().to_str().unwrap();
+            let service = if of == SERVER { SERVER.into() } else { bridge_service(of) };
+            m.place(&m.data(&format!("before-app/{service}.lines")), None);
+            m.have(m.data(&format!("before-app/{service}.config")), before);
+        }
+        assert_eq!(whole(m), 3);
+        m.now.clone()
+    })
+    .unwrap();
+    for end in [End::Crash as fn(usize) -> End, End::Power] {
+        for n in 0..=12 {
+            let mut told = Vec::new();
+            let looked = go_on(&older, Way { end: end(n), ..Way::calm(Act::Look) }, &mut told).unwrap().0;
+            assert_eq!(here(|m| whole(m)), Some(0), "{told:#?}");
+            let back = go_on(&looked, Way::calm(Act::Undo), &mut told).unwrap().0;
+            rest(&back, &mut told).unwrap_or_else(|wrong| panic!("{}\n=> {wrong}", told.join("\n")));
+        }
+    }
 }
 
 /// The made-up Mac itself: a whole takeover and the way back, with real files that are
