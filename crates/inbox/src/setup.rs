@@ -247,10 +247,13 @@ fn full(path: &Path) -> bool {
 /// from source run here, the app takes them over.
 pub fn run(start: &[&str], say: &dyn Fn(Step)) -> Result<()> {
     can_run()?;
-    private_folders()?;
-    let _alone = alone()?;
-    // Whoever it waited for may have deleted them.
-    private_folders()?;
+    let _alone = loop {
+        private_folders()?;
+        // None if whoever it waited for has deleted them.
+        if let Some(lock) = alone()? {
+            break lock;
+        }
+    };
     run_alone(start, say)
 }
 
@@ -350,35 +353,43 @@ fn not_from_elsewhere() -> Result<()> {
 }
 
 /// One at a time. After an update the indexer has each bridge start once more, which
-/// takes 15 seconds, or a minute and a half if it doesn't run then (status.rs): whoever
-/// wants something meanwhile waits for it.
-fn alone() -> Result<fs::File> {
-    alone_within(&config::data_dir(), 120)
+/// takes 15 seconds, or four minutes if it runs then but doesn't answer (status.rs):
+/// whoever wants something meanwhile waits for it. None if nothing is there, or not any
+/// more.
+fn alone() -> Result<Option<fs::File>> {
+    alone_within(&config::data_dir(), 300)
 }
 
 /// For what has time and comes back.
-fn alone_now() -> Result<fs::File> {
-    alone_within(&config::data_dir(), 0)
+fn alone_now() -> Option<fs::File> {
+    alone_within(&config::data_dir(), 0).ok().flatten()
 }
 
-fn alone_within(data: &Path, seconds: u64) -> Result<fs::File> {
-    let lock = fs::File::create(data.join("setup.lock"))?;
-    let is_mine = || lock.try_lock().is_ok();
-    if !is_mine() && (seconds == 0 || wait(seconds, is_mine).is_err()) {
-        bail!("Corvy is being set up already");
+fn alone_within(data: &Path, seconds: u64) -> Result<Option<fs::File>> {
+    let at = data.join("setup.lock");
+    while data.exists() {
+        let lock = match fs::File::create(&at) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            file => file?,
+        };
+        let is_mine = || lock.try_lock().is_ok();
+        if !is_mine() && (seconds == 0 || wait(seconds, is_mine).is_err()) {
+            bail!("Corvy is being set up already");
+        }
+        // Who had it may have moved it to the Trash, with everything else. Then it keeps
+        // nobody out any more.
+        if at.metadata().is_ok_and(|there| lock.metadata().is_ok_and(|mine| mine.ino() == there.ino())) {
+            takeover::no_way_back();
+            return Ok(Some(lock));
+        }
     }
-    takeover::no_way_back();
-    Ok(lock)
-}
-
-fn alone_if_there() -> Result<Option<fs::File>> {
-    if config::data_dir().exists() { alone().map(Some) } else { Ok(None) }
+    Ok(None)
 }
 
 /// Does something with an installation, unless somebody has deleted it in the
 /// meantime: that must not bring it back, empty.
 fn if_there(work: impl Fn() -> Result<()>) -> Result<()> {
-    let Some(_alone) = alone_if_there()? else { return Ok(()) };
+    let Some(_alone) = alone()? else { return Ok(()) };
     if state() != State::Ready {
         return Ok(());
     }
@@ -1057,7 +1068,7 @@ fn services() -> Vec<String> {
 /// stay; `resume` brings the services back.
 pub fn remove_services() -> Result<()> {
     whole()?;
-    let _alone = alone_if_there()?;
+    let _alone = alone()?;
     remove(|_| true)
 }
 
@@ -1133,7 +1144,7 @@ fn watch(app: &Path, every: Duration, patience: u32) {
         missing = if is_gone(app) && !unplugged { missing + 1 } else { 0 };
         if missing >= patience {
             // Perhaps the app is being set up in its new place at this moment.
-            let Ok(_alone) = alone_now() else { continue };
+            let Some(_alone) = alone_now() else { continue };
             eprintln!("{} is gone; stopping", app.display());
             if let Err(e) = remove(|program| program.starts_with(app)) {
                 eprintln!("could not stop: {e:#}");
@@ -1165,7 +1176,7 @@ fn watch(app: &Path, every: Duration, patience: u32) {
 /// back the networks that could not be logged out.
 pub fn uninstall() -> Result<Vec<&'static str>> {
     whole()?;
-    let _alone = alone_if_there()?;
+    let _alone = alone()?;
     // What setting up puts there first.
     let folders = [
         (config::data_dir(), "tuwunel"),
@@ -1273,15 +1284,43 @@ mod tests {
     fn who_sets_up_waits_for_whoever_is_at_it() {
         let data = tempfile::tempdir().unwrap();
         let held = alone_within(data.path(), 0).unwrap();
+        assert!(held.is_some());
         assert!(alone_within(data.path(), 0).is_err());
         assert!(alone_within(data.path(), 1).is_err(), "not for ever");
         thread::scope(|t| {
-            let waits = t.spawn(|| alone_within(data.path(), 60).map(drop));
+            let waits = t.spawn(|| alone_within(data.path(), 60));
             thread::sleep(Duration::from_millis(600));
             assert!(!waits.is_finished());
             drop(held);
-            waits.join().unwrap().unwrap();
+            assert!(waits.join().unwrap().unwrap().is_some());
         });
+    }
+
+    /// Who waits while Corvy is deleted must not take the lock that lies in the Trash for
+    /// one that keeps others out.
+    #[test]
+    fn who_waits_for_an_uninstall_has_nothing_afterwards() {
+        let top = tempfile::tempdir().unwrap();
+        let (data, trash) = (top.path().join("data"), top.path().join("trash"));
+        for set_up_again in [false, true] {
+            fs::create_dir(&data).unwrap();
+            let uninstalls = alone_within(&data, 0).unwrap();
+            let (waited, third) = thread::scope(|t| {
+                let waits = t.spawn(|| alone_within(&data, 60).unwrap());
+                thread::sleep(Duration::from_millis(600));
+                fs::rename(&data, trash.with_extension(set_up_again.to_string())).unwrap();
+                if set_up_again {
+                    fs::create_dir(&data).unwrap();
+                }
+                drop(uninstalls);
+                let waited = waits.join().unwrap();
+                (waited, alone_within(&data, 0))
+            });
+            assert_eq!(waited.is_some(), set_up_again);
+            assert_eq!(third.is_err(), set_up_again, "one at a time");
+            drop(waited);
+            let _ = fs::remove_dir_all(&data);
+        }
     }
 
     #[test]

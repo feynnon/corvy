@@ -402,7 +402,7 @@ pub fn copy_from_before() -> Option<(PathBuf, i64)> {
 /// It holds chats, so it doesn't stay for good.
 pub(super) fn clear_old_copy() {
     if every_service().iter().any(|s| kept_config(s).exists())
-        && let Ok(_alone) = alone_now()
+        && let Some(_alone) = alone_now()
     {
         every_service().iter().for_each(|s| keep_only_lines(s));
     }
@@ -412,7 +412,7 @@ pub(super) fn clear_old_copy() {
     if !old() || !copy().exists() && !replaced().exists() {
         return;
     }
-    let Ok(_alone) = alone_now() else { return };
+    let Some(_alone) = alone_now() else { return };
     if old() {
         delete(&[copy(), copy_again(), replaced()]);
     }
@@ -873,12 +873,16 @@ fn changed(before: &str, after: &str) -> Changed {
     vec![(own(&b[..b.len() - end]), own(&a[..a.len() - end]))]
 }
 
-/// A config with its lines from before. What somebody else has written there since stays.
+/// A config with its lines from before. What somebody else has written there since stays,
+/// and so does the name of a section that was made for the line, if there is more in it now.
 fn with_lines_of_before(now: &str, changed: &Changed) -> String {
     let (mut lines, mut text): (Vec<&str>, _) = (now.lines().collect(), now.to_string());
     for (before, after) in changed.iter().filter(|(_, after)| !after.is_empty()) {
         if let Some(at) = lines.windows(after.len()).position(|w| w == after) {
-            lines.splice(at..at + after.len(), before.iter().map(String::as_str));
+            let end = at + after.len();
+            let more = lines[end..].iter().find(|l| !l.trim().is_empty()).is_some_and(|l| !l.starts_with('['));
+            let keep = after.iter().position(|l| more && l.starts_with('[')).map_or(0, |n| n + 1);
+            lines.splice(at + keep..end, before.iter().map(String::as_str));
             text = lines.join("\n") + "\n";
         }
     }
@@ -981,9 +985,9 @@ fn undone(went: Result<Now>) -> Result<()> {
 pub fn undo() -> Result<()> {
     whole()?;
     not_from_elsewhere()?;
-    let _alone = alone()?;
-    let _nobody = nobody_connects()?;
     let nothing = || anyhow!("There is no installation from before the app to go back to; nothing was changed.");
+    let _alone = alone()?.ok_or_else(nothing)?;
+    let _nobody = nobody_connects()?;
     let mut record = Record::load().filter(|r| r.stage != Stage::Back).ok_or_else(nothing)?;
     let old: Vec<String> = every_service().into_iter().filter(|s| kept_plist(s).exists()).collect();
     if config::app_bundle().is_none() || old.first().is_none_or(|s| s != SERVER) {
@@ -1028,8 +1032,15 @@ mod tests {
             assert_eq!(with_lines_of_before(before, &changed), *before, "it was never changed, or is back already");
             // Somebody has written something into it since.
             let theirs = |conf: &str| format!("# mine\n{conf}# and mine\n");
-            assert_eq!(with_lines_of_before(&theirs(&after), &changed), theirs(before));
+            if *before != older {
+                assert_eq!(with_lines_of_before(&theirs(&after), &changed), theirs(before));
+            }
         }
+        // Also in the section that is there only for the app's line.
+        let changed = what_the_app_changes(&older, with_limit);
+        let now = with_limit(&older) + "mine = 1\n";
+        assert_eq!(with_lines_of_before(&now, &changed), older.clone() + "\n[global.http]\nmine = 1\n");
+        assert_eq!(with_lines_of_before(&(with_limit(&older) + "\n[mine]\nx = 1\n"), &changed), older + "\n[mine]\nx = 1\n");
     }
 
     /// The note that a bridge ran with its new line goes before the line does, so that it

@@ -191,7 +191,7 @@ pub(super) fn tell_all() {
             }
             // Whoever waits to connect an account gets their turn.
             thread::sleep(Duration::from_secs(1));
-            let (Ok(_alone), Ok(_nobody)) = (alone_now(), nobody_connects()) else {
+            let (Some(_alone), Ok(_nobody)) = (alone_now(), nobody_connects()) else {
                 busy = true;
                 return true;
             };

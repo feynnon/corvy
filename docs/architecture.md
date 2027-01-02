@@ -69,7 +69,7 @@ Corvy.app/Contents
   is the user's; or *refused*, by which app: a bridge that doesn't keep running with the line
   gets the old one back, and only another version of the app tries again. On a full disk or
   while a bridge doesn't run nothing is touched, and it looks again an hour later.
-  Who sets up, goes back or uninstalls meanwhile waits for it, two minutes at most. From
+  Who sets up, goes back or uninstalls meanwhile waits for it, five minutes at most. From
   source there is no such indexer: there `inbox setup` looks itself whether they run.
 - **After an update** the indexer, started from the new version, looks once whether
   every service runs with it and notes in `app.json` which don't; the window says so,
