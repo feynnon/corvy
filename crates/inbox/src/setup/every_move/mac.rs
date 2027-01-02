@@ -87,7 +87,7 @@ pub struct Truth {
     pub messages: u32,
     /// The login of each network, as its bridge last had it.
     pub logins: BTreeMap<String, u32>,
-    /// Whose server has answered.
+    /// Whose server runs: it has answered, and went on.
     pub answered: BTreeSet<Arc<str>>,
     /// Those that end only once, or have much to do once, and have.
     pub once: BTreeSet<(String, Arc<str>)>,
@@ -138,6 +138,8 @@ pub enum Does {
     Answer { after: u64 },
     EndOnce,
     End,
+    /// It answers, and ends three seconds later. So it does each time.
+    Brief,
     Hang,
 }
 
@@ -506,10 +508,10 @@ impl Mac {
     }
 
     /// The newest messages that some copy has: one that isn't broken, and one that a
-    /// server opens that is on this Mac and answers.
+    /// server opens that is on this Mac and runs.
     fn newest(&self) -> [u32; 2] {
         let sides = [Some("old".into()), self.app()].into_iter().flatten();
-        let moods: Vec<Mood> = sides.map(|s| self.mood(SERVER, &s)).filter(|m| !matches!(m.does, Does::End | Does::Hang)).collect();
+        let moods: Vec<Mood> = sides.map(|s| self.mood(SERVER, &s)).filter(|m| !matches!(m.does, Does::End | Does::Brief | Does::Hang)).collect();
         let mut newest = [0, 0];
         // What is being deleted is no copy any more.
         let stores = self.now.tree.keys().filter(|p| p.ends_with("db/store") && !p.components().any(|c| c.as_os_str() == ".gone"));
@@ -530,7 +532,7 @@ impl Mac {
         let moving = |m: &Mac, p: &Path| m.text(p).is_some_and(|t| t.contains("\"moving\"") || t.contains("\"going_back\""));
         if !self.run.came && stage.ends_with("stage.json") && moving(self, new) && !moving(self, stage) {
             // The indexer has nobody who asks it.
-            let down = |(s, j): (&String, &Job)| (!matches!(j.is, Is::Running { answers, .. } if answers || s == INDEX)).then(|| s.clone());
+            let down = |(s, j): (&String, &Job)| (!matches!(j.is, Is::Running { answers, ends_at: None, .. } if answers || s == INDEX)).then(|| s.clone());
             // Going back, too, begins from here; that is always allowed.
             if self.text(new).is_some_and(|t| t.contains("\"moving\"")) && let Some(service) = self.now.jobs.iter().find_map(down) {
                 self.wrong(format!("the move begins although {service} doesn't run"));
@@ -941,6 +943,7 @@ impl Mac {
                 Does::EndOnce if self.now.truth.once.insert(this) => (None, after(1)),
                 Does::EndOnce => (after(1), None),
                 Does::End => (None, after(1)),
+                Does::Brief => (after(1), after(4)),
                 Does::Hang => (None, None),
             };
             Is::Running { pid: self.pids, answers: false, answers_at, ends_at }
@@ -994,7 +997,9 @@ impl Mac {
             self.now.truth.once.insert((service.to_string(), side.clone()));
         }
         if service == SERVER {
-            self.now.truth.answered.insert(side);
+            if self.mood(SERVER, &side).does != Does::Brief {
+                self.now.truth.answered.insert(side);
+            }
             self.message();
         }
     }

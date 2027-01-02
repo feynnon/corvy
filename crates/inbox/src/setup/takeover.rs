@@ -123,7 +123,7 @@ struct Record {
     asked: bool,
     /// What networks got that had nothing before. It goes if this fails.
     made: Vec<PathBuf>,
-    /// The server of this app (`version`) runs: it has answered.
+    /// The server of this app (`version`) runs: it has answered, and went on.
     answered: bool,
     /// What was there before doesn't run any more. So it stays on the way to the
     /// app, if need be until there is one that works.
@@ -444,8 +444,12 @@ pub(super) fn clear_old_copy() {
     if !old() || !all.iter().any(|dir| dir.exists()) {
         return;
     }
+    // It may have run then, and not any more since an update. One that answers and ends again
+    // doesn't run. The next time is in an hour, so nobody waits long for it.
+    if !server_answers() || !not_steady(&[SERVER.into()], Duration::from_secs(10)).is_empty() {
+        return;
+    }
     let Some(_alone) = alone_now() else { return };
-    // It may have run then, and not any more since an update.
     if old() && server_answers() {
         all.iter().for_each(|dir| clear(dir));
     }
@@ -598,6 +602,34 @@ pub(super) fn not_steady(services: &[String], patience: Duration) -> Vec<String>
 
 pub(super) const PATIENCE: Duration = Duration::from_secs(60);
 
+/// Not all of them run.
+#[derive(Debug)]
+struct Late {
+    said: String,
+    /// The server is one of them, and it keeps ending, although it has answered.
+    server: bool,
+    server_ends: bool,
+}
+
+impl std::fmt::Display for Late {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.said)
+    }
+}
+impl std::error::Error for Late {}
+
+/// An error if one of them doesn't stay.
+fn all_stay(services: &[String]) -> std::result::Result<(), Late> {
+    let was = process(SERVER);
+    let late = not_steady(services, PATIENCE);
+    if late.is_empty() {
+        return Ok(());
+    }
+    // One that is the same as before only doesn't answer now.
+    let server = late.iter().any(|s| s == SERVER);
+    Err(Late { said: did_not_start(&late), server, server_ends: server && (was.is_none() || process(SERVER) != was) })
+}
+
 // --- there -------------------------------------------------------------------
 
 /// Moves the services to this app, or goes on with it, with setup.lock held.
@@ -622,7 +654,7 @@ pub(super) fn take_over(start: &[&str], say: &dyn Fn(Step)) -> Result<()> {
         None => (begin()?, Ok(())),
     };
     let Err(why) = fits.and_then(|()| go_on(&mut record, &start, say)) else { return Ok(()) };
-    let silent = why.is::<NoAnswer>();
+    let silent = is_silent(&why);
     // An app whose server has run before is still the better one, and so is one whose
     // server is only slow.
     if record.only_on && (record.answered || !keeps_ending(&why)) {
@@ -646,7 +678,9 @@ pub(super) fn take_over(start: &[&str], say: &dyn Fn(Step)) -> Result<()> {
 /// with the Mac for instance; but a newer version doesn't wait long for one that keeps
 /// ending, or hangs.
 fn look_whether_copies_are_old(r: &Record) {
-    let answers = || wait_for_server_with(|lives| if lives { 120 } else { 0 }).is_ok();
+    let answers = || {
+        wait_for_server_with(|lives| if lives { 120 } else { 0 }).is_ok() && not_steady(&[SERVER.into()], Duration::from_secs(10)).is_empty()
+    };
     // Once the app has had the data, the first one is for the user.
     let first = !r.only_on && runs_from_source(SERVER) && is_in(&copy(), SERVER);
     if (first || is_copied_again()) && loaded(SERVER).unwrap_or(true) && answers() {
@@ -681,6 +715,7 @@ fn meet_this_app(record: &mut Record) -> Result<()> {
         fs::remove_file(plist_path(s))?;
         load(s, &text)?;
         wait_for_server()?;
+        all_stay(&[SERVER.into()])?;
         clear(&copy_again());
         record.answered = true;
     }
@@ -698,7 +733,15 @@ fn go_on(record: &mut Record, start: &[&str], say: &dyn Fn(Step)) -> Result<()> 
         answered.set(answered.get() || step == Step::Account);
         say(step);
     });
-    if answered.get() {
+    // Those that were there have to run, also if one has gone in the meantime.
+    let new: Vec<String> = services().into_iter().filter(|s| !all.contains(s)).collect();
+    all.extend(new);
+    let stay = match &moved {
+        Ok(()) => all_stay(&all),
+        Err(_) if answered.get() => all_stay(&[SERVER.into()]),
+        Err(_) => Ok(()),
+    };
+    if answered.get() && !stay.as_ref().is_err_and(|late| late.server) {
         clear(&copy_again());
         record.answered = true;
         record.forget_if_replaced();
@@ -707,13 +750,7 @@ fn go_on(record: &mut Record, start: &[&str], say: &dyn Fn(Step)) -> Result<()> 
         }
     }
     moved?;
-    // Those that were there have to run, also if one has gone in the meantime.
-    let new: Vec<String> = services().into_iter().filter(|s| !all.contains(s)).collect();
-    all.extend(new);
-    let late = not_steady(&all, PATIENCE);
-    if !late.is_empty() {
-        bail!(did_not_start(&late));
-    }
+    stay?;
     if config::app_bundle().is_none() {
         // What runs is from before.
         bail!("Corvy isn't in the Applications folder any more");
@@ -880,7 +917,7 @@ fn go_back(mut record: Record, silent: bool) -> Result<Now> {
     // Also those that weren't there before the app, and have just been stopped.
     let went = put_data_back().and_then(|()| go_on(&mut record, &used_bridges(), &|_| {}));
     if let Err(e) = &went
-        && (keeps_ending(e) || runs && e.is::<NoAnswer>())
+        && (keeps_ending(e) || runs && is_silent(e))
     {
         eprintln!("nor does the app's server run, back again: {e:#}");
         (record.asked, record.only_on, record.answered) = (asked, false, false);
@@ -961,7 +998,12 @@ fn try_the_copy(why: anyhow::Error) -> Result<()> {
 /// Whether it is a server that ends again and again, as one does that can't open
 /// its data. One that runs and doesn't answer may only be slow.
 fn keeps_ending(why: &anyhow::Error) -> bool {
-    why.downcast_ref::<NoAnswer>().is_some_and(|n| !n.lives)
+    why.downcast_ref::<NoAnswer>().is_some_and(|n| !n.lives) || why.downcast_ref::<Late>().is_some_and(|l| l.server_ends)
+}
+
+/// Whether it is a server that gives no answer.
+fn is_silent(why: &anyhow::Error) -> bool {
+    why.is::<NoAnswer>() || keeps_ending(why)
 }
 
 /// Lines of a config from before, and those that the app has put in their place.
