@@ -60,7 +60,7 @@ fn hold_up(bridges: &[&str], runs: &dyn Fn(&str) -> bool, data: &Path, index: &P
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::handed::{since, to};
+    use crate::handed::{self, since};
     use crate::matrix::{NoAnswer, Refused};
     use crate::outbox::now;
     use crate::store::Store;
@@ -90,6 +90,10 @@ mod tests {
         let index = data.path().join("index.sqlite");
         hears(&index, json!([sent("$before")]));
         (data, index)
+    }
+
+    fn to(data: &Path, network: &str, number: &str, does: impl FnOnce() -> Result<String>) -> Result<String> {
+        handed::to(data, &[network], number, does)
     }
 
     fn gives(data: &Path, network: &str, number: &str) -> Result<String> {

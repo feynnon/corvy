@@ -200,12 +200,13 @@ impl<'a> Indexer<'a> {
                 }
             }
             "m.bridge" | "uk.half-shot.bridge" => {
+                let bot = s(&c["bridgebot"]);
                 if let Some(id) = s(&c["protocol"]["id"]) {
                     // Without a network a room shows up nowhere.
                     let person_or_group = !is_feed(s(&c["channel"]["id"]).unwrap_or(""));
-                    self.store.set_room_field(room, "network", person_or_group.then_some(id))?;
+                    self.store.set_room_field(room, "network", person_or_group.then(|| crate::config::network(id, bot)))?;
                 }
-                self.store.set_room_field(room, "bridge_bot", s(&c["bridgebot"]))?;
+                self.store.set_room_field(room, "bridge_bot", bot)?;
                 if let Some(chat) = s(&c["channel"]["id"]).filter(|id| !id.is_empty()) {
                     self.store.is_chat(room, chat, s(&c["channel"]["fi.mau.receiver"]))?;
                 }
@@ -643,6 +644,24 @@ mod tests {
         let hits: i64 = st.db.query_row("SELECT count(*) FROM events_fts WHERE events_fts MATCH 'morgen'", [], |r| r.get(0)).unwrap();
         assert_eq!(hits, 1, "the edit's text is searchable");
         assert_eq!(st.get_state("next_batch").unwrap().as_deref(), Some("s1"));
+    }
+
+    /// Slack's bridge calls itself `slackgo` there. All that goes by the network's name
+    /// goes wrong then: agents would see what is kept from them.
+    #[test]
+    fn a_chat_is_on_the_network_of_its_bridge() {
+        let (_d, st) = store();
+        let ix = Indexer { store: &st, owner: "@owner:x".into() };
+        for (room, called, bot) in [("!a:x", "slackgo", "@slackbot:x"), ("!b:x", "new-name", "@facebookbot:x"), ("!c:x", "gmail", "@gmailbot:x")] {
+            let bridge = json!({"type":"m.bridge","state_key":"b","content":{"protocol":{"id":called},"bridgebot":bot}});
+            ix.apply_sync(&json!({"next_batch":"s","rooms":{"join":{room:{"state":{"events":[bridge]},"timeline":{"events":[msg(&format!("${room}"), "@a:x", 1000, "Hello")]}}}}})).unwrap();
+        }
+        let blocked = crate::config::AgentAccess { networks: vec!["facebook".into()], chats: vec![] };
+        let agents = crate::query::Reader { store: &st, owner: "@owner:x".into(), blocked, pictures: false };
+        let seen = agents.list_chats(&crate::query::ChatFilter { limit: 9, ..Default::default() }).unwrap();
+        let mut seen: Vec<_> = seen.as_array().unwrap().iter().map(|c| ["chat_id", "network", "workspace"].map(|k| c[k].as_str().unwrap())).collect();
+        seen.sort();
+        assert_eq!(seen, [["!a:x", "slack", "work"], ["!c:x", "gmail", "private"]]);
     }
 
     /// The window shows what you send before it is here, and has to know it then.

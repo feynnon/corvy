@@ -116,6 +116,15 @@ pub fn provisioning_secret(bridge: &str) -> Option<String> {
 /// The bridges Corvy knows, named after their network.
 pub const BRIDGES: [&str; 7] = ["linkedin", "whatsapp", "signal", "telegram", "facebook", "instagram", "slack"];
 
+/// What the network of a chat is called here: like its bridge, and all that belongs to it.
+/// Some bridges call themselves something else in their chats, as `slackgo`. Whose chat it
+/// is says the bridge's bot then, `@slackbot:…`; that is in its config.
+pub fn network<'a>(called: &'a str, bot: Option<&str>) -> &'a str {
+    let ours = |name: &str| BRIDGES.into_iter().find(|b| *b == name);
+    let of_the_bot = || ours(bot?.strip_prefix('@')?.split(':').next()?.strip_suffix("bot")?);
+    ours(called).or_else(of_the_bot).or_else(|| ours(called.strip_suffix("go")?)).unwrap_or(called)
+}
+
 /// The port of the Matrix server. The bridges have the ones after it, in the
 /// order of `BRIDGES`. Same list as `port_for` in `scripts/lib.sh`.
 pub const USUAL_PORT: u16 = 29300;
@@ -225,7 +234,12 @@ impl AgentAccess {
     fn read(path: &std::path::Path) -> Result<AgentAccess> {
         let broken = || format!("{} can't be read, so it is unknown what agents may see", path.display());
         match std::fs::read_to_string(path) {
-            Ok(text) => serde_json::from_str(&text).with_context(broken),
+            Ok(text) => {
+                let mut access: AgentAccess = serde_json::from_str(&text).with_context(broken)?;
+                // Kept from them under the name its chats had before.
+                access.networks.iter_mut().for_each(|n| *n = network(n, None).into());
+                Ok(access)
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(AgentAccess::default()),
             Err(e) => Err(e).with_context(broken),
         }
@@ -251,6 +265,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_network_is_called_like_its_bridge() {
+        for b in BRIDGES {
+            let bot = format!("@{b}bot:inbox.localhost");
+            for called in [b.to_string(), format!("{b}go"), "new-name".into()] {
+                assert_eq!(network(&called, Some(&bot)), b, "{called}");
+            }
+            assert_eq!(network(&format!("{b}go"), None), b);
+        }
+        for (called, bot) in [("gmail", Some("@gmailbot:x")), ("go", Some("bot")), ("discordgo", Some("@slack:x")), ("", None)] {
+            assert_eq!(network(called, bot), called);
+        }
+        assert_eq!(network("signal", Some("@slackbot:x")), "signal");
+    }
+
+    #[test]
     fn a_chat_of_an_unknown_network_is_hidden_as_soon_as_one_is() {
         let access = |networks: &[&str]| AgentAccess { networks: networks.iter().map(|n| n.to_string()).collect(), chats: vec!["!a:x".into()] };
         assert!(!access(&[]).hides("!b:x", None) && access(&[]).hides("!a:x", None));
@@ -263,6 +292,8 @@ mod tests {
         assert!(AgentAccess::read(&path).unwrap().networks.is_empty());
         std::fs::write(&path, r#"{"networks":["signal"]}"#).unwrap();
         assert!(AgentAccess::read(&path).unwrap().hides("!a:x", Some("signal")));
+        std::fs::write(&path, r#"{"networks":["slackgo"]}"#).unwrap();
+        assert!(AgentAccess::read(&path).unwrap().hides("!a:x", Some("slack")), "as it was called before");
         for broken in ["", r#"{"networks":["signal"]"#, r#"{"networks":"signal"}"#] {
             std::fs::write(&path, broken).unwrap();
             assert!(AgentAccess::read(&path).is_err(), "{broken:?}");

@@ -75,8 +75,9 @@ Corvy.app/Contents
   a reaction, a vote or a note, writes its number and then the server's name for it into the
   bridge's `sending.lock` (`handed.rs`). Whoever ends the bridge takes that lock for
   itself alone and waits until the bridge has told of all that is in there, 30 seconds at
-  most. The index may hear of a message only after that, if the server has just started
-  again; the list doesn't depend on it. What hangs for longer gets no state in the window.
+  most. If nobody knows which bridge a chat belongs to, it counts for all of them. The
+  index may hear of a message only after that, if the server has just started again; the
+  list doesn't depend on it. What hangs for longer gets no state in the window.
   From a bridge that doesn't tell, it waits five seconds after the last message. A bridge
   that doesn't run isn't waited for, but gets nothing new either, since it may come back
   meanwhile. Until the bridge has ended, messages for its network stay in the queue and
@@ -213,7 +214,10 @@ installation next to the real one (`tests/setup.sh`): all five or none.
 - Double puppeting through an extra appservice registration, so messages you
   send from your phone appear as yours, not as a bridge ghost.
 - Bridge rooms carry the `m.bridge` state event; the indexer reads the network
-  from it.
+  from it. In the index a network is called like its bridge's folder, and everything else
+  goes by that name: what agents may see, the folder itself, the logos. Three bridges call
+  themselves something else there (`slackgo`, `facebookgo`, `instagramgo`), so
+  `config::network` translates, by the bridge's bot if need be (`@slackbot`).
 
 ## The index
 

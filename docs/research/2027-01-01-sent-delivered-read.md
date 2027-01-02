@@ -151,6 +151,20 @@ a network that takes three seconds for it, the app moved each time:
 
 With it came reactions, votes and notes, which the bridges lose in the same way.
 
+**Three bridges under another name.** Same day, found by the second reader, too: what a bridge calls its network in its chats
+(`BeeperBridgeType`) isn't always the name of its folder. Slack's says `slackgo`, those of Messenger and Instagram `facebookgo`
+and `instagramgo`; the other four say what we say. The index took that over, so nothing was written down for these three, and
+agents saw Slack's chats though Slack was kept from them. Tried with the made-up network under the name `slackgo` and eight
+seconds for a message, the app moved each time. Whether one is lost depends on how fast the services start:
+
+| | gone without a word | an agent, Slack kept from it, sees |
+|---|---|---|
+| the name as the bridge says it | 2 of 6 | the chat |
+| the name of its folder (`config::network`) | 0 of 6 | nothing |
+
+An index that had the chats under the old name was set right when the new version started. With a name nobody knows, the
+bridge's bot told which one it is.
+
 ## Should agents see it?
 
 Not switched on; a proposal. **Yes, for the user's own messages in chats of two:** `got` answers "has she read it?" and
@@ -174,5 +188,6 @@ from agents. Whatever they get, they can't send anything.
   [encrypted chats](https://github.com/mautrix/meta/blob/v0.2612.0/pkg/connector/handlewhatsapp.go),
   [LinkedIn](https://github.com/mautrix/linkedin/blob/v0.2611.0/pkg/connector/handlelinkedin.go),
   [Telegram](https://github.com/mautrix/telegram/blob/v0.2612.0/pkg/connector/handletelegram.go) (`updateReadReceipt`),
-  [Slack](https://github.com/mautrix/slack/blob/v0.2612.0/pkg/connector/handleslack.go) (`wrapReadReceipt`: only one's own)
+  [Slack](https://github.com/mautrix/slack/blob/v0.2612.0/pkg/connector/handleslack.go) (`wrapReadReceipt`: only one's own);
+  what they call themselves: `GetName` in each one's `connector.go`, as [Slack's](https://github.com/mautrix/slack/blob/v0.2612.0/pkg/connector/connector.go)
 - Matrix: [receipts](https://spec.matrix.org/latest/client-server-api/#receipts)

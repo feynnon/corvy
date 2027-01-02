@@ -5,11 +5,12 @@
 
 use anyhow::{bail, Result};
 use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::json;
 use std::collections::HashSet;
 use std::path::Path;
 
 use crate::bridged;
-use crate::config::AgentAccess;
+use crate::config::{network, AgentAccess, BRIDGES};
 use crate::kinds::in_a_line;
 
 const SCHEMA: &str = r#"
@@ -502,6 +503,29 @@ fn add_missing(db: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// The chats of an index from before Corvy knew that some bridges call their network
+/// something else (`config::network`), and what it had noted under that name.
+fn rename_networks(db: &Connection) -> Result<()> {
+    let otherwise = |db: &Connection| -> Result<Vec<(String, Option<String>, String)>> {
+        let mut st = db.prepare("SELECT DISTINCT network, bridge_bot FROM rooms WHERE network NOT IN (SELECT value FROM json_each(?1))")?;
+        let all = st.query_map([json!(BRIDGES).to_string()], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<Vec<(String, Option<String>)>, _>>()?;
+        let named = all.into_iter().map(|(called, bot)| (network(&called, bot.as_deref()).to_string(), called, bot));
+        Ok(named.filter(|(name, called, _)| name != called).map(|(name, called, bot)| (called, bot, name)).collect())
+    };
+    if otherwise(db)?.is_empty() {
+        return Ok(());
+    }
+    let tx = rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
+    for (called, bot, name) in otherwise(&tx)? {
+        tx.execute("UPDATE rooms SET network = ?3 WHERE network = ?1 AND bridge_bot IS ?2", params![called, bot, name])?;
+        for note in ["status_since:", "changed:agents."] {
+            tx.execute("UPDATE OR REPLACE state SET key = ?1 || ?3 WHERE key = ?1 || ?2", [note, &called, &name])?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Store> {
         if let Some(dir) = path.parent() {
@@ -514,6 +538,7 @@ impl Store {
         db.execute_batch(SCHEMA)?;
         db.execute_batch(crate::polls::SCHEMA)?;
         add_missing(&db)?;
+        rename_networks(&db)?;
         // Not in SCHEMA: an older index gets the column only now.
         db.execute_batch("CREATE INDEX IF NOT EXISTS events_place ON events (event_id) WHERE geo IS NOT NULL;")?;
         #[cfg(unix)]
@@ -1876,6 +1901,35 @@ mod tests {
         for _ in 0..2 {
             let st = Store::open(&path).unwrap();
             st.set_member("!r:x", "@a:x", Some("Ada"), Some("join"), Some("mxc://x/1")).unwrap();
+        }
+    }
+
+    #[test]
+    fn an_index_from_before_the_names_of_the_bridges_gets_them() {
+        let (_d, st) = store();
+        let path = st.db.path().unwrap().to_string();
+        let chats = |st: &Store| -> Vec<String> {
+            let mut all = st.db.prepare("SELECT room_id || ' ' || COALESCE(network, '-') FROM rooms ORDER BY 1").unwrap();
+            all.query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap()
+        };
+        let old = [
+            ("!a:x", Some("slackgo"), Some("@slackbot:x")), ("!b:x", Some("slackgo"), None), ("!c:x", Some("new-name"), Some("@instagrambot:x")),
+            ("!d:x", Some("new-name"), Some("@other:x")), ("!e:x", None, Some("@slackbot:x")), ("!f:x", Some("signal"), Some("@signalbot:x")),
+        ];
+        for (room, network, bot) in old {
+            st.ensure_room(room, "join").unwrap();
+            st.set_room_field(room, "network", network).unwrap();
+            st.set_room_field(room, "bridge_bot", bot).unwrap();
+        }
+        for (note, says) in [("status_since:slackgo", "7"), ("status_since:signal", "8"), ("changed:agents.slackgo", "9")] {
+            st.set_state(note, says).unwrap();
+        }
+        drop(st);
+        for _ in 0..2 {
+            let st = Store::open(Path::new(&path)).unwrap();
+            assert_eq!(chats(&st), ["!a:x slack", "!b:x slack", "!c:x instagram", "!d:x new-name", "!e:x -", "!f:x signal", "!r:x whatsapp"]);
+            let notes = ["status_since:slack", "status_since:signal", "changed:agents.slack", "status_since:slackgo"].map(|n| st.get_state(n).unwrap());
+            assert_eq!(notes, [Some("7".into()), Some("8".into()), Some("9".into()), None]);
         }
     }
 

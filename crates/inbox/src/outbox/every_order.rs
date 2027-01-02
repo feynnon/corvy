@@ -373,7 +373,7 @@ impl Everyone {
         }
         let bridges = self.street().bridges;
         let asks = || self.asks(chat, content, id, login);
-        let done = if bridges { handed::to(Path::new(FOLDER), chat, id, asks) } else { asks() };
+        let done = if bridges { handed::to(Path::new(FOLDER), &[chat], id, asks) } else { asks() };
         let mut street = self.street();
         let mine = street.out.iter().position(|other| *other == program).unwrap();
         street.out.remove(mine);
