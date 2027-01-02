@@ -66,4 +66,16 @@ How long the user stays online after the chat is closed, on the made-up network:
 
 ## With a real account
 
-Not tried yet.
+One run over the ordinary bridge, counts only: 3 minutes without, 8 minutes with one chat open, 2 minutes after it.
+
+| | |
+|---|---|
+| chat opened, and said again every 40 seconds | 12 times, each answered with 200 |
+| chat closed | 200 at the first try |
+| the bridge couldn't tell WhatsApp | never |
+| the connection to WhatsApp | stayed up |
+| chats with something unread, before and after | the same |
+| somebody began to type: without, with, after | 0, 0, 0 |
+
+**Going online and offline again works with a real account. Whether typing arrives is still open:** nobody sent a message
+in these 13 minutes either, so the zeros say nothing. The next try has to begin while somebody is writing.
