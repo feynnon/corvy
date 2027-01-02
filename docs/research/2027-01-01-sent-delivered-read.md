@@ -95,6 +95,19 @@ Measured with 4000 messages in a chat of two, each sent and delivered, so two ev
 Somebody who writes 6000 messages a year gets 0.4 MB more in the index and 6 MB more on the server, 25 MB at the very
 most. Read marks replace each other: one row for each person in a chat.
 
+**And how long it takes** (2027-01-02, release build, median of three runs, the Mac busy with other things, so only the
+comparison counts). "First" is what showed the ticks first: the list took half as long again. Now the list looks up one
+name for a chat instead of everybody's, every question to the index is prepared once, and only messages of one's own
+are looked up.
+
+| | before the ticks | first | now |
+|---|---|---|---|
+| list of 800 chats, the last message one's own in all | 35 ms | 56 ms | 25 ms |
+| the same, one's own in 35 of 100 | 34 ms | 44 ms | 18 ms |
+| chat of two, the last 80 messages | 2.8 ms | 2.9 ms | 0.8 ms |
+| chat of two, all 3000 | 102 ms | 109 ms | 25 ms |
+| group of 200 people, all 3000 | 102 ms | 107 ms | 27 ms |
+
 ## Who is asked
 
 Nobody but our own server. `message_status_events` is used in one place of the bridge library, where it decides whether
