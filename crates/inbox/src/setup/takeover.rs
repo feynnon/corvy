@@ -99,6 +99,9 @@ fn an_older_login_runs() -> Result<bool> {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Stage {
+    /// Not the first time that it begins, and the way back isn't written down yet. Nothing
+    /// has changed so far.
+    Beginning,
     /// On the way to the app, or not yet seen running from it.
     #[default]
     Moving,
@@ -696,7 +699,7 @@ fn all_stay(services: &[String]) -> std::result::Result<(), Late> {
 pub(super) fn take_over(start: &[&str], say: &dyn Fn(Step)) -> Result<()> {
     let _nobody = nobody_connects()?;
     let mut start = start.to_vec();
-    if is_at(Stage::Back) || is_going_back() {
+    if is_at(Stage::Back) || is_at(Stage::Beginning) || is_going_back() {
         // What came with the app rested while the programs from before ran again. On a
         // full disk nobody may have written down that they do.
         start.extend(used_bridges());
@@ -862,10 +865,10 @@ fn begin() -> Result<Record> {
     }
 
     private(&kept())?;
-    // On a full disk nobody may have written down that it has gone back. Without what
-    // is kept, going back once more would stop everything.
-    if let Some(mut r) = Record::load().filter(|r| r.stage == Stage::GoingBack) {
-        r.enter(Stage::Back)?;
+    // What is kept changes now. Until that is done there is no way back: whoever took the
+    // half of it would stop the rest. One that is cut off here begins anew.
+    if let Some(mut last) = Record::load() {
+        last.enter(Stage::Beginning).map_err(|e| failed(&reason(&e)))?;
     }
     for old in [copy(), copy_again()] {
         delete(&old).map_err(|e| failed(&format!("{e:#}")))?;
@@ -1206,7 +1209,7 @@ pub fn undo() -> Result<()> {
     let nothing = || anyhow!("There is no installation from before the app to go back to; nothing was changed.");
     let _alone = alone()?.ok_or_else(nothing)?;
     let _nobody = nobody_connects()?;
-    let mut record = Record::load().filter(|r| r.stage != Stage::Back).ok_or_else(nothing)?;
+    let mut record = Record::load().filter(|r| !matches!(r.stage, Stage::Back | Stage::Beginning)).ok_or_else(nothing)?;
     let old: Vec<String> = every_service().into_iter().filter(|s| kept_plist(s).exists()).collect();
     if config::app_bundle().is_none() || old.first().is_none_or(|s| s != SERVER) {
         return Err(nothing());
