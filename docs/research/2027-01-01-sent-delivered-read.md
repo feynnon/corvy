@@ -128,37 +128,46 @@ sent. With the status it is known. Tried with the made-up network: an error with
 again and Delete there, on every network, without anything arriving twice or vanishing for others? Read in the sources
 of all seven bridges and the library (versions below), then tried with the made-up network.
 
-**How sure a bridge is** stands only in its line: "was not bridged" or "may not have been bridged". The status event has
-no field for it.
+**How sure a bridge says it is** stands only in its line: "was not bridged" or "may not have been bridged". The status event
+has no field for it. And "was not" isn't always right.
 
 | | what it means | Try again | Delete |
 |---|---|---|---|
-| "was not" | nothing was handed over, or the network said no: not connected, logged out, no permission, asked too often, a file that couldn't be made ready, too long, too large | sends it once | takes it away here; nobody else ever had it |
+| "was not", found before anything goes out | not connected, logged out, only admins may write, a file that couldn't be made ready, something the network has no word for, too long, too large; and Slack's own no | sends it once | takes it away here; nobody else ever had it |
+| "was not", any other | the network said no, maybe only to the last of several tries | might send it twice | only here, while others may have it |
 | "may not have been" | no answer, "failed to reach …", trouble on the other side (500 and up), anything unexpected | might send it twice | only here, while others may have it |
 
-- All seven set the first one by hand, and it holds everywhere but in one place. Messenger's even takes it back where an
-  earlier attempt may have gone through ("httpclient retries after request errors").
-- **The one place: Slack's "unexpected error from Slack".** Its bridge calls every answer sure that it has no words for.
-  Among them are `internal_error` and `fatal_error`, and of both Slack writes: "It's possible some aspect of the
-  operation succeeded before the error was raised." Corvy treats this one as not sure (`marks::NOT_SURE`).
-- So with a new message under a new number nothing can arrive twice, and there is a button only where it is sure.
-- **`FAIL_PERMANENT` is always sure:** of the 53 places that set it, 52 also say so, and the last is a file that is too large
-  to be fetched.
-- **`FAIL_RETRIABLE` without a line is not.** In Slack, Messenger, Instagram and WhatsApp a plain error comes only before
-  anything is sent. But **Telegram's bridge never writes a line** about a message it couldn't send
-  (`humaniseSendError`), also not for "failed to reach Telegram", where no answer came. The first version of the ticks said
-  "Not sent." there, which may have been wrong; now it says "This may not have been sent."
+- **"Was not" is set by hand, and four bridges try again by themselves before they write it.** LinkedIn's sends a message
+  again after a broken connection and after 502, 503 and 504; Signal's up to three times after a lost connection and after
+  500 and 503; WhatsApp's once, when the connection is back; the client that Messenger's and Instagram's use, after an error
+  of the request. If the last try then gets a 429, 403 or 404, the line says "was not", though an earlier one may have
+  arrived. Found by a second reader; the first version of this note said that "was not" holds everywhere but in Slack.
+- **Slack's "unexpected error from Slack"** isn't sure for another reason: that is what its bridge calls every answer it has
+  no words for. Among them are `internal_error` and `fatal_error`, and of both Slack writes: "It's possible some aspect of
+  the operation succeeded before the error was raised." It tries again only after a 429, where nothing was done, so its
+  other ones are sure.
+- **So Corvy has a list of the reasons that are sure** (`marks::NEVER_WENT`): what a bridge finds before it gives anything to
+  its network, and Slack's own no. Any other, also one that a new version of a bridge comes up with, is "may not have
+  been". There is a button only where it is sure, so nothing arrives twice. What that costs: no button where the network
+  did say no at the first try, as with WhatsApp's "no permission" or when Signal was asked too often.
+- **`FAIL_PERMANENT` by itself isn't sure either,** for the same reason, and the line comes a moment later. Only **Telegram's
+  bridge never writes one** about a message it couldn't send (`humaniseSendError`). There it is sure, because all that set it
+  come before anything is sent. `FAIL_RETRIABLE` isn't, also there: "failed to reach Telegram" is one where no answer came.
+  The first version of the ticks said "Not sent." there, which may have been wrong; now it says "This may not have been
+  sent."
 - **Deleting one** is a redaction. The bridge looks for the message in its own table, where it is only once it was sent,
   finds none (`handleMatrixRedaction`, `ErrTargetMessageNotFound`) and says nothing in the chat. If the message arrived
   after all, the bridge has a number for it and would delete it for everybody: so Corvy asks its index right before, and
   refuses if the message is known by then.
-- **Trying again with the same number** does nothing: the server knows it and gives the bridge nothing new.
+- **Trying again with the same number** does nothing: the server knows it and gives the bridge nothing new. So it is a new
+  message, and the old one leaves once the server has the new one. Until then only one of the two is drawn. If nothing comes
+  of the new one (called off, or Corvy ends before its file is ready), the old one stands there again, with its file.
 - It would be refused again if it is too long, too large, or only some may write there, so there is only Delete.
 - **The status event comes a few milliseconds before the line.** Drawn at once, the text would change under one's eyes, from
   "may not have been sent" to "Not sent" with its reason. So in an open chat it waits up to a second for the line.
 
 Tried with the server, the index and the bridge library of above and the made-up network (its bridge refused with
-"was not", and for good without a line):
+"was not" and a reason of the list, and for good without a line):
 
 | | what happened |
 |---|---|

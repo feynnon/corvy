@@ -163,6 +163,10 @@ const isThere = (piece) => {
 check('each sentence the table knows from Rust is still said there', patterns.flatMap((p) => pieces(p).filter((piece) => !isThere(piece)).map((piece) => `${piece}  (${p})`)));
 check('and has one of the window’s', Object.entries(SAID_ELSEWHERE).filter(([, id]) => typeof id === 'string' && !exists(id)).map(([p, id]) => `${id}: ${p}`));
 
+// Whether a message the network refused may go again: the window and the index have to agree.
+const listOf = (src) => strings(src.split(/\bNEVER_WENT\b[^=\n]*= /)[1]?.split(/\];?\n/)[0] || '').join('\n');
+check('the window and the index have the same list of what surely never went', listOf(rust('crates/inbox/src/marks.rs')).length > 99 && listOf(rust('crates/inbox/src/marks.rs')) === listOf(read('app/ui/words.js').replaceAll("'", '"')) ? [] : ['NEVER_WENT in words.js and in marks.rs']);
+
 // --- both ---
 const named = new Set([...ui.flatMap((u) => u.strings.map((s) => s.text)), ...sources.flatMap((s) => s.strings), ...Object.values(SAID_ELSEWHERE), ...literals(read('app/ui/words.js').split('\nconst SAID_ELSEWHERE')[1]).map((s) => s.text)]);
 // Some are put together in the window: did-${what}.
@@ -198,6 +202,7 @@ const expected = [
   [said('⚠️ Your message was not bridged: this Slack channel is archived'), '⚠️ Your message wasn’t sent. You can’t write in this chat.'],
   [said('⚠️ Your message was not bridged: log in to Facebook again to send media'), '⚠️ Your message wasn’t sent. You were logged out.'],
   [said('⚠️ Your message was not bridged: not connected to WhatsApp'), '⚠️ Your message wasn’t sent. There was no connection.'],
+  [said('⚠️ Your message was not bridged: unexpected response status 429'), '⚠️ Your message may not have been sent. Look on your phone.'],
   [said('⚠️ Your message was not bridged: unexpected error from Slack'), '⚠️ Your message may not have been sent. Look on your phone.'],
   [said('⚠️ Your message may not have been bridged: took too long'), '⚠️ Your message may not have been sent. Look on your phone.'],
   [said('⚠️ Your vote didn’t arrive: timed out'), 'Your vote wasn’t sent.'],

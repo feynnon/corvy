@@ -28,7 +28,7 @@ enum Got {
     /// It came from the network, so it was sent with another device. Whether it was
     /// delivered is known only since the bridge tells.
     Elsewhere = 1,
-    /// The network hasn't got it.
+    /// Its bridge gave up for good. Whether the network has it says its line.
     Failed = 2,
     Sent = 3,
     Delivered = 4,
@@ -80,17 +80,42 @@ pub(crate) fn shown(store: &Store, network: &str, direct: bool) -> Result<bool> 
     Ok(tells_more(network, direct) && store.get_state(&since_key(network))?.is_some())
 }
 
-/// Slack's bridge writes "was not" here too, but among these are `internal_error` and
-/// `fatal_error`, of which Slack says that it may have done some of it.
-pub(crate) const NOT_SURE: &str = ": unexpected error from Slack";
+/// That a bridge writes "was not" isn't enough: Signal's, WhatsApp's, LinkedIn's and Messenger's
+/// send a message again by themselves when the connection breaks off, and then write so of a
+/// no that only the last try got. An earlier one may have arrived. So only these count, in
+/// small letters: what a bridge finds before it gives anything to its network, and Slack's
+/// own no, as that bridge doesn't try twice. words.js has the same list.
+const NEVER_WENT: [&str; 21] = [
+    // Nobody was there, or the login has ended.
+    "not connected to ", "re not logged in", "relogin", "log in again", "logged out of signal", "log in to facebook again",
+    // It couldn't be made ready, or the network has no such thing.
+    "too large", "too long", "supported", "not support", "failed to convert ", "failed to prepare ", "failed to download media", "failed to reupload media",
+    // Not in this chat.
+    "only admins can ", "only community admins can ", "permission to do that in this signal group",
+    "access to this slack channel", "this slack channel is archived", "permission to do that on slack", "rate limited by slack",
+];
+
+/// Whether a bridge's line says for sure that its network hasn't got the message.
+pub(crate) fn is_sure(line: &str) -> bool {
+    let line = line.to_lowercase();
+    !line.contains(" may not have ") && NEVER_WENT.iter().any(|why| line.contains(why))
+}
 
 /// What the bridge wrote below a message of yours that it couldn't send: "⚠️ Your message
-/// was not bridged: …", or "may not have been" if nothing came back in time. 1 if it was sure
-/// of it each time, else 0. Needs `events e`.
+/// was not bridged: …", or "may not have been" if nothing came back in time. 1 if it is sure
+/// each time that the network hasn't got it (`is_sure`), else 0. Needs `events e`.
 fn given_up() -> String {
-    format!("(SELECT min(n.body LIKE '⚠️ Your message was not %' AND n.body NOT LIKE '%{NOT_SURE}%') FROM events n JOIN rooms b ON b.room_id = n.room_id AND b.bridge_bot = n.sender
-        WHERE n.reply_to = e.event_id AND n.kind = 'notice' AND n.body LIKE '⚠️ Your message % bridged%')")
+    let never_went = NEVER_WENT.map(|why| format!("n.body LIKE '%{why}%'")).join(" OR ");
+    format!("(SELECT min(n.body LIKE '⚠️ Your message was not %' AND ({never_went})) FROM events n JOIN rooms b ON b.room_id = n.room_id AND b.bridge_bot = n.sender
+        WHERE n.reply_to = e.event_id AND n.kind = 'notice' AND n.body LIKE '{LINE}')")
 }
+
+/// A bridge's line about a message of yours, and not about a reaction to it or a vote in it.
+pub(crate) const LINE: &str = "⚠️ Your message % bridged%";
+
+/// Telegram's bridge writes no line, and gives up for good only before it has sent anything.
+/// All others write one in the next moment, and only that says how sure it is.
+const SILENT: &str = "telegram";
 
 /// What is said of a message that the network has.
 const ARRIVED: [Got; 3] = [Got::Elsewhere, Got::Sent, Got::Delivered];
@@ -108,17 +133,35 @@ pub(crate) fn arrived(event: &str) -> String {
 /// Whether nobody but you has ever had this message: the network refused it. The same as
 /// "failed" in `Marks::add_to`. Needs `events e`.
 pub(crate) fn nobody_had_it() -> String {
-    format!("(NOT {} AND COALESCE({}, {}))", arrived("e.event_id"), given_up(), is("e.event_id", &[Got::Failed]))
+    let silent = format!("(SELECT s.network IS '{SILENT}' FROM rooms s WHERE s.room_id = e.room_id)");
+    format!("(NOT {} AND COALESCE({}, {} AND {silent}))", arrived("e.event_id"), given_up(), is("e.event_id", &[Got::Failed]))
 }
+
+/// It may have arrived. The window has words for this.
+#[derive(Debug)]
+pub struct MaybeGone;
+
+impl std::fmt::Display for MaybeGone {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("maybe-gone")
+    }
+}
+
+impl std::error::Error for MaybeGone {}
 
 /// Takes a message out of its chat that the network refused. Nobody else has it, and its
 /// bridge doesn't know it, so nothing is deleted anywhere but here. One that may have arrived
-/// stays: its bridge would delete it for everybody.
+/// stays (`MaybeGone`): its bridge would delete it for everybody. One that is out already is
+/// fine: then only the answer was lost the last time.
 pub fn take_out(store: &Store, client: &Client, owner: &str, room: &str, message: &str) -> Result<()> {
+    let out = "SELECT 1 FROM events WHERE event_id = ?1 AND room_id = ?2 AND sender = ?3 AND redacted = 1";
+    if store.db.prepare_cached(out)?.exists([message, room, owner])? {
+        return Ok(());
+    }
     let mut m = json!({});
     Marks::of(store, owner, room)?.add_to(&mut m, message)?;
     if m["got"] != "failed" {
-        bail!("maybe-gone");
+        bail!(MaybeGone);
     }
     let number = format!("{message}-out");
     hands_over(store, room, &number, || client.redact(room, message, &number))?;
@@ -308,7 +351,7 @@ struct Yours {
     at: (i64, i64),
     got: Option<i64>,
     from_here: bool,
-    /// The bridge wrote below it that it wasn't sent: whether it was sure of that.
+    /// The bridge wrote below it that it wasn't sent: whether that is sure.
     given_up: Option<bool>,
 }
 
@@ -404,10 +447,10 @@ impl<'a> Marks<'a> {
         let Some(m) = self.yours(id)? else { return Ok(()) };
         let heard = self.was_told(&m) && self.heard_since <= m.at.0;
         let readers = self.readers(&m).count();
-        let (arrived, sure) = (self.arrived(&m), m.given_up.unwrap_or(m.is(Got::Failed)));
+        let (arrived, sure) = (self.arrived(&m), m.given_up.unwrap_or(m.is(Got::Failed) && self.network == SILENT));
         let word = if !arrived && sure {
             "failed"
-        } else if !arrived && (m.given_up.is_some() || m.is(Got::Unsure)) {
+        } else if !arrived && (m.given_up.is_some() || m.is(Got::Unsure) || m.is(Got::Failed)) {
             "unsure"
         } else if readers > 0 {
             "read"
@@ -569,9 +612,19 @@ mod tests {
             "delivered_to_users":if delivered.is_empty() { Value::Null } else { json!(delivered) }}})
     }
 
+    /// What its bridge writes below a message that it couldn't send.
+    fn line(about: &str, ts: i64, says: &str) -> Value {
+        json!({"type":"m.room.message","event_id":format!("line about {about} {ts}"),"sender":BOT,"origin_server_ts":at(ts),
+            "content":{"msgtype":"m.notice","body":format!("⚠️ Your {says}"),"m.relates_to":{"m.in_reply_to":{"event_id":about}}}})
+    }
+
+    fn out_of_the_chat(message: &str) -> Value {
+        json!({"type":"m.room.redaction","event_id":format!("{message} out"),"sender":ME,"origin_server_ts":at(7000),"redacts":message,"content":{"redacts":message}})
+    }
+
     /// A server that has these answers, one after the other, and what it was asked.
     fn server_with(answers: Vec<Value>) -> (Client, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
-        use std::io::{BufRead, BufReader, Write};
+        use std::io::{BufRead, BufReader, Read, Write};
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let client = Client::new(&format!("http://{}", server.local_addr().unwrap()), "token");
         let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -583,6 +636,10 @@ mod tests {
                 while !head.ends_with("\r\n\r\n") {
                     conn.read_line(&mut head).unwrap();
                 }
+                // All of it: if something is left unread, macOS breaks off the connection, maybe
+                // before the answer was read.
+                let long = head.to_lowercase().split_once("content-length:").map_or(0, |(_, rest)| rest.lines().next().unwrap().trim().parse().unwrap());
+                conn.read_exact(&mut vec![0; long]).unwrap();
                 notes.lock().unwrap().push(head.lines().next().unwrap().to_string());
                 let body = answer.to_string();
                 write!(conn.get_mut(), "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
@@ -693,21 +750,20 @@ mod tests {
         c.reads("@ada:x", "$2");
         assert_eq!(c.got(), "unsure, read");
         c.come(json!([status("$1", 3900, "FAIL_PERMANENT", &[])]));
-        assert_eq!(c.got(), "failed, read");
+        assert_eq!(c.got(), "unsure, read", "its line says how sure it is");
+        c.come(json!([line("$1", 3950, "message was not bridged: not connected to WhatsApp")]));
+        assert_eq!(c.shown(&["$1", "$2"]), "failed, read");
         c.come(json!([status("$1", 4000, "SUCCESS", &[])]));
-        assert_eq!(c.got(), "read, read");
+        assert_eq!(c.shown(&["$1", "$2"]), "read, read");
         c.come(json!([status("$1", 4100, "FAIL_PERMANENT", &[])]));
-        assert_eq!(c.got(), "read, read", "what got there stays there");
+        assert_eq!(c.shown(&["$1", "$2"]), "read, read", "what got there stays there");
     }
 
     /// The bridge's own line about a message that it couldn't send. Before it told about
     /// each message, and while an older version went on with the index, only this is known.
     #[test]
     fn a_message_the_bridge_has_given_up_in_the_chat_is_not_read_by_a_later_mark() {
-        let line = |about: &str, ts: i64, says: &str| {
-            json!({"type":"m.room.message","event_id":format!("line about {about} {ts}"),"sender":BOT,"origin_server_ts":at(ts),
-                "content":{"msgtype":"m.notice","body":format!("⚠️ Your {says} bridged: no answer"),"m.relates_to":{"m.in_reply_to":{"event_id":about}}}})
-        };
+        let line = |about: &str, ts: i64, says: &str| line(about, ts, &format!("{says} bridged: not connected to WhatsApp"));
         let c = Chat::new("whatsapp", &["@ada:x"], true);
         c.come(json!([says("$1", ME, 2000), says("$2", ME, 2100), line("$2", 2200, "message was not"), says("$3", ME, 2300), line("$3", 2400, "message may not have been"), says("$4", ME, 3000)]));
         assert_eq!(c.shown(&["$1", "$2", "$3", "$4"]), "-, failed, unsure, -");
@@ -721,11 +777,6 @@ mod tests {
         assert_eq!(c.shown(&["$7"]), "failed");
         c.come(json!([line("$7", 4800, "message may not have been")]));
         assert_eq!(c.shown(&["$7"]), "unsure", "one of its tries may have arrived");
-        let mut slack = line("$8", 4950, "message was not");
-        slack["content"]["body"] = json!("⚠️ Your message was not bridged: unexpected error from Slack");
-        c.come(json!([says("$8", ME, 4900), slack]));
-        assert_eq!(c.shown(&["$8"]), "unsure", "Slack itself isn't sure of it");
-        assert!(c.store.refusal("$8").unwrap().unwrap().1 && !c.store.refusal("$2").unwrap().unwrap().1);
         // It got there after all.
         c.come(json!([status("$3", 5000, "SUCCESS", &[]), status("$5", 5000, "SUCCESS", &[])]));
         assert_eq!(c.shown(&["$2", "$3", "$5"]), "failed, read, read");
@@ -733,7 +784,7 @@ mod tests {
             let chat = c.reader(true).read_chat("!c:x", 50, None, None, None).unwrap();
             chat["messages"].as_array().unwrap().iter().filter(|m| m["kind"] == "notice").map(|m| m["reply_to"]["id"].as_str().unwrap().to_string()).collect::<Vec<_>>()
         };
-        assert_eq!(lines(), ["$2", "$7", "$7", "$8"], "then the bridge's line isn't true any more");
+        assert_eq!(lines(), ["$2", "$7", "$7"], "then the bridge's line isn't true any more");
 
         // Not what the bridge says about a reaction to it, nor what anybody else writes.
         let c = Chat::new("whatsapp", &["@ada:x"], true);
@@ -743,11 +794,60 @@ mod tests {
         assert_eq!(c.shown(&["$1", "$2"]), "-, -");
     }
 
+    /// A bridge writes "was not" of what it never gave to its network, and then it is so. It
+    /// also writes it of a no that came after it had sent the message once more by itself.
+    #[test]
+    fn only_what_never_went_out_is_surely_not_sent() {
+        let never = ["not connected to Instagram", "You're not logged in (receiver login is not logged in)", "you're not logged in",
+            "Your phone was logged out from WhatsApp. Relogin to continue using the bridge.", "You have been logged out of Signal, please reconnect",
+            "Your Slack session was signed out, please log in again", "log in to Facebook again to send media", "media too large", "voice message too long",
+            "unsupported message type", "captions are not supported here", "this bridge does not support polls", "failed to convert message for Signal",
+            "failed to prepare message for LinkedIn", "failed to download media", "failed to reupload media", "only admins can send messages in this group",
+            "only community admins can send announcements", "you don't have permission to do that in this Signal group",
+            "you don't have access to this Slack channel", "this Slack channel is archived", "you don't have permission to do that on Slack", "rate limited by Slack"];
+        let maybe = ["rate limited by Signal, try again later", "recipient isn't registered on Signal", "not logged in to LinkedIn", "rate limited by LinkedIn",
+            "you don't have permission to do that on LinkedIn", "LinkedIn blocked the request", "LinkedIn rejected the request", "WhatsApp returned an error",
+            "WhatsApp rejected the message", "you don't have permission to do that on WhatsApp", "rate limited by WhatsApp", "logged out of Instagram",
+            "rejected by Facebook, if this keeps happening, check the Facebook website or app for a notice on your account", "rate limited by Facebook",
+            "unexpected error from Slack", "something that nobody has heard of"];
+        let c = Chat::new("signal", &["@ada:x"], true);
+        let all = || never.iter().map(|why| (why, "failed")).chain(maybe.iter().map(|why| (why, "unsure")));
+        for (i, (why, want)) in all().enumerate() {
+            let (id, ts) = (format!("${i}"), 2000 + 10 * i as i64);
+            c.come(json!([says(&id, ME, ts), status(&id, ts + 1, "FAIL_PERMANENT", &[]), line(&id, ts + 2, &format!("message was not bridged: {why}"))]));
+            assert_eq!(c.shown(&[id.as_str()]), want, "{why}");
+            assert_eq!(c.store.refusal(&id).unwrap(), Some((why.to_string(), want == "unsure")));
+        }
+        // All but Telegram's write a line in the next moment, and until then nobody knows.
+        for (network, want) in [("signal", "unsure"), ("telegram", "failed")] {
+            let c = Chat::new(network, &["@ada:x"], true);
+            c.come(json!([says("$1", ME, 2000), status("$1", 2001, "FAIL_PERMANENT", &[])]));
+            assert_eq!(c.got(), want, "{network}");
+        }
+    }
+
+    /// Your message arrived, your reaction to it or your vote in it didn't: that is still said,
+    /// in the chat, above the field you write in and to agents.
+    #[test]
+    fn what_became_of_a_reaction_is_still_said_below_a_message_that_arrived() {
+        let c = Chat::new("whatsapp", &["@ada:x"], true);
+        let thumb = json!({"type":"m.reaction","event_id":"$r","sender":ME,"origin_server_ts":at(3000),"content":{"m.relates_to":{"rel_type":"m.annotation","event_id":"$1","key":"👍"}}});
+        c.come(json!([says("$1", ME, 2000), line("$1", 2050, "message may not have been bridged: no response from WhatsApp"), status("$1", 2100, "SUCCESS", &[]),
+            thumb, line("$r", 3100, "reaction was not bridged: not connected to WhatsApp")]));
+        for window in [true, false] {
+            let chat = c.reader(window).read_chat("!c:x", 50, None, None, None).unwrap();
+            let lines: Vec<_> = chat["messages"].as_array().unwrap().iter().filter(|m| m["kind"] == "notice").map(|m| m["text"].as_str().unwrap()).collect();
+            assert_eq!(lines, ["⚠️ Your 👍 didn’t arrive: not connected to WhatsApp"], "{window}");
+        }
+        let over = c.reader(true).reactions_since("!c:x", 0, 0).unwrap();
+        assert!(over["failed"].to_string().contains("👍"), "{over}");
+    }
+
     /// What the network refused can be taken out of the chat, and nothing stays of it. What
     /// may have arrived can't: its bridge would delete it for everybody.
     #[test]
     fn only_what_nobody_had_is_taken_out() {
-        let c = Chat::new("whatsapp", &["@ada:x"], true);
+        let c = Chat::new("telegram", &["@ada:x"], true);
         let all = json!([says("$1", ME, 2000), status("$1", 2100, "FAIL_PERMANENT", &[]), says("$2", ME, 3000), status("$2", 3100, "FAIL_RETRIABLE", &[]),
             says("$3", ME, 4000), status("$3", 4100, "SUCCESS", &[]), says("$4", ME, 5000), says("$5", ME, 6000), status("$5", 6100, "FAIL_PERMANENT", &[]), status("$5", 6200, "SUCCESS", &[])]);
         c.come(all);
@@ -760,10 +860,11 @@ mod tests {
         let asked = asked.lock().unwrap().iter().map(|a| plain(a)).collect::<Vec<_>>();
         assert_eq!(asked, ["PUT /_matrix/client/v3/rooms/!c:x/redact/$1/$1-out HTTP/1.1"]);
 
-        let redacted = |of: &str| json!({"type":"m.room.redaction","event_id":format!("{of} out"),"sender":ME,"origin_server_ts":at(7000),"redacts":of,"content":{"redacts":of}});
         for of in ["$1", "$2", "$3", "$5"] {
-            c.come(json!([redacted(of)]));
+            c.come(json!([out_of_the_chat(of)]));
         }
+        // It is out, and only the answer was lost: then that is fine, and the server isn't asked.
+        take_out(&c.store, &client, ME, "!c:x", "$1").unwrap();
         let left = c.reader(true).read_chat("!c:x", 50, None, None, None).unwrap();
         let left: Vec<_> = left["messages"].as_array().unwrap().iter().map(|m| (m["id"].as_str().unwrap(), m["deleted"] == true)).collect();
         assert_eq!(left, [("$2", true), ("$3", true), ("$4", false), ("$5", true)]);
@@ -891,7 +992,7 @@ mod tests {
     /// nobody had got it. That something wasn't sent is.
     #[test]
     fn a_network_that_only_knows_sent_says_only_what_failed() {
-        for (network, direct, want) in [("slack", true, "-, failed, -"), ("telegram", false, "-, failed, -"), ("telegram", true, "sent, failed, waiting")] {
+        for (network, direct, want) in [("slack", true, "-, unsure, -"), ("telegram", false, "-, failed, -"), ("telegram", true, "sent, failed, waiting")] {
             let c = Chat::new(network, &["@ada:x"], direct);
             assert!(!c.keeps_room(), "{network}: its bridge hasn't told about any yet");
             c.come(json!([says("$1", ME, 2000), status("$1", 2100, "SUCCESS", &[]), says("$2", ME, 3000), status("$2", 3100, "FAIL_PERMANENT", &[]), says("$3", ME, 4000)]));

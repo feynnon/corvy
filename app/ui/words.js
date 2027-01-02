@@ -466,14 +466,23 @@ const REASONS = [
   [/too large/i, 'refused-large', true],
   [/(?<!took )too long/i, 'refused-long', true],
   [/permission to do that|only (community )?admins|have access to this|is archived/i, 'refused-closed', true],
-  [/not logged in|logged out|^log in to/i, 'refused-login'],
+  [/supported|not support/i, '', true],
+  [/not logged in|logged out|^log in to|relogin|log in again/i, 'refused-login'],
   [/not connected to/i, 'refused-offline'],
 ];
+// Only with one of these it is sure that the network hasn't got it, whatever the bridge says:
+// the same list, and why, as NEVER_WENT in marks.rs.
+const NEVER_WENT = [
+  'not connected to ', 're not logged in', 'relogin', 'log in again', 'logged out of signal', 'log in to facebook again',
+  'too large', 'too long', 'supported', 'not support', 'failed to convert ', 'failed to prepare ', 'failed to download media', 'failed to reupload media',
+  'only admins can ', 'only community admins can ', 'permission to do that in this signal group',
+  'access to this slack channel', 'this slack channel is archived', 'permission to do that on slack', 'rate limited by slack',
+];
 function refusal(text) {
-  const [, sure, because] = /^⚠️ Your message (was not|may not have been) bridged(?:: (.*))?$/s.exec(text || '') || [];
+  const [, sure, because = ''] = /^⚠️ Your message (was not|may not have been) bridged(?:: (.*))?$/s.exec(text || '') || [];
   if (!sure) return null;
   const [, known = '', lasts = false] = REASONS.find(([like]) => like.test(because)) || [];
-  return { sure: sure === 'was not' && because !== 'unexpected error from Slack', because, known, lasts }; // that one: NOT_SURE in marks.rs
+  return { sure: sure === 'was not' && NEVER_WENT.some((why) => because.toLowerCase().includes(why)), because, known, lasts };
 }
 // The same in the words of the window.
 function fromBridge(text) {

@@ -1207,7 +1207,7 @@ impl Store {
         }
         Ok(said.map(|said| {
             let why = said.split_once(": ").map(|(_, why)| why.trim().to_string()).unwrap_or_default();
-            (why, said.contains(" may not have ") || said.contains(crate::marks::NOT_SURE))
+            (why, !crate::marks::is_sure(&said))
         }))
     }
 

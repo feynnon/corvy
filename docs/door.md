@@ -92,7 +92,8 @@ or `no`. What happens later comes by itself, as `is` without `n`.
 | `refused` | The network didn't take it, possibly minutes after `sent`. |
 | `other` | |
 
-- **`unsure: true`**: it may have arrived all the same. Also with `gone`.
+- **`unsure: true`**: it may have arrived all the same. Also with `gone`, and with `refused` unless the
+  reason is one that the network's bridge finds before it gives the message away.
 - **`again`** says whether *try again* works for this one. If not, a new try is a new
   message with a new number. If nobody was there (`away`, `late`), trying one again sends all
   of this program in that chat that stand there for this reason, in their order. What the user

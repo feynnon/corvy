@@ -17,6 +17,7 @@ use crate::locks::locked_rooms;
 use crate::marks::{self, Marks};
 use crate::place;
 use crate::polls::{takes_votes, Poll};
+use crate::marks::LINE;
 use crate::store::{Space, Store, FAILED, NEWS_SQL, PRIVATE, WORK};
 use crate::voice::Way;
 
@@ -109,7 +110,8 @@ const BODY_SQL: &str = "COALESCE((SELECT x.body FROM events x WHERE x.replaces =
 
 /// Whether there is still something to it: a bridge's line that a message of the user's
 /// wasn't sent goes with that message when it is deleted, and when it arrived after all. One
-/// about the deletion itself answers that, not the message, and stays. And a message that the
+/// about the deletion itself answers that, not the message, and stays. So does one about your
+/// reaction to a message that arrived, or your vote in it. And a message that the
 /// network refused was never there for anybody else: deleted, it leaves nothing behind. Needs
 /// `events e`, and `owner` is the parameter with the owner.
 fn still_says(owner: &str) -> String {
@@ -117,7 +119,7 @@ fn still_says(owner: &str) -> String {
     format!(
         "NOT (e.redacted = 1 AND {nobody_had_it}) AND (e.kind != 'notice' OR NOT EXISTS (SELECT 1 FROM events n JOIN rooms b ON b.room_id = n.room_id AND b.bridge_bot = n.sender
            JOIN events f ON f.event_id = n.reply_to
-           WHERE n.event_id = COALESCE(e.replaces, e.event_id) AND n.body LIKE '{FAILED}%' AND (f.redacted = 1 OR {arrived}) AND f.sender = {owner}))"
+           WHERE n.event_id = COALESCE(e.replaces, e.event_id) AND n.body LIKE '{FAILED}%' AND (f.redacted = 1 OR (n.body LIKE '{LINE}' AND {arrived})) AND f.sender = {owner}))"
     )
 }
 
