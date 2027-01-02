@@ -94,7 +94,7 @@ function drawAtEnd(was) {
 // Into several chats at once, past their fields (forward.js): what is written or waits
 // there stays. `soon`: makes the cards of the files that go; Rust gets those after this,
 // and holds a place for them until then.
-// `to`: what it answers. True in the end if Rust has it all.
+// `to`: what it answers. In the end those that Rust doesn't have, as `hand` says it.
 function sendPast(chats, text, soon, to = null) {
   const at = Date.now(), failed = new Map(); // chat → why
   const all = chats.map((chat) => {
@@ -110,28 +110,28 @@ function sendPast(chats, text, soon, to = null) {
   draws(() => { if (chats.includes(here())) drawAtEnd(glide.from()); });
   draws(drawList);
   return Promise.all(all.map(({ chat, press, cards, place, outs, shown }) => {
-    const has = hand(chat, outs, null, true);
+    const left = hand(chat, outs, null, true);
     lookAgain(chat, shown);
-    return !cards.length ? has : passOn(chat, cards).then((files) => {
+    return !cards.length ? left : passOn(chat, cards).then((files) => {
       // Without what was taken back meanwhile.
       const stay = goingIn(chat).includes(place) ? place.shown : [];
       const goes = files.filter((f) => stay.some((o) => o.file?.of === f.of));
       files.filter((f) => !goes.includes(f)).forEach(detach);
-      if (!stay.length) return true;
+      if (!stay.length) return [];
       const now = inParts(press, at, stay.some((o) => o.text) ? text : '', goes, to);
       for (const o of stay) o.became = now.filter((n) => (o.file ? n.file?.of === o.file.of : n.text));
       return fill(chat, place, now);
     }, (e) => {
-      if (!goingIn(chat).includes(place)) return true;
+      if (!goingIn(chat).includes(place)) return [];
       giveUp(chat, place);
       redrawSent(chat);
       failed.set(chat, why(e));
       const reasons = [...failed.values()].filter((w, i, all) => all.findIndex((x) => x.text === w.text) === i);
       const where = (w) => chats.filter((c) => failed.get(c)?.text === w.text).map(titleOf).join(', ');
       notice(reasons.map((w) => words('not-sent-in', { chat: where(w), why: w })), true);
-      return false;
+      return [place];
     });
-  })).then((has) => has.every(Boolean));
+  })).then((left) => left.flat());
 }
 
 // The files that were still coming are here, or they never will be: then
@@ -153,10 +153,10 @@ function fill(chat, place, outs) {
   arrived.add(place.id);
   setGoing(chat, goingIn(chat).flatMap((o) => (o === place ? outs : [o])));
   if ([place, ...(place.shown || [])].includes(lastSent.get(chat))) lastSent.set(chat, outs.at(-1));
-  const has = hand(chat, outs, place.failed ? null : place.id, true); // Rust has none if it failed
+  const left = hand(chat, outs, place.failed ? null : place.id, true); // Rust has none if it failed
   lookAgain(chat, outs);
   redrawSent(chat);
-  return has;
+  return left;
 }
 // Nothing comes of it.
 function giveUp(chat, place) {
@@ -179,15 +179,15 @@ const inTurn = (cmd, args) => (lastOne = lastOne.catch(() => {}).then(() => invo
 
 const plainFile = ({ id, name, size, looks, picture, type, w, h, duration, words }) => ({ id, name, size, looks, picture, type, w, h, duration, words });
 // `stays`: it isn't what stood in the field, so that is still there. Else it is empty from
-// now on, in the same step (shelf.rs). True in the end if Rust has it.
+// now on, in the same step (shelf.rs). In the end those that Rust doesn't have, or not the
+// file of.
 function hand(chat, outs, instead = null, stays = false) {
   const parts = outs.map((o) => ({ id: o.id, at: o.at, text: o.text, reply_to: o.to?.id ?? null, file: o.file ? plainFile(o.file) : null, waits: !!o.waits }));
-  return inTurn('post', { chatId: chat, parts, instead, stays }).then((now) => { heard(now); return true; }, (e) => {
+  return inTurn('post', { chatId: chat, parts, instead, stays }).then(heard, (e) => {
     for (const o of outs) o.failed = String(e);
     failedIn(chat, outs[0]);
     redrawSent(chat);
-    return false;
-  });
+  }).then(() => outs.filter((o) => o.lost || (o.failed && !o.posted)));
 }
 
 // Rust says how things stand in a chat: everything it has there, and what has

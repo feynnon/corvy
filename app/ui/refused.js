@@ -65,7 +65,14 @@ const refused = (() => {
     const text = parts.filter((m) => !playable(m)).map((m) => m.text).filter(Boolean).join('\n'); // what was heard in a voice message isn't written
     hide(parts);
     sendPast([chat], text, () => files.map(forward.card), parts.find((m) => m.reply_to)?.reply_to)
-      .then((has) => (has ? parts.forEach((m) => leaves(chat, m, true)) : comesBack(chat, parts)));
+      .then((left) => {
+        if (!left.length) { for (const m of parts) leaves(chat, m, true); return; }
+        // One of the two is enough: with both of them tried again it would go twice.
+        const not = left.filter((o) => !o.posted && goingIn(chat).includes(o));
+        for (const o of not) giveUp(chat, o);
+        if (not.length && here() === chat) notice(words('not-sent-in', { chat: titleOf(chat), why: why(not[0].failed, '') }), true);
+        comesBack(chat, parts);
+      });
     $('reply').focus({ preventScroll: true });
   }
   function remove(parts) {
@@ -83,10 +90,11 @@ const refused = (() => {
     if (here() === chat) { allAnew(); redrawSent(chat); }
   }
   // `went`: the new one is on its way, so this one stays away, also if the server is there only
-  // later. Unless it arrived after all: then it stands there again, and says so.
+  // later. Unless it arrived after all: then it stands there again, and says so. Not in turn
+  // (outbox.js): the server may hang, and what you write next has to be at Rust at once.
   const LATER = 10e3;
   function leaves(chat, m, went) {
-    inTurn('take_out', { chatId: chat, messageId: m.id }).catch((e) => {
+    invoke('take_out', { chatId: chat, messageId: m.id }).catch((e) => {
       if (went && String(e) !== 'maybe-gone') { setTimeout(leaves, LATER, chat, m, went); return; }
       comesBack(chat, [m]);
       notice(e, true);

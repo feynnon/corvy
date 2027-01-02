@@ -4,11 +4,13 @@ import { join } from 'node:path';
 import { passes } from './files.mjs';
 import { server as outbox, withPosted } from './outbox.mjs';
 
-// `asked`: each message that was to go, and how many posts there had been by then; `no`: why it can't.
-const rust = { asked: [], no: null };
+// `asked`: each message that was to go, and how many posts there had been by then; `no`: why it can't;
+// `hangs`: there is no answer.
+const rust = { asked: [], no: null, hangs: false };
 export function refusing(cmd, args) {
   if (cmd !== 'take_out') return undefined;
   rust.asked.push([args.messageId, outbox.posts.length]);
+  if (rust.hangs) return new Promise(() => {});
   if (rust.no) throw rust.no;
   return {};
 }
@@ -129,18 +131,43 @@ export async function refusals({ page, check, out, sent, answers, chats, open, f
   await page.evaluate(() => window.calm());
 
   // Nothing can be written down: the old one is still there.
+  // Nothing is on its way any more. Lea's row may go down by that, and a click on what has just
+  // come below the pointer doesn't count (`aimed` in places.js).
+  const clear = async () => {
+    outbox.there.clear();
+    outbox.outs.clear();
+    await page.evaluate(() => { going.clear(); lastSent.clear(); return renderList(); });
+    await page.waitForTimeout(350);
+  };
+  await clear();
   rust.asked = [];
   shows([...talk.slice(0, 1), mine('$f8', 5, 'And bread', 'failed')]);
   await anew();
   outbox.hold = Promise.reject('disk I/O error');
   outbox.hold.catch(() => {});
   await click('$f8', 'Try again');
-  check((await comes(async () => (await stands()).startsWith('$f1 $f8 “Not sent. Try again Delete”'))) && !rust.asked.length, 'if nothing can be written down the old one is still there: ' + (await stands()));
+  const back = '$f1 $f8 “Not sent. Try again Delete”';
+  check((await comes(async () => (await stands()) === back)) && !rust.asked.length && (await page.locator('#notice').innerText()).includes('Lea Krause: Not sent.'), 'if nothing can be written down the old one is there again, and only that: ' + (await stands()) + (await page.locator('#notice').innerText()));
   outbox.hold = null;
-  await page.evaluate(() => { going.clear(); lastSent.clear(); });
+  await page.evaluate(() => $('notice').replaceChildren());
+
+  // The server hangs while the old one is to go: what you write next is at Rust all the same.
+  rust.hangs = true;
+  for (const [id, how] of [['$h1', 'Delete'], ['$h2', 'Try again']]) {
+    await clear();
+    shows([...talk.slice(0, 1), mine(id, 5, 'And cheese', 'failed')]);
+    await anew();
+    rust.asked = [];
+    await click(id, how);
+    const was = (await comes(() => rust.asked.length)) && outbox.posts.length;
+    await page.fill('#reply', 'And wine');
+    await page.keyboard.press('Enter');
+    check((await comes(() => outbox.posts.length > was)) && sent.at(-1).text === 'And wine', `the server hangs after ${how}: what you write next is at Rust all the same`);
+  }
+  rust.hangs = false;
+  await clear();
 
   // Pictures shared together of which one was refused: that one stands on its own, and goes with its file.
-  outbox.there.clear();
   const three = [1, 2, 3].map((i) => mine(`$s3${i}`, 3, '', i === 2 ? 'failed' : 'sent', { ...picture(`p${i}.png`), ts: Date.now() - 3 * MIN + i * 1000 }));
   shows([...talk.slice(0, 1), ...three, line('$bp', 2, '$s32', 'was not bridged: failed to upload')]);
   await anew();
@@ -159,9 +186,7 @@ export async function refusals({ page, check, out, sent, answers, chats, open, f
   check(now === '$f1 $s31 new', 'a picture goes again in the same moment, and the others are together: ' + now);
   check((await comes(() => rust.asked.length)) && sent.at(-1).file?.name === 'p2.png' && rust.asked[0].join() === `$s32,${outbox.posts.length}`, 'and the old one goes after its file is taken: ' + JSON.stringify([sent.at(-1), rust.asked, outbox.posts.length]));
 
-  outbox.there.clear();
-  outbox.outs.clear();
-  await page.evaluate(() => { going.clear(); lastSent.clear(); });
+  await clear();
   for (const key of Object.keys(lea)) if (!(key in was)) delete lea[key];
   Object.assign(lea, was);
   answers.delete(LEA);
