@@ -1254,6 +1254,19 @@ fn what_ran_from_an_app_before_goes_on() {
     goes_well("", &[&before[..], &[(Act::Open, &[("start mautrix-whatsapp", ThePowerGoes)]), (Act::Undo, &[])]].concat());
 }
 
+/// Everything ran from the app, then the scripts took it, and the next move was cut off while
+/// it wrote down the way back. What it said was still that of the first move. So
+/// `inbox setup --undo` went back to half of it: the index stopped for good, without a word.
+#[test]
+fn there_is_no_way_back_until_it_is_written_down() {
+    goes_well("", &[
+        (Act::Open, &[]),
+        (Act::Scripts, &[]),
+        (Act::Open, &[("move before-app/org.example.move.tuwunel.plist.new → before-app/org.example.move.tuwunel.plist", ItEnds)]),
+        (Act::Undo, &[]),
+    ]);
+}
+
 /// The app went to the Trash, and everything stopped after two minutes. When it was
 /// there again, `inbox setup` started the server and the indexer, but no network that
 /// had been running, and nobody said so.
