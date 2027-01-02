@@ -111,7 +111,7 @@ second=$!
 third=$!
 within 300 "then the bridges get their new line, and one that doesn't run with it gets the old one back" settled "runs refused"
 kill $third $second; wait $third $second 2>/dev/null || true
-is "… while others were at it too" "yes" "$(grep -q "is being set up already" "$home/third.log" && echo yes)"
+is "… while somebody else set up, who had to wait and wasn't sent away" "" "$(grep "is being set up already" "$home/third.log" | sort -u)"
 "$inbox" setup 2>/dev/null
 within 30 "… and runs" curl -fsS -o /dev/null -w '' "http://127.0.0.1:$(sed -n 's/^ *port: //p' "$data/bridges/signal/config.yaml" | head -1)/_matrix/mau/live"
 is "… each config is as it was but for this line" "$configs" "$(cat "$data/bridges/whatsapp/config.yaml"; sed 's/message_status_events: false/message_status_events: true/' "$data/bridges/signal/config.yaml")"
@@ -156,6 +156,21 @@ cp "$app"/Contents/Helpers/* "$data/bin/"
 is "from source: only the bridge that was asked for" "index mautrix-whatsapp tuwunel" "$(services)"
 uses() { grep -hc "<string>$1" "$home"/agents/*.plist | paste -sd+ - | bc; }
 is "from source: run from the data folder" 3 "$(uses "$data/bin/")"
+# … and updated: nobody looks there afterwards but setting up itself.
+two=("$data/bridges/whatsapp")
+line() { sed -i '' "s/message_status_events: .*/message_status_events: $1/" "$two/config.yaml"; }
+is "from source: the bridge says what became of a message, and that is known" "true runs" "$(tells) $(noted)"
+line false; rm -f "$two/status-events.json"
+"$data/bin/inbox" setup 2>/dev/null
+is "… also in one from before, once it has been set up again" "true runs" "$(tells) $(noted)"
+line false; "$data/bin/inbox" setup 2>/dev/null
+is "… and what the user writes stays" "false runs" "$(tells) $(noted)"
+rm -f "$two/status-events.json"
+mv "$data/bin/mautrix-whatsapp" "$home/mautrix-whatsapp"
+sed "s/mautrix-signal/mautrix-whatsapp/" "$home/broken" > "$data/bin/mautrix-whatsapp"; chmod +x "$data/bin/mautrix-whatsapp"
+"$data/bin/inbox" setup 2>/dev/null
+is "… one that doesn't run with it gets the old line back" "false refused" "$(tells) $(noted)"
+mv "$home/mautrix-whatsapp" "$data/bin/mautrix-whatsapp"; line true
 conf="$(cat "$data/bridges/whatsapp/config.yaml" "$secrets/owner.json" | shasum)"
 "$inbox" setup 2>/dev/null
 is "moved to the app: the same services" "index mautrix-whatsapp tuwunel" "$(services)"

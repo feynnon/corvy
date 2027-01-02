@@ -15,6 +15,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::Mutex;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::config::{self, Owner, BRIDGES};
@@ -248,6 +249,8 @@ pub fn run(start: &[&str], say: &dyn Fn(Step)) -> Result<()> {
     can_run()?;
     private_folders()?;
     let _alone = alone()?;
+    // Whoever it waited for may have deleted them.
+    private_folders()?;
     run_alone(start, say)
 }
 
@@ -346,10 +349,24 @@ fn not_from_elsewhere() -> Result<()> {
     }
 }
 
-/// One at a time.
+/// One at a time. After an update the indexer has each bridge start once more, which
+/// takes 15 seconds, or a minute and a half if it doesn't run then (status.rs): whoever
+/// wants something meanwhile waits for it.
 fn alone() -> Result<fs::File> {
-    let lock = fs::File::create(config::data_dir().join("setup.lock"))?;
-    lock.try_lock().map_err(|_| anyhow!("Corvy is being set up already"))?;
+    alone_within(&config::data_dir(), 120)
+}
+
+/// For what has time and comes back.
+fn alone_now() -> Result<fs::File> {
+    alone_within(&config::data_dir(), 0)
+}
+
+fn alone_within(data: &Path, seconds: u64) -> Result<fs::File> {
+    let lock = fs::File::create(data.join("setup.lock"))?;
+    let is_mine = || lock.try_lock().is_ok();
+    if !is_mine() && (seconds == 0 || wait(seconds, is_mine).is_err()) {
+        bail!("Corvy is being set up already");
+    }
     takeover::no_way_back();
     Ok(lock)
 }
@@ -431,6 +448,8 @@ fn set_up(start: &[&str], say: &dyn Fn(Step)) -> Result<()> {
     all = all.and(service(INDEX, &["index"], &data).map(drop));
     if with_app {
         all = all.and(link_program());
+    } else {
+        status::look_at_all();
     }
     all
 }
@@ -809,7 +828,9 @@ pub fn private_folders() -> Result<()> {
 /// Whole or not at all, also if the power goes, and never readable for others
 /// in between.
 fn write_file(path: &Path, text: &str, mode: u32) -> Result<()> {
-    Ok(fs::rename(write_beside(path, text, mode)?, path)?)
+    let tmp = write_beside(path, text, mode)?;
+    // It may have keys in it: it doesn't stay.
+    fs::rename(&tmp, path).inspect_err(|_| drop(fs::remove_file(&tmp))).with_context(|| format!("{} can't be written", path.display()))
 }
 
 /// The same for a file that is there: who may read it stays as it is.
@@ -1084,7 +1105,7 @@ fn is_gone(app: &Path) -> bool {
 /// them; without this, a deleted Corvy would go on working in the background.
 pub fn watch_app() {
     let Some(app) = config::app_bundle() else { return };
-    std::thread::spawn(|| {
+    thread::spawn(|| {
         update::look();
         status::tell_all();
     });
@@ -1112,7 +1133,7 @@ fn watch(app: &Path, every: Duration, patience: u32) {
         missing = if is_gone(app) && !unplugged { missing + 1 } else { 0 };
         if missing >= patience {
             // Perhaps the app is being set up in its new place at this moment.
-            let Ok(_alone) = alone() else { continue };
+            let Ok(_alone) = alone_now() else { continue };
             eprintln!("{} is gone; stopping", app.display());
             if let Err(e) = remove(|program| program.starts_with(app)) {
                 eprintln!("could not stop: {e:#}");
@@ -1237,6 +1258,30 @@ mod tests {
         let ends: Vec<_> = (0..11).flat_map(|n| [(n * 11 + 1, n + 7), (n * 11 + 2, 0)]).collect();
         assert!(!after(&ends), "it ends again and again");
         assert!(!after(&ends[..ends.len() - 1]), "… also at a moment when it runs");
+    }
+
+    #[test]
+    fn what_cant_be_written_leaves_nothing_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let conf = dir.path().join("config.yaml");
+        fs::create_dir_all(conf.join("something")).unwrap();
+        assert!(write_file(&conf, "key", 0o600).is_err());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn who_sets_up_waits_for_whoever_is_at_it() {
+        let data = tempfile::tempdir().unwrap();
+        let held = alone_within(data.path(), 0).unwrap();
+        assert!(alone_within(data.path(), 0).is_err());
+        assert!(alone_within(data.path(), 1).is_err(), "not for ever");
+        thread::scope(|t| {
+            let waits = t.spawn(|| alone_within(data.path(), 60).map(drop));
+            thread::sleep(Duration::from_millis(600));
+            assert!(!waits.is_finished());
+            drop(held);
+            waits.join().unwrap().unwrap();
+        });
     }
 
     #[test]

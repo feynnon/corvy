@@ -69,6 +69,8 @@ Corvy.app/Contents
   is the user's; or *refused*, by which app: a bridge that doesn't keep running with the line
   gets the old one back, and only another version of the app tries again. On a full disk or
   while a bridge doesn't run nothing is touched, and it looks again an hour later.
+  Who sets up, goes back or uninstalls meanwhile waits for it, two minutes at most. From
+  source there is no such indexer: there `inbox setup` looks itself whether they run.
 - **After an update** the indexer, started from the new version, looks once whether
   every service runs with it and notes in `app.json` which don't; the window says so,
   and looks again each time it is opened (`setup/update.rs`). There is no way back to
@@ -90,7 +92,8 @@ Corvy.app/Contents
     a message, and WhatsApp's no longer asks the phone for each old file while it copies
     chats.
   - `before-app` in the data folder keeps the way back: the launchd files, the
-    `inbox` and those configs of before, and a copy of the databases, each made
+    `inbox`, the lines of those configs that it changes (`.lines`; never a whole one,
+    there are keys in a bridge's), and a copy of the databases, each made
     while its service is stopped (a clone on APFS, so without space or waiting). The
     copy is readable for the user only and is deleted after 14 days. The window says
     nothing about it, nor about the move itself: nobody has to do anything.

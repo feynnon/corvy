@@ -54,6 +54,8 @@ matrix PUT "rooms/$other/redact/$heart/1" '{}' >/dev/null
 within 60 "… and one can be taken back" read_as "$given" "🐝"
 is "… agents find inbox where it was" "$mine/Contents/Helpers/inbox" "$(readlink "$data/bin/inbox")"
 is "… there is a copy of everything from before, for nobody else" "700 700 ${networks[*]} $room" "$(stat -f %Lp "$data/before-app" "$kept" | xargs) $(for n in "${networks[@]}"; do sql "$kept/bridges/$n/bridge.db" "SELECT value FROM kv_store WHERE key = 'made-up login'"; done | xargs) $(sql "$kept/index.sqlite" "SELECT room_id FROM places")"
+nothing_with_keys() { [[ -z "$(ls "$data"/before-app/*.config 2>/dev/null)" ]] && ! grep -qf <(cat "$secrets"/provisioning-*) "$data"/before-app/*.lines; }
+is "… of their configs only the lines that have changed, no key" "true yes" "$(jq -r '.[0][1][0]' "$data/before-app/mautrix-signal.lines" | sed 's/.*: //') $(nothing_with_keys && echo yes)"
 is "… but not of the maps" "agent-access.json appservices bridges index.sqlite settings.json tuwunel" "$(ls "$kept" | grep -v 'sqlite-' | xargs)"
 is "… and the window says nothing about all that" "" "$(said)"
 before="$(pids)"
@@ -87,11 +89,16 @@ is "… the app leaves it like that" "$before" "$(pids)"
 is "… it says that there is nothing to go back to" yes "$({ inbox setup --undo 2>&1 || true; } | grep -q "no installation from before" && echo yes)"
 inbox setup 2>/dev/null
 is "asked to, it takes over again" "$all 7" "$(services) $(from "$mine/")"
-# Two weeks later.
+within 180 "… and it knows again that the bridges run with their new line" noted
+# Two weeks later. The first versions of the app kept the configs as a whole.
+for n in "${networks[@]}"; do
+  sed 's/message_status_events: true/message_status_events: false/; s/auto_request_media: false/auto_request_media: true/' "$data/bridges/$n/config.yaml" > "$data/before-app/mautrix-$n.config"
+  rm "$data/before-app/mautrix-$n.lines"
+done
 jq '.at -= 15 * 86400' "$data/before-app/stage.json" > "$top/stage" && cp "$top/stage" "$data/before-app/stage.json"
 [[ -d "$kept" ]] || fail "there is no copy"
 open_app 10
-is "after two weeks the copy is deleted" "" "$(ls -d "$kept" 2>/dev/null || true)"
+is "after two weeks the copy is deleted, and any key with it" " yes" "$(ls -d "$kept" 2>/dev/null || true) $(nothing_with_keys && echo yes)"
 within 30 "… and everything runs" all_up
 inbox setup --undo >/dev/null
 as_before "there is a way back all the same"

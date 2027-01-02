@@ -155,15 +155,25 @@ fn dir(bridge: &str) -> PathBuf {
 }
 
 /// For setting up, which starts the bridge (again) itself, with setup.lock held. True if
-/// it has to. The indexer looks afterwards whether it runs.
+/// it has to. Whether it runs is looked at afterwards, by the indexer or `look_at_all`.
 pub(super) fn ask(bridge: &str) -> Result<bool> {
     put(&dir(bridge), &this_app(), &process(&bridge_service(bridge)).unwrap_or_default())
 }
 
-/// The config of a service from before is back.
-pub(super) fn forget(service: &str) {
-    for bridge in BRIDGES.into_iter().filter(|b| bridge_service(b) == service) {
-        let _ = fs::remove_file(note(&dir(bridge)));
+/// The config in this folder goes back to how it was before the line.
+pub(super) fn forget(dir: &Path) -> Result<()> {
+    match fs::remove_file(note(dir)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e).with_context(|| format!("{} can't be deleted", note(dir).display())),
+        _ => Ok(()),
+    }
+}
+
+/// For setting up without an app, with setup.lock held: no indexer looks afterwards.
+pub(super) fn look_at_all() {
+    for bridge in BRIDGES.into_iter().filter(|b| plist_path(&bridge_service(b)).exists() && program(&bridge_service(b)).exists()) {
+        if let Err(e) = tell(&Service(bridge_service(bridge)), &dir(bridge), &this_app()) {
+            eprintln!("{bridge} doesn't say yet how far messages got: {e:#}");
+        }
     }
 }
 
@@ -180,8 +190,8 @@ pub(super) fn tell_all() {
                 return false;
             }
             // Whoever waits to connect an account gets their turn.
-            std::thread::sleep(Duration::from_secs(1));
-            let (Ok(_alone), Ok(_nobody)) = (alone(), nobody_connects()) else {
+            thread::sleep(Duration::from_secs(1));
+            let (Ok(_alone), Ok(_nobody)) = (alone_now(), nobody_connects()) else {
                 busy = true;
                 return true;
             };
@@ -196,7 +206,7 @@ pub(super) fn tell_all() {
         if left.is_empty() {
             return;
         }
-        std::thread::sleep(Duration::from_secs(if busy { 10 } else { 3600 }));
+        thread::sleep(Duration::from_secs(if busy { 10 } else { 3600 }));
     }
 }
 

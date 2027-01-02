@@ -5,6 +5,8 @@
 //! What this changes is kept in `before-app` in the data folder:
 //! - the launchd files of the services and the `inbox` built from source (the
 //!   other programs stay in `bin`),
+//! - which lines of their configs the app has changed, and nothing else of them: there
+//!   are keys in a bridge's,
 //! - `data`, a copy of the chats, logins and the index, each made between the
 //!   old program's end and the new one's start. On APFS it takes no space at
 //!   first. It is deleted after COPY_KEPT.
@@ -199,7 +201,12 @@ fn kept_plist(service: &str) -> PathBuf {
     kept().join(format!("{}.plist", config::label(service)))
 }
 
-/// A config that `renew_config` may change.
+/// What the app has changed in a service's config.
+fn kept_lines(service: &str) -> PathBuf {
+    kept().join(format!("{service}.lines"))
+}
+
+/// The whole of it, as the first versions of the app kept it.
 fn kept_config(service: &str) -> PathBuf {
     kept().join(format!("{service}.config"))
 }
@@ -394,13 +401,18 @@ pub fn copy_from_before() -> Option<(PathBuf, i64)> {
 
 /// It holds chats, so it doesn't stay for good.
 pub(super) fn clear_old_copy() {
+    if every_service().iter().any(|s| kept_config(s).exists())
+        && let Ok(_alone) = alone_now()
+    {
+        every_service().iter().for_each(|s| keep_only_lines(s));
+    }
     // Not as long as the server doesn't run: perhaps no other data can be opened.
     let runs = |r: &Record| r.only_on && r.answered || matches!(r.stage, Stage::Moved | Stage::Back);
     let old = || Record::load().is_some_and(|r| runs(&r) && is_past(r.at, COPY_KEPT));
     if !old() || !copy().exists() && !replaced().exists() {
         return;
     }
-    let Ok(_alone) = alone() else { return };
+    let Ok(_alone) = alone_now() else { return };
     if old() {
         delete(&[copy(), copy_again(), replaced()]);
     }
@@ -659,7 +671,9 @@ fn begin() -> Result<Record> {
     if services().iter().all(|s| installed_program(s).is_none_or(|p| config::bundle_of(&p).is_none())) {
         // Nothing runs from the app: what is kept from an earlier time is over.
         for s in every_service() {
-            let _ = fs::remove_file(kept_plist(&s));
+            for file in [kept_plist(&s), kept_lines(&s), kept_config(&s)] {
+                let _ = fs::remove_file(file);
+            }
         }
         if link.symlink_metadata().is_ok_and(|m| !m.is_symlink()) {
             let _ = fs::remove_file(kept().join("inbox"));
@@ -668,8 +682,8 @@ fn begin() -> Result<Record> {
     // Never one that names a program in an app: that is no way back.
     for s in services().iter().filter(|s| runs_from_source(s)) {
         write_file(&kept_plist(s), &fs::read_to_string(plist_path(s))?, 0o644)?;
-        if let Some((conf, _)) = renewal(s).filter(|(f, _)| f.exists()) {
-            write_file(&kept_config(s), &fs::read_to_string(conf)?, 0o600)?;
+        if let Some((conf, renewed)) = renewal(s).filter(|(f, _)| f.exists()) {
+            keep_lines(s, &fs::read_to_string(conf)?, renewed)?;
         }
     }
     let made = BRIDGES.into_iter().flat_map(parts).filter(|p| !p.exists()).collect();
@@ -844,17 +858,78 @@ fn keeps_ending(why: &anyhow::Error) -> bool {
     why.downcast_ref::<NoAnswer>().is_some_and(|n| !n.lives)
 }
 
-/// Unless somebody has changed it since. If that fails, it runs with the app's as well.
+/// Lines of a config from before, and those that the app has put in their place.
+type Changed = Vec<(Vec<String>, Vec<String>)>;
+
+fn changed(before: &str, after: &str) -> Changed {
+    let (before, after): (Vec<&str>, Vec<&str>) = (before.lines().collect(), after.lines().collect());
+    let own = |lines: &[&str]| lines.iter().map(|l| l.to_string()).collect();
+    if before.len() == after.len() {
+        return before.iter().zip(&after).filter(|(b, a)| b != a).map(|(b, a)| (own(&[b]), own(&[a]))).collect();
+    }
+    let same = before.iter().zip(&after).take_while(|(b, a)| b == a).count();
+    let (b, a) = (&before[same..], &after[same..]);
+    let end = b.iter().rev().zip(a.iter().rev()).take_while(|(b, a)| b == a).count();
+    vec![(own(&b[..b.len() - end]), own(&a[..a.len() - end]))]
+}
+
+/// A config with its lines from before. What somebody else has written there since stays.
+fn with_lines_of_before(now: &str, changed: &Changed) -> String {
+    let (mut lines, mut text): (Vec<&str>, _) = (now.lines().collect(), now.to_string());
+    for (before, after) in changed.iter().filter(|(_, after)| !after.is_empty()) {
+        if let Some(at) = lines.windows(after.len()).position(|w| w == after) {
+            lines.splice(at..at + after.len(), before.iter().map(String::as_str));
+            text = lines.join("\n") + "\n";
+        }
+    }
+    text
+}
+
+fn what_the_app_changes(before: &str, renewed: fn(&str) -> String) -> Changed {
+    changed(before, &status::with_status(&renewed(before)))
+}
+
+fn keep_lines(service: &str, before: &str, renewed: fn(&str) -> String) -> Result<()> {
+    write_file(&kept_lines(service), &serde_json::to_string_pretty(&what_the_app_changes(before, renewed))?, 0o600)
+}
+
+/// Of a config that an older version has kept as a whole.
+fn keep_only_lines(service: &str) {
+    let (Some((_, renewed)), Ok(before)) = (renewal(service), fs::read_to_string(kept_config(service))) else { return };
+    match keep_lines(service, &before, renewed) {
+        Ok(()) => delete_file(&kept_config(service)),
+        Err(e) => eprintln!("{e:#}"),
+    }
+}
+
+fn delete_file(file: &Path) {
+    if let Err(e) = fs::remove_file(file) {
+        eprintln!("{} can't be deleted: {e}", file.display());
+    }
+}
+
+/// If that fails, it runs with the app's as well.
 fn put_back_config(service: &str) {
-    let (Some((conf, renewed)), Ok(before)) = (renewal(service), fs::read_to_string(kept_config(service))) else { return };
-    let ours = |now: &str| now != before && status::with_status(now) == status::with_status(&renewed(&before));
-    if !fs::read_to_string(&conf).is_ok_and(|now| ours(&now)) {
-        return;
+    keep_only_lines(service);
+    let Some((conf, _)) = renewal(service) else { return };
+    let (Ok(now), Ok(kept)) = (fs::read_to_string(&conf), fs::read_to_string(kept_lines(service))) else { return };
+    let Ok(changed) = serde_json::from_str(&kept) else { return };
+    if let Err(e) = put_back_lines(&conf, &now, &changed) {
+        eprintln!("{} can't be put back: {e:#}", conf.display());
     }
-    match rewrite(&conf, &before) {
-        Ok(()) => status::forget(service),
-        Err(e) => eprintln!("{} can't be put back: {e:#}", conf.display()),
+}
+
+fn put_back_lines(conf: &Path, now: &str, changed: &Changed) -> Result<()> {
+    let before = with_lines_of_before(now, changed);
+    if before == now {
+        return Ok(());
     }
+    if status::with_status(now) == now && status::with_status(&before) != before {
+        // First: if this is cut off in between, the app puts the line there again. With the
+        // note still there it would take it for the user's that it is gone.
+        status::forget(conf.parent().context("no folder")?)?;
+    }
+    rewrite(conf, &before)
 }
 
 /// True if it was started (again).
@@ -930,6 +1005,59 @@ pub fn undo() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const KEY: &str = "made-up-key-5f2c";
+
+    /// What is kept of a config is only what has changed, and with that it is as it was.
+    #[test]
+    fn of_a_config_only_the_changed_lines_are_kept() {
+        let common = include_str!("../../../../config/bridge-common.yaml.in").replace("@PROVISIONING_SECRET@", KEY).replace("message_status_events: true", "message_status_events: false");
+        let whatsapp = include_str!("../../../../config/network-whatsapp.yaml").replace("auto_request_media: false", "auto_request_media: true") + &common;
+        let signal = include_str!("../../../../config/network-signal.yaml").to_string() + &common;
+        let server = SERVER_CONFIG.lines().filter(|l| !l.contains("max_request_size")).collect::<Vec<_>>().join("\n") + "\n";
+        let older = server.replace("[global.http]\n", "");
+        let same: fn(&str) -> String = |conf| conf.into();
+        for (before, renewed, lines) in [(&whatsapp, without_requests as fn(&str) -> String, 2), (&signal, same, 1), (&server, with_limit, 1), (&older, with_limit, 1)] {
+            let after = status::with_status(&renewed(before));
+            assert_ne!(*before, after);
+            let changed = what_the_app_changes(before, renewed);
+            assert_eq!(changed.len(), lines);
+            let kept = serde_json::to_string(&changed).unwrap();
+            assert!(kept.len() < 250 && !kept.contains(KEY), "{kept}");
+            assert_eq!(with_lines_of_before(&after, &changed), *before);
+            assert_eq!(with_lines_of_before(before, &changed), *before, "it was never changed, or is back already");
+            // Somebody has written something into it since.
+            let theirs = |conf: &str| format!("# mine\n{conf}# and mine\n");
+            assert_eq!(with_lines_of_before(&theirs(&after), &changed), theirs(before));
+        }
+    }
+
+    /// The note that a bridge ran with its new line goes before the line does, so that it
+    /// gets the line again whatever cuts this off.
+    #[test]
+    fn a_config_goes_back_without_a_note_that_says_otherwise() {
+        let dir = tempfile::tempdir().unwrap();
+        let (conf, note) = (dir.path().join("config.yaml"), dir.path().join("status-events.json"));
+        let (before, after) = ("    message_status_events: false\nkey: x\n", "    message_status_events: true\nkey: x\n");
+        let changed = changed(before, after);
+        write_file(&conf, after, 0o600).unwrap();
+        // It can't go: then nothing does.
+        fs::create_dir_all(note.join("something")).unwrap();
+        assert!(put_back_lines(&conf, after, &changed).is_err());
+        assert_eq!(fs::read_to_string(&conf).unwrap(), after);
+        fs::remove_dir_all(&note).unwrap();
+
+        write_file(&note, "\"runs\"", 0o600).unwrap();
+        put_back_lines(&conf, after, &changed).unwrap();
+        assert_eq!((fs::read_to_string(&conf).unwrap().as_str(), note.exists()), (before, false));
+        assert_eq!(conf.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        // The user had turned it off in the meantime: that is still known.
+        write_file(&note, "\"runs\"", 0o600).unwrap();
+        let another = ("x: 1\n", "x: 2\n");
+        let both = super::changed(&(before.to_string() + another.0), &(after.to_string() + another.1));
+        put_back_lines(&conf, &(before.to_string() + another.1), &both).unwrap();
+        assert_eq!((fs::read_to_string(&conf).unwrap(), note.exists()), (before.to_string() + another.0, true));
+    }
 
     #[test]
     fn versions_compare_as_numbers() {

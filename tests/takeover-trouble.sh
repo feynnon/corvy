@@ -742,11 +742,13 @@ removed_meanwhile() {
   local setup
   env "${moved[@]}" "$programs/inbox" setup 2>/dev/null & setup=$!
   moves_to mautrix-whatsapp "$mine/"
-  refused "Corvy is being set up already" inbox uninstall --services
-  refused "Corvy is being set up already" inbox uninstall --everything
+  inbox uninstall --services || fail "it was sent away"
+  # Nothing was taken away under it: it ended well, and only then it was this one's turn.
   wait $setup || fail "the setup failed"
-  is "it goes on undisturbed" "$all 7" "$(services) $(from "$mine/")"
-  within 30 "… and they run" all_up
+  is "it waits until that is done" moved "$(stage)"
+  within 20 "… and then they are gone" bash -c "! launchctl list | grep -q '$labels'"
+  inbox setup "${networks[@]}" 2>/dev/null
+  within 30 "set up again, all run" all_up
   nothing_lost
 }
 
