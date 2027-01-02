@@ -1,18 +1,22 @@
 # Every order of the takeover
 
-Date: 2026-12-31, continued on 2027-01-02. Task: when the app takes over an installation from source, or goes back (`setup.rs`,
-`setup/takeover.rs`), it promises that no login and no message is lost, whatever comes in between. `tests/takeover-trouble.sh`
-goes through 36 cases that somebody thought of, with real programs, in hours. Go through all orders of a few starts, over the
-code itself and not a model of it, with a crash or a power cut after each step, and repair what turns up. The other half of
-the task was [sending](2026-12-31-every-order.md).
+Date: 2026-12-31, continued on 2027-01-02. Task: when the app takes over an installation from source, or goes
+back (`setup.rs`, `setup/takeover.rs`), it promises that no login and no message is lost, whatever comes in
+between. `tests/takeover-trouble.sh` goes through 36 cases that somebody thought of, with real programs, in
+hours. Go through all orders of a few starts, over the code itself and not a model of it, with a crash or a
+power cut after each step, and repair what turns up. The other half of the task was
+[sending](2026-12-31-every-order.md).
 
-**Result:** thirty-three mistakes, two of which could have cost all chats. Nine of them were found by somebody who read the code
-after the first nineteen were repaired. They showed what the made-up Mac and its rules lacked; with that put right it found
-the gravest four itself, and four more. A second reading found one more hole in one of the repairs. Each is repaired, with the shortest order that shows it as a test. But for
-no. 8 and 9 they take a disk that is full, a power cut, a broken version of the app or several of these, so on a
-Mac where all is well the takeover did already what it should. The merge gate goes through ten plans, 2,555 starts, cut off at
-540 places, and 100 cases at random. That takes ten and a half seconds, and up to 17 while
-the Mac is busy with other builds.
+**Result:** thirty-six mistakes, two of which could have cost all chats. Nine of them were found by somebody who
+read the code after the first nineteen were repaired. They showed what the made-up Mac and its rules lacked;
+with that put right it found the gravest four itself, and four more. A second reading found one more hole in one
+of the repairs. The last three turned up when two pieces of work met: this one, and that a bridge sends what it
+has before Corvy ends it (`setup/last_words.rs`). Each is repaired, with the shortest order that shows it as a
+test. But for no. 8 and 9 they take a disk that is full, a power cut, a broken version of the app or several of
+these, so on a Mac where all is well the takeover did already what it should.
+
+The merge gate goes through eleven plans, 3,315 starts, cut off at 766 places, and 100 cases at random.
+That takes 16 to 21 seconds while the Mac is busy with other builds (a load of 28 to 36 on ten cores).
 
 ## What must hold
 
@@ -21,23 +25,28 @@ Looked at in every step:
 1. The data of a service is only copied, moved or deleted while launchd doesn't have it.
 2. A bridge never runs with an older state of its login than it last had. A server never runs with fewer messages than have
    come, nor without knowing its bridges. That counts for what launchd starts by itself and what the indexer starts, too.
-3. Another app's server never gets the data while nobody has a second copy of it. The last copy with the newest messages is never deleted, written over or given to a server that spoils it, nor the last
-   one that a server opens.
+3. Another app's server never gets the data while nobody has a second copy of it. The last copy with the newest
+   messages is never deleted, written over or given to a server that spoils it, nor the last one that a server
+   opens.
 4. Nothing moves unless all services ran before. Nobody is interrupted who connects an account, unless Corvy is deleted or
    somebody types `inbox setup` for the programs from source.
+5. Corvy ends no bridge that still has something to send, unless it has had its 30 seconds. While Corvy waits
+   for that, and until the bridge has ended, it gets nothing new.
 
 And before the next start, and after the window was opened:
 
-5. What `stage.json` says is so: "moved" and "back" only if all services run from there, `answered` only if the server of this
+6. What `stage.json` says is so: "moved" and "back" only if all services run from there, `answered` only if the server of this
    very app has. Once it says "moved", the copy from before the app has everything, or there is none; and after two weeks no
    chat is left in `before-app`.
-6. All services run from one side. Or the window names the one that doesn't, and then there is no side from which all would
+7. All services run from one side. Or the window names the one that doesn't, and then there is no side from which all would
    run. *But:* once an old program has failed, it stays with the app, and after `--undo` with the programs from before. And if
    the server from before runs, it doesn't leave that for one that hasn't run yet, before there is another version of the app.
    Nor does it stay with a server that ends again and again and has never run, if the one from before would. "Nothing is lost"
    is said only if it is so.
-7. After `--undo` nothing goes to the app by itself. Once Corvy is deleted, nothing runs.
-8. When the window is opened again and again, it comes to rest after eight times at most.
+8. After `--undo` nothing goes to the app by itself. Once Corvy is deleted, nothing runs.
+9. Each bridge runs with the line that has it report what went out (`setup/status.rs`), or Corvy knows that it
+   doesn't. Once everything is as before the app, so are the configs.
+10. When the window is opened again and again, it comes to rest after eight times at most.
 
 ## How
 
@@ -51,12 +60,15 @@ And before the next start, and after the window was opened:
   are and which number a process has make no difference.
 - `every_move.rs` has what may be done: open the window, `inbox setup`, `--undo`, another version of the app, in its place or
   in the other Applications folder, the scripts once more, connecting one more network, more than two weeks, deleting Corvy,
-  the app into the Trash. And what may get in the way, after any step: a full disk, for good or for one file, or one that is only nearly full; a file that
+  the app into the Trash, the indexer's look at its start (`look`). And what may get in the way, after any step: a full disk, for good or for one file, or one that is only nearly full; a file that
   can't be moved; macOS doesn't start services, or none of the app's; no program can be started, for good or once;
   `launchctl` answers something else once; a service ends; somebody connects an account; a second Corvy does something at the
   same time.
 - Between two starts the indexer does what it does in the app, with its own code: it sees another version and has that
-  started, sees that the app is gone, or looks whether everything runs and the copy may go.
+  started, sees that the app is gone, or looks whether everything runs and the copy may go, and writes the line for
+  the bridges that don't have it yet.
+- Somebody always writes in the very moment in which Corvy wants to end a bridge. That takes the bridge two seconds
+  to send, or twenty (`slow`), or it never does (`stuck`).
 - The programs of each version are fine, or end always, or once, or after they have answered (`brief`), or never answer, or
   late; a server writes its data in a new way that older ones don't open, or makes it useless.
 - Cases at random have up to six starts of these, from fixed numbers. One that goes wrong is made as short as it gets, and
@@ -96,7 +108,6 @@ version B into the other Applications folder, `scripts` runs them once more.
 | 17 | The app was replaced before the move was done. The next one's server needs a second copy first; when that couldn't be made, or the Mac started again meanwhile, the server started "as before", but by then that was the next one's. If it spoils the store, the messages since the first copy are gone | an update that spoils the store, before the move is done, and a full disk or a power cut |
 | 18 | **Everything began empty.** The power went while the store was set aside for the copy. The app went to the Trash, and `inbox setup` of the scripts made a new server instead of putting the store back. The chats were still there, in `before-app` | a server that spoils the store, a power cut between two renames, and deleting the app |
 | 19 | The app went to the Trash and came back. When the window started everything again, WhatsApp couldn't be started. It said so once; the next start took WhatsApp for a network that was never there, and nobody said that nothing arrives | a disk that is full for a moment |
-
 | 20 | **The copy from before the app was without the chats.** The power went while it was made, between the list of the bridges and the store. The next start took it for whole. Who went back by hand later would have found nothing | a power cut within the same second |
 | 21 | **The next app's server got the data without a second copy.** The indexer sees an update before the window does. It ended everything, and launchd started the new server at once | an update before the move is done, and a server that spoils the store |
 | 22 | The next version lay in the other Applications folder, or had another name. It didn't count as another one, so its server got the data without a second copy | the same, in another folder |
@@ -111,6 +122,9 @@ version B into the other Applications folder, `scripts` runs them once more.
 | 31 | A move that was cut off began anew. Of the first copy the store couldn't be deleted, but the list of its bridges could, and the rest counted as whole | a power cut, and a file that can't be moved |
 | 32 | As in no. 21, but launchd's file of the server had gone already: the window had taken it away and then found no room for the copy, or was quit, or two updates came and nobody opened the window. The indexer saw nothing to keep, and the next app's server got the data without a second copy | an update before the move is done, with a full disk or a second update |
 | 33 | Everything ran from the app, and the scripts took it back. The next move was cut off while it wrote down the way back, and `stage.json` was still that of the first. `--undo` then went back to half of it: the index stopped for good, and nobody said so | the scripts once more, a cut, and `--undo` right after it |
+| 34 | Corvy waits until a bridge has had nothing to send for a second. Between two looks it slept longer than that, and this counted as the second, although the last look had said the opposite. The bridge was ended with what it still had | a Mac that sleeps or is very busy |
+| 35 | `launchctl` couldn't say whether a bridge runs. That counted as no, and the bridge was ended without waiting for what it had | too many programs at once, as in no. 1 |
+| 36 | Signal's bridge had just ended when Corvy began to wait for WhatsApp's. launchd started it again meanwhile, it got new messages, and was ended without a word | a bridge that ends by itself in the same seconds |
 
 No bridge ever ran with an older login. 2 was found by plans that were only there to show that a mistake built in on purpose
 does no harm: trouble and a cut in one and the same start. 9 to 19 turned up only in longer runs, of 700,000 cases at random
@@ -121,7 +135,12 @@ complete, nobody looked at what launchd and the indexer start by themselves, and
 place, 20, 21, 22 and 24 were found without a hint; 21 by a plan that the merge gate had all along. 23, 30, 31 and 33 were new,
 all found at random, the first three by the rule about the copy. 32 came from reading the repair of 21, and more than
 10,000 cases at random didn't find it: a plan for two updates is in the merge gate now. After all
-repairs 37,000 cases at random found nothing more.
+of these repairs 37,000 cases at random found nothing more.
+
+34 to 36 are about sending, not about the move. The wait before a bridge ends came from elsewhere and had its own
+tests. They asked what happens when a bridge is slow; the made-up Mac had the next message come in the worst moment.
+With the repairs 10,500 more cases at random found nothing, with bridges that are slow or never send among them. A
+bridge that hangs makes Corvy wait its 30 seconds each time, and none of its other limits runs out over that.
 
 Found and left as it was: who types `inbox setup` for the programs from source while an account is being connected in another
 terminal may interrupt that, if the services ran from an app that is gone. So may who opens Corvy from the other Applications
@@ -189,7 +208,7 @@ data would begin again.
 ³ Nor this: the next start puts back what was set aside. But the scripts from before, started meanwhile, would find no store.
 ⁴ A folder was gone, or not empty, that nobody else should have touched.
 
-Each of the thirty-three repairs was taken out again as well: its own test fails.
+Each of the thirty-six repairs was taken out again as well: its own test fails.
 
 ## What it doesn't see
 
@@ -206,6 +225,8 @@ Each of the thirty-three repairs was taken out again as well: its own test fails
   from that after a restart of the Mac either.
 - **The databases.** They are one or two lines that say how many messages they have and who opens them. What Tuwunel and the bridges
   do with theirs is for `tests/takeover-trouble.sh`.
+- **What a bridge still has** the index knows here at once. In truth it hears that from the server, and when that was
+  away it may take up to a minute until it does.
 - **The scripts** are never cut off: who ends them sees that in the terminal.
 - **launchd.** It starts a service again after ten seconds and takes a while to stop one, as on macOS 26. That it was set to
   not start something in System Settings is there only for one start of Corvy.
