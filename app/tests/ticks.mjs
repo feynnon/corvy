@@ -51,6 +51,9 @@ export async function ticking({ page, check, out, answers, chats, open }) {
 
   // One after the other, and nothing moves: not the bubble, not its time, and it is the same one.
   await settled();
+  // Lea's picture doesn't load here. After 30 seconds it is tried again, and that draws the row anew: not in the middle of this.
+  await page.evaluate(() => { faces.get('row !lea:x').failed = Date.now(); });
+  await news();
   const before = await places(), same = () => page.evaluate(() => [window.stays === document.getElementById('m-$k8'), window.line === document.querySelector('#chats .row[data-id="!lea:x"]'), String(getSelection())].join());
   await page.evaluate(() => { window.stays = document.getElementById('m-$k8'); window.line = document.querySelector('#chats .row[data-id="!lea:x"]'); getSelection().selectAllChildren(window.stays.firstChild.nodeType === 3 ? window.stays : window.stays); getSelection().collapseToStart(); getSelection().modify('extend', 'forward', 'word'); });
   const way = [];
