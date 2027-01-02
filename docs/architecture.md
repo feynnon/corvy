@@ -137,7 +137,8 @@ Corvy.app/Contents
     that copy is there launchd has no file to start that server from, so a restart of the
     Mac doesn't either. The indexer, which sees an update first and else starts everything
     with the new version, doesn't touch the server then: the one from before the update
-    runs on until Corvy is opened, or the Mac restarts. Without 1 GB free for the copy the
+    runs on until Corvy is opened. If the Mac restarts before that, no server runs, and
+    nothing new arrives until Corvy is opened. Without 1 GB free for the copy the
     server isn't stopped, and the window says how much room it takes. Until a server
     answers that copy may be the only place with the last messages that one opens, so
     nothing overwrites it and the window names it. The one from before the app stays. A

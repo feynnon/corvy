@@ -6,9 +6,9 @@ goes through 36 cases that somebody thought of, with real programs, in hours. Go
 code itself and not a model of it, with a crash or a power cut after each step, and repair what turns up. The other half of
 the task was [sending](2026-12-31-every-order.md).
 
-**Result:** thirty-one mistakes, two of which could have cost all chats. Nine of them were found by somebody who read the code
+**Result:** thirty-three mistakes, two of which could have cost all chats. Nine of them were found by somebody who read the code
 after the first nineteen were repaired. They showed what the made-up Mac and its rules lacked; with that put right it found
-the gravest four itself, and three more. Each is repaired, with the shortest order that shows it as a test. But for
+the gravest four itself, and four more. A second reading found one more hole in one of the repairs. Each is repaired, with the shortest order that shows it as a test. But for
 no. 8 and 9 they take a disk that is full, a power cut, a broken version of the app or several of these, so on a
 Mac where all is well the takeover did already what it should. The merge gate goes through nine plans in nine seconds: 2,107
 starts, cut off at 532 places, and 100 cases at random.
@@ -108,6 +108,8 @@ version B into the other Applications folder, `scripts` runs them once more.
 | 29 | An update had spoiled the store when the move was long done. It said "Nothing is lost" | an update that spoils the store |
 | 30 | After two weeks the copy from before had gone. Somebody wanted to go back then, and only the server did, so everything went to the app again. A new copy "from before" was made on the way, of the server's data only | launchd stops taking orders in the middle of `--undo` |
 | 31 | A move that was cut off began anew. Of the first copy the store couldn't be deleted, but the list of its bridges could, and the rest counted as whole | a power cut, and a file that can't be moved |
+| 32 | As in no. 21, but launchd's file of the server had gone already: the window had taken it away and then found no room for the copy, or was quit, or two updates came and nobody opened the window. The indexer saw nothing to keep, and the next app's server got the data without a second copy | an update before the move is done, with a full disk or a second update |
+| 33 | Everything ran from the app, and the scripts took it back. The next move was cut off while it wrote down the way back, and `stage.json` was still that of the first. `--undo` then went back to half of it: the index stopped for good, and nobody said so | the scripts once more, a cut, and `--undo` right after it |
 
 No bridge ever ran with an older login. 2 was found by plans that were only there to show that a mistake built in on purpose
 does no harm: trouble and a cut in one and the same start. 9 to 19 turned up only in longer runs, of 700,000 cases at random
@@ -115,12 +117,17 @@ and plans with 760,000 starts: a cut, a broken update and another app, all befor
 
 20 to 22 and 24 to 29 came from reading. None of them had turned up because no rule asked whether the copy from before is
 complete, nobody looked at what launchd and the indexer start by themselves, and no program answered and ended. With that in
-place, 20, 21, 22 and 24 were found without a hint; 21 by a plan that the merge gate had all along. 23, 30 and 31 were new:
-the rule about the copy found them at random. After all repairs 33,000 cases at random found nothing more.
+place, 20, 21, 22 and 24 were found without a hint; 21 by a plan that the merge gate had all along. 23, 30, 31 and 33 were new,
+all found at random, the first three by the rule about the copy. 32 came from reading the repair of 21, and more than
+10,000 cases at random didn't find it: a plan for two updates is in the merge gate now. After all
+repairs 25,000 cases at random found nothing more.
 
 Found and left as it was: who types `inbox setup` for the programs from source while an account is being connected in another
 terminal may interrupt that, if the services ran from an app that is gone. So may who opens Corvy from the other Applications
 folder meanwhile, once all has moved. The login has to be done again; nothing is lost.
+
+And this: Signal runs neither with the app nor as before, and the new server ends a single time, between 49 and 64 seconds after
+its start. Then everything goes back, until there is another version. Nothing is lost.
 
 **Where the move is done already**, by an app without these repairs (the code of 4fd8a80, tried on 2027-01-01): it leaves the same
 files as this one does, `stage.json` included. A later app then only starts its own programs in the same places. Opening the
@@ -188,8 +195,9 @@ Each of the thirty-one repairs was taken out again as well: its own test fails.
 - **A copy** can be cut off halfway, with some of its files there and others not. A single file is there whole or not at all.
 - **Whose server it is.** What answers at the port counts as the server. If another user of the same Mac has a Corvy running
   there, and this one's doesn't run, nobody notices.
-- **The moment before the indexer looks.** It sees an update within twenty seconds. If the server ends by itself before that, or
-  the indexer isn't from the app yet, launchd starts the next one without a second copy.
+- **From an update in the middle of a move until Corvy is opened**, the server from before runs on. If it ends by itself in that
+  time, launchd starts the next one without a second copy. And if the indexer isn't from the app yet, nobody keeps launchd
+  from that after a restart of the Mac either.
 - **The databases.** They are one or two lines that say how many messages they have and who opens them. What Tuwunel and the bridges
   do with theirs is for `tests/takeover-trouble.sh`.
 - **The scripts** are never cut off: who ends them sees that in the terminal.
