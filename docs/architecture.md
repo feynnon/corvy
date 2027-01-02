@@ -361,10 +361,12 @@ failed) is in `arrivals`. Neither is a message: nothing in `events`, no chat's t
 count of unread ones and no place in the list changes for it. From both the window gets
 `got` with each message of yours, and in a group how many have read it, counting only who
 was in it by then (`members.since`). Where nobody said anything there is no `got`: a
-message from before, or a network that knows only "sent". Agents don't get it. The marks of
-every chat are asked for, 40 chats a round, when an older version has gone on with the index
-and passed them over: `marks_heard` is the `next_batch` up to which this one has heard it all.
-What each network tells: [research](research/2027-01-01-sent-delivered-read.md).
+message from before, or a network that knows only "sent". Agents don't get it, and of a
+locked chat the window does only while the folder is open; before a bridge is ended it may
+still send what is on its way there. The marks of every chat are asked for, 40 chats a
+round, when an older version has gone on with the index and passed them over: `marks_heard`
+is the `next_batch` up to which this one has heard it all. What each network tells:
+[research](research/2027-01-01-sent-delivered-read.md).
 
 A **place** in a message is its coordinates in `events.geo`, checked once
 (`place.rs`), and the name and address the bridge wrote into its text. Agents get it

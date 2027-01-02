@@ -108,7 +108,8 @@ impl Store {
 
     /// Own messages that a network's bridge may have and not have sent yet: of which it
     /// hasn't spoken, and which didn't come from the network. As long as it doesn't speak
-    /// of any, those of the last moments.
+    /// of any, those of the last moments. Also those in locked chats: they are sent like all
+    /// others, and only their numbers are given out here.
     pub(crate) fn on_its_way(&self, network: &str, owner: &str) -> Result<Vec<String>> {
         let now = jiff::Timestamp::now().as_millisecond();
         let (from, silent) = match self.get_state(&since_key(network))? {
@@ -189,7 +190,8 @@ impl Indexer<'_> {
     }
 
     /// The marks of all chats, once: an index from before it kept them only hears of new
-    /// ones. `rooms` at a time, half a second for 40. True if there are more.
+    /// ones. Of locked ones too, for when their folder is open. `rooms` at a time, half a
+    /// second for 40. True if there are more.
     pub fn fill_marks(&self, client: &Client, rooms: usize) -> Result<bool> {
         let done = self.store.get_state(FILLED)?.unwrap_or_default();
         if done == "all" {
@@ -198,7 +200,7 @@ impl Indexer<'_> {
         let some: Vec<String> = {
             let mut st = self.store.db.prepare(&format!(
                 "SELECT r.room_id FROM rooms r WHERE {} AND r.room_id > ?1 ORDER BY r.room_id LIMIT ?2",
-                crate::query::A_CHAT_SQL
+                crate::query::ANY_CHAT_SQL
             ))?;
             let rows = st.query_map(params![done, rooms as i64], |r| r.get(0))?;
             rows.collect::<Result<_, _>>()?
@@ -901,7 +903,8 @@ mod tests {
         for n in 0..4 {
             c.store.db.execute("INSERT INTO rooms (room_id, membership, network) SELECT ?1, membership, network FROM rooms WHERE room_id = '!c:x'", [format!("!d{n}:x")]).unwrap();
         }
-        let chats = c.store.db.query_row(&format!("SELECT count(*) FROM rooms r WHERE {}", crate::query::A_CHAT_SQL), [], |r| r.get::<_, i64>(0)).unwrap();
+        c.store.lock("!d1:x", true).unwrap(); // whoever opens its folder wants to see them, too
+        let chats = c.store.db.query_row(&format!("SELECT count(*) FROM rooms r WHERE {}", crate::query::ANY_CHAT_SQL), [], |r| r.get::<_, i64>(0)).unwrap();
         assert_eq!(chats, 5);
         c.come(json!([says("$1", ME, 2000)]));
         let answer = json!({"next_batch":"another","rooms":{"join":{
@@ -932,6 +935,35 @@ mod tests {
         assert_eq!((c.place(), c.store.get_state("next_batch").unwrap().as_deref()), (before, Some("s")));
         let marks: i64 = c.store.db.query_row("SELECT count(*) FROM marks", [], |r| r.get(0)).unwrap();
         assert_eq!(marks, 1);
+    }
+
+    /// How far a message got says that there is one, and who has read it. Of a locked chat
+    /// that comes only with its folder; but its bridge is still let finish.
+    #[test]
+    fn of_a_locked_chat_nobody_hears_how_far_a_message_got() {
+        let c = Chat::new("whatsapp", &["@ada:x"], true);
+        let just_now = 3600 * 1000 - 500;
+        c.come(json!([says("$1", ME, 2000), status("$1", 2100, "SUCCESS", &[]), says("$2", ME, just_now)]));
+        c.reads("@ada:x", "$1");
+        assert_eq!(c.reader(true).read_by("!c:x", "$1").unwrap().len(), 1);
+        c.store.lock("!c:x", true).unwrap();
+
+        for window in [true, false] {
+            let r = c.reader(window);
+            assert!(r.read_chat("!c:x", 50, None, None, None).is_err() && r.read_by("!c:x", "$1").is_err());
+            let list = r.list_chats(&ChatFilter { limit: 9, ..Default::default() }).unwrap();
+            assert_eq!(list, json!([]));
+        }
+        // Nor by way of another chat.
+        c.sync(json!({"rooms":{"join":{"!d:x":{"state":{"events":[{"type":"m.bridge","state_key":"b","content":{"protocol":{"id":"whatsapp"},"bridgebot":BOT}}, joined("@ada:x", 1)]}}}}}));
+        assert!(c.reader(true).read_by("!d:x", "$1").is_err());
+
+        let index = c._dir.path().join("i.sqlite");
+        let outside = Store::open_read(&index).unwrap();
+        assert_eq!(outside.on_its_way("whatsapp", ME).unwrap(), ["$2"]);
+        let open = Chat { store: Store::open_read(&index).unwrap().show_locked(), _dir: tempfile::tempdir().unwrap() };
+        assert_eq!(open.got(), "read, waiting", "it goes on while it is shut");
+        assert_eq!(open.reader(true).read_by("!c:x", "$1").unwrap().len(), 1);
     }
 
     /// The state is the one before the last event, and that may be a new name.

@@ -521,6 +521,9 @@ impl<'a> Reader<'a> {
 
     /// Who has read a message of the user's, by name.
     pub fn read_by(&self, room: &str, message: &str) -> Result<Vec<Value>> {
+        if self.hides(room, None)? || self.store.shuts_message(message)? {
+            bail!(self.no_chat(room));
+        }
         Marks::of(self.store, &self.owner, room)?.read_by(message)
     }
 
