@@ -1092,13 +1092,21 @@ fn every_order_of_the_move() {
         "open B then open cuts=0 A.server=breaks B.server=breaks unmoved",
         // The server from before doesn't open what the new one has left.
         "open cuts=0 A.signal=end A.server=renews old.server=opens-0",
-        "open connect undo setup B cuts=0",
+        // One bridge never sends what it has, another one takes long.
+        "open connect undo setup B cuts=0 A.signal=stuck A.whatsapp=slow",
         // What the indexer does for each bridge is cut off, and somebody goes back.
         "open then look undo cuts=1",
         // Two updates while the move is open, and nobody opens the window.
         "open B C cuts=0 A.signal=breaks B.server=breaks C.server=breaks",
     ];
     assert_eq!(all_ways(&plans), 0);
+}
+
+/// Corvy slept longer than a moment between two looks at what a bridge still has to send,
+/// and took that for a moment in which there was nothing.
+#[test]
+fn a_bridge_is_looked_at_once_more_before_it_ends() {
+    goes_well("A.whatsapp=stuck", &[(Act::Open, &[]), (Act::New("B"), &[])]);
 }
 
 /// The first versions of the app kept the configs as a whole, with the keys in them. Of
