@@ -195,6 +195,13 @@ a network that takes three seconds for it, the app moved each time:
 
 With it came reactions, votes and notes, which the bridges lose in the same way.
 
+**A lock that outlives its file.** Same day. Once a bridge had ended, the next message was sometimes still told "Corvy is being
+set up anew", and a test of this failed in 2 of 14 runs. macOS lets go of a file's lock only when nobody has the file
+open, and a program that is just being started has all files of the one that starts it, until it runs. Measured with a
+program that gives a lock back and asks for it again while it starts others: still taken 16 of 26,411 times, for up to
+0.2 ms. Given back by name (`unlock`) before the file is closed: 0 of 26,757. The test with four threads that start
+programs beside it: 9 of 40 runs failed before, 0 of 40 after (`sender::real::Held`).
+
 **Three bridges under another name.** Same day, found by the second reader, too: what a bridge calls its network in its chats
 (`BeeperBridgeType`) isn't always the name of its folder. Slack's says `slackgo`, those of Messenger and Instagram `facebookgo`
 and `instagramgo`; the other four say what we say. The index took that over, so nothing was written down for these three, and

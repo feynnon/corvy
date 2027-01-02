@@ -513,7 +513,7 @@ impl Condvar {
 
 /// Held as long as this is there, or until its program ends.
 pub enum Lock {
-    Real(#[expect(dead_code, reason = "it is let go with this")] std::fs::File),
+    Real(#[expect(dead_code, reason = "it is let go with this")] real::Held),
     MadeUp(usize),
 }
 

@@ -243,6 +243,17 @@ pub mod real {
     use std::os::unix::fs::OpenOptionsExt;
     use std::path::Path;
 
+    /// A file's lock, held as long as this is there.
+    pub struct Held(File);
+
+    /// To close the file isn't enough: a program that we are just starting has it open too,
+    /// until it runs, and for so long the lock would go on.
+    impl Drop for Held {
+        fn drop(&mut self) {
+            let _ = self.0.unlock();
+        }
+    }
+
     fn open(at: &Path) -> Result<File> {
         OpenOptions::new().read(true).append(true).create(true).mode(0o600).open(at)
     }
@@ -260,8 +271,8 @@ pub mod real {
         std::fs::read(at)
     }
 
-    /// Held as long as this is there. Without `waits` it is none if somebody else has it.
-    pub fn lock(at: &Path, how: For, waits: bool) -> Result<Option<File>> {
+    /// Without `waits` it is none if somebody else has it.
+    pub fn lock(at: &Path, how: For, waits: bool) -> Result<Option<Held>> {
         let file = open(at)?;
         loop {
             let done = match (how, waits) {
@@ -275,8 +286,26 @@ pub mod real {
             };
             match done {
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
-                done => return done.map(|()| Some(file)),
+                done => return done.map(|()| Some(Held(file))),
             }
+        }
+    }
+
+    /// `sleep` has the file open all the time, as any program has for a moment when it starts.
+    #[test]
+    fn a_lock_ends_although_a_program_has_just_been_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = dir.path().join("sending.lock");
+        let free = || lock(&at, For::One, false).unwrap();
+        for how in [For::One, For::All] {
+            let held = lock(&at, how, false).unwrap().unwrap();
+            let mut starts = std::process::Command::new("/bin/sleep").arg("60").stdin(held.0.try_clone().unwrap()).spawn().unwrap();
+            let was = free().is_some();
+            drop(held);
+            let is = free().is_some();
+            starts.kill().unwrap();
+            starts.wait().unwrap();
+            assert_eq!((was, is), (false, true), "{how:?}");
         }
     }
 }
