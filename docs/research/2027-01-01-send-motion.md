@@ -116,8 +116,20 @@ main at 62eca56. Headless, both in turns, at a load of 15 to 35, on 2027-01-02:
 | someone else's, up to where its first line can be read | 30 (35 and 36) | 50 and 53 (52 and 56) |
 | between two pictures while it glides | 17 (18) | 17 (19) |
 
-In the built app, 16 presses within a second, so each while the one before still glides: 10 and 15 (26) before, 24 and
-28 (33 and 35) now. All 64 were in the next picture.
+In a real window, with the WebKit of macOS that the app uses too, on a display nobody looks at, at a load of 30 to 36;
+before is main at 6730810. Two rounds of 16 presses each, 8 with 3,000 messages, all in the next picture:
+
+| | Before | Now |
+|---|---|---|
+| ↩, one at a time | 11 and 13 (12 and 26) | 13 and 15 (18 and 28) |
+| ↩ 20 to 80 ms after the one before | 13 and 16 (23 and 37) | 25 and 25 (36 and 38) |
+| first scrolled up, then ↩ | 12 and 13 (14 and 18) | 13 and 14 (17 and 26) |
+| ↩ with 3,000 messages loaded | 80 and 84 (91 and 96) | 30 and 32 (36 and 48) |
+
+So a glide costs something only if the next ↩ comes while it still runs, and nobody writes that fast: then the press waits
+some 10 ms longer for its picture (14 instead of 3), not for the script. At rest WebKit draws right after a key; the guess
+is that while something moves it keeps to the beat of the display. The built app says the same, 16 presses within a
+second: 10 and 15 (26) before, 24 and 28 (33 and 35) now.
 
 Nothing on main still held a message up: it was in the next picture every time, also after scrolling up, as an answer,
 with several lines and with a picture.
