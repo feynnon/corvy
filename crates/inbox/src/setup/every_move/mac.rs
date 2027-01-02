@@ -512,7 +512,7 @@ impl Mac {
 
     /// The newest messages that some copy has: one that isn't broken, and one that a
     /// server opens that is on this Mac and runs.
-    fn newest(&self) -> [u32; 2] {
+    pub fn newest(&self) -> [u32; 2] {
         let sides = [Some("old".into()), self.app()].into_iter().flatten();
         let moods: Vec<Mood> = sides.map(|s| self.mood(SERVER, &s)).filter(|m| !matches!(m.does, Does::End | Does::Brief | Does::Hang)).collect();
         let mut newest = [0, 0];
