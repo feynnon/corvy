@@ -101,11 +101,12 @@ Corvy.app/Contents
     chats.
   - `before-app` in the data folder keeps the way back: the launchd files, the
     `inbox`, the lines of those configs that it changes (`.lines`; never a whole one,
-    there are keys in a bridge's), and a copy of the databases, each made
-    while its service is stopped (a clone on APFS, so without space or waiting). The
-    copy is readable for the user only and is deleted after 14 days, if a server
-    answers then. The window says nothing about it, nor about the move itself: nobody
-    has to do anything.
+    there are keys in a bridge's), and a copy of the databases, each made while its service
+    is stopped (a clone on APFS, so without space or waiting). What is copied gets its
+    name when it is complete, and what is deleted loses it first (`before-app/.gone`), so
+    a copy that is there has everything. The copy is readable for the user only and is
+    deleted after 14 days, if a server answers then and goes on for ten seconds. The
+    window says nothing about it, nor about the move itself: nobody has to do anything.
   - `before-app/stage.json` is written before the first change and says "moved" only
     when every service that was there was seen running for five seconds, within
     a minute: macOS now and then ends a new program at its first start. One that keeps
@@ -118,7 +119,9 @@ Corvy.app/Contents
   - If one doesn't run, everything goes back at once, through all services whatever
     fails. The window only says so if the disk is too full for it or a network doesn't
     run afterwards; else nothing has changed for the user, and the reason is in
-    `window.log`. Only another build of the app tries again by itself.
+    `window.log`. Only another build of the app tries again by itself. What was connected
+    with the app has no program from before: it runs on from the app if it did when the
+    move began, and rests otherwise.
   - A network's data never gets the copy. If its bridge hasn't run since, the data is
     unchanged; if it has, an old state costs the login, and nobody can say for sure that
     a bridge which ended after a second was never connected. The server's data gets it if
@@ -127,14 +130,20 @@ Corvy.app/Contents
     Only the run that made the copy can know that, it doesn't write it down, and it
     decides before the networks move. After a cut the copy stays where it is, and a server
     that doesn't open its data stands still and the window says so: better than messages
-    that are gone. If the app is another one by then, its server gets a copy of its own
-    right before it touches the data (`before-app/again`), which goes as soon as a server
-    answers. Before that copy is there launchd has no file to start that server from, so
-    a restart of the Mac doesn't either. Until one answers it may be the only place with the last messages that a server
-    opens, so nothing overwrites it and the window names it. The one from before the app
-    stays. A copy that a cut has left behind is made anew only if a server answers at the
-    next start. Of what a copy replaces, the last stays in `before-app/replaced` for the same
-    14 days; if the power goes between the two steps, it comes back first.
+    that are gone.
+  - If the app is another one before all has moved, by an update or in the other
+    Applications folder, its server gets a copy of its own right before it touches the
+    data (`before-app/again`), which goes as soon as a server answers and goes on. Before
+    that copy is there launchd has no file to start that server from, so a restart of the
+    Mac doesn't either. The indexer, which sees an update first and else starts everything
+    with the new version, doesn't touch the server then: the one from before the update
+    runs on until Corvy is opened, or the Mac restarts. Without 1 GB free for the copy the
+    server isn't stopped, and the window says how much room it takes. Until a server
+    answers that copy may be the only place with the last messages that one opens, so
+    nothing overwrites it and the window names it. The one from before the app stays. A
+    copy that a cut has left behind is made anew only if a server answers and goes on at
+    the next start. Of what a copy replaces, the last stays in `before-app/replaced` for
+    the same 14 days; if the power goes between the two steps, it comes back first.
   - A server gets two minutes for its first answer, and ten if it doesn't end again
     and again: a new version may write a large store anew. Ending once says nothing.
   - If an old program doesn't run any more, perhaps because it doesn't open the newer
