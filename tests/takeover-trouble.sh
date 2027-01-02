@@ -398,30 +398,33 @@ until [ -e '$home/go' ]; do [ \$(date +%s) -lt \$end ] || exit 1; sleep 1; done"
   still_the_last
 }
 
-# The way there is cut off, and then there is a version with one more network. Its
-# server answers until it has to start again for that, and then never again.
+# The way there is cut off, and then there is another version. Its server answers, and a
+# message comes, while WhatsApp takes its time. Then that server ends, leaves something
+# that the old one doesn't open, and never answers again.
 server_answered_once() {
   local setup
   cut_off_when tuwunel; server_starts
-  cp -c "$programs/mautrix-slack" "$programs/mautrix-linkedin"
-  instead_of mautrix-linkedin "$now" <<END
-touch '$home/asked'; until [ -e '$home/go' ]; do sleep 0.2; done
-exec "$programs/real-mautrix-linkedin" "\$@"
+  instead_of mautrix-whatsapp "$now" <<END
+until [ -e '$home/go' ]; do sleep 0.2; done
+exec "$programs/real-mautrix-whatsapp" "\$@"
 END
   newer_server "[ ! -e '$home/go' ] || exit 1"; touch "$programs/inbox"
   env "${moved[@]}" "$programs/inbox" setup 2>"$top/said" & setup=$!
-  within 60 "a network is added" ls "$home/asked"
-  is "… with the new server, in between" yes "$(pgrep -f "$programs/real-tuwunel" >/dev/null && echo yes)"
+  within 60 "the server's data is copied once more" ls "$kept/again/tuwunel/db/CURRENT"
+  within 30 "… and the new server is there" pgrep -f "$programs/real-tuwunel"
   one_more
+  kill -0 $setup || fail "it was over before the server ended"
   touch "$home/go"
+  launchctl kill TERM "gui/$uid/$labels.tuwunel"
   ! wait $setup || fail "it should have failed"
   grep -q "nor put it back: the store for your chats did not start" "$top/said" || fail "it says: $(cat "$top/said")"
   stays "it says that the server doesn't run"
-  is "… and nothing took the place of its data" "" "$(ls "$kept" | grep 'replaced\|again')"
-  rm "$home/go"; repaired mautrix-linkedin; touch "$programs/inbox"
+  is "… nothing took the place of its data, and the copy is there" again "$(ls "$kept" | grep 'replaced\|again')"
+  rm "$home/go"; repaired mautrix-whatsapp; touch "$programs/inbox"
   put_right "a new version puts it right" 330
   nothing_lost
   still_the_last
+  is "… and then that copy goes" "" "$(ls "$kept" | grep again)"
 }
 
 # An update has a server that changes the data and never answers. The power goes while
@@ -484,7 +487,7 @@ END
   chmod +x "$top/program"; mv "$top/program" "$data/bin/tuwunel"
   instead_of tuwunel 99.1 <<<'exit 1'; touch "$programs/inbox"
   env "${moved[@]}" "$programs/inbox" setup 2>"$top/said" & setup=$!
-  moves_to mautrix-whatsapp "$data/bin/" 500
+  moves_to mautrix-whatsapp "$data/bin/" 600
   until matrix GET account/whoami >/dev/null 2>&1; do runs_from mautrix-slack "$mine/" || fail "it came too late"; sleep 0.1; done
   say "Bees 2" >/dev/null
   runs_from mautrix-slack "$mine/" || fail "the message came too late"
