@@ -51,21 +51,24 @@ const foundBroken = () => invoke('drafts_trouble').then(lostSome, () => {});
 
 async function startDrafts() {
   addEventListener('blur', () => { keep(); hurry(); });
-  await readDrafts();
+  await readDrafts(false);
   lostSome(await invoke('drafts_trouble').catch(() => null));
 }
 // What was there when Corvy last ended. What was written since then counts more, also if that
-// was taken out again. What is in locked chats comes when their folder opens (locks.js).
-async function readDrafts() {
-  const kept = await invoke('drafts').catch(() => {
-    notice(words('drafts-closed'), true);
-    return {};
-  });
-  for (const [chat, { text, reply_to }] of Object.entries(kept).filter(([chat]) => !inHand.has(chat))) {
-    drafts.was(chat, text);
-    if (reply_to) quoted.was(chat, reply_to);
+// was taken out again; only now it can take the place of what was there. What is in locked
+// chats comes when their folder opens (locks.js). Says whether it could be read.
+async function readDrafts(again) {
+  const kept = await invoke('drafts', { again }).catch(() => null);
+  if (!kept) notice(words('drafts-closed'), true);
+  for (const [chat, { text, reply_to, late }] of Object.entries(kept || {})) {
+    const mine = drafts.get(chat) || '';
+    if (inHand.has(chat) && !late) { if (mine !== text) keep(chat); continue; }
+    // The window had another text here, and couldn't know of this one: neither goes.
+    if (mine.trim()) drafts.set(chat, `${text}\n${mine}`); else drafts.was(chat, text);
+    if (reply_to && !quoted.has(chat)) quoted.was(chat, reply_to);
     drawStarted(chat);
   }
+  return !!kept;
 }
 
 function drawStarted(chat) {

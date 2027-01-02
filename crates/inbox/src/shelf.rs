@@ -154,6 +154,24 @@ impl Lies {
     }
 }
 
+/// Where something may stand in the field that the window doesn't know of.
+enum Unseen {
+    /// The window couldn't get what stood in the fields, and in which ones something did
+    /// nobody could say yet.
+    Any,
+    /// In these chats: for that reason, or because they are locked.
+    In(BTreeSet<String>),
+}
+
+impl Unseen {
+    fn has(&self, chat: &str) -> bool {
+        match self {
+            Unseen::Any => true,
+            Unseen::In(chats) => chats.contains(chat),
+        }
+    }
+}
+
 pub struct Shelf {
     /// The first one. If it breaks, the next takes its place (`numbered`).
     at: PathBuf,
@@ -162,10 +180,9 @@ pub struct Shelf {
     db: Mutex<Option<Open>>,
     /// Which one was open last.
     n: AtomicU32,
-    /// The window couldn't get what stood in the fields when it started; and the chats
-    /// that have such a text, once that can be read. The window doesn't know of it,
-    /// so nothing it says takes its place: it is there at the next start.
-    unseen: Mutex<Option<Option<BTreeSet<String>>>>,
+    /// Where something stands in the field that the window doesn't know of. So nothing it says
+    /// takes its place: it is there when it asks again, at the latest at the next start.
+    unseen: Mutex<Unseen>,
     /// What the user has to hear, until the window has said so. What another program has
     /// found lies in the table of the same name.
     says: Mutex<VecDeque<String>>,
@@ -229,7 +246,7 @@ impl Shelf {
     }
 
     pub fn with_patience(at: PathBuf, patience: Duration) -> Shelf {
-        Shelf { at, patience, db: Mutex::new(None), n: AtomicU32::new(0), unseen: Mutex::new(None), says: Mutex::default() }
+        Shelf { at, patience, db: Mutex::new(None), n: AtomicU32::new(0), unseen: Mutex::new(Unseen::In(BTreeSet::new())), says: Mutex::default() }
     }
 
     pub fn path() -> PathBuf {
@@ -570,24 +587,44 @@ impl Shelf {
     /// Whether the window knows what stands in this chat's field.
     pub fn knows(&self, chat: &str) -> bool {
         let mut unseen = held(&self.unseen);
-        let Some(chats) = unseen.as_mut() else { return true };
-        if chats.is_none() {
-            *chats = self.all().ok().map(|all| all.into_iter().filter(|(_, lies)| !lies.field.text.is_empty()).map(|(chat, _)| chat).collect());
+        if let (Unseen::Any, Ok(all)) = (&*unseen, self.all()) {
+            *unseen = Unseen::In(all.into_iter().filter(|(_, lies)| !lies.field.text.is_empty()).map(|(chat, _)| chat).collect());
         }
-        chats.as_ref().is_some_and(|chats| !chats.contains(chat))
+        !unseen.has(chat)
     }
 
     /// What stood in the fields: chat → `text`, and `reply_to`, the message it
-    /// answers as `message` finds it. Without it if that one was deleted.
-    pub fn fields(&self, message: impl Fn(&str, &str) -> Option<Value>) -> anyhow::Result<Value> {
-        let all = self.all();
-        *held(&self.unseen) = if all.is_ok() { None } else { Some(None) };
-        let one = |(chat, Field { text, reply_to }): (String, Field)| {
-            let answers = reply_to.and_then(|id| message(&chat, &id));
-            (chat, json!({ "text": text, "reply_to": answers }))
+    /// answers as `message` finds it. Without it if that one was deleted. `withheld`
+    /// says which of these chats the window gets no text of now: there it has nothing
+    /// to write over. If it asks `again` it still knows what it got before, and a text
+    /// that it gets only now is `late`: by then it may have another one for that field,
+    /// and both count.
+    pub fn fields(&self, again: bool, withheld: impl FnOnce(&[&str]) -> anyhow::Result<BTreeSet<String>>, message: impl Fn(&str, &str) -> Option<Value>) -> anyhow::Result<Value> {
+        let all = self.all().and_then(|mut all| {
+            all.retain(|(_, lies)| !lies.field.text.is_empty());
+            let shut = withheld(&all.iter().map(|(chat, _)| chat.as_str()).collect::<Vec<_>>())?;
+            Ok((all, shut))
+        });
+        let mut unseen = held(&self.unseen);
+        let (mut all, mut shut) = match all {
+            Ok(read) => read,
+            Err(e) => {
+                if !again {
+                    *unseen = Unseen::Any;
+                }
+                return Err(e);
+            }
         };
-        let fields = all?.into_iter().map(|(chat, lies)| (chat, lies.field)).filter(|(_, field)| !field.text.is_empty());
-        Ok(fields.map(one).collect::<serde_json::Map<_, _>>().into())
+        all.retain(|(chat, _)| !shut.contains(chat));
+        shut.retain(|chat| !again || unseen.has(chat));
+        let before = std::mem::replace(&mut *unseen, Unseen::In(shut));
+        drop(unseen);
+        let one = |(chat, Lies { field: Field { text, reply_to }, .. }): (String, Lies)| {
+            let answers = reply_to.and_then(|id| message(&chat, &id));
+            let late = before.has(&chat);
+            (chat, json!({ "text": text, "reply_to": answers, "late": late }))
+        };
+        Ok(all.into_iter().map(one).collect::<serde_json::Map<_, _>>().into())
     }
 
     /// The window will say it to the user.
@@ -779,6 +816,11 @@ pub mod tests {
     const ADA: &str = "!ada:x";
     const BEN: &str = "!ben:x";
 
+    /// No text is withheld.
+    fn none(_: &[&str]) -> anyhow::Result<BTreeSet<String>> {
+        Ok(BTreeSet::new())
+    }
+
     fn shelf() -> (tempfile::TempDir, Shelf) {
         let dir = tempfile::tempdir().unwrap();
         let shelf = Shelf::with_patience(dir.path().join("outbox.sqlite"), Duration::from_millis(20));
@@ -810,7 +852,7 @@ pub mod tests {
         // Another program, or the next start.
         let other = Shelf::new(dir.path().join("outbox.sqlite"));
         assert_eq!(there(&other), ["!ada:x Hi Ada,\nsee you  | ", "!ben:x Hi Ben | "]);
-        assert_eq!(other.fields(|chat, id| Some(json!([chat, id]))).unwrap()[BEN], json!({ "text": "Hi Ben", "reply_to": [BEN, "$q"] }));
+        assert_eq!(other.fields(false, none, |chat, id| Some(json!([chat, id]))).unwrap()[BEN], json!({ "text": "Hi Ben", "reply_to": [BEN, "$q"], "late": false }));
         for file in std::fs::read_dir(&dir).unwrap().flatten() {
             assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600, "only the user can read {:?}", file.path());
         }
@@ -851,7 +893,7 @@ pub mod tests {
         let keep = |chat: &str, text: &str| shelf.keep(chat, text.into(), None);
         keep(ADA, "From yesterday").unwrap();
         let shut = Shut::new(&dir.path().join("outbox.sqlite"));
-        assert!(shelf.fields(|_, _| None).is_err() && keep(ADA, "Hi").is_err());
+        assert!(shelf.fields(false, none, |_, _| None).is_err() && keep(ADA, "Hi").is_err());
         drop(shut);
         // It can be read again, but the window has another text in that field.
         keep(ADA, "Hi").unwrap();
@@ -861,9 +903,43 @@ pub mod tests {
         assert_eq!(there(&shelf), ["!ada:x From yesterday | ", "!ben:x Newer | "]);
         assert!(!shelf.knows(ADA) && shelf.knows(BEN));
         // At the next start the window has it, and it is a draft like any other.
-        assert_eq!(shelf.fields(|_, _| None).unwrap()[ADA]["text"], "From yesterday");
+        assert_eq!(shelf.fields(false, none, |_, _| None).unwrap()[ADA]["text"], "From yesterday");
         keep(ADA, "").unwrap();
         assert_eq!(there(&shelf), ["!ben:x Newer | "]);
+    }
+
+    /// The same for a text that the window doesn't get for now: that of a locked chat.
+    #[test]
+    fn a_text_that_is_withheld_stays() {
+        let (_dir, shelf) = shelf();
+        let keep = |chat: &str, text: &str| shelf.keep(chat, text.into(), None).unwrap();
+        keep(ADA, "From yesterday");
+        keep(BEN, "Hi Ben");
+        let ada = |_: &[&str]| Ok([ADA.to_string()].into());
+        let fields = shelf.fields(false, ada, |_, _| None).unwrap();
+        assert_eq!(fields, json!({ BEN: { "text": "Hi Ben", "reply_to": null, "late": false } }));
+        // Whatever the window takes for the text of that chat: what it writes down for it, or sends.
+        keep(ADA, "and what I said");
+        keep(ADA, "");
+        keep(BEN, "Hi Ben, hi");
+        assert!(!shelf.knows(ADA) && shelf.knows(BEN) && shelf.knows("!new:x"));
+        assert_eq!(there(&shelf), ["!ada:x From yesterday | ", "!ben:x Hi Ben, hi | "]);
+        // It asks again, and still doesn't get it.
+        let busy = |_: &[&str]| anyhow::bail!("the index is busy");
+        assert!(shelf.fields(true, busy, |_, _| None).is_err() && !shelf.knows(ADA) && shelf.knows(BEN));
+        assert!(shelf.fields(true, ada, |_, _| None).is_ok() && !shelf.knows(ADA));
+        // The folder is open, and the window gets it, and hears that it is new there.
+        assert_eq!(shelf.fields(true, none, |_, _| None).unwrap()[ADA], json!({ "text": "From yesterday", "reply_to": null, "late": true }));
+        keep(ADA, "From yesterday and what I said");
+        assert_eq!(there(&shelf), ["!ada:x From yesterday and what I said | ", "!ben:x Hi Ben, hi | "]);
+        // The folder is shut again. It still knows that text, and what it says about it counts.
+        assert!(shelf.fields(true, ada, |_, _| None).is_ok());
+        keep(ADA, "From yesterday, what I said and more");
+        assert_eq!(shelf.fields(true, none, |_, _| None).unwrap()[ADA], json!({ "text": "From yesterday, what I said and more", "reply_to": null, "late": false }));
+        // A window that is loaded anew knows nothing. If nobody can say which chats are
+        // locked, it knows none of them.
+        assert!(shelf.fields(false, ada, |_, _| None).is_ok() && !shelf.knows(ADA));
+        assert!(shelf.fields(false, busy, |_, _| None).is_err() && !shelf.knows(ADA) && !shelf.knows(BEN));
     }
 
     #[test]

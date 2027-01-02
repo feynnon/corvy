@@ -355,6 +355,9 @@ impl<'a> Indexer<'a> {
         for (room, _) in resp["rooms"]["leave"].as_object().into_iter().flatten() {
             self.store.ensure_room(room, "leave")?;
         }
+        if resp["rooms"]["join"].as_object().is_some_and(|all| !all.is_empty()) {
+            self.store.still_one_chat()?;
+        }
         if let Some(next) = s(&resp["next_batch"]) {
             self.store.set_state("next_batch", next)?;
             self.store.set_state(marks::HEARD, next)?;

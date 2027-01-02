@@ -2,6 +2,8 @@
 // does (app/src-tauri/src/locked.rs, crates/inbox/src/locks.rs), and the checks.
 import { join } from 'node:path';
 import { keptIn } from './drafts.mjs';
+import { askedFor } from './files.mjs';
+import { mic } from './voice.mjs';
 
 const locked = new Set();
 let isOpen = false;
@@ -224,6 +226,57 @@ export async function locking({ page, check, out, chats, calls, open }) {
   await folder.click();
   await shows([family, lea].map((c) => c.title).join());
   check((await has()) !== 'the other half', 'and what you took out of it stays out');
+  // Nor is it lost if you had dictated something there that isn't written down yet.
+  const until = async (is) => { for (let i = 0; i < 100 && !is(); i++) await page.waitForTimeout(20); return is(); };
+  await open(family.title);
+  await page.fill('#reply', 'What I wrote');
+  await until(() => keptIn(family.chat_id) === 'What I wrote');
+  const written = () => mic.asked.some((a) => a.cmd === 'write_down' && a.id === 'v1960'), gone = () => askedFor('detach').some((a) => a.id === 'v1960');
+  mic.left = [{ chat_id: family.chat_id, to_text: true, card: { id: 'v1960', name: 'Voice message', looks: 'voice', type: 'audio/wav', words: 0, duration: 4000 } }];
+  mic.words = () => 'and what I said';
+  isOpen = false;
+  await page.reload();
+  await shows(jonas.title);
+  await page.waitForTimeout(400);
+  check(!written() && !gone() && keptIn(family.chat_id) === 'What I wrote', 'what was dictated in a locked chat before a restart waits for the folder, and changes nothing there: ' + keptIn(family.chat_id));
+  mic.left = [];
+  await folder.click();
+  check(await until(() => keptIn(family.chat_id) === 'What I wrote and what I said') && await until(gone), 'then it goes behind what was written, and only then is its sound gone: ' + keptIn(family.chat_id));
+  mic.words = () => '';
+  await shows([family, lea].map((c) => c.title).join());
+  await open(family.title);
+  check((await page.inputValue('#reply')) === 'What I wrote and what I said', 'and stands in the field');
+  // What the window hears about a message of a shut chat comes without its words.
+  const still = await page.evaluate((id) => {
+    setGoing(id, [{ id: 'half', at: Date.now(), text: 'Half', to: null }]);
+    heard({ chat_id: id, n: (lastHeard.get(id) || 0) + 1, out: [{ id: 'half', at: Date.now(), reply_to: null, waits: false, failed: 'no-network', event_id: null }] });
+    const [o] = goingIn(id), now = [o.text, !!o.failed, o.posted].join();
+    setGoing(id, []);
+    return now;
+  }, family.chat_id);
+  check(still === 'Half,true,true', 'what becomes of a message there is heard without its words, and doesn’t take them away: ' + still);
+  await page.fill('#reply', 'From the folder');
+  await until(() => keptIn(family.chat_id) === 'From the folder');
+  isOpen = false;
+  await page.reload();
+  await shows(jonas.title);
+  // However the window comes to have a text there by then: neither goes.
+  await page.evaluate((id) => { drafts.set(id, 'and something else'); }, family.chat_id);
+  await page.waitForTimeout(400);
+  const before_it = keptIn(family.chat_id);
+  locked.delete(family.chat_id); // on the phone
+  await page.evaluate(() => changed());
+  check(await shows([jonas, family].map((c) => c.title).join()) && await until(() => keptIn(family.chat_id) === 'From the folder\nand something else') && before_it === 'From the folder', 'taken out on the phone, a chat brings what you had begun there, and nothing is written over: ' + JSON.stringify([before_it, keptIn(family.chat_id)]));
+  locked.add(family.chat_id);
+  await page.evaluate(() => changed());
+  await shows(jonas.title);
+  await folder.click();
+  await shows([family, lea].map((c) => c.title).join());
+  await open(family.title);
+  await page.fill('#reply', '');
+  await until(() => !keptIn(family.chat_id));
+  await page.evaluate(() => $('notice').replaceChildren());
+  await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
   await shows(jonas.title);
 

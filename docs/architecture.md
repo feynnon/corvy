@@ -255,7 +255,11 @@ While the folder is shut the window can't do anything in a locked chat either. E
 commands goes through `guarded`, which looks whether a chat or a message is named that is
 shut; six may go on, and `ANYWAY` has the reason for each. A test reads the list of commands
 and what they take from the code, so a new one can't forget it. Drafts, and what is on its
-way, come to the window only when the folder opens.
+way, come to the window only when the folder opens. Until then `Shelf` remembers which drafts
+the window didn't get, and nothing the window writes down for such a chat takes their place
+(`fields` and `keep` in `shelf.rs`). What was dictated in one before a restart is written down
+only then, too, behind its draft. And of a message that is still going there the window hears
+what becomes of it, without its words.
 
 An agent's session from before this version (`inbox mcp`, or another program's `inbox door`)
 would go on reading locked chats, so the first lock ends those, once (`end_old_sessions`). It
@@ -265,7 +269,8 @@ each by its number (`processes.rs`). If one can't be ended, the next lock tries 
 `locks` keeps two things apart: what you said here (`here`) and what the network said last
 (`there`). `locked` is worked out from them, and the one thing to ask for:
 `SELECT room_id FROM locks WHERE locked`. What you locked here only you open again, whatever
-happens on the phone.
+happens on the phone. If two accounts of yours have a chat with the same person, locking one
+locks both; unlocking one leaves the other locked, as you haven't seen that one.
 
 What is locked is the chat, not its room here. A chat that was deleted on the phone gets
 another room with the next message, and so does every chat when an account is connected
@@ -274,9 +279,13 @@ anew. Each room says which chat of its network it is (`m.bridge`, kept in `rooms
 same step in which it comes in, before a message of it can be seen (`is_chat`). On WhatsApp
 a person has two ids, their number and one that hides it, and on Signal one that stands for
 their number until they answer. Which belong together only the bridge knows, so its database
-is asked; if it can't be read, the new room is locked rather than not. What is left open: two
-ids of which the bridge doesn't know yet that they are one person, and a room you had left
-before this version, if the server doesn't say any more which chat it was.
+is asked; if it can't be read, the new room is locked rather than not. So that a new version
+of a bridge doesn't make that the rule, `scripts/check-bridge.sh` puts the same questions to
+its tables before it is built. The bridge may learn only after a room was made who it is with.
+So with each news from the server it is asked again about the chats you have locked
+(`still_one_chat`); what came into the other room before that could be seen. What is left
+open: a room you had left before this version, if the server doesn't say any more which chat
+it was.
 
 WhatsApp tells every linked device which chats are locked, but the bridge drops it
 ([what WhatsApp gives](research/2027-01-01-whatsapp-data-and-presence.md)). The index

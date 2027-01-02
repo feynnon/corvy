@@ -5,8 +5,9 @@ import { handedOver, server } from './outbox.mjs';
 import { mic } from './voice.mjs';
 
 // `kept` is the file; `slow` lets the window wait for it, `held` until the test lets go;
-// `taken`: how often the window had it; with `full` nothing can be written.
-const file = { kept: {}, writes: 0, slow: 0, held: null, taken: 0, full: false, said: null };
+// `taken`: how often the window had it; with `full` nothing can be written. `withheld`: the
+// chats it didn't get, as they are locked; there it can't write over anything.
+const file = { kept: {}, writes: 0, slow: 0, held: null, taken: 0, full: false, said: null, withheld: [] };
 /** What is written down for this chat. */
 export const keptIn = (chat) => file.kept[chat]?.text;
 /** The file is broken, and another one has taken its place. `said`: who writes next hears so. */
@@ -16,6 +17,7 @@ export function drafting(cmd, args) {
   if (cmd === 'keep_draft') {
     file.writes++;
     if (file.full) return Promise.reject(new Error('No space left on device'));
+    if (file.withheld.includes(args.chatId)) return null;
     if (args.text.trim()) file.kept[args.chatId] = { text: args.text, reply_to: args.replyTo }; else delete file.kept[args.chatId];
     const { said } = file;
     file.said = null;
@@ -25,7 +27,9 @@ export function drafting(cmd, args) {
   if (cmd !== 'drafts') return undefined;
   // The message as it is now; what the app doesn't find is no answer any more.
   const messages = { $2: { id: '$2', from: 'me', text: 'Sounds good. Thursday 15:00?' } };
-  const was = Object.fromEntries(Object.entries(file.kept).filter(([chat]) => mayHave(chat)).map(([chat, d]) => [chat, { text: d.text, reply_to: messages[d.reply_to] || null }]));
+  const late = file.withheld;
+  file.withheld = Object.keys(file.kept).filter((chat) => !mayHave(chat) && (!args.again || late.includes(chat)));
+  const was = Object.fromEntries(Object.entries(file.kept).filter(([chat]) => mayHave(chat)).map(([chat, d]) => [chat, { text: d.text, reply_to: messages[d.reply_to] || null, late: late.includes(chat) }]));
   return file.held ? file.held.then(() => was) : new Promise((r) => setTimeout(r, file.slow, was));
 }
 

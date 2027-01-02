@@ -230,7 +230,8 @@ Nothing you do here reaches the network: nobody's phone changes, not even yours.
 the list, the search and every count, and one line at the top of the list, **Locked
 chats**, stands for all of them. That line opens with Touch ID or your Mac's password.
 It shuts when you leave it, when you close the window and when the screen is locked.
-**Unlock chat** in there brings a chat back.
+**Unlock chat** in there brings a chat back. If you have two accounts in a network, locking
+somebody locks them in both, and unlocking only in the one you are looking at.
 
 Agents, the command line and other programs can't list, read or find a locked chat, and
 Claude never checks its voice messages. They are told how much is left out, not what, and

@@ -103,9 +103,10 @@ impl Store {
     }
 
     /// You lock a chat or take it out, in every room it has or had: what stands in an old one
-    /// can still be found.
+    /// can still be found. If you have one with the same person in another account, that is
+    /// locked with it, but not taken out: you have seen only this one.
     pub fn lock(&self, room: &str, on: bool) -> Result<()> {
-        let rooms = self.rooms_of(room)?.all.into_iter().map(|r| r.0).collect::<Vec<_>>();
+        let rooms = self.rooms_of(room)?.all.into_iter().filter(|r| on || r.1).map(|r| r.0).collect::<Vec<_>>();
         self.db.execute(
             "INSERT INTO locks (room_id, here) SELECT value, ?2 FROM json_each(?1) WHERE true
              ON CONFLICT(room_id) DO UPDATE SET here = excluded.here",
@@ -138,18 +139,45 @@ impl Store {
         if self.db.execute(sql, params![room, channel, login])? == 0 {
             return Ok(());
         }
-        let mine = "SELECT EXISTS (SELECT 1 FROM locks WHERE here = 1 AND room_id != ?1 AND room_id IN (SELECT value FROM json_each(?2)))";
-        let locked = |rooms: Vec<&String>| self.db.query_row(mine, params![room, json!(rooms).to_string()], |r| r.get::<_, bool>(0));
-        let of = self.rooms_of(room)?;
-        if locked(of.all.iter().map(|r| &r.0).collect())? || locked(of.maybe.iter().collect())? {
-            self.lock(room, true)?;
+        if let Some((others, e)) = self.goes_for_all(room)? {
+            eprintln!("which chat is the same as {room} under another name can't be read: {e}");
+            let sql = "INSERT INTO locks (room_id, here) SELECT ?1, 1 WHERE EXISTS (SELECT 1 FROM locks WHERE here = 1 AND room_id IN (SELECT value FROM json_each(?2)))
+                       ON CONFLICT(room_id) DO UPDATE SET here = 1 WHERE here IS NULL";
+            self.db.execute(sql, params![room, json!(others).to_string()])?;
         }
         Ok(())
     }
 
+    /// Looks again which rooms are a chat that you have locked: the bridge may have learned only
+    /// now that two names are one person. For each news from the server, and in the same step.
+    pub(crate) fn still_one_chat(&self) -> Result<()> {
+        let mut st = self.db.prepare_cached("SELECT l.room_id FROM locks l JOIN rooms r ON r.room_id = l.room_id WHERE l.here = 1 AND r.network IN ('whatsapp', 'signal')")?;
+        for room in st.query_map([], |r| r.get(0))?.collect::<Result<Vec<String>, _>>()? {
+            self.goes_for_all(&room)?;
+        }
+        Ok(())
+    }
+
+    /// What you chose for a chat goes for every room of it. In each account that is what you
+    /// chose there; where you chose nothing, it is locked if it is in another one.
+    fn goes_for_all(&self, room: &str) -> Result<Option<Maybe>> {
+        let Rooms { all, maybe } = self.rooms_of(room)?;
+        let rooms = all.into_iter().map(|r| r.0).collect::<Vec<_>>();
+        self.db.execute(
+            "WITH chat AS (SELECT r.room_id, r.login, l.here FROM rooms r LEFT JOIN locks l ON l.room_id = r.room_id
+                           WHERE r.room_id IN (SELECT value FROM json_each(?1))),
+                  chosen AS (SELECT c.room_id, COALESCE((SELECT max(here) FROM chat WHERE login IS c.login),
+                                                        (SELECT 1 FROM chat WHERE here = 1)) AS here FROM chat c)
+             INSERT INTO locks (room_id, here) SELECT room_id, here FROM chosen WHERE here IS NOT NULL
+             ON CONFLICT(room_id) DO UPDATE SET here = excluded.here WHERE here IS NOT excluded.here",
+            [json!(rooms).to_string()],
+        )?;
+        Ok(maybe)
+    }
+
     /// The rooms a chat has or had, itself among them.
     fn rooms_of(&self, room: &str) -> Result<Rooms> {
-        let mut rooms = Rooms { all: vec![(room.into(), true)], maybe: vec![] };
+        let mut rooms = Rooms { all: vec![(room.into(), true)], maybe: None };
         let sql = "SELECT network, channel FROM rooms WHERE room_id = ?1 AND network IS NOT NULL AND channel IS NOT NULL";
         let known = self.db.query_row(sql, [room], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).optional()?;
         let Some((network, channel)) = known else { return Ok(rooms) };
@@ -161,10 +189,7 @@ impl Store {
             if !under.is_empty() {
                 match self.other_name(&network, &channel) {
                     Ok(name) => names.extend(name),
-                    Err(e) => {
-                        eprintln!("which chat on {network} is the same under another name can't be read: {e}");
-                        rooms.maybe = under;
-                    }
+                    Err(e) => rooms.maybe = Some((under, e)),
                 }
             }
         }
@@ -201,9 +226,12 @@ impl Store {
 struct Rooms {
     /// And whether it is there with the same account of yours.
     all: Vec<(String, bool)>,
-    /// Those that may be the same chat under another name, if the bridge couldn't be asked.
-    maybe: Vec<String>,
+    maybe: Option<Maybe>,
 }
+
+/// The rooms that may be the same chat under another name, if the bridge couldn't be asked, and
+/// why it couldn't.
+type Maybe = (Vec<String>, rusqlite::Error);
 
 /// On WhatsApp a person has two names, their number and an id that hides it, and on Signal one
 /// that only stands for their number until they answer. What the names of the other kind look
@@ -450,22 +478,34 @@ mod tests {
         assert!(!comes("!5:x", "whatsapp", "50@lid", "me") && !comes("!6:x", "signal", "49@lid", "me"), "another chat, another network");
         // Also if the same person writes to a new number of yours.
         assert!(comes("!7:x", "whatsapp", "49@lid", "my new number"));
-        // You take it out: every room of it, so that the next one is open too.
+        // You take it out: every room of it, so that the next one is open too. Not the chat of
+        // your other number, nor the next one there.
         st.lock("!4:x", false).unwrap();
-        assert!(["!1:x", "!3:x", "!4:x", "!7:x"].iter().all(|id| !st.is_locked(id).unwrap()));
-        assert!(!comes("!8:x", "whatsapp", "49@lid", "me"));
+        assert!(["!1:x", "!3:x", "!4:x"].iter().all(|id| !st.is_locked(id).unwrap()) && st.is_locked("!7:x").unwrap());
+        assert!(!comes("!8:x", "whatsapp", "49@lid", "me") && comes("!9:x", "whatsapp", "49@lid", "my new number"));
+        assert!(["!1:x", "!3:x", "!4:x", "!8:x"].iter().all(|id| !st.is_locked(id).unwrap()), "what you chose in this account stays");
         // And lock it again: what was said in its old rooms is found no more.
+        st.lock("!9:x", false).unwrap();
         st.lock("!8:x", true).unwrap();
-        assert!(["!1:x", "!3:x", "!4:x", "!7:x"].iter().all(|id| st.is_locked(id).unwrap()));
+        assert!(["!1:x", "!3:x", "!4:x", "!7:x", "!9:x"].iter().all(|id| st.is_locked(id).unwrap()));
         // A chat's new name or picture comes with the same words, and changes nothing.
         assert!(!st.is_locked("!2:x").unwrap() && !comes("!2:x", "whatsapp", "50@lid", "me"));
+    }
 
-        // An index from before this knew rooms only. It learns which chat each is later.
-        st.db.execute_batch("INSERT INTO rooms (room_id, network) VALUES ('!old:x', 'signal'), ('!older:x', 'signal')").unwrap();
-        st.lock("!old:x", true).unwrap();
-        st.is_chat("!old:x", "group", None).unwrap();
-        st.is_chat("!older:x", "group", None).unwrap();
-        assert!(st.is_locked("!old:x").unwrap() && st.is_locked("!older:x").unwrap());
+    /// An index from before this knew rooms only. It learns which chat each is later, in whatever
+    /// order, and by then you may have locked one of them.
+    #[test]
+    fn a_chat_locked_before_its_rooms_were_known_to_be_one() {
+        for (first, second) in [("!locked:x", "!other:x"), ("!other:x", "!locked:x")] {
+            let dir = tempfile::tempdir().unwrap();
+            let st = Store::open(&dir.path().join("i.sqlite")).unwrap();
+            st.db.execute_batch("INSERT INTO rooms (room_id, network) VALUES ('!locked:x', 'signal'), ('!other:x', 'signal'), ('!not:x', 'signal')").unwrap();
+            st.lock("!locked:x", true).unwrap();
+            for (room, channel) in [(first, "group"), (second, "group"), ("!not:x", "another group")] {
+                st.is_chat(room, channel, None).unwrap();
+            }
+            assert_eq!(["!locked:x", "!other:x", "!not:x"].map(|id| st.is_locked(id).unwrap()), [true, true, false], "{first} learns it first");
+        }
     }
 
     #[test]
@@ -509,6 +549,28 @@ mod tests {
                 st.lock("!2:x", false).unwrap();
                 assert!(!st.is_locked("!1:x").unwrap(), "{first}");
             }
+        }
+
+        // The bridge learns only after the room was made who it is with.
+        let ix = crate::sync::Indexer { store: &st, owner: "@owner:x".into() };
+        let news = || { ix.apply_sync(&json!({"rooms": {"join": {"!3:x": {"timeline": {"events": []}}}}})).unwrap(); };
+        for locked in ["!number:x", "!id:x"] {
+            st.db.execute_batch("DELETE FROM rooms; DELETE FROM locks").unwrap();
+            comes("!number:x", "whatsapp", "12025550109@s.whatsapp.net");
+            comes("!id:x", "whatsapp", "9@lid");
+            comes("!3:x", "whatsapp", "2@lid");
+            st.lock(locked, true).unwrap();
+            news();
+            let now = || ["!number:x", "!id:x", "!3:x"].map(|id| st.is_locked(id).unwrap());
+            assert_eq!(now().iter().filter(|on| **on).count(), 1);
+            bridge(dir.path(), "whatsapp", "INSERT INTO whatsmeow_lid_map VALUES ('9', '12025550109')");
+            news();
+            assert_eq!(now(), [true, true, false], "{locked}");
+            // Taken out, it stays out.
+            st.lock(locked, false).unwrap();
+            news();
+            assert_eq!(now(), [false; 3]);
+            bridge(dir.path(), "whatsapp", "DELETE FROM whatsmeow_lid_map WHERE lid = '9'");
         }
 
         // Nobody can say who is who: then rather one locked too many. That one can be taken out.

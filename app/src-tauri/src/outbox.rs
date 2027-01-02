@@ -57,8 +57,23 @@ impl Way for ToServer {
     }
 
     fn tell(&self, what: &Value) {
-        let _ = self.0.emit("outbox", what);
+        let _ = self.0.emit("outbox", seen(what.clone()));
     }
+}
+
+/// How things stand in a chat, as the window may hear it now.
+fn seen(what: Value) -> Value {
+    let shut = |chat| locked::shut_among([chat].into_iter()).map_or(true, |shut| !shut.is_empty());
+    if what["chat_id"].as_str().is_some_and(shut) { without_words(what) } else { what }
+}
+
+/// What is on its way into a locked chat while the folder is shut: only what becomes of it. What
+/// was written there the window has itself, or gets with everything else when the folder opens.
+fn without_words(mut what: Value) -> Value {
+    for out in what["out"].as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut) {
+        out.retain(|name, _| name != "text" && name != "file");
+    }
+    what
 }
 
 /// A test of the built app may press ↩ in a real chat, to see how long it takes
@@ -127,7 +142,7 @@ pub fn post(chat_id: String, parts: Vec<Out>, instead: Option<String>, stays: bo
     });
     let field = if stays { Field::Stays } else { Field::Emptied };
     outbox.post(&chat_id, parts.collect(), instead.as_deref(), field);
-    Ok(outbox.of(&chat_id))
+    Ok(seen(outbox.of(&chat_id)))
 }
 
 /// `cut`: whether the button said that only the words go.
@@ -162,4 +177,23 @@ pub fn outbox() -> Res {
         }
     }
     Ok(all.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn of_a_locked_chat_the_window_hears_only_what_becomes_of_a_message() {
+        let what = json!({ "chat_id": "!ada:x", "n": 7, "out": [
+            { "id": "1", "at": 5, "text": "Hi Ada", "file": null, "failed": "no-network", "event_id": null },
+            { "id": "2", "at": 6, "text": "", "file": { "id": "f", "name": "Ada.pdf" }, "failed": null, "event_id": "$2" },
+        ] });
+        assert_eq!(without_words(what), json!({ "chat_id": "!ada:x", "n": 7, "out": [
+            { "id": "1", "at": 5, "failed": "no-network", "event_id": null },
+            { "id": "2", "at": 6, "failed": null, "event_id": "$2" },
+        ] }));
+        let trouble = json!({ "trouble": "stuck" });
+        assert_eq!(seen(trouble.clone()), trouble, "what is about no chat is said in any case");
+    }
 }

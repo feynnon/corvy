@@ -10,6 +10,7 @@ const locks = (() => {
   const there = () => state.status?.locked || { chats: 0, unread: 0 };
   let asks = false, others = null; // the list as it was before
   let moving = 0; // chats that go in or out: what the app has counted is older than that
+  const waits = []; // what goes on once the drafts of locked chats are here
 
   async function open() {
     if (asks) return; // the question is there already
@@ -18,10 +19,21 @@ const locks = (() => {
     try { yes = await invoke('open_locked'); } catch (e) { notice(e, true); }
     asks = false;
     if (!yes || isOpen()) return;
-    readDrafts().then(() => readOutbox()); // those of locked chats come only now
+    begun();
     clearSearch();
     others = state.view === 'all' && !filters().length ? state.chats : null;
     setFilter({ space: null, network: null, view: 'locked' });
+  }
+
+  // What was begun in locked chats, and what is on its way there, comes only now.
+  async function begun() {
+    const there = await readDrafts(true);
+    readOutbox();
+    if (there) waits.splice(0).forEach((go) => go());
+  }
+  // Resolves when the draft of this chat is here: of a locked one only with the folder.
+  async function opened(chatId) {
+    while ((await invoke('chat', { chatId }).catch(() => null))?.shut) await new Promise((go) => waits.push(go));
   }
 
   // For something else, `next`: what was shown here goes first, in the same picture.
@@ -65,6 +77,7 @@ const locks = (() => {
     const was = there();
     if (moving) status.locked = was;
     const now = status.locked || was;
+    if (now.chats < was.chats) begun(); // one was taken out on the phone: that is no longer held back
     return now.chats !== was.chats || now.unread !== was.unread;
   }
 
@@ -100,5 +113,5 @@ const locks = (() => {
   // Whether a chat is one of them, for what is said about it somewhere else.
   const has = (id) => (isOpen() && !!state.chats?.some((c) => c.chat_id === id)) || (state.shown === id && !!state.info?.locked);
 
-  return { isOpen, has, left, top, put, counted, shut: () => { if (isOpen()) showAll(); }, any: () => !!there().chats };
+  return { isOpen, has, left, top, put, counted, opened, shut: () => { if (isOpen()) showAll(); }, any: () => !!there().chats };
 })();
