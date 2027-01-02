@@ -46,7 +46,8 @@ pub fn on_its_way(data: &Path, index: &Path, network: &str) -> Result<Vec<Handed
 }
 
 pub fn nobody_will_say(index: &Path, left: &[Handed]) -> Result<()> {
-    if left.is_empty() { Ok(()) } else { Store::open(index)?.nobody_will_say(left) }
+    // Without the server's name for it there is nothing to say it of.
+    if left.iter().all(|h| h.event.is_none()) { Ok(()) } else { Store::open(index)?.nobody_will_say(left) }
 }
 
 /// Whether another program has this port.

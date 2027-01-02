@@ -44,10 +44,10 @@ fn hold_up(bridges: &[&str], runs: &dyn Fn(&str) -> bool, data: &Path, index: &P
             }
         }
         if !waits || start.elapsed() >= patience {
-            if let Err(e) = nobody_will_say(index, &left) {
-                eprintln!("{e:#}");
+            match nobody_will_say(index, &left) {
+                Ok(()) => bridges.iter().filter(|b| !free.contains(b)).for_each(|b| forget(data, b)),
+                Err(e) => eprintln!("what is lost is said next time: {e:#}"),
             }
-            bridges.iter().filter(|b| !free.contains(b)).for_each(|b| forget(data, b));
             return held;
         }
         thread::sleep(Duration::from_millis(100));
@@ -142,14 +142,20 @@ mod tests {
         drop(hold_up(&["signal"], &|_| false, data.path(), &index, Duration::from_secs(9)));
         assert!(start.elapsed() < AT_ONCE, "it doesn't run");
         gives(data.path(), "signal", "1").unwrap();
+        // Nobody can write into the index, so that it is lost stays to be said.
+        let may = |mode: u32| fs::set_permissions(&index, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+        may(0o400);
+        assert!(holds("signal", data.path(), &index, 300) >= Duration::from_millis(300));
+        may(0o600);
         assert!(holds("signal", data.path(), &index, 700) >= Duration::from_millis(700));
         let lost: i64 = Store::open(&index).unwrap().db.query_row("SELECT got FROM arrivals WHERE event_id = '$1'", [], |r| r.get(0)).unwrap();
         assert_eq!(lost, 0);
         assert!(holds("signal", data.path(), &index, 9000) < AT_ONCE, "nor a second time");
         // The Mac's clock was wrong when that was written.
         fs::write(data.path().join("bridges/signal/sending.lock"), format!("[{},\"2\",null]\n", now() + 9_000_000)).unwrap();
+        may(0o400);
         assert!(holds("signal", data.path(), &index, 300) >= Duration::from_millis(300));
-        assert!(holds("signal", data.path(), &index, 9000) < AT_ONCE, "nor for ever");
+        assert!(holds("signal", data.path(), &index, 9000) < AT_ONCE, "nor for ever, and there is nothing to say");
     }
 
     /// Only what may have arrived is waited for.

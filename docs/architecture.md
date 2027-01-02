@@ -75,9 +75,11 @@ Corvy.app/Contents
   a reaction, a vote or a note, writes its number and then the server's name for it into the
   bridge's `sending.lock` (`handed.rs`). Whoever ends the bridge takes that lock for
   itself alone and waits until the bridge has told of all that is in there, 30 seconds at
-  most. If nobody knows which bridge a chat belongs to, it counts for all of them. The
-  index may hear of a message only after that, if the server has just started again; the
-  list doesn't depend on it. What hangs for longer gets no state in the window.
+  most. The index may hear of a message only after that, if the server has just started
+  again; the list doesn't depend on it. What hangs for longer gets no state in the window.
+  If nobody knows which bridge a chat belongs to, it counts for all of them. A network that
+  has no bridge at all, should there be one (mail, say), must be left out of that: no bridge
+  ever tells of its messages, so each end of one would count them as lost.
   From a bridge that doesn't tell, it waits five seconds after the last message. A bridge
   that doesn't run isn't waited for, but gets nothing new either, since it may come back
   meanwhile. Until the bridge has ended, messages for its network stay in the queue and
@@ -217,7 +219,9 @@ installation next to the real one (`tests/setup.sh`): all five or none.
   from it. In the index a network is called like its bridge's folder, and everything else
   goes by that name: what agents may see, the folder itself, the logos. Three bridges call
   themselves something else there (`slackgo`, `facebookgo`, `instagramgo`), so
-  `config::network` translates, by the bridge's bot if need be (`@slackbot`).
+  `config::network` translates, by the bridge's bot if need be (`@slackbot`). An index
+  from before is put right when it is opened; who only reads before that gets a view with
+  the right names (`read_networks`).
 
 ## The index
 
