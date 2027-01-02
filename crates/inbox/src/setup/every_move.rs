@@ -1084,12 +1084,13 @@ fn every_order_of_the_move() {
     let plans = [
         "open undo cuts=1",
         // Signal doesn't go back any more, and another version of the app comes.
-        "open B cuts=1 after=126 A.signal=breaks B.server=breaks",
-        "open cuts=0 login refused +delete",
+        "open B cuts=1 after=144 A.signal=breaks B.server=breaks",
+        "open cuts=0 refused +delete",
         "random 1 100",
         "open undo cuts=0 A.server=end old.signal=end deaf-once",
         // The app's server makes the data useless, and more than two weeks go by.
         "open days cuts=1 after=60 A.server=breaks",
+        "open cuts=0 login",
         "open B then open cuts=0 A.server=breaks B.server=breaks unmoved",
         // The server from before doesn't open what the new one has left.
         "open cuts=0 A.signal=end A.server=renews old.server=opens-0",

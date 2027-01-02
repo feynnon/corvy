@@ -850,7 +850,8 @@ pub mod fs {
                 if m.run.full.now() {
                     return Err(io::Error::from_raw_os_error(libc::ENOSPC));
                 }
-                m.place(&self.1, Some(Node::File { text: new, kept: false }));
+                (&self.0).write_all(text)?;
+                m.now.tree.insert(self.1.as_path().into(), Node::File { text: new, kept: false });
                 Ok(text.len())
             })
             .unwrap()
@@ -883,8 +884,14 @@ pub mod fs {
                 let file = std::os::unix::fs::OpenOptionsExt::mode(std::fs::File::options().write(true).create_new(true), self.0).open(path)?;
                 return Ok(File(file, path.into(), Cell::new(0)));
             }
-            change("make", &[path], true, |m| put(m, path, Node::File { text: "".into(), kept: false }))?;
-            Ok(File(std::fs::File::open(path)?, path.into(), Cell::new(0)))
+            let mut file = None;
+            change("make", &[path], true, |m| {
+                there(m, path.parent().unwrap())?;
+                file = Some(std::fs::File::create_new(path)?);
+                m.now.tree.insert(path.into(), Node::File { text: "".into(), kept: false });
+                Ok(true)
+            })?;
+            Ok(File(file.unwrap(), path.into(), Cell::new(0)))
         }
     }
 
