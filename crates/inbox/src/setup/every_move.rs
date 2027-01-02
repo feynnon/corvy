@@ -26,6 +26,9 @@ pub enum Act {
     Undo,
     /// Another version of the app takes its place.
     New(&'static str),
+    /// It comes into the other Applications folder, beside the one that is there, and is
+    /// the one that is opened from then on.
+    Beside(&'static str),
     /// Starts to connect one more network.
     Connect,
     /// More than two weeks go by.
@@ -62,7 +65,6 @@ pub enum Trouble {
 const SIGNAL: &str = "mautrix-signal";
 const WHATSAPP: &str = "mautrix-whatsapp";
 const SLACK: &str = "mautrix-slack";
-const APP: &str = "Applications/Corvy.app/Contents";
 
 /// One start of Corvy: the real code, as the window or the command calls it.
 pub fn go(act: Act) -> Result<(), String> {
@@ -85,18 +87,29 @@ pub fn go(act: Act) -> Result<(), String> {
             here(|m| m.now.truth.deleted = true);
             uninstall().map(drop)
         }
-        Act::New(version) => {
+        Act::New(version) | Act::Beside(version) => {
             here(|m| {
+                if matches!(act, Act::Beside(_)) {
+                    m.now.app_in = 1 - m.now.app_in;
+                }
+                let app = m.app_in(m.now.app_in).join("Contents");
                 let programs = [SERVER, "inbox", SIGNAL, WHATSAPP, SLACK].map(|p| format!("Helpers/{p}"));
                 for p in programs.iter().map(String::as_str).chain(["MacOS/Corvy"]) {
-                    m.have(m.root.join(APP).join(p), version);
+                    m.have(app.join(p), version);
                 }
-                m.now.truth.unseen = true;
+                // Nothing runs from a place where there was none.
+                m.now.truth.unseen |= matches!(act, Act::New(_));
             });
             Ok(())
         }
         Act::Gone => {
-            here(|m| m.below(&m.root.join("Applications/Corvy.app")).into_iter().rev().for_each(|p| m.place(&p, None)));
+            here(|m| {
+                m.below(&m.app_in(m.now.app_in)).into_iter().rev().for_each(|p| m.place(&p, None));
+                let other = 1 - m.now.app_in;
+                if m.version_in(other).is_some() {
+                    m.now.app_in = other;
+                }
+            });
             Ok(())
         }
         Act::Days => {
@@ -150,15 +163,24 @@ fn settle(at_once: bool) -> Result<(), String> {
         return Ok(());
     }
     for _ in 0..3 {
-        let index = here(|m| m.now.jobs.get(INDEX).filter(|j| matches!(j.is, Is::Running { .. }) && &*j.side != "old").map(|j| j.side.clone())).unwrap();
-        let (Some(version), app) = (index, here(|m| m.app()).unwrap()) else { return Ok(()) };
+        let index = here(|m| {
+            let job = m.now.jobs.get(INDEX).filter(|j| matches!(j.is, Is::Running { .. }))?;
+            Some((m.place_of(&job.plist)?, job.side.clone()))
+        });
+        let Some((place, version)) = index.unwrap() else { return Ok(()) };
+        let app = here(|m| m.version_in(place)).unwrap();
+        let itself = || here(|m| m.run.indexer_in = Some(place));
         let ran = if app.is_none() {
-            let app = here(|m| m.root.join("Applications/Corvy.app")).unwrap();
-            let gone = || alone().is_ok_and(|_alone| remove(|p| p.starts_with(&app)).is_ok());
+            let there = here(|m| m.app_in(place)).unwrap();
+            let gone = || {
+                itself();
+                alone().is_ok_and(|_alone| remove(|p| p.starts_with(&there)).is_ok())
+            };
             here(|m| m.now.truth.unasked |= m.now.tree.contains_key(m.data("before-app/again/tuwunel").as_path()));
             mac::start(None, gone).1
         } else if app != Some(version) {
             let ran = mac::start(None, || {
+                itself();
                 let _nobody = takeover::nobody_connects();
                 start_the_next_app();
             });
@@ -167,6 +189,7 @@ fn settle(at_once: bool) -> Result<(), String> {
             ran.1
         } else {
             let looks = || {
+                itself();
                 takeover::clear_old_copy();
                 update::look();
             };
@@ -207,7 +230,8 @@ fn wanted(m: &Mac) -> Vec<&'static str> {
 /// From where launchd runs a service the next time: `old`, or the app.
 fn from(m: &Mac, service: &str) -> Option<&'static str> {
     let plist = m.text(&m.root.join(format!("agents/{}.{service}.plist", mac::LABELS)))?;
-    Some(if first_argument(&plist)?.starts_with(m.root.join("Applications")) { "app" } else { "old" })
+    first_argument(&plist)?;
+    Some(if m.place_of(&plist).is_some() { "app" } else { "old" })
 }
 
 fn runs(m: &Mac, service: &str) -> bool {
@@ -221,7 +245,7 @@ fn stands(m: &Mac) -> Result<(), String> {
     let version = r["version"].as_str().unwrap_or_default();
     match r["stage"].as_str().unwrap_or_default() {
         "moved" if !all("app") => return Err("stage.json says that all is with the app, and it isn't".into()),
-        "moved" => copy_is_whole(m, &r)?,
+        "moved" => copy_is_whole(m)?,
         // Unless it was taken away and has come again.
         "back" if !all("old") && !m.now.truth.deleted => return Err("stage.json says that all is as before, and it isn't".into()),
         _ => {}
@@ -241,9 +265,9 @@ fn is_old(m: &Mac, r: &serde_json::Value) -> bool {
 
 /// Once all has moved, there is a copy of everything from before, for two weeks: whoever
 /// wants to go back by hand finds all of it, or the folder isn't there.
-fn copy_is_whole(m: &Mac, r: &serde_json::Value) -> Result<(), String> {
+fn copy_is_whole(m: &Mac) -> Result<(), String> {
     let copy = m.data("before-app/data");
-    if !m.now.tree.contains_key(&*copy) && is_old(m, r) {
+    if !m.now.tree.contains_key(&*copy) && m.now.days > 14 || m.now.truth.deleted {
         return Ok(());
     }
     let parts = ["appservices/signal.yaml", "appservices/whatsapp.yaml", "bridges/signal/bridge.db", "bridges/whatsapp/bridge.db", "index.sqlite"];
@@ -265,7 +289,7 @@ fn takes_for(app: &str) -> String {
 fn could_run(m: &Mac, side: &str) -> bool {
     wanted(m).iter().all(|s| {
         let mood = m.mood(s, side);
-        let program = if side == "old" { m.data("bin").join(s) } else { m.root.join(APP).join("Helpers").join(s) };
+        let program = if side == "old" { m.data("bin").join(s) } else { m.app_in(m.now.app_in).join("Contents/Helpers").join(s) };
         let is_there = *s == INDEX || m.text(&program).is_some();
         let format = mac::store(s).and_then(|f| m.text(&m.data("").join(f))).map_or(0, |t| numbers_in(&t).0);
         is_there && format <= mood.opens && !matches!(mood.does, Does::End | Does::Hang | Does::Answer { after: 101.. })
@@ -494,7 +518,7 @@ fn key(s: &State) -> u64 {
         };
         (service, &job.plist, &job.side, is).hash(&mut h);
     }
-    (rank(SERVER, s.truth.messages), &s.truth.answered, &s.truth.once, s.truth.deleted, s.truth.trouble, s.truth.cut, s.truth.unasked, s.truth.unseen, s.truth.wants_back).hash(&mut h);
+    (s.app_in, rank(SERVER, s.truth.messages), &s.truth.answered, &s.truth.once, s.truth.deleted, s.truth.trouble, s.truth.cut, s.truth.unasked, s.truth.unseen, s.truth.wants_back).hash(&mut h);
     for (service, n) in &s.truth.logins {
         (service, rank(service, *n)).hash(&mut h);
     }
@@ -529,6 +553,7 @@ fn plan(words: &str) -> Plan {
             "setup" => p.acts.push(Act::Setup),
             "undo" => p.acts.push(Act::Undo),
             "B" => p.acts.push(Act::New("B")),
+            "beside" => p.acts.push(Act::Beside("B")),
             "connect" => p.acts.push(Act::Connect),
             "days" => p.acts.push(Act::Days),
             "delete" => p.acts.push(Act::Delete),
@@ -796,7 +821,7 @@ fn case(dice: &mut Dice) -> Case {
         }
         moods.push(format!("{side}.{service}={does}"));
     }
-    let acts = [Act::Open, Act::Open, Act::Open, Act::Setup, Act::Undo, Act::Undo, Act::New("B"), Act::New("C"), Act::Connect, Act::Days, Act::Delete, Act::Gone];
+    let acts = [Act::Open, Act::Open, Act::Open, Act::Setup, Act::Undo, Act::Undo, Act::New("B"), Act::New("C"), Act::Beside("B"), Act::Connect, Act::Days, Act::Delete, Act::Gone];
     let mut ways = Vec::new();
     for _ in 0..1 + dice.below(6) {
         let act = dice.one(&acts);
@@ -1176,6 +1201,16 @@ fn the_indexer_gives_no_other_server_the_data() {
     goes_well(moods, &[(Act::Open, &[]), (Act::Days, &[]), (Act::New("B"), &[])]);
     // Or the Mac started again before somebody opened it.
     goes_well(moods, &[(Act::Open, &[]), (Act::New("B"), &[]), (Act::Open, &[("", ThePowerGoes)])]);
+}
+
+/// The move wasn't done, and the next version lay in the other Applications folder. Its
+/// server got the data without a second copy.
+#[test]
+fn an_app_beside_the_one_before_is_another_one() {
+    for moods in ["A.signal=breaks B.server=breaks", "A.signal=breaks"] {
+        goes_well(moods, &[(Act::Open, &[]), (Act::Beside("B"), &[])]);
+        goes_well(moods, &[(Act::Open, &[("start mautrix-whatsapp", ThePowerGoes)]), (Act::Beside("B"), &[])]);
+    }
 }
 
 /// Another version of the app took the place of the one that was taking over. What had
