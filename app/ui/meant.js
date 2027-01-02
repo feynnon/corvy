@@ -87,7 +87,10 @@ const meant = (() => {
     addEventListener('pointermove', is, { capture: true, passive: true });
     addEventListener('pointerdown', (e) => {
       is(e);
-      other = moved.some((m) => m.was !== under && Math.hypot(x - m.x, y - m.y) < RESTS);
+      // Whoever presses somewhere else has left the other places, and comes back to what stands
+      // there by then: two quick clicks on two answers both count.
+      moved = moved.filter((m) => Math.hypot(x - m.x, y - m.y) < RESTS);
+      other = moved.some((m) => m.was !== under);
     }, true);
     // What can move them. Nothing says so when a click or a key closes what lay above them, or
     // when something above them is drawn anew and the chat is too short to scroll (`drawn`).

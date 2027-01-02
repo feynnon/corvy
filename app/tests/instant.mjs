@@ -217,7 +217,10 @@ const voted = async () => {
   for (let i = 0; i < TIMES; i++) {
     await page.evaluate((poll) => { const look = new Function(`return ${poll}`), was = look(); window.next = pressing.next('click', () => (look() !== was ? 'vote' : '')); }, poll);
     await pause(20 + Math.random() * 60);
-    await page.locator('.poll .choice').nth(i % 2).click();
+    // Not with `click()`: while the button still comes back from the last press, Playwright
+    // scrolls it elsewhere first. Then another answer is below the pointer, and a click on what
+    // has just moved there counts for none (meant.js).
+    await page.mouse.click(...await page.locator('.poll .choice').nth(i % 2).evaluate((b) => { const { left, top, width, height } = b.getBoundingClientRect(); return [left + width / 2, top + height / 2]; }));
     all.push(await page.evaluate(() => window.next));
   }
   return all;

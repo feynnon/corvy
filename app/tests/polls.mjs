@@ -31,6 +31,14 @@ export async function polling({ page, check, out, answers, family, open }) {
   const shows = (id) => at(id).evaluate((b) => [...b.querySelectorAll('.choice')].map((c) => `${c.ariaPressed === 'true' ? '✓' : ''}${c.querySelector('.option').textContent} ${c.querySelector('.count').textContent || 0} ${Math.round(parseFloat(c.querySelector('.share > span').style.width))}%`).join(', '));
   const becomes = (id, want) => page.waitForFunction(([i, n]) => [...document.getElementById('m-' + i).querySelectorAll('.choice')].filter((c) => c.ariaPressed === 'true').map((c) => c.dataset.answer).join() === n, [id, want], { timeout: 3000 }).then(() => true, () => false);
   const calls = async (n) => { for (let i = 0; i < 100 && asked.length < n; i++) await page.waitForTimeout(20); return asked.length === n; };
+  // A click as a hand does it. Playwright's own scrolls the button elsewhere first while it still
+  // comes back from the last press, and a click on what has just moved there counts for none.
+  const middle = (id, n) => line(id, n).evaluate((b) => { const r = b.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; });
+  const tap = async (id, n) => {
+    const away = await line(id, n).evaluate((b) => { const r = b.getBoundingClientRect(), box = $('msgs').getBoundingClientRect(), away = r.top < box.top || r.bottom > box.bottom; if (away) b.scrollIntoView({ block: 'center' }); return away; });
+    if (away) await page.waitForTimeout(350);
+    await page.mouse.click(...await middle(id, n));
+  };
   const chat = { ...family, unread: 0, votes: true, members: ['Ben Weber', 'Paula Weber', 'Tom Berger'] };
   answers.set(family.chat_id, () => ({ chat, messages: structuredClone(messages), more_before: false }));
   const show = async (...all) => {
@@ -58,25 +66,25 @@ export async function polling({ page, check, out, answers, family, open }) {
   const was = await places();
 
   // One answer: another click changes it, the same again takes it back.
-  await line('$one', 0).click();
+  await tap('$one', 0);
   check((await becomes('$one', 'a')) && (await calls(1)) && asked[0] === 'a', 'a click votes');
   check((await shows('$one')).startsWith('✓Friday 2 40%'), 'and the bars follow: ' + (await shows('$one')));
-  await line('$one', 1).click();
+  await tap('$one', 1);
   check((await becomes('$one', 'b')) && (await calls(2)) && asked[1] === 'b', 'where one can be chosen, another takes its place');
-  await line('$one', 1).click();
+  await tap('$one', 1);
   check((await becomes('$one', '')) && (await calls(3)) && asked[2] === '', 'a second click takes it back');
   await line('$many', 2).focus();
   await page.keyboard.press('Space');
   check((await becomes('$many', 'a,b,c')) && (await calls(4)) && asked[3] === 'a,b,c', 'where several can, it joins them, also with the keyboard');
   check((await page.evaluate(() => document.activeElement.dataset.answer)) === 'c', 'and the keyboard stays there');
-  await line('$over', 1).click({ force: true });
+  await tap('$over', 1);
   await page.waitForTimeout(100);
   check(asked.length === 4 && (await shows('$over')).startsWith('✓Yes 2'), 'one that is over takes no votes');
   check((await places()) === was, 'nothing moves when votes come: ' + was);
 
   // While one is on its way, only the last of several clicks goes after it.
   slow = 300;
-  for (const n of [0, 1, 0]) { await line('$many', n).click(); await page.waitForTimeout(20); }
+  for (const n of [0, 1, 0]) { await tap('$many', n); await page.waitForTimeout(20); }
   check((await becomes('$many', 'c,a').then((ok) => ok || becomes('$many', 'a,c'))) && (await calls(6)), 'quick clicks show at once and make two votes, not three: ' + asked.slice(4).join(' | '));
   check(asked[5].split(',').sort().join() === 'a,c', 'the last one says all that is chosen');
   await page.waitForTimeout(400);
@@ -84,15 +92,15 @@ export async function polling({ page, check, out, answers, family, open }) {
   check((await becomes('$many', 'a,c')) && asked.length === 6, 'and so it is when the chat is read again');
   slow = 0;
   refuse = 'WhatsApp isn’t running right now. Try again in a moment.';
-  await line('$one', 2).click();
+  await tap('$one', 2);
   check((await becomes('$one', '')) && (await page.getByText('WhatsApp isn’t connected').count()) > 0, 'one that doesn’t get through is taken out again, and it says so');
   // Its answer got lost: then nobody knows, and it doesn't say that it wasn't sent.
   refuse = '⚠️ Your vote may not have arrived: the Matrix server gave no answer: reset';
   const maybe = 'Your vote may not have been sent. Check on your phone.';
-  await line('$one', 2).click();
+  await tap('$one', 2);
   check((await becomes('$one', '')) && (await page.getByText(maybe).count()) === 1, 'one of which nobody knows whether it was sent says that');
   slow = 1200;
-  await line('$one', 2).click();
+  await tap('$one', 2);
   await open('Jonas');
   await page.locator('#notice', { hasText: 'vote' }).waitFor();
   const said = (await page.locator('#notice').innerText()).split('\n')[0];
@@ -152,6 +160,29 @@ export async function polling({ page, check, out, answers, family, open }) {
   const fresh = await line('$boat', 3).boundingBox();
   await page.mouse.move(fresh.x + fresh.width / 2, fresh.y + fresh.height / 2);
   check((await press()) === 'd', 'and who has moved the pointer since has aimed anew');
+  // Two quick clicks on two answers both count, also where the pointer rested when they moved.
+  // For the window no time goes by here, so it can't be too long ago, however busy the Mac is.
+  const clock = (stands) => page.evaluate((stands) => { delete performance.now; if (stands) { const now = performance.now(); performance.now = () => now; } }, stands);
+  const two = async (n, move) => {
+    const rests = await middle('$boat', n);
+    await page.mouse.move(...rests);
+    await page.waitForTimeout(400);
+    await clock(true);
+    await move();
+    const now = await which(...rests);
+    await page.mouse.move(...await middle('$boat', 4));
+    const votes = [await press(), await page.mouse.move(...rests), await press()].filter((v) => v !== undefined).join();
+    await clock(false);
+    check(!!now && now !== 'abcde'[n] && votes === `e,${now}`, `two quick clicks on two answers both count, ${move === press ? 'also when your own vote' : 'when a message'} has moved them: ${'abcde'[n]}, ${now}, “${votes}”`);
+  };
+  await page.evaluate(() => { const box = $('msgs'); box.scrollTop = box.scrollHeight; });
+  await two(1, () => comes(2, true));
+  // Your vote moves them when it takes away the line that says the last one didn't get through.
+  refuse = 'WhatsApp isn’t running right now. Try again in a moment.';
+  await tap('$boat', 0);
+  await page.getByText('WhatsApp isn’t connected').first().waitFor();
+  refuse = null;
+  await two(2, press);
   await page.evaluate(() => { const over = el('div', { onclick: () => over.remove() }); over.style.cssText = 'position:fixed;inset:0;z-index:99'; document.body.append(over); });
   const twice = [await press(), await press()].join();
   await page.waitForTimeout(400);
@@ -192,7 +223,7 @@ export async function polling({ page, check, out, answers, family, open }) {
   // Where the network has no votes from here.
   chat.votes = false;
   await show(...polls);
-  await line('$one', 0).click({ force: true });
+  await tap('$one', 0);
   await page.waitForTimeout(80);
   check(asked.length === sums && !(await line('$one', 0).locator('.tick').isVisible()), 'where you can’t vote from here there is nothing to tick');
   answers.delete(family.chat_id);
