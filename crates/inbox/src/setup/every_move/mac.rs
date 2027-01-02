@@ -187,6 +187,7 @@ pub struct Run {
     depth: usize,
     seen: HashSet<(usize, usize)>,
     full: For,
+    nearly_full: bool,
     unmoved: For,
     deaf: For,
     /// Asked for a service, `launchctl` says something else.
@@ -437,6 +438,7 @@ fn troubles(n: usize) {
     here(|m| match trouble {
         Trouble::Full => m.run.full = For::Ever,
         Trouble::FullOnce => m.run.full = For::Once,
+        Trouble::NearlyFull => m.run.nearly_full = true,
         Trouble::Unmoved => m.run.unmoved = For::Once,
         Trouble::Forbidden => m.run.forbidden = true,
         Trouble::Refused => m.run.refused = true,
@@ -1194,7 +1196,7 @@ impl Mac {
             "launchctl" => self.launchctl(args),
             "ps" => (said(true, ""), None),
             "df" => {
-                let free = if self.run.full == For::Ever { 1000 } else { 50_000_000 };
+                let free = if self.run.full == For::Ever || self.run.nearly_full { 1000 } else { 50_000_000 };
                 (said(true, &format!("Filesystem 1024-blocks Used Available\n/dev/disk1 90000000 1 {free} 1%")), None)
             }
             "cp" => (self.copies(Path::new(&args[1]), Path::new(&args[2]), false), Some(format!("copy {} → {}", args[1], args[2]))),

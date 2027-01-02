@@ -47,6 +47,8 @@ pub enum Trouble {
     /// From now on the disk is full, or only for what is written next.
     Full,
     FullOnce,
+    /// From now on there is less room than it wants, but what it writes still fits.
+    NearlyFull,
     /// The next file or folder that is to be moved stays where it is.
     Unmoved,
     /// From now on macOS doesn't let it start a service, or only none from the app:
@@ -188,6 +190,8 @@ fn settle(at_once: bool) -> Result<(), String> {
         });
         let Some((place, version)) = index.unwrap() else { return Ok(()) };
         let app = here(|m| m.version_in(place)).unwrap();
+        // The one of the next version looks as soon as it runs.
+        let is_last = app.as_ref().is_none_or(|a| *a == version);
         let itself = || here(|m| m.run.indexer_in = Some(place));
         let ran = if app.is_none() {
             let there = here(|m| m.app_in(place)).unwrap();
@@ -218,7 +222,7 @@ fn settle(at_once: bool) -> Result<(), String> {
             return Err(format!("the indexer: {wrong}"));
         }
         here(|m| m.pass(Duration::from_secs(60)));
-        if app.is_none() || app == here(|m| m.now.jobs.get(INDEX).map(|j| j.side.clone())).unwrap() {
+        if is_last {
             break;
         }
     }
@@ -613,6 +617,7 @@ fn plan(words: &str) -> Plan {
             "gone" => p.acts.push(Act::Gone),
             "full" => p.troubles.push(Trouble::Full),
             "full-once" => p.troubles.push(Trouble::FullOnce),
+            "nearly-full" => p.troubles.push(Trouble::NearlyFull),
             "unmoved" => p.troubles.push(Trouble::Unmoved),
             "forbidden" => p.troubles.push(Trouble::Forbidden),
             "refused" => p.troubles.push(Trouble::Refused),
@@ -887,7 +892,7 @@ fn case(dice: &mut Dice) -> Case {
         let act = dice.one(&acts);
         let at = dice.below(85);
         let trouble = match dice.below(12) {
-            0 => Some(dice.one(&[Trouble::Full, Trouble::FullOnce, Trouble::Unmoved])),
+            0 => Some(dice.one(&[Trouble::Full, Trouble::FullOnce, Trouble::NearlyFull, Trouble::Unmoved])),
             1 => Some(dice.one(&[Trouble::Forbidden, Trouble::Refused])),
             2 => Some(dice.one(&[Trouble::Deaf, Trouble::DeafOnce, Trouble::OddOnce])),
             3 => Some(Trouble::Ends(dice.one(&[SERVER, SIGNAL, WHATSAPP, INDEX]))),
@@ -1365,6 +1370,19 @@ fn what_moved_before_an_update_moves_once_more() {
         (Act::Open, &[("start mautrix-whatsapp", Comes(Trouble::Meanwhile(Act::New("B"))))]),
         (Act::Open, &[("", ThePowerGoes)]),
     ]);
+    // Also if the one that was taking over came back after it, and WhatsApp ran on from the
+    // one in between.
+    goes_well("B.whatsapp=hang", &[
+        (Act::Open, &[("start mautrix-whatsapp", ThePowerGoes)]),
+        (Act::New("B"), &[]),
+        (Act::Open, &[
+            ("stop mautrix-whatsapp", Comes(Trouble::Meanwhile(Act::New("C")))),
+            ("move before-app/stage.json.new → before-app/stage.json", ItEnds),
+        ]),
+        (Act::New("B"), &[]),
+        (Act::Open, &[]),
+        (Act::Open, &[("", ThePowerGoes)]),
+    ]);
 }
 
 /// And it is said, whatever failed first because of that.
@@ -1553,6 +1571,16 @@ fn without_room_the_server_runs_on() {
             assert!(!ran.steps.iter().any(|s| s.starts_with("stop ")), "{:#?}", ran.steps);
             assert!(here(|m| runs(m, SERVER) && from(m, SERVER).is_none()).unwrap());
             rest(&here(|m| m.now.clone()).unwrap(), &mut Vec::new()).unwrap();
+
+            // Nor if it had begun with this very app, and was cut off before the copy.
+            here(|m| m.put(next.clone()));
+            let n = mac::start(None, || go(Act::Open)).1.steps.iter().position(|s| s == "stop tuwunel").unwrap();
+            let begun = go_on(&next, Way { end: End::Crash(n), ..Way::calm(Act::Open) }, &mut Vec::new()).unwrap().0;
+            here(|m| m.put(begun.clone()));
+            let ran = mac::start(Some((0, Trouble::NearlyFull)), || go(Act::Open)).1;
+            assert_eq!(ran.wrong, None);
+            // If the programs from before still run, it goes back to them instead.
+            assert!(moods.is_empty() || !ran.steps.iter().any(|s| s.starts_with("stop ")), "{:#?}", ran.steps);
 
             // Or it is full only when the copy is made.
             here(|m| m.put(next.clone()));
