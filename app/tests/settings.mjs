@@ -81,7 +81,7 @@ export async function settingUp({ page, check, out, calls, latest, accounts, kep
   check((await bar.evaluate((b) => { b.style.transition = 'none'; return getComputedStyle(b).backgroundColor; })) === (await page.evaluate(() => { const p = document.body.appendChild(el('div', { style: { background: 'var(--active)' } })), c = getComputedStyle(p).backgroundColor; p.remove(); return c; })), 'the bar shows that it is open');
   check((await row('voice-check').innerText()).includes('Leaves this Mac') && !(await on('voice-check')), 'nothing goes to Claude unless the user turns it on, and it says what leaves the Mac');
   check((await row('maps').innerText()).includes('Leaves this Mac') && (await on('maps')), 'maps are on from the start, and say the same');
-  check((await row('whatsapp-online').innerText()).includes('Others see you online') && !(await on('whatsapp-online')), 'nobody on WhatsApp sees that you are online unless you turn it on, and it says so');
+  check((await row('whatsapp-online').innerText()).includes('Others see you online') && (await on('whatsapp-online')), 'who is online on WhatsApp shows from the start, and it says that others see you online too');
   await page.screenshot({ path: join(out, '4-settings.png') });
   await row('whatsapp-online').scrollIntoViewIfNeeded();
   await page.screenshot({ path: join(out, '4-settings-chats.png') });

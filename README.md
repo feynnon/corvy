@@ -424,14 +424,14 @@ corvy settings --json               # for programs
 | `picture-text` | Read the text in pictures | on |
 | `sort-chats` | Sort new chats into Work and Private | on |
 | `maps` | Show places on a map; OpenFreeMap then learns their area | on |
-| `whatsapp-online` | Show who is online, when they last were and who is typing on WhatsApp; while you look at a chat there, others see you online and your phone gets no WhatsApp notifications | off |
+| `whatsapp-online` | Show who is online, when they last were and who is typing on WhatsApp; while you look at a chat there, others see you online and your phone gets no WhatsApp notifications | on |
 | `updates` | Look for a new version every day | on |
 | `agents.NETWORK` | Agents may read this network, for example `agents.signal` | on |
 
-`voice-check`, `maps` and `agents.NETWORK` protect you while they are off. An agent is told to turn
-them on only if you ask for exactly that, but a shell is no lock. So if a command turns
-one on, the window says so below the list until you press **Keep it** or **Undo**. It
-does that every time, also if you had it on before.
+`voice-check`, `maps`, `whatsapp-online` and `agents.NETWORK` protect you while they are
+off. An agent is told to turn them on only if you ask for exactly that, but a shell is no
+lock. So if a command turns one on, the window says so below the list until you press
+**Keep it** or **Undo**. It does that every time, also if you had it on before.
 
 What belongs to one chat has commands too: `mute`, `pin`, `snooze`, `settle`,
 `workspace` and `agents` (whether agents may read it). So have the spaces. They do

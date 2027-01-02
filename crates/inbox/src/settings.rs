@@ -593,10 +593,10 @@ mod tests {
     }
 
     #[test]
-    fn of_what_leaves_the_mac_only_maps_are_on_from_the_start() {
+    fn of_what_protects_the_user_while_off_only_claude_is_off_from_the_start() {
         let mut usual = Settings::default();
         let guarded: Vec<_> = SWITCHES.iter().filter(|s| s.guard.is_some()).map(|s| (s.name, *(s.field)(&mut usual))).collect();
-        assert_eq!(guarded, [("voice-check", false), ("maps", true), ("whatsapp-online", false)]);
+        assert_eq!(guarded, [("voice-check", false), ("maps", true), ("whatsapp-online", true)]);
     }
 
     #[test]

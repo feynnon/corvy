@@ -266,7 +266,7 @@ const WORDS = {
   'typing-two': ['two are typing in a group', 'wait for what they write', '{one} and {other} are typing…'],
   'typing-more': ['more than two are typing in a group', 'wait for what they write', '{n} people are typing…'],
 
-  // --- the same line, on WhatsApp, if you want to know (online.js) ---
+  // --- the same line, on WhatsApp, unless you turned it off (online.js) ---
   'online': ['the person in the open chat is on WhatsApp right now', 'write, they may answer at once', 'online'],
   'last-seen': ['they aren’t, and show since when', 'don’t expect an answer yet', 'last seen {day} at {clock}'],
 

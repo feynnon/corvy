@@ -1,5 +1,5 @@
-//! Tells the WhatsApp bridge which chat is open in the window, if the user wants that
-//! (`whatsapp-online`). WhatsApp then takes them for online: it says who is typing, others
+//! Tells the WhatsApp bridge which chat is open in the window, unless the user has turned
+//! that off (`whatsapp-online`). WhatsApp then takes them for online: it says who is typing, others
 //! see that they are there, and their phone gets no notifications.
 //!
 //! So it ends as soon as nobody sits in front of it, rather too early than too late. And
@@ -20,7 +20,7 @@ const FORGETS: Duration = Duration::from_secs(60);
 
 /// How it is at this moment.
 pub struct Now<'a> {
-    /// The user has turned it on, and the chat isn't a locked one whose folder is shut.
+    /// The user hasn't turned it off, and the chat isn't a locked one whose folder is shut.
     pub wanted: bool,
     /// The WhatsApp chat that is open in the window, while that has the keyboard.
     pub chat: Option<&'a str>,

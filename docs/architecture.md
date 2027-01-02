@@ -242,13 +242,13 @@ after 15 seconds at the latest, but the server passes that on only with the next
 that happens, so the window forgets it by itself after 18.
 
 **Who is online on WhatsApp**, when they last were, and who is typing there, WhatsApp tells
-only to somebody who is online too. So there is a switch for it (`whatsapp-online`), off at
-first, because of what it costs: others see the user online, and their phone gets no
-notifications meanwhile. `viewing.rs` has the bridge told (`viewing_chat`) only while a
-WhatsApp chat is open in a window with the keyboard, and somebody is there: no key and no
-mouse for a minute, a locked or dark screen and sleep end it, and so does the folder of the
-locked chats when it shuts, if the chat is one of them. It is said again every 40
-seconds; if Corvy is gone all at once, the bridge ends it a minute after the last time it
+only to somebody who is online too. That costs something: others see the user online, and
+their phone gets no notifications meanwhile. So there is a switch for it
+(`whatsapp-online`), on from the start; if the settings can't be read, it counts as off.
+`viewing.rs` has the bridge told (`viewing_chat`) only while a WhatsApp chat is open in a
+window with the keyboard, and somebody is there: no key and no mouse for a minute, a locked
+or dark screen and sleep end it, and so does the folder of the locked chats when it shuts,
+if the chat is one of them. It is said again every 40 seconds; if Corvy is gone all at once, the bridge ends it a minute after the last time it
 answered. If the bridge takes longer than 3 seconds to close the chat, it may break off and
 not tell WhatsApp, and it ignores being told the same again. So then the chat is opened and
 closed anew until there is an answer, also while Corvy quits. For a chat that is open for

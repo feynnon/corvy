@@ -286,6 +286,24 @@ fn what_is_about_whatsapp_is_there_once_whatsapp_is() {
 }
 
 #[test]
+fn online_on_whatsapp_is_on_from_the_start_and_off_stays_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = installed(dir.path());
+    let online = || in_window(dir.path(), Settings::load).whatsapp_online;
+    assert!(online());
+    // Also with a file from before there was such a switch. Nothing was changed, so nothing is said.
+    std::fs::write(dir.path().join("settings.json"), r#"{ "maps": false }"#).unwrap();
+    assert!(online() && notices(dir.path(), &store).is_empty());
+    in_window(dir.path(), || settings::set(&store, &What::from_key("whatsapp-online").unwrap(), false, By::Window).unwrap());
+    shell(dir.path(), &["settings", "maps", "on"]).unwrap();
+    assert!(!online(), "another switch leaves it as it is");
+    // Off was the user's word. If a command turns it on again, they are told what it costs.
+    shell(dir.path(), &["settings", "whatsapp-online", "on"]).unwrap();
+    let told = notices(dir.path(), &store);
+    assert!(online() && told.iter().any(|n| n.to_string().contains("others see you online")), "{told:?}");
+}
+
+#[test]
 fn a_broken_file_takes_only_its_own_settings_away() {
     let dir = tempfile::tempdir().unwrap();
     installed(dir.path());

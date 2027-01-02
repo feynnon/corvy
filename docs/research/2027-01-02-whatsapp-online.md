@@ -64,6 +64,12 @@ How long the user stays online after the chat is closed, on the made-up network:
 - **Two commands of the window can overtake each other** if they are `async` in Tauri. Where the last one counts, they
   mustn't be.
 
+## On from the start
+
+Decided by the owner on 2027-01-02, knowing what it costs: others see the user online while they look at a WhatsApp chat,
+and their phone gets no notifications meanwhile. Off, hardly anyone would find it. The README and the setting say what it
+costs, and the setting turns it off. If a command turns it on again after that, the window says so.
+
 ## With a real account
 
 One run over the ordinary bridge, counts only: 3 minutes without, 8 minutes with one chat open, 2 minutes after it.
