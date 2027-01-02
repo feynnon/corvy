@@ -9,7 +9,7 @@
 pub mod mac;
 
 use super::*;
-use mac::{BROKEN, Does, Is, Mac, Mood, Node, Run, State, here, numbers_in};
+use mac::{BROKEN, Does, Is, Mac, Mood, Node, State, here, numbers_in};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
@@ -1360,6 +1360,40 @@ fn the_rest_of_a_copy_goes_as_well() {
     assert!(ran.steps.len() > 10, "{:?}", ran.steps);
     for after in ran.after {
         rest(&after, &mut Vec::new()).unwrap();
+    }
+}
+
+/// There was no room for the second copy. The server had stopped for it and stood still, also
+/// after a restart, and a newer version was to put that right.
+#[test]
+fn without_room_the_server_runs_on() {
+    for moods in ["A.signal=breaks", ""] {
+        let folder = Folder::new();
+        let first = from_scripts(&folder.0);
+        here(|m| m.moods = Rc::new(plan(moods).moods));
+        here(|m| m.put(first.clone()));
+        let steps = mac::start(None, || go(Act::Open)).1.steps;
+        // All is with the app and not all of it runs, or the move was cut off.
+        let end = if moods.is_empty() { End::Crash(steps.iter().position(|s| s == "start tuwunel").unwrap() + 1) } else { End::Done };
+        let state = go_on(&first, Way { end, ..Way::calm(Act::Open) }, &mut Vec::new()).unwrap().0;
+        for at_once in [true, false] {
+            let next = go_on(&state, Way { at_once, ..Way::calm(Act::New("B")) }, &mut Vec::new()).unwrap().0;
+            here(|m| m.put(next.clone()));
+            let (said, ran) = mac::start(Some((0, Trouble::Full)), || go(Act::Open));
+            assert_eq!(ran.wrong, None);
+            assert!(said.unwrap_err().starts_with("the disk is nearly full (0 MB are free, it takes 1024). Nothing is lost. Make room, then open Corvy again"));
+            assert!(!ran.steps.iter().any(|s| s.starts_with("stop ")), "{:#?}", ran.steps);
+            assert!(here(|m| runs(m, SERVER) && from(m, SERVER).is_none()).unwrap());
+            rest(&here(|m| m.now.clone()).unwrap(), &mut Vec::new()).unwrap();
+
+            // Or it is full only when the copy is made.
+            here(|m| m.put(next.clone()));
+            let n = mac::start(None, || go(Act::Open)).1.steps.iter().position(|s| s == "stop tuwunel").unwrap() + 1;
+            let (then, said) = go_on(&next, Way { trouble: Some((n, Trouble::Full)), ..Way::calm(Act::Open) }, &mut Vec::new()).unwrap();
+            let said = said.unwrap().unwrap_err();
+            assert!(said.contains("the disk is nearly full (0 MB are free, it takes 1024)"), "{said}");
+            rest(&then, &mut Vec::new()).unwrap();
+        }
     }
 }
 

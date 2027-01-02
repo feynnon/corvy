@@ -302,6 +302,8 @@ const SAID_ELSEWHERE = {
   'An account is being connected right now. Try again when that is done.': 'log-in-first',
   'Corvy was deleted from this Mac. Open the app to set it up again.': 'open-again',
   'The app could not take over what runs on this Mac: the disk is nearly full ({free} MB are free, it takes {needs}). Everything goes on as before.': 'room-needed',
+  'the disk is nearly full ({free} MB are free, it takes {needs}). Nothing is lost. Make room, then open Corvy again': 'room-needed',
+  'the disk is nearly full ({free} MB are free, it takes {needs}). Nothing is lost. Make room, then open Corvy again. {where}': 'room-needed',
   'The app could not take over what runs on this Mac: not everything is running there ({names}). Everything goes on as before.': runs,
   'The app could not take over what runs on this Mac: {why}. Everything goes on as before.': '',
   '{names} did not start. Nothing is lost, and a newer version of Corvy may put it right': runs,
