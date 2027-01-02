@@ -36,18 +36,25 @@ struct Written {
     files: &'static [&'static str],
     /// The files come only after ↩.
     later: bool,
+    /// It is sent anew for one that the network refused (`Out::replaces`).
+    anew: bool,
 }
 
 const fn words(chat: &'static str, words: &'static str) -> Written {
-    Written { chat, words, files: &[], later: false }
+    Written { chat, words, files: &[], later: false, anew: false }
 }
 
 const fn files(chat: &'static str, words: &'static str, files: &'static [&'static str]) -> Written {
-    Written { chat, words, files, later: false }
+    Written { chat, words, files, later: false, anew: false }
 }
 
 const fn later(chat: &'static str, words: &'static str, files: &'static [&'static str]) -> Written {
-    Written { chat, words, files, later: true }
+    Written { later: true, ..self::files(chat, words, files) }
+}
+
+/// What the one is called that the network refused, and that this was sent anew for.
+fn refused(words: &str) -> String {
+    format!("$refused {words}")
 }
 
 const VOICE: &str = "voice";
@@ -315,6 +322,9 @@ struct Street {
     forgotten: BTreeSet<String>,
     /// A bridge may be ended.
     bridges: bool,
+    /// What was sent anew → the one it is for, and whether it has a file: that is gone with the
+    /// window, and then the old one is there again.
+    anew: BTreeMap<&'static str, (String, bool)>,
     /// The first that isn't as it must be.
     wrong: Option<String>,
 }
@@ -1183,17 +1193,23 @@ impl<'a> Run<'a> {
                 });
             }
             Press => {
-                let Written { chat, words, files, later } = self.plan.written[self.pressed];
+                let Written { chat, words, files, later, anew } = self.plan.written[self.pressed];
                 (self.pressed, self.typed) = (self.pressed + 1, false);
                 let id = self.number();
+                let replaces = anew.then(|| refused(words));
+                if let Some(old) = &replaces {
+                    let of = |n: &&'static str| (*n, (old.clone(), !files.is_empty()));
+                    self.everyone.street().anew.extend([words].iter().chain(files).map(of));
+                }
                 if later {
                     self.places.insert(id, (self.plan.written[self.pressed - 1], self.world.wall()));
                     self.writes(Window, chat, &[words]);
-                    let place = Out { id: id.into(), at: self.world.wall(), text: words.into(), waits: true, ..Default::default() };
+                    let place = Out { id: id.into(), at: self.world.wall(), text: words.into(), waits: true, replaces, ..Default::default() };
                     self.posts(chat, vec![place], None);
                 } else {
                     self.writes(Window, chat, &[&[words], files].concat());
-                    let parts = self.parts(id, words, files);
+                    let mut parts = self.parts(id, words, files);
+                    parts.last_mut().unwrap().replaces = replaces;
                     self.posts(chat, parts, None);
                 }
             }
@@ -1317,8 +1333,9 @@ impl<'a> Run<'a> {
                 });
             }
             Come(id) => {
-                let (Written { chat, words, files, .. }, at) = self.places.remove(id).unwrap();
+                let (Written { chat, words, files, anew, .. }, at) = self.places.remove(id).unwrap();
                 let mut parts = self.parts(id, words, files);
+                parts.last_mut().unwrap().replaces = anew.then(|| refused(words));
                 parts.iter_mut().for_each(|p| p.at = at);
                 // They come in the place of the one that waited, and are as old.
                 let (place, slept) = { let one = &self.everyone.street().things[words]; (one.place, one.slept) };
@@ -1517,7 +1534,8 @@ impl<'a> Run<'a> {
                 thing.stands = if said.is_ok() { Stands::Back } else { Stands::Handed };
                 thing.maybe |= said == Ok(true);
             }
-            if said.is_ok() {
+            // What was sent anew is there as the one it was for, and not in the field.
+            if said.is_ok() && seen["replaces"].is_null() {
                 // It isn't there any more if it had been noted that it went.
                 let voice = seen["file"]["name"].as_str().filter(|n| n.starts_with(VOICE) && street.files.contains_key(*n)).map(name);
                 street.field.push((chat, name(seen["text"].as_str().unwrap_or_default()), voice));
@@ -1767,11 +1785,26 @@ impl<'a> Run<'a> {
         };
         let (written, goes) = (all(false), all(true));
         let mut wrong = vec![];
+        // Of what is sent anew and the one it is for the user sees one, and nothing makes both go.
+        let leaves = self.world.within(|| turns::shelf::leaves(Path::new(turns::SHELF)));
+        for (n, (old, _)) in &street.anew {
+            let (got, left) = (street.has(n), leaves.contains(old));
+            if left && !got {
+                wrong.push(format!("the old one leaves, and {n} isn't there"));
+            }
+            // As long as it is written down it goes once more at the next start, and is known there.
+            if got && !left && !there.contains(n) && !written.contains(n) && street.things[n].stands == Stands::Handed && !street.warned[0] && !street.excused && !behind {
+                wrong.push(format!("{n} was sent, and the old one is there again"));
+            }
+        }
+        if let Some((_, o)) = outs.iter().find(|(_, o)| o.replaces.is_some() && (o.lost || o.cut)) {
+            wrong.push(format!("{} has lost its file, and doesn't give way to the old one", o.id));
+        }
         for (n, thing) in &street.things {
             let (got, waits) = (street.has(n), there.contains(n));
             match thing.stands {
-                Stands::Handed if !got && !waits => wrong.push(format!("{n} is lost")),
-                Stands::Handed if !got && !written.contains(n) && !street.warned[0] && !behind => wrong.push(format!("{n} isn't written down, and nobody said so")),
+                Stands::Handed if !got && !waits && !self.gives_way(street, n) => wrong.push(format!("{n} is lost")),
+                Stands::Handed if !got && !written.contains(n) && !street.warned[0] && !behind && !self.gives_way(street, n) => wrong.push(format!("{n} isn't written down, and nobody said so")),
                 Stands::Back if waits => wrong.push(format!("{n} was taken back and still waits")),
                 Stands::Back if goes.contains(n) && !street.warned[1] && !behind => wrong.push(format!("{n} was taken back and is still written down, and nobody said so")),
                 Stands::Back if got && !thing.maybe => wrong.push(format!("{n} was taken back, and nobody said that it may have arrived")),
@@ -1795,6 +1828,11 @@ impl<'a> Run<'a> {
         if let Some(first) = wrong.into_iter().next() {
             street.wrong.get_or_insert(first);
         }
+    }
+
+    /// The window has ended since this was sent anew, and its file with it: the old one is there.
+    fn gives_way(&self, street: &Street, n: &str) -> bool {
+        street.anew.get(n).is_some_and(|(_, file)| *file) && self.steps.iter().any(|step| matches!(step, Crash | CrashAndLater | Close))
     }
 
     /// Nobody is on their way: nothing may wait for something that never comes, and
@@ -1892,7 +1930,7 @@ impl<'a> Run<'a> {
                 self.check_at_rest();
                 let there = self.standing().unwrap_or_default();
                 let street = &mut *self.everyone.street();
-                let lost = street.things.iter().find(|(n, t)| t.stands == Stands::Handed && !street.has(n) && !there.contains_key(*n));
+                let lost = street.things.iter().find(|(n, t)| t.stands == Stands::Handed && !street.has(n) && !there.contains_key(*n) && !self.gives_way(street, n));
                 if let Some((n, _)) = lost {
                     let what = format!("{n} never arrived");
                     street.wrong.get_or_insert(what);
@@ -1986,7 +2024,7 @@ impl<'a> Run<'a> {
             mark((chat, &field.text, &field.reply_to, outs.iter().map(mark_of_out).collect::<Vec<_>>(), went.iter().map(|o| &o.id).collect::<Vec<_>>()))
         };
         let lies = self.lies();
-        self.world.within(|| mark((self.world.broken(), lies.iter().map(one).collect::<Vec<_>>())))
+        self.world.within(|| mark((self.world.broken(), turns::shelf::leaves(Path::new(turns::SHELF)), lies.iter().map(one).collect::<Vec<_>>())))
     }
 
     fn lies(&self) -> Vec<(String, Lies)> {
@@ -2226,6 +2264,8 @@ fn plan(asked: &str) -> Plan {
         "voice" => Some(files("ada", "", &["voice1"])),
         "broken" => Some(files("ada", "Oh", &["broken.jpg"])),
         "later" => Some(later("ada", "Wait", &["c.mp3", "d.jpg"])),
+        "resent" => Some(Written { anew: true, ..words("ada", "Resent") }),
+        "reshown" => Some(Written { anew: true, ..later("ada", "Reshown", &["f.jpg"]) }),
         _ => None,
     });
     let others = asked.split(' ').filter_map(|w| match w {
@@ -2294,8 +2334,14 @@ const BRIDGES: [&str; 8] = [
     "hi ho trouble swaps", "hi yo swaps", "hi trouble crash swaps", "hi patience back swaps",
     "service hi swaps", "service thumb swaps", "service too trouble swaps", "service too dies swaps",
 ];
+/// The user sends anew what the network refused: the old one leaves once the new one is there,
+/// and until then only one of the two can go.
+const ANEW: [&str; 9] = [
+    "resent trouble crash", "resent trouble patience again", "resent back trouble", "resent full crash", "reshown trouble crash", "reshown back crash", "hi reshown back",
+    "service resent trouble finds", "service resent close",
+];
 /// Too many orders to go through all of them.
-const MIXED: [&str; 18] = [
+const MIXED: [&str; 20] = [
     "hi picture song voice yo later ho trouble trouble trouble trouble trouble crash crash back back back anew anew again again again patience sleep twice",
     "hi voice ho broken song trouble trouble trouble back back anew anew again again patience crash",
     "typed hi ho hey yo trouble trouble trouble crash crash back back anew anew again again",
@@ -2314,6 +2360,8 @@ const MIXED: [&str; 18] = [
     "service hi too yo spoils full back anew again close trouble trouble doubt",
     "hi ho yo voice trouble trouble swaps swaps crash back again patience",
     "service hi too yo thumb close close dies crash trouble trouble swaps swaps undo retry back again patience",
+    "hi resent reshown voice ho trouble trouble trouble crash crash back back again again patience twice sleep",
+    "service resent hi reshown too close close dies crash trouble trouble back again finds patience",
 ];
 
 #[test]
@@ -2359,6 +2407,11 @@ fn what_waits_goes_into_the_next_file_when_one_breaks_in_every_order() {
 #[test]
 fn a_bridge_that_is_being_ended_gets_nothing_and_what_it_has_is_known_in_every_order() {
     holds_in_every_order(&BRIDGES);
+}
+
+#[test]
+fn what_is_sent_anew_or_the_old_one_is_there_in_every_order() {
+    holds_in_every_order(&ANEW);
 }
 
 #[test]

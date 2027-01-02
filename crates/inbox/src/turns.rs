@@ -12,7 +12,7 @@
 use corosensei::stack::DefaultStack;
 use corosensei::{Coroutine, CoroutineResult, Yielder};
 use std::cell::{RefCell, RefMut};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::ops::{Deref, DerefMut};
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe, Location};
@@ -591,6 +591,8 @@ pub mod shelf {
         over: BTreeMap<String, Known>,
         heard: BTreeMap<String, Heard>,
         programs: Vec<Program>,
+        /// What was sent anew and has to leave its chat.
+        leaves: BTreeSet<String>,
     }
 
     pub fn is_there() -> bool {
@@ -714,6 +716,11 @@ pub mod shelf {
         what_lies(&me().expect("it is a world"), at).unwrap().heard
     }
 
+    /// For the test itself: what has to leave its chat since something else was sent for it.
+    pub fn leaves(at: &Path) -> BTreeSet<String> {
+        what_lies(&me().expect("it is a world"), at).unwrap().leaves
+    }
+
     impl All {
         fn may(&self, key: &str) -> Option<Program> {
             self.programs.iter().find(|p| p.key == key && p.may == May::Yes).cloned()
@@ -730,6 +737,7 @@ pub mod shelf {
             let mut lies = Lies { known, heard: heard.clone(), ..before.clone() };
             let done = how(&mut lies);
             let back: Vec<_> = lies.back(&before).cloned().collect();
+            all.leaves.extend(lies.newly(&before).filter_map(|out| out.replaces.clone()));
             let said = lies.said(&before);
             (lies.known, lies.had) = Default::default();
             let theirs: Vec<_> = std::mem::take(&mut lies.heard).into_iter().filter(|(id, now)| heard.get(id) != Some(now)).collect();

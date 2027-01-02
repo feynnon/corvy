@@ -344,6 +344,19 @@ Three tests failed now and then without any mistake, when several ran at once (3
 out for a moment. They don't any more (360 runs), and the mistakes that only they had found were built in once more. One had
 been found by luck: the window's copy of a file stays when others find that it went. It has a test now.
 
+## What is sent anew
+
+Date: 2027-01-02. What its network refused can be sent once more, as a new message, and then the old one has to leave
+([why](2027-01-01-sent-delivered-read.md)). The window did both one after the other, and a second reader found that a file
+was gone for good if Corvy ended between the two. So the queue knows now which one a message is for, and that is in the
+plans: `resent` (words) and `reshown` (a file that comes later). What must hold as well:
+
+23. The old one leaves only if the server has the new one, and then it does, whoever ends meanwhile.
+24. A new one that has lost its file doesn't stay beside the old one: that one is there again, with its file.
+
+Built in to see whether it is found: the old one never leaves; it leaves once the new one is written down; the new one stays
+without its file. All three were.
+
 ## What it doesn't see
 
 - **The real disk.** A file is written whole, by half, or not at all. That what was written is there after a power cut, and

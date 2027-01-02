@@ -106,6 +106,12 @@ pub struct Out {
     /// this number.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub login: Option<String>,
+    /// What the server calls the message that its network refused and that is sent anew with
+    /// this one. That one leaves the chat once the server has this one (`Shelf::leaving`), and
+    /// as long as this one is here it isn't drawn: you see one of the two, and no crash makes
+    /// both of them go.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<String>,
 }
 
 /// An emoji for a message, or that it is taken back.
@@ -222,6 +228,12 @@ pub fn asks_now(outs: &mut Vec<Out>) {
         }
         !o.asks || o.goes || o.reacts.is_none()
     });
+}
+
+/// Its file is gone, or only its words are left. If it was to replace another one, that one still
+/// has both, and can be tried again itself.
+fn gives_way(outs: &mut Vec<Out>) {
+    outs.retain(|o| o.replaces.is_none() || !(o.lost || o.cut));
 }
 
 /// This one is wanted once more; if nobody was there for it, all of `those` that stand
@@ -451,7 +463,7 @@ impl Chat {
             .filter(|o| o.reacts.is_none())
             .map(|o| {
                 json!({ "id": o.id, "at": o.at, "text": o.text, "reply_to": o.reply_to, "file": o.file, "waits": o.waits,
-                    "failed": o.failed, "unsure": o.failed.is_some() && o.unsure, "lost": o.lost, "cut": o.cut, "asks": o.asks, "by": o.by, "event_id": o.event.as_ref().map(|(id, _)| id) })
+                    "failed": o.failed, "unsure": o.failed.is_some() && o.unsure, "lost": o.lost, "cut": o.cut, "asks": o.asks, "by": o.by, "replaces": o.replaces, "event_id": o.event.as_ref().map(|(id, _)| id) })
             })
             .collect()
     }
@@ -631,8 +643,10 @@ impl Outbox {
         let mut does = |c: &mut Chat, known: &BTreeMap<String, Known>| {
             asks_now(&mut c.outs); // the key may have ended before that could be written down here
             let before = c.outs.clone();
+            gives_way(&mut c.outs);
             let done = how.take().expect("it is done once")(c, known);
             asks_now(&mut c.outs);
+            gives_way(&mut c.outs);
             if sends {
                 self.says_what_holds_them_up(&mut c.outs);
             }
@@ -1773,6 +1787,28 @@ mod tests {
         c.outbox.again(CHAT, "1", false);
         all_done(&c);
         assert_eq!(c.server.got(), ["The film [film.mp4]", "Did you see it?"]);
+    }
+
+    /// Sent anew for one that the network refused: if Corvy ends before its file is ready, that
+    /// one is there again, with its file. So nothing is lost, and nothing stands there twice.
+    #[test]
+    fn what_has_lost_its_file_gives_way_to_the_one_it_was_to_replace() {
+        let mut c = Corvy::new();
+        let anew = |o: Out| Out { replaces: Some(format!("$old {}", o.id)), ..o };
+        c.restart(Duration::ZERO); // nobody sends yet
+        c.outbox.post(CHAT, vec![anew(out("1", "Hi")), anew(file("2", "a.jpg", "picture", "Look"))], None, Field::Stays);
+        c.outbox.post(CHAT, vec![anew(Out { waits: true, ..out("3", "And this") }), file("4", "b.jpg", "picture", "")], None, Field::Stays);
+        assert_eq!(c.outbox.of(CHAT)["out"][1]["replaces"], "$old 2", "the window draws only one of the two");
+        c.restart(Duration::ZERO);
+        c.outbox.begins();
+        all_done(&c);
+        assert_eq!(c.server.got(), ["Hi"]);
+        assert_eq!(c.stand(), ["4: “b.jpg” was still being prepared when Corvy was closed."], "what replaces nothing says that it is lost");
+        assert_eq!(c.written().len(), 1);
+        assert_eq!(c.outbox.shelf.leaving().unwrap().into_iter().map(|one| one.event).collect::<Vec<_>>(), ["$old 1"]);
+        // Nor does it stand there if its file couldn't be had in the first place.
+        c.outbox.post(CHAT, vec![Out { lost: true, failed: Some("It is gone.".into()), ..anew(file("5", "c.jpg", "picture", "")) }], None, Field::Stays);
+        assert!(c.outbox.of(CHAT)["out"].as_array().unwrap().iter().all(|o| o["id"] != "5"));
     }
 
     /// The menu was still open when it went.

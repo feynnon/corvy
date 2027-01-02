@@ -9,13 +9,14 @@
 
 use crate::config::{index_path, Owner};
 use crate::files::no_room;
-use crate::matrix::{passes, reason, refusal, Client};
+use crate::marks::{take_out, MaybeGone};
+use crate::matrix::{passes, reason, refusal, Client, Refused};
 use crate::moment::Moment;
 use crate::outbox::{gone, now, tries_again, Out, Reacts};
 use crate::programs::{asks, checksum, ends, is_name, who, Asked, May};
 use crate::query::A_CHAT_SQL;
 use crate::react::{self, there};
-use crate::shelf::{Heard, Lies, Shelf};
+use crate::shelf::{Heard, Leaves, Lies, Shelf};
 use crate::store::Store;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
@@ -698,7 +699,7 @@ pub fn hears_refusals(shelf: &Shelf, store: &Store) -> anyhow::Result<()> {
 }
 
 /// Takes out of the chats what the network has refused and the user doesn't want any
-/// more, as soon as the server is there. Never comes back.
+/// more, or has sent anew (`Out::replaces`), as soon as the server is there. Never comes back.
 pub fn clears() {
     let shelf = Shelf::new(Shelf::path());
     loop {
@@ -714,18 +715,29 @@ pub fn clears() {
 }
 
 fn clears_now(shelf: &Shelf) -> anyhow::Result<()> {
-    for (chat, id, event) in shelf.leaving()? {
-        let owner = Owner::load()?;
-        let done = Client::new(&owner.homeserver, &owner.access_token).redact(&chat, &event, &format!("{id}-back"));
-        match done {
-            // It may work in a moment, and until then it isn't forgotten.
-            Err(e) if passes(&e) => return Err(e),
-            Err(e) => eprintln!("the server doesn't take back what was refused: {e:#}"),
-            Ok(_) => {}
-        }
-        shelf.has_left(&id)?;
+    let all = shelf.leaving()?;
+    if all.is_empty() {
+        return Ok(());
     }
-    Ok(())
+    let (owner, store) = (Owner::load()?, Store::open_read(&index_path())?);
+    let client = Client::new(&owner.homeserver, &owner.access_token);
+    all.iter().try_for_each(|one| leaves(shelf, &store, &client, &owner.user_id, one))
+}
+
+/// Until it is out of its chat, or stays there for good, it isn't forgotten.
+pub(crate) fn leaves(shelf: &Shelf, store: &Store, client: &Client, owner: &str, one: &Leaves) -> anyhow::Result<()> {
+    let Leaves { chat, id, event, anew } = one;
+    let done = if *anew {
+        take_out(store, client, owner, chat, event)
+    } else {
+        client.redact(chat, event, &format!("{id}-back")).map(drop)
+    };
+    match done {
+        Err(e) if e.is::<MaybeGone>() => eprintln!("what was refused arrived after all, and stays"),
+        Err(e) if e.is::<Refused>() && !passes(&e) => eprintln!("the server doesn't take back what was refused: {e:#}"),
+        done => done?,
+    }
+    shelf.has_left(id)
 }
 
 #[cfg(test)]

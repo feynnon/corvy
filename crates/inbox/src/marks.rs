@@ -870,6 +870,32 @@ mod tests {
         assert_eq!(left, [("$2", true), ("$3", true), ("$4", false), ("$5", true)]);
     }
 
+    /// It was sent anew, and that is there: now the old one goes, also if the server is there
+    /// only later or Corvy ends meanwhile. Unless it arrived after all.
+    #[test]
+    fn what_was_sent_anew_is_taken_out_as_soon_as_the_server_is_there() {
+        use crate::outbox::Out;
+        let c = Chat::new("telegram", &["@ada:x"], true);
+        c.come(json!([says("$1", ME, 2000), status("$1", 2100, "FAIL_PERMANENT", &[]), says("$2", ME, 3000), status("$2", 3100, "FAIL_PERMANENT", &[])]));
+        let dir = tempfile::tempdir().unwrap();
+        let shelf = crate::shelf::Shelf::new(dir.path().join("outbox.sqlite"));
+        let went = |n: i32| Out { id: n.to_string(), replaces: Some(format!("${n}")), event: Some((format!("$new {n}"), crate::moment::Moment::now())), ..Default::default() };
+        shelf.change("!c:x", &[], |lies| lies.went = vec![went(1), went(2)]).unwrap();
+        let left = || shelf.leaving().unwrap().into_iter().map(|one| one.event).collect::<Vec<_>>();
+        let all = shelf.leaving().unwrap();
+        let goes = |client: &Client, i: usize| crate::door::leaves(&shelf, &c.store, client, ME, &all[i]);
+
+        let nobody = Client::new("http://127.0.0.1:1", "token");
+        assert!(goes(&nobody, 0).is_err());
+        assert_eq!(left(), ["$1", "$2"], "it isn't forgotten");
+        let (client, asked) = server_with(vec![json!({"event_id":"$out"})]);
+        goes(&client, 0).unwrap();
+        assert_eq!(left(), ["$2"]);
+        c.come(json!([status("$2", 3200, "SUCCESS", &[])]));
+        goes(&client, 1).unwrap();
+        assert_eq!((left(), asked.lock().unwrap().len()), (vec![], 1), "that one stays, as others have it");
+    }
+
     /// What a bridge has when Corvy ends it is lost. It gets time for it, and after that
     /// the message isn't on its way for ever.
     #[test]

@@ -448,15 +448,21 @@ round, when an older version has gone on with the index and passed them over: `m
 is the `next_batch` up to which this one has heard it all. What each network tells:
 [research](research/2027-01-01-sent-delivered-read.md).
 
-What its **network refused** is `failed` if the bridge is sure of it, else `unsure`: no
-answer came, or one that doesn't say (`marks::NOT_SURE`). `app/ui/refused.js` says so
-below the message, and leaves out the bridge's own line about it, but only while both
-are loaded; agents go on reading that line. Once the message arrives after all, the
-index has the line no more (`still_says`). *Try again* hands the same words and files to
-the queue as a new message with a new number, and then takes the old one out; *Delete*
-only takes it out (`marks::take_out`). No bridge has a number of the network for such a
-message, so taking it out deletes nothing anywhere else, and since nobody ever had it,
-no "Message deleted" stays. Both are refused for what is `unsure`.
+What its **network refused** is `failed` if it is sure that the network hasn't got it:
+the bridge says so, with a reason it finds before it gives anything to the network
+(`marks::NEVER_WENT`). Else it is `unsure`: no answer came, or the no may have been only
+for the last of several tries. `app/ui/refused.js` says so below the message, and leaves
+out the bridge's own line about it, but only while both are loaded; agents go on reading
+that line. Once the message arrives after all, the index has the line no more
+(`still_says`). *Delete* takes it out of the chat (`marks::take_out`). *Try again* hands
+the same words and files to the queue as a new message with a new number that knows
+which one it is for (`Out::replaces`). In the step in which it has gone, `outbox.sqlite`
+notes that the old one has to leave, and `door::clears` takes it out, however long that
+takes and whoever ends meanwhile. Until then the window doesn't draw the old one. So one
+of the two is always there: a new one that has lost its file ends, and the old one,
+which has it, is drawn again. No bridge has a number of the network for such a message,
+so taking it out deletes nothing anywhere else, and since nobody ever had it, no
+"Message deleted" stays. Both are refused for what is `unsure`.
 
 A **place** in a message is its coordinates in `events.geo`, checked once
 (`place.rs`), and the name and address the bridge wrote into its text. Agents get it

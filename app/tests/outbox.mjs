@@ -9,8 +9,9 @@ import { mayHave } from './locks.mjs';
 // `there`: what the index has by now; `posts`: each ↩, as it came; `asked`: these and
 // what else is asked of it; `full`: nothing can be written down; `parting`: the words
 // of this one are parted from their file before the next answer; `keeps`: why nothing can
-// be taken back.
-export const server = { mood: 'takes', reason: null, n: 0, outs: new Map(), there: new Map(), posts: [], taken: [], asked: [], known: new Set(), full: false, parting: null, keeps: null };
+// be taken back; `gone`: why the file of what is sent anew can't be had; `leaves`: chat → what
+// has to leave it, since it was sent anew.
+export const server = { mood: 'takes', reason: null, n: 0, outs: new Map(), there: new Map(), posts: [], taken: [], asked: [], known: new Set(), full: false, parting: null, keeps: null, gone: null, leaves: new Map() };
 const outsOf = (chat) => server.outs.get(chat) || [];
 const said = (chat) => ({ chat_id: chat, n: ++server.n, out: outsOf(chat).map(({ packed, ...o }) => o) });
 
@@ -35,6 +36,7 @@ function go(chat, o) {
     Object.assign(o, { event_id: '$' + o.id, failed: null, unsure: false });
     const was = server.there.get(chat) || [];
     if (!was.some((m) => m.txn === o.id)) server.there.set(chat, [...was, asIndexed(o)]);
+    if (o.replaces) server.leaves.set(chat, [...server.leaves.get(chat) || [], o.replaces]);
   }
   if (server.mood === 'away') Object.assign(o, { failed: server.reason || 'Corvy’s server isn’t running right now.' });
   if (server.mood === 'refuses') Object.assign(o, { failed: server.reason || 'Corvy’s server refused it (too large).' });
@@ -56,13 +58,14 @@ export function posting(cmd, args, sent) {
       if (args.parts.some((p) => server.known.has(p.id))) return said(chat);
       const place = args.instead ? outsOf(chat).findIndex((o) => o.id === args.instead) : -1;
       if (args.instead && place < 0) return said(chat);
-      const parts = args.parts.map((p) => ({ failed: null, unsure: false, lost: false, event_id: null, ...p }));
+      const left = Object.fromEntries(args.parts.filter((p) => server.gone && p.file && p.replaces).map((p) => [p.id, server.gone]));
+      const parts = args.parts.filter((p) => !left[p.id]).map((p) => ({ failed: null, unsure: false, lost: false, event_id: null, ...p }));
       parts.forEach((p) => { server.known.add(p.id); if (!p.waits) sent.push({ chatId: chat, text: p.text, replyTo: p.reply_to, id: p.id, file: p.file }); });
       const outs = [...outsOf(chat)];
       outs.splice(place < 0 ? outs.length : place, place < 0 ? 0 : 1, ...parts);
       server.outs.set(chat, outs);
       parts.forEach((p) => go(chat, p));
-      return said(chat);
+      return { ...said(chat), left };
     }
     case 'again': {
       const it = outsOf(chat).find((o) => o.id === args.id);
@@ -87,7 +90,7 @@ export function posting(cmd, args, sent) {
       return { unsure: !!(it.unsure || it.tried) };
     }
     case 'drafts_trouble': return server.lost || null;
-    case 'outbox': return [...server.outs.keys()].filter((c) => outsOf(c).length && mayHave(c)).map(said);
+    case 'outbox': return [...new Set([...server.outs.keys(), ...server.leaves.keys()])].filter((c) => (outsOf(c).length || server.leaves.has(c)) && mayHave(c)).map((c) => ({ ...said(c), leaves: server.leaves.get(c) }));
     default: return undefined;
   }
 }
@@ -97,6 +100,7 @@ export const handedOver = (page) => page.waitForFunction(() => !document.getElem
 export async function forget(page) {
   server.outs.clear();
   server.there.clear();
+  server.leaves.clear();
   await page.evaluate(() => { going.clear(); lastSent.clear(); return refresh().then(refreshMessages); });
 }
 // The messages the index gives for a chat, with what was sent there.

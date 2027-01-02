@@ -20,6 +20,8 @@
 //             again; cut: its files are gone, only the words could go; asks: it is from a
 //             program that may no longer send messages as you, so only you can send it
 //   by        the name of the program it is from, if it isn't from you
+//   replaces  the message that its network refused and that this one is sent anew for
+//             (refused.js): that one isn't drawn as long as this one is here
 const going = new Map();
 const lastHeard = new Map(); // chat → the number of the last thing Rust said about it
 const lastSent = new Map(); // chat → what you sent last, for the list, until the index has it
@@ -94,13 +96,15 @@ function drawAtEnd(was) {
 // Into several chats at once, past their fields (forward.js): what is written or waits
 // there stays. `soon`: makes the cards of the files that go; Rust gets those after this,
 // and holds a place for them until then.
-// `to`: what it answers. In the end those that Rust doesn't have, as `hand` says it.
-function sendPast(chats, text, soon, to = null) {
+// `to`: what it answers. `replaces`: see above. In the end those that Rust doesn't have, as
+// `hand` says it.
+function sendPast(chats, text, soon, { to = null, replaces = null } = {}) {
+  const forIt = (parts) => { if (replaces && parts.length) parts.at(-1).replaces = replaces; return parts; }; // the last one: then all of it is there
   const at = Date.now(), failed = new Map(); // chat → why
   const all = chats.map((chat) => {
-    const press = pressNumber(at), cards = inOrder(soon()), place = { id: press, at, text, to, cards: [], waits: true };
+    const press = pressNumber(at), cards = inOrder(soon()), place = { id: press, at, text, to, cards: [], waits: true, replaces };
     for (const f of cards) f.img = f.shows;
-    const shown = inParts(cards.length ? `${press}-soon` : press, at, text, cards, to);
+    const shown = forIt(inParts(cards.length ? `${press}-soon` : press, at, text, cards, to));
     if (cards.length) for (const o of place.shown = shown) o.place = place;
     const outs = cards.length ? [place] : shown;
     setGoing(chat, [...goingIn(chat), ...outs]);
@@ -118,7 +122,7 @@ function sendPast(chats, text, soon, to = null) {
       const goes = files.filter((f) => stay.some((o) => o.file?.of === f.of));
       files.filter((f) => !goes.includes(f)).forEach(detach);
       if (!stay.length) return [];
-      const now = inParts(press, at, stay.some((o) => o.text) ? text : '', goes, to);
+      const now = forIt(inParts(press, at, stay.some((o) => o.text) ? text : '', goes, to));
       for (const o of stay) o.became = now.filter((n) => (o.file ? n.file?.of === o.file.of : n.text));
       return fill(chat, place, now);
     }, (e) => {
@@ -180,10 +184,13 @@ const inTurn = (cmd, args) => (lastOne = lastOne.catch(() => {}).then(() => invo
 const plainFile = ({ id, name, size, looks, picture, type, w, h, duration, words }) => ({ id, name, size, looks, picture, type, w, h, duration, words });
 // `stays`: it isn't what stood in the field, so that is still there. Else it is empty from
 // now on, in the same step (shelf.rs). In the end those that Rust doesn't have, or not the
-// file of.
+// file of: why, says `failed`.
 function hand(chat, outs, instead = null, stays = false) {
-  const parts = outs.map((o) => ({ id: o.id, at: o.at, text: o.text, reply_to: o.to?.id ?? null, file: o.file ? plainFile(o.file) : null, waits: !!o.waits }));
-  return inTurn('post', { chatId: chat, parts, instead, stays }).then(heard, (e) => {
+  const parts = outs.map((o) => ({ id: o.id, at: o.at, text: o.text, reply_to: o.to?.id ?? null, file: o.file ? plainFile(o.file) : null, waits: !!o.waits, replaces: o.replaces || null }));
+  return inTurn('post', { chatId: chat, parts, instead, stays }).then((now) => {
+    for (const o of outs) o.failed = now?.left?.[o.id] || o.failed;
+    heard(now);
+  }, (e) => {
     for (const o of outs) o.failed = String(e);
     failedIn(chat, outs[0]);
     redrawSent(chat);
@@ -193,6 +200,10 @@ function hand(chat, outs, instead = null, stays = false) {
 // Rust says how things stand in a chat: everything it has there, and what has
 // gone a moment ago. What it doesn't know yet is on its way to it.
 function heard(now) {
+  if (now?.leaves) {
+    now.leaves.forEach(refused.leaves);
+    redrawSent(now.chat_id);
+  }
   if (!now?.chat_id || now.n <= (lastHeard.get(now.chat_id) || 0)) return;
   const chat = now.chat_id, before = goingIn(chat), was = asSeen(chat);
   lastHeard.set(chat, now.n);
@@ -234,6 +245,7 @@ function areThere(chat, all) {
   const by = new Map(all.flatMap((m) => (m.txn ? [[m.id, m], [m.txn, m]] : [[m.id, m]])));
   setGoing(chat, outs.filter((o) => {
     const m = by.get(o.id) || by.get(o.event_id);
+    if (o.replaces && (m || o.went)) refused.leaves(o.replaces);
     // The index is long past it: it was deleted elsewhere, or is further up.
     if (!m) return !o.went || !all.length || sentAt(all.at(-1)) < o.went + 60e3;
     arrived.add(o.id);
@@ -263,7 +275,8 @@ async function readOutbox(kept) {
   const left = [...going].map(([chat, outs]) => [chat, outs.filter((o) => o.waits && !o.late && !o.shown && !before.has(o))]).filter(([, outs]) => outs.length);
   await kept;
   for (const [chat, outs] of left) await takeBack(chat, outs, true);
-  if (left.length) notice(words('files-late', { chat: left.map(([chat]) => titleOf(chat)).join(', ') }), true);
+  const gone = left.filter(([, outs]) => !outs.every((o) => o.replaces));
+  if (gone.length) notice(words('files-late', { chat: gone.map(([chat]) => titleOf(chat)).join(', ') }), true);
 }
 
 // --- trying again, and not at all ----------------------------------------------------------
@@ -293,6 +306,8 @@ function standsNow(chat, o) {
 
 // Deleted, or with `keep` into the field again: the words, what they answer, and
 // the files that wait there. The last one first, as each goes above what is there.
+// What was sent anew (`replaces`) is then there as the one it was for, which has all of
+// that; deleted, that one goes with it.
 // `all`: the messages as they were drawn, or what is in `going`.
 async function takeBack(chat, all, keep) {
   // The words you saw. Rust may part them from their file, before this or while it is
@@ -321,12 +336,14 @@ async function takeBack(chat, all, keep) {
     } else if (known(o)) ask(o).then((it) => { if (it?.unsure && !maybe) say(); discard(o); }, (e) => comesBack(chat, o, e));
     const { text, to } = seen.get(o);
     setGoing(chat, goingIn(chat).filter((x) => x.id !== o.id && !(text && x.id === `${o.id}-text`)));
+    const old = o.replaces || o.place?.replaces;
     if (o.place) { // the others there still wait for theirs
-      o.place.shown = o.place.shown.filter((x) => x !== o);
+      o.place.shown = old ? [] : o.place.shown.filter((x) => x !== o);
       if (!o.place.shown.length) giveUp(chat, o.place);
     }
     if (!keep && !known(o)) discard(o);
-    if (!keep) continue;
+    if (!keep && old) refused.takeOut(chat, old);
+    if (!keep || old) continue;
     const now = drafts.get(chat) || '', cards = (isRecording(o.file) ? [o.file] : o.cards || []).filter((f) => !f.broken);
     if (text) drafts.set(chat, now.trim() ? `${text}\n${now}` : text);
     if (to && !quoted.has(chat)) quoted.set(chat, to);

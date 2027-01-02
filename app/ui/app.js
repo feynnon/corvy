@@ -658,7 +658,7 @@ function withDays(msgs, from = START) {
   const line = (key, make) => out.push(bubbles.get(key, '', make));
   for (const parts of gatheredAbsent(gathered(i ? msgs.slice(i) : msgs))) {
     const [m] = parts, first = out.length;
-    end = { of: state.messages, i, day, before, at };
+    end = { of: refused.drawn(state.messages), i, day, before, at };
     if (still &&= !parts.some((p) => p.out)) calm = end;
     const d = dated(sentAt(m), { weekday: 'long', day: 'numeric', month: 'long' });
     // What wasn't sent days ago stands at the end all the same.
@@ -699,8 +699,8 @@ function drawMessages() {
 // Only the end of it, for ↩: a long chat takes no longer than a short one. From `calm` on
 // it is all that you sent, for when one of those is another now.
 function drawSent(from = end) {
-  const all = withSent(refused.drawn(state.messages)), first = all.findIndex((m) => m.out);
-  if (from?.of !== state.messages || from.node.parentNode !== $('rows') || (from === calm && first >= 0 && first <= from.i)) { drawMessages(); return; }
+  const there = refused.drawn(state.messages), all = withSent(there), first = all.findIndex((m) => m.out);
+  if (from?.of !== there || from.node.parentNode !== $('rows') || (from === calm && first >= 0 && first <= from.i)) { drawMessages(); return; }
   if (from === calm) for (const [id, m] of pictures) if (m.out) pictures.delete(id);
   bubbles.put($('rows'), [...withDays(all, from), ...typing.dots()], from.node);
   polls.drawn();

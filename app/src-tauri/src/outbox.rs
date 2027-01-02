@@ -124,7 +124,8 @@ fn outbox_or() -> Result<&'static Arc<Outbox>, String> {
 
 /// Takes over what was in the reply field, as the messages it becomes. `stays`: it comes
 /// from elsewhere, or was written before what stands in the field by now. Answers
-/// at once: what happens to them then comes as the event `outbox`.
+/// at once: what happens to them then comes as the event `outbox`. What was to replace another
+/// one (`Out::replaces`) and has no file any more isn't taken: `left` says why, by number.
 #[tauri::command(async)]
 pub fn post(chat_id: String, parts: Vec<Out>, instead: Option<String>, stays: bool) -> Res {
     if tested() {
@@ -132,17 +133,20 @@ pub fn post(chat_id: String, parts: Vec<Out>, instead: Option<String>, stays: bo
     }
     let outbox = outbox_or()?;
     let whole = |p: &Out| !p.id.is_empty() && (p.waits || p.file.is_some() || !p.text.trim().is_empty());
-    let parts = parts.into_iter().filter(whole).map(|p| {
+    let parts: Vec<Out> = parts.into_iter().filter(whole).map(|p| {
         // A file goes only to the chat it was put into, and once.
         let failed = p.file.as_ref().and_then(|f| attach::claim(&chat_id, &f.id, &p.id).err());
         let unsure = failed.is_none() && p.recording().is_some_and(voice::may_have_gone);
         let text = p.text.trim().to_string();
         // Only what the window can know.
-        Out { id: p.id, at: p.at, text, reply_to: p.reply_to, file: p.file, waits: p.waits, lost: failed.is_some(), failed, unsure, ..Default::default() }
-    });
+        Out { id: p.id, at: p.at, text, reply_to: p.reply_to, file: p.file, waits: p.waits, replaces: p.replaces, lost: failed.is_some(), failed, unsure, ..Default::default() }
+    }).collect();
+    let left: serde_json::Map<_, _> = parts.iter().filter(|p| p.replaces.is_some() && p.lost).map(|p| (p.id.clone(), json!(p.failed))).collect();
     let field = if stays { Field::Stays } else { Field::Emptied };
-    outbox.post(&chat_id, parts.collect(), instead.as_deref(), field);
-    Ok(seen(outbox.of(&chat_id)))
+    outbox.post(&chat_id, parts, instead.as_deref(), field);
+    let mut now = seen(outbox.of(&chat_id));
+    now["left"] = left.into();
+    Ok(now)
 }
 
 /// `cut`: whether the button said that only the words go.
@@ -160,12 +164,20 @@ pub fn take_back(chat_id: String, id: String, text: String) -> Res {
 
 /// Everything that isn't sent yet, when the window starts: also when only the
 /// window was loaded anew (macOS may end a page, Tauri loads it again). With the
-/// messages they answer, as the chat shows them now. What is in locked chats only while
-/// the folder is open, as with the drafts.
+/// messages they answer, as the chat shows them now, and with what has to leave the chat since
+/// it was sent anew (`leaves`). What is in locked chats only while the folder is open, as with
+/// the drafts.
 #[tauri::command(async)]
 pub fn outbox() -> Res {
     let Some(outbox) = OUTBOX.get() else { return Ok(json!([])) };
     let mut all = outbox.all();
+    for one in outbox.shelf.leaving().unwrap_or_default() {
+        let i = all.iter().position(|now| now["chat_id"] == one.chat.as_str()).unwrap_or_else(|| { all.push(outbox.of(&one.chat)); all.len() - 1 });
+        match all[i]["leaves"].as_array_mut() {
+            Some(leaves) => leaves.push(one.event.into()),
+            None => all[i]["leaves"] = json!([one.event]),
+        }
+    }
     let shut = locked::shut_among(all.iter().filter_map(|one| one["chat_id"].as_str())).map_err(err)?;
     all.retain(|one| !one["chat_id"].as_str().is_some_and(|chat| shut.contains(chat)));
     for one in &mut all {

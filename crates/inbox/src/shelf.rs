@@ -77,6 +77,19 @@ pub struct Heard {
     pub leaves: Option<String>,
 }
 
+/// The network has refused this one, and it has to leave its chat.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Leaves {
+    pub chat: String,
+    /// Until `has_left` is told this number.
+    pub id: String,
+    /// What the server calls the one that leaves.
+    pub event: String,
+    /// It was sent anew, and `id` is the one that went in its place. Else it is that one
+    /// itself, and its program has taken it back.
+    pub anew: bool,
+}
+
 /// One of those that other programs have handed in, for the user's list of them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HandedIn {
@@ -138,10 +151,14 @@ impl Lies {
         before.outs.iter().chain(self.had.iter().filter(elsewhere)).filter(gone)
     }
 
+    /// What the server has since this change.
+    pub(crate) fn newly<'a>(&'a self, before: &'a Lies) -> impl Iterator<Item = &'a Out> {
+        self.went.iter().filter(|out| before.went.iter().all(|went| went.id != out.id))
+    }
+
     /// What the programs that handed these in hear of them after this change.
     pub(crate) fn said(&self, before: &Lies) -> Vec<(String, Value)> {
-        let new = |went: &&Out| before.went.iter().all(|o| o.id != went.id);
-        let there = self.outs.iter().chain(self.went.iter().filter(new));
+        let there = self.outs.iter().chain(self.newly(before));
         let unsure = |out: &Out| out.unsure || self.had.iter().any(|o| o.id == out.id && o.unsure);
         let back = self.back(before).map(|o| (o, gone(unsure(o))));
         there.map(|o| (o, o.is())).chain(back).filter(|(o, _)| o.by.is_some()).map(|(o, is)| (o.id.clone(), is)).collect()
@@ -215,7 +232,8 @@ const SCHEMA: &str = "
     said TEXT,
     v INTEGER NOT NULL DEFAULT 0,
     seen INTEGER NOT NULL DEFAULT 0,
-    leaves TEXT                      -- the network has refused it, and it has to leave the chat
+    leaves TEXT                      -- what the network has refused, and has to leave the chat: this one,
+                                     -- or the one that was sent anew with this one
   ) WITHOUT ROWID;
   CREATE INDEX IF NOT EXISTS outs_waiting ON outs (chat, place) WHERE place IS NOT NULL;
   CREATE INDEX IF NOT EXISTS outs_went ON outs (over) WHERE one IS NOT NULL AND over IS NOT NULL;
@@ -485,11 +503,12 @@ impl Shelf {
         })
     }
 
-    /// What has to leave its chat: the chat, its number, and what the server calls it.
-    pub fn leaving(&self) -> anyhow::Result<Vec<(String, String, String)>> {
+    /// What has to leave its chat.
+    pub fn leaving(&self) -> anyhow::Result<Vec<Leaves>> {
         self.in_one_step(TransactionBehavior::Deferred, |db| {
-            let mut all = db.prepare_cached("SELECT chat, id, leaves FROM outs WHERE leaves IS NOT NULL")?;
-            Ok(all.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?)
+            let mut all = db.prepare_cached("SELECT chat, id, leaves, by IS NULL FROM outs WHERE leaves IS NOT NULL")?;
+            let one = |r: &rusqlite::Row| Ok(Leaves { chat: r.get(0)?, id: r.get(1)?, event: r.get(2)?, anew: r.get(3)? });
+            Ok(all.query_map([], one)?.collect::<Result<_, _>>()?)
         })
     }
 
@@ -751,16 +770,16 @@ fn write(db: &Connection, chat: &str, before: &Lies, now_lies: &Lies) -> anyhow:
         };
     }
     let handed_in = |out: &Out| out.by.as_ref().map(|by| (who(by), out.sum.clone())).unzip();
-    let is_over = "INSERT INTO outs (id, chat, one, event, over, by, sum, said) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'null')
-        ON CONFLICT DO UPDATE SET place = NULL, one = ?3, event = ?4, over = ?5";
-    for out in now_lies.went.iter().filter(|out| before.went.iter().all(|went| went.id != out.id)) {
+    let is_over = "INSERT INTO outs (id, chat, one, event, over, by, sum, said, leaves) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'null', ?8)
+        ON CONFLICT DO UPDATE SET place = NULL, one = ?3, event = ?4, over = ?5, leaves = ?8";
+    for out in now_lies.newly(before) {
         let event = out.event.as_ref().map(|(event, _)| event);
         let (by, sum) = handed_in(out);
-        db.prepare_cached(is_over)?.execute(params![out.id, chat, serde_json::to_string(out)?, event, now(), by, sum])?;
+        db.prepare_cached(is_over)?.execute(params![out.id, chat, serde_json::to_string(out)?, event, now(), by, sum, out.replaces])?;
     }
     for out in now_lies.back(before) {
         let (by, sum) = handed_in(out);
-        db.prepare_cached(is_over)?.execute(params![out.id, chat, None::<String>, None::<String>, now(), by, sum])?;
+        db.prepare_cached(is_over)?.execute(params![out.id, chat, None::<String>, None::<String>, now(), by, sum, None::<String>])?;
     }
     for (place, out) in now_lies.outs.iter().enumerate() {
         if before.outs.get(place) != Some(out) {
@@ -1141,11 +1160,31 @@ pub mod tests {
         assert_eq!(hears(), ["1 4 failed"]);
         assert_eq!(shelf.leaving().unwrap(), []);
         shelf.change_for("k", ADA, "1", |lies, _| lies.heard.get_mut("1").unwrap().leaves = Some("$1".into())).unwrap();
-        assert_eq!(shelf.leaving().unwrap(), [(ADA.to_string(), "1".to_string(), "$1".to_string())]);
+        assert_eq!(shelf.leaving().unwrap(), [Leaves { chat: ADA.into(), id: "1".into(), event: "$1".into(), anew: false }]);
         shelf.has_left("1").unwrap();
         assert_eq!(shelf.leaving().unwrap(), []);
         shelf.programs(|all| all[0].may = May::Ended).unwrap();
         assert!(shelf.news("k").unwrap().is_none() && shelf.seen("k", &of("1", 4)).unwrap().is_none());
+    }
+
+    /// What was sent anew takes the old one out of the chat, and that is written down in the
+    /// same step: Corvy may end right after it. Not what was taken back.
+    #[test]
+    fn what_was_sent_anew_makes_the_old_one_leave() {
+        let (dir, shelf) = shelf();
+        let anew = |id: &str| Out { replaces: Some(format!("$old {id}")), ..out(id) };
+        shelf.change(ADA, &[], |lies| lies.outs = vec![anew("1"), anew("2"), out("3")]).unwrap();
+        assert_eq!(shelf.leaving().unwrap(), []);
+        shelf.change(ADA, &[], |lies| lies.outs.retain(|o| o.id != "2")).unwrap();
+        shelf.change(ADA, &[], |lies| for o in lies.outs.drain(..) {
+            lies.went.push(Out { event: Some((format!("${}", o.id), crate::moment::Moment::now())), ..o });
+        }).unwrap();
+        let shelf = Shelf::new(dir.path().join("outbox.sqlite"));
+        assert_eq!(shelf.leaving().unwrap(), [Leaves { chat: ADA.into(), id: "1".into(), event: "$old 1".into(), anew: true }]);
+        shelf.has_left("1").unwrap();
+        // It stands there for a while as what went a moment ago, and the old one doesn't come back.
+        shelf.change(ADA, &[], |lies| lies.put("Hi".into(), None)).unwrap();
+        assert_eq!(shelf.leaving().unwrap(), []);
     }
 
     #[test]
