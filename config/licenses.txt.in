@@ -6,7 +6,8 @@ on and change it; what you pass on has to stay under the same licence.
 
 These programs, by others, come with it in Contents/Helpers. They are built
 from their published versions without a change. Only mautrix-whatsapp is started
-by a program of Corvy's own (bridges/whatsapp), which listens beside it.
+by a program of Corvy's own (bridges/whatsapp), which listens beside it and
+marks the chats you locked on your phone.
 
   tuwunel              Apache-2.0  github.com/matrix-construct/tuwunel  @TUWUNEL@
   mautrix-whatsapp     AGPL-3.0    github.com/mautrix/whatsapp          @WHATSAPP@

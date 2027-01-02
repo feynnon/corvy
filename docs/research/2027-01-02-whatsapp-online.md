@@ -12,8 +12,13 @@ people, and being online kept exactly as the bridge does.
 - **An answer of 200 doesn't mean the user is offline again.** See below; Corvy now repeats it in a way that works.
 - **"Online" and "last seen" need no change in the bridge either.** A `main.go` of ours runs it as a library and adds a
   second listener to its connection. It hears what the bridge lets go by, also which chats are locked on the phone.
-- **Going back is free:** both bridges in turn on one database with a made-up login keep the same login, and no table
-  changes (`tests/bridge-back.py`).
+- **Going back is free at the same version:** both bridges in turn on one database with a made-up login keep the same
+  login, and no table changes (`tests/bridge-back.py`). An older bridge ends at once, with code 15, if a newer one has
+  changed the database; that is so without ours too.
+- **A new room can say from the start that its chat is locked,** without a change in the bridge: every room is made by its
+  bot, which is an exported field. Ours stands in for it. Two places want to know more of the bot than the interface has:
+  one asks for another interface, which ours has too, and the command `set-pl` for the very type, so it gets the
+  bridge's own. Both are looked for in the source with every build.
 
 ## When closing a chat doesn't reach WhatsApp
 
@@ -46,6 +51,8 @@ How long the user stays online after the chat is closed, on the made-up network:
   So typing stays silent until the chat is closed and opened. Our start of the bridge tells the app when to do that.
 - **whatsmeow says nothing about single changes when it reads a whole collection anew**, for example after an error. So
   which chats are locked is read once more then. It also doesn't pass on changes that take an entry away.
+- **The bridge's log has every question to its provisioning API**, with the room. Ours about a person goes past that log,
+  behind the same secret.
 - **Two commands of the window can overtake each other** if they are `async` in Tauri. Where the last one counts, they
   mustn't be.
 

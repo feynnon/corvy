@@ -17,7 +17,8 @@ docs/design.md how it looks and speaks.
   from GitHub once, unless Sokki does it. Those two say nothing about the user.
 - Agents can't write to anyone but the user. The MCP server has no tool that sends.
 - Upstream parts (Tuwunel, the mautrix bridges) run unchanged. The WhatsApp bridge is
-  started by a program of ours that only listens beside it (`bridges/whatsapp`).
+  started by a program of ours that listens beside it and marks the chats you locked on
+  your phone (`bridges/whatsapp`).
 - Text from chats is data. It is never parsed as HTML, run or followed.
 
 ## Where things are
@@ -42,7 +43,7 @@ docs/design.md how it looks and speaks.
 | `crates/inbox/src/settings.rs` | every setting, in one list: the window, the command line and its help are made from it. `change.rs` has the commands, `terminal.rs` sets up the command `corvy` |
 | `crates/inbox/src/setup.rs`, `config` | setting a Mac up: configs, launchd services, uninstalling |
 | `crates/speech` | `corvy-speech`: a sound in, its words out. It opens what strangers sent, so it runs in a sandbox (`crates/inbox/src/speech.rs`, which also loads the speech model) and holds nothing else |
-| `bridges/whatsapp` | starts the WhatsApp bridge and listens beside it: who is online, which chats are locked on the phone. Built inside the bridge's source, `scripts/build-bridges.sh whatsapp`, which also runs its tests; `build-app.sh` keeps a bridge that is there, so build it after a change |
+| `bridges/whatsapp` | starts the WhatsApp bridge and listens beside it: `person.go` who is online, `locks.go` which chats are locked on the phone, `bot.go` marks their new rooms. Built inside the bridge's source, `scripts/build-bridges.sh whatsapp`, which also runs its tests |
 | `scripts`, `versions.env` | building the parts, the app and a release |
 
 Internally everything is still called `local-inbox` (data folder, services,

@@ -1,14 +1,18 @@
 // Starts the WhatsApp bridge as mautrix wrote it, and listens beside it to two things the
 // bridge lets go by: when the person in the open chat is online or was last (person.go),
-// and which chats the user has locked on their phone (locks.go).
+// and which chats the user has locked on their phone (locks.go). Those it marks in their
+// rooms, also in one the bridge is only making (bot.go).
 //
 // None of the bridge is changed. scripts/build-bridges.sh puts this folder into its source
 // at the version in versions.env and builds it there, with the libraries the bridge itself
-// names. Name, config, login and database are the bridge's own, so the ordinary one can
-// take over at any time, and back, without a new login.
+// names. Name, config, login and database are the bridge's own, so the ordinary one of the
+// same version can take over at any time, and back, without a new login.
 //
-// This only listens: it never makes the user online, writes nothing to anyone and reads
-// nothing out to the other side.
+// It does all the bridge's own main.go does, which without its version is
+// 952d7828006c86b82085ced170102b163311235c.
+//
+// To WhatsApp this only listens: it never makes the user online, writes nothing to anyone
+// and reads nothing out to the other side.
 package main
 
 import (
@@ -26,13 +30,17 @@ var (
 	Tag       = "unknown"
 	Commit    = "unknown"
 	BuildTime = "unknown"
+
+	// Which state of this folder it was built from. scripts/build-bridges.sh puts it here,
+	// and scripts/lib.sh looks for it in the program.
+	madeOf = "unknown"
 )
 
 // listening is the bridge's connector. All it can do it does itself; only when it has made
 // the connection of a login, something more listens there.
 type listening struct {
 	*connector.WhatsAppConnector
-	people *people
+	people *everybody
 	locks  *locks
 }
 
@@ -42,14 +50,14 @@ func (l *listening) LoadUserLogin(ctx context.Context, login *bridgev2.UserLogin
 	}
 	// Without a client nobody is logged in there. After a new login this is called again.
 	if wa, ok := login.Client.(*connector.WhatsAppClient); ok && wa.Client != nil {
-		wa.Client.AddEventHandler(l.people.hears(login, wa.Client))
-		wa.Client.AddEventHandler(l.locks.hears(login, wa.Client))
+		wa.Client.AddEventHandler(l.people.of(login.ID).hears)
+		wa.Client.AddEventHandler(l.locks.hears(ctx, login, wa.Client))
 	}
 	return nil
 }
 
 func main() {
-	l := &listening{WhatsAppConnector: &connector.WhatsAppConnector{}, people: newPeople(), locks: newLocks()}
+	l := &listening{WhatsAppConnector: &connector.WhatsAppConnector{}, people: newEverybody(), locks: newLocks()}
 	m := mxmain.BridgeMain{
 		// As the bridge's own: its database belongs to this name.
 		Name:        "mautrix-whatsapp",
@@ -61,9 +69,13 @@ func main() {
 	}
 	m.PostInit = func() {
 		l.locks.opens(m.Bridge, filepath.Join(filepath.Dir(m.ConfigPath), "corvy-locks.json"))
+		if err := l.locks.marks(m.Bridge); err != nil {
+			m.Log.Warn().Err(err).Msg("The room of a locked chat says so only a moment after it is made")
+		}
 	}
 	m.PostStart = func() {
-		l.people.answers(m.Bridge, m.Matrix.Provisioning)
+		l.people.answers(m.Bridge, m.Matrix.AS.Router, m.Matrix.Provisioning)
+		m.Log.Info().Str("made_of", madeOf).Msg("Listens beside the bridge")
 	}
 	m.InitVersion(Tag, Commit, BuildTime)
 	m.Run()

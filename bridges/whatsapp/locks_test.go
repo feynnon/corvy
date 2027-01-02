@@ -4,8 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,9 +22,11 @@ import (
 	"go.mau.fi/whatsmeow/proto/waSyncAction"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
 	waLog "go.mau.fi/whatsmeow/util/log"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
+	"maunium.net/go/mautrix/id"
 
 	"go.mau.fi/mautrix-whatsapp/pkg/connector"
 )
@@ -142,45 +149,139 @@ func TestLockIn(t *testing.T) {
 	}
 }
 
-func TestARoomIsToldOnce(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "corvy-locks.json")
-	login := &bridgev2.UserLogin{UserLogin: &database.UserLogin{ID: "491700000009"}}
-	rooms := map[types.JID]bool{ben: true}
-	told := map[types.JID][]bool{}
-	starts := func() *locks {
-		l := newLocks()
-		l.opens(nil, path)
-		l.tell = func(_ context.Context, _ *bridgev2.UserLogin, chat types.JID, locked bool) error {
-			if !rooms[chat] {
-				return errNoRoom
-			}
-			told[chat] = append(told[chat], locked)
-			return nil
+const device = "491700000009:12@s.whatsapp.net"
+
+// house is a made-up bridge with its rooms, and what each was told. Time goes by only when
+// a test says so.
+type house struct {
+	*locks
+	login *bridgev2.UserLogin
+	cli   *whatsmeow.Client
+	rooms map[types.JID]id.RoomID
+	told  map[id.RoomID][]bool
+	later map[time.Duration][]func()
+	// What WhatsApp answers, and how often it was asked.
+	pages []*appstate.PatchList
+	err   error
+	asked int
+}
+
+// version is how far the bridge has read.
+type version struct {
+	inMemory
+	is uint64
+}
+
+func (v *version) GetAppStateVersion(_ context.Context, name string) (uint64, [128]byte, error) {
+	if name != string(appstate.WAPatchRegularLow) {
+		panic("it isn't about " + name)
+	}
+	return v.is, [128]byte{}, nil
+}
+
+func build(t *testing.T, path string, at uint64) *house {
+	jid, err := types.ParseJID(device)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &house{locks: newLocks(), rooms: map[types.JID]id.RoomID{}, told: map[id.RoomID][]bool{}, later: map[time.Duration][]func(){}}
+	h.cli = &whatsmeow.Client{Store: &store.Device{ID: &jid, AppStateKeys: oneKey{t}, AppState: &version{is: at}}}
+	h.login = &bridgev2.UserLogin{
+		UserLogin: &database.UserLogin{ID: "491700000009"},
+		Client:    &connector.WhatsAppClient{Client: h.cli},
+		Bridge:    &bridgev2.Bridge{BackgroundCtx: t.Context()},
+	}
+	if err = h.reads(path); err != nil {
+		t.Fatal(err)
+	}
+	h.here = func(*whatsmeow.Client) bool { return true }
+	h.room = func(_ context.Context, _ *bridgev2.UserLogin, chat types.JID) (id.RoomID, error) {
+		if h.rooms[chat] == "" {
+			return "", errNoRoom
 		}
-		return l
+		return h.rooms[chat], nil
 	}
-	l := starts()
-	l.is(t.Context(), login, ben, true)
-	l.is(t.Context(), login, paula, true)
-	if len(told[ben]) != 1 || !told[ben][0] || l.waits(login.ID, ben) {
-		t.Fatalf("Ben's room knows, not %v", told)
+	h.tell = func(_ context.Context, room id.RoomID, locked bool) error {
+		h.told[room] = append(h.told[room], locked)
+		return nil
 	}
+	h.page = func(_ context.Context, _ *whatsmeow.Client, from uint64, _ bool) (*appstate.PatchList, error) {
+		if from == 0 {
+			h.asked++
+		}
+		if h.err != nil {
+			return nil, h.err
+		}
+		return h.pages[from], nil
+	}
+	h.wait = func(d time.Duration, f func()) {
+		h.lock.Lock()
+		defer h.lock.Unlock()
+		h.later[d] = append(h.later[d], f)
+	}
+	return h
+}
+
+// passes lets so much time go by, and everything happen that waited for it.
+func (h *house) passes(d time.Duration) {
+	h.done()
+	h.lock.Lock()
+	now := h.later[d]
+	h.later[d] = nil
+	h.lock.Unlock()
+	for _, f := range now {
+		f()
+	}
+	h.done()
+}
+
+// done: everything before has happened.
+func (h *house) done() {
+	done := make(chan bool)
+	h.work <- func() { close(done) }
+	<-done
+}
+
+func (h *house) is(chat types.JID, locked bool) {
+	h.locks.is(context.Background(), h.login, chat, locked)
+}
+
+func (h *house) knows(t *testing.T, room id.RoomID, want ...bool) {
+	t.Helper()
+	if !slices.Equal(h.told[room], want) {
+		t.Fatalf("%s was told %v, not %v", room, h.told[room], want)
+	}
+}
+
+func in(t *testing.T) string { return filepath.Join(t.TempDir(), "corvy-locks.json") }
+
+func wrote(chat types.JID) *events.Message {
+	return &events.Message{Info: types.MessageInfo{MessageSource: types.MessageSource{Chat: chat}}}
+}
+
+func locked(chat types.JID, locked bool) *events.AppState {
+	change := locking(chat, locked)
+	return &events.AppState{Index: change.Index, SyncActionValue: change.Value}
+}
+
+func TestARoomIsToldOnce(t *testing.T) {
+	path := in(t)
+	h := build(t, path, 5)
+	h.rooms[ben] = "!ben"
+	h.is(ben, true)
+	h.is(paula, true)
+	h.knows(t, "!ben", true)
 	// Paula's comes later, and by then the bridge was started anew.
-	l = starts()
-	if !l.waits(login.ID, paula) || l.waits(login.ID, ben) {
-		t.Fatal("only Paula's room has to be told")
-	}
-	l.tellRooms(t.Context(), login)
-	rooms[paula] = true
-	l.tellRooms(t.Context(), login)
-	l.tellRooms(t.Context(), login)
-	if len(told[paula]) != 1 {
-		t.Fatalf("once, not %v", told[paula])
-	}
-	l.is(t.Context(), login, ben, false)
-	if len(told[ben]) != 2 || told[ben][1] {
-		t.Fatalf("open again, not %v", told[ben])
-	}
+	h = build(t, path, 5)
+	h.rooms[ben] = "!ben"
+	h.tellRooms(t.Context(), h.login)
+	h.rooms[paula] = "!paula"
+	h.tellRooms(t.Context(), h.login)
+	h.tellRooms(t.Context(), h.login)
+	h.knows(t, "!paula", true)
+	h.knows(t, "!ben")
+	h.is(ben, false)
+	h.knows(t, "!ben", false)
 	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("only for the user: %v %v", info.Mode(), err)
 	}
@@ -189,72 +290,266 @@ func TestARoomIsToldOnce(t *testing.T) {
 	}
 }
 
-// A locked chat may never get a room. Waiting for it must not become more with each
-// connection.
-func TestItWaitsOnceForARoom(t *testing.T) {
-	login := &bridgev2.UserLogin{
-		UserLogin: &database.UserLogin{ID: "491700000009"},
-		Client:    &connector.WhatsAppClient{Client: &whatsmeow.Client{}},
+// A chat is deleted, somebody writes, and it has another room: that one has to know too,
+// else a locked chat is open there.
+func TestANewRoomIsToldToo(t *testing.T) {
+	h := build(t, in(t), 5)
+	hears := h.hears(t.Context(), h.login, h.cli)
+	h.rooms[ben] = "!ben"
+	hears(locked(ben, true))
+	h.done()
+	h.knows(t, "!ben", true)
+	h.rooms[ben] = "!new"
+	for range 50 {
+		hears(wrote(ben))
 	}
-	l := newLocks()
-	l.opens(nil, filepath.Join(t.TempDir(), "corvy-locks.json"))
-	l.tell = func(context.Context, *bridgev2.UserLogin, types.JID, bool) error { return errNoRoom }
-	waiting := make(chan func(), 100)
-	l.wait = func(d time.Duration, f func()) {
-		if d != triesAgain {
-			t.Errorf("waits %s", d)
-		}
-		waiting <- f
+	if n := len(h.later[makesRoom[0]]); n != 1 {
+		t.Fatalf("%d wait for one room", n)
 	}
-	done := make(chan bool)
-	for range 3 {
-		l.later(login, func() { l.is(t.Context(), login, ben, true) })
-		for range 5 { // connections
-			l.later(login, func() { l.tellRooms(t.Context(), login) })
-		}
-		l.later(login, func() { done <- true })
-		<-done
-		if len(waiting) != 1 {
-			t.Fatalf("%d are waiting", len(waiting))
-		}
-		(<-waiting)() // five minutes later
+	h.passes(makesRoom[0])
+	h.knows(t, "!new", true)
+	// This time it takes longer to make it, and it is known by the other name.
+	h.passes(makesRoom[1])
+	h.rooms[ben] = ""
+	hears(&events.Message{Info: types.MessageInfo{MessageSource: types.MessageSource{Chat: benToo, SenderAlt: ben}}})
+	h.passes(makesRoom[0])
+	h.rooms[ben] = "!third"
+	h.passes(makesRoom[1])
+	h.knows(t, "!third", true)
+	// What is open needs nothing, and neither does what nobody ever locked.
+	hears(locked(ben, false))
+	h.done()
+	h.knows(t, "!third", true, false)
+	h.rooms[ben] = "!fourth"
+	hears(wrote(ben))
+	hears(wrote(paula))
+	if n := len(h.later[makesRoom[0]]); n != 0 {
+		t.Fatalf("%d wait for nothing", n)
 	}
 }
 
-// What had to be asked again still has to after a restart.
-func TestAskingAgainOutlastsAStart(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "corvy-locks.json")
-	login := &bridgev2.UserLogin{UserLogin: &database.UserLogin{ID: "491700000009"}}
-	l := newLocks()
-	l.opens(nil, path)
-	l.of(login.ID).Asked = "491700000009:1@s.whatsapp.net"
-	if err := l.save(); err != nil {
-		t.Fatal(err)
+// A locked chat may never get a room. Waiting for it must not become more with each
+// connection.
+func TestItWaitsOnceForARoom(t *testing.T) {
+	h := build(t, in(t), 5)
+	for range 3 {
+		h.is(ben, true)
+		for range 5 { // connections
+			h.tellRooms(t.Context(), h.login)
+		}
+		if n := len(h.later[triesAgain]); n != 1 {
+			t.Fatalf("%d are waiting", n)
+		}
+		h.passes(triesAgain)
 	}
-	l.forgetsAsking(login)
-	l = newLocks()
-	l.opens(nil, path)
-	if asked := l.of(login.ID).Asked; asked != "" {
-		t.Fatalf("%q", asked)
+	h.rooms[ben] = "!ben"
+	h.passes(triesAgain)
+	h.knows(t, "!ben", true)
+	if n := len(h.later[triesAgain]); n != 0 {
+		t.Fatalf("%d still wait", n)
 	}
 }
 
 func TestWhatWasReadAnewCounts(t *testing.T) {
-	login := &bridgev2.UserLogin{UserLogin: &database.UserLogin{ID: "491700000009"}}
-	l := newLocks()
-	l.opens(nil, filepath.Join(t.TempDir(), "corvy-locks.json"))
-	told := map[types.JID][]bool{}
-	l.tell = func(_ context.Context, _ *bridgev2.UserLogin, chat types.JID, locked bool) error {
-		told[chat] = append(told[chat], locked)
-		return nil
-	}
+	h := build(t, in(t), 5)
 	group := types.NewJID("120363000000000001", types.GroupServer)
-	l.is(t.Context(), login, ben, true)
-	l.is(t.Context(), login, paula, true)
+	h.rooms = map[types.JID]id.RoomID{ben: "!ben", paula: "!paula", group: "!group"}
+	h.is(ben, true)
+	h.is(paula, true)
 	// A new login: Ben's was opened while nobody listened, the group's locked.
-	l.are(t.Context(), login, []types.JID{paula, group})
-	if len(told[ben]) != 2 || told[ben][1] || len(told[paula]) != 1 || len(told[group]) != 1 || !told[group][0] {
-		t.Fatalf("%v", told)
+	h.are(t.Context(), h.login, []types.JID{paula, group})
+	h.knows(t, "!ben", true, false)
+	h.knows(t, "!paula", true)
+	h.knows(t, "!group", true)
+}
+
+// From the first connection on: what was locked before is asked for once, a minute later.
+func TestAsksOnce(t *testing.T) {
+	path := in(t)
+	starts := func(at uint64) (*house, whatsmeow.EventHandler) {
+		h := build(t, path, at)
+		h.rooms = map[types.JID]id.RoomID{ben: "!ben", paula: "!paula"}
+		h.pages = sent(t, []appstate.MutationInfo{locking(ben, true)})
+		return h, h.hears(t.Context(), h.login, h.cli)
+	}
+	h, hears := starts(5)
+	hears(&events.Connected{})
+	h.done()
+	if h.asked != 0 {
+		t.Fatal("the first minute is the bridge's")
+	}
+	h.passes(asksAfter)
+	h.knows(t, "!ben", true)
+	hears(&events.Connected{})
+	h.passes(asksAfter)
+	if h.asked != 1 {
+		t.Fatalf("asked %d times", h.asked)
+	}
+	// Something else changes, many times. It is noted how far that was, so nothing is asked
+	// at the next start.
+	h.cli.Store.AppState.(*version).is = 7
+	for range 50 {
+		hears(&events.AppState{Index: []string{appstate.IndexMute, paula.String()}, SyncActionValue: &waSyncAction.SyncActionValue{}})
+	}
+	if n := len(h.later[notesAfter]); n != 1 {
+		t.Fatalf("%d want to note it", n)
+	}
+	h.passes(notesAfter)
+	h, hears = starts(7)
+	hears(&events.Connected{})
+	h.passes(asksAfter)
+	if h.asked != 0 {
+		t.Fatal("nothing happened in between")
+	}
+	// The ordinary bridge ran, and read on: Ben's was opened then, Paula's locked.
+	h, hears = starts(9)
+	h.pages = sent(t, []appstate.MutationInfo{locking(ben, true), locking(paula, true)}, []appstate.MutationInfo{locking(ben, false)})
+	hears(&events.Connected{})
+	h.passes(asksAfter)
+	h.knows(t, "!ben", false)
+	h.knows(t, "!paula", true)
+	// The bridge reads all of it anew.
+	hears(&events.AppStateSyncComplete{Name: appstate.WAPatchRegularHigh})
+	h.passes(asksAfter)
+	if h.asked != 1 {
+		t.Fatalf("that was about something else, and yet it asked %d times", h.asked)
+	}
+	hears(&events.AppStateSyncComplete{Name: appstate.WAPatchRegularLow})
+	h.passes(asksAfter)
+	if h.asked != 2 {
+		t.Fatalf("asked %d times", h.asked)
+	}
+	// Somebody logs in anew.
+	h.cli.Store.ID.Device++
+	hears(&events.Connected{})
+	h.passes(asksAfter)
+	if h.asked != 3 {
+		t.Fatalf("asked %d times", h.asked)
+	}
+}
+
+func TestTriesAgainOnlyIfTheConnectionBroke(t *testing.T) {
+	for name, c := range map[string]struct {
+		err   error
+		times int
+	}{
+		"it broke":             {whatsmeow.ErrIQDisconnected, tries},
+		"no connection":        {fmt.Errorf("sending: %w", whatsmeow.ErrNotConnected), tries},
+		"no answer":            {whatsmeow.ErrIQTimedOut, tries},
+		"the file didn't come": {&url.Error{Op: "Get", Err: io.EOF}, tries},
+		"too often":            {whatsmeow.ErrIQRateOverLimit, 1},
+		"refused":              {whatsmeow.ErrIQForbidden, 1},
+		"not the file":         {whatsmeow.ErrMediaDownloadFailedWith403, 1},
+		"no key":               {appstate.ErrKeyNotFound, 1},
+	} {
+		path := in(t)
+		h := build(t, path, 5)
+		hears := h.hears(t.Context(), h.login, h.cli)
+		h.err = c.err
+		for range tries + 2 {
+			hears(&events.Connected{})
+			h.passes(asksAfter)
+		}
+		if h.asked != c.times {
+			t.Errorf("%s: asked %d times, not %d", name, h.asked, c.times)
+		}
+		// And a start changes nothing about that.
+		h = build(t, path, 5)
+		h.hears(t.Context(), h.login, h.cli)(&events.Connected{})
+		h.passes(asksAfter)
+		if h.asked != 0 {
+			t.Errorf("%s: asked again after a start", name)
+		}
+	}
+	// The bridge was ended while it asked.
+	path := in(t)
+	h := build(t, path, 5)
+	h.begins(t.Context(), h.login, h.cli)
+	h.changes(h.login, func(k *loginLocks) { k.Asked, k.Tries = device, 1 })
+	h = build(t, path, 5)
+	h.pages = sent(t, []appstate.MutationInfo{locking(ben, true)})
+	h.hears(t.Context(), h.login, h.cli)(&events.Connected{})
+	h.passes(asksAfter)
+	if h.asked != 1 {
+		t.Error("nobody knows what was locked")
+	}
+	// Without a connection nothing was asked, so it doesn't count.
+	h = build(t, in(t), 5)
+	h.here = func(*whatsmeow.Client) bool { return false }
+	h.asksOnce(t.Context(), h.login, h.cli)
+	h.known(h.login, func(k *loginLocks) {
+		if h.asked != 0 || k.Asked != "" || k.Tries != 0 {
+			t.Errorf("%d %+v", h.asked, k)
+		}
+	})
+}
+
+// The file may have anything in it. Nothing waits forever because of it.
+func TestAStrangeFileStopsNobody(t *testing.T) {
+	path := in(t)
+	for _, text := range []string{
+		`null`, `{}`, `{"491700000009":null}`, `{"491700000009":{"asked":"` + device + `","version":5,"chats":null}}`,
+		`{"491700000009":{"asked":"` + device + `","version":5,"chats":{"491700000001@s.whatsapp.net":null}}}`,
+		`{"491700000009":{"chats":{"":{"locked":true},"@":{"locked":true}}}}`,
+	} {
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		h := build(t, path, 5)
+		h.rooms[ben] = "!ben"
+		h.pages = sent(t, []appstate.MutationInfo{locking(ben, true)})
+		hears := h.hears(t.Context(), h.login, h.cli)
+		hears(wrote(ben))
+		hears(&events.Connected{})
+		h.passes(asksAfter)
+		hears(wrote(ben))
+		if h.asked == 1 {
+			h.knows(t, "!ben", true)
+		} else if !strings.Contains(text, `"chats":null`) {
+			t.Errorf("%s: what was locked is missing", text)
+		}
+	}
+	if err := os.WriteFile(path, []byte(`{"4917`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if l := newLocks(); l.reads(path) == nil || len(l.logins) != 0 {
+		t.Error("that was half a file")
+	}
+	// And the lock is free again, whatever happens while it is held.
+	h := build(t, in(t), 5)
+	h.locks.later(h.login, func() { h.changes(h.login, func(*loginLocks) { panic("made up") }) })
+	h.done()
+	h.hears(t.Context(), h.login, h.cli)(wrote(ben))
+}
+
+// WhatsApp answers the first question with the whole state at once, and then with what
+// changed since.
+func TestReadsASnapshot(t *testing.T) {
+	lists := sent(t, []appstate.MutationInfo{locking(ben, true), locking(paula, true)}, []appstate.MutationInfo{locking(paula, false)})
+	patch := lists[0].Patches[0]
+	snapshot := &waServerSync.SyncdSnapshot{Version: patch.Version, KeyID: patch.KeyID, Mac: patch.SnapshotMAC}
+	for _, change := range patch.Mutations {
+		snapshot.Records = append(snapshot.Records, change.Record)
+	}
+	all := &appstate.PatchList{Name: appstate.WAPatchRegularLow, Snapshot: snapshot, Patches: lists[1].Patches}
+	reads := func() ([]types.JID, error) {
+		return lockedBefore(t.Context(), oneKey{t}, waLog.Noop, func(from uint64, snapshot bool) (*appstate.PatchList, error) {
+			if from != 0 || !snapshot {
+				t.Fatal("once is enough")
+			}
+			return all, nil
+		})
+	}
+	if is, err := reads(); err != nil || !slices.Equal(is, []types.JID{ben}) {
+		t.Fatalf("Ben's is locked, not %v: %v", is, err)
+	}
+	all.Patches = nil
+	if is, err := reads(); err != nil || !slices.Equal(is, []types.JID{ben, paula}) {
+		t.Fatalf("both are locked, not %v: %v", is, err)
+	}
+	snapshot.Mac[0]++
+	if is, err := reads(); err == nil {
+		t.Fatalf("that was tampered with, and yet: %v", is)
 	}
 }
 

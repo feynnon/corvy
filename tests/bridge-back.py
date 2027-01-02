@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""The WhatsApp bridge started by bridges/whatsapp, and the ordinary one, in turn on the same
-login and database: each takes over from the other without a new login, and without a trace
+"""The WhatsApp bridge started by bridges/whatsapp, and the ordinary one of the same version, in
+turn on the same login and database: each takes over from the other without a new login, and without a trace
 in what it keeps. The login is made up, and nothing here can reach the internet.
 
     scripts/build-bridges.sh whatsapp          -> OURS
@@ -155,6 +155,9 @@ try:
     check(asks('corvy/person/' + urllib.parse.quote('!nobody:inbox.localhost'))[1].get('error') == 'There is no such chat', 'it knows which chats there are')
     check(asks(person, 'another secret')[0] in (401, 403), 'and says nothing to somebody without the secret')
     stop(p)
+    with open(top + '/whatsapp.log') as f:
+        log = f.read()
+    check('v3/whoami' in log and 'corvy/person' not in log, 'its log has what the bridge was asked, and not about whom ours was')
     after = kept()
     changed = [t for t in {**before, **after} if before.get(t) != after.get(t)]
     check(not changed, 'its database is as it was' + ''.join(', but not ' + t for t in changed))

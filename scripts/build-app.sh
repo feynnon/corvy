@@ -7,8 +7,9 @@
 #   scripts/build-app.sh [PART…]     parts: tuwunel, bridges, app
 #
 # Without a PART it builds all of them, in that order. What is there already
-# (build/<arch>/bin) is not built again; after a change in versions.env,
-# delete it. The result: build/<arch>/Corvy.app
+# (build/<arch>/bin) is not built again, except a bridge that doesn't fit
+# versions.env or bridges/; after a change of Tuwunel in versions.env, delete
+# that. The result: build/<arch>/Corvy.app
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 arch="$(uname -m)"
@@ -59,7 +60,7 @@ put_together() {
 for part in "${parts[@]}"; do
   case "$part" in
     tuwunel) [[ -x "$LOCAL_INBOX_BIN/tuwunel" ]] || "$here/scripts/build-tuwunel.sh" ;;
-    bridges) for b in "${bridges[@]}"; do [[ -x "$LOCAL_INBOX_BIN/mautrix-$b" ]] || "$here/scripts/build-bridges.sh" "$b"; done ;;
+    bridges) for b in "${bridges[@]}"; do is_from_here "$LOCAL_INBOX_BIN/mautrix-$b" "$b" || "$here/scripts/build-bridges.sh" "$b"; done ;;
     app) put_together ;;
     *) echo "no part $part" >&2; exit 1 ;;
   esac

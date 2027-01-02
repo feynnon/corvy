@@ -55,7 +55,7 @@ It is a thin layer on top of well-maintained open-source parts, run unchanged:
 | Matrix server | stores every chat locally | [Tuwunel](https://github.com/matrix-construct/tuwunel) (Rust) |
 | Bridges | connect each network to Matrix | [mautrix](https://github.com/mautrix) whatsapp, signal, slack, meta (Go) |
 | **Ours:** `inbox` | indexer + MCP server | `crates/` (Rust) |
-| **Ours:** a start for the WhatsApp bridge | runs the bridge and listens beside it: who is online, which chats you locked | `bridges/` (Go) |
+| **Ours:** a start for the WhatsApp bridge | runs the bridge, listens beside it who is online, and marks the chats you locked on your phone | `bridges/` (Go) |
 | **Ours:** app | the inbox window | `app/` (Rust/Tauri) |
 | **Ours:** connectors | ELSTER, BA, Gmail as bridges (planned) | `connectors/` (Go, mautrix-go `bridgev2`) |
 
@@ -538,8 +538,9 @@ Signal doesn't ring for notes to yourself: they come from your own account
   [`versions.env`](versions.env) and built from those tags as they are.
   `scripts/update.sh` moves the pins. Fixes go upstream as pull requests; this
   repo carries no patches. The WhatsApp bridge is started by a program of ours
-  ([`bridges/whatsapp`](bridges/whatsapp/main.go)) that uses it as a library and
-  listens to two things it lets go by. Login and database stay the bridge's own.
+  ([`bridges/whatsapp`](bridges/whatsapp/main.go)) that uses it as a library,
+  listens to two things it lets go by, and marks the chats you locked on your
+  phone. Login and database stay the bridge's own.
 - **Native, no Docker.** Everything runs as plain macOS processes under
   `launchd`.
 - **Agents can't write to other people.** They read, they may put chats into

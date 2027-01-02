@@ -2,9 +2,9 @@
 # Build the pinned mautrix bridges from their upstream release tags, unchanged.
 #
 # A bridge with a folder in bridges/ is started by the program there instead of its own
-# main.go: it runs the same bridge and listens beside it. The folder is put into the
+# main.go: it runs the same bridge and does a little beside it. The folder is put into the
 # bridge's source, so the libraries are the ones the bridge names. PLAIN=1 builds the
-# ordinary bridge; either can take over from the other at any time.
+# ordinary bridge; at the same version either can take over from the other at any time.
 #
 # Why from source: upstream does publish macOS arm64 binaries, but they link
 # libolm dynamically, and Homebrew no longer ships libolm (deprecated upstream).
@@ -58,10 +58,14 @@ for b in "${bridges[@]}"; do
     its="$src/cmd/$cmd/main.go" ours="$src/cmd/corvy-$b"
     version="$(sed -nE 's/^[[:space:]]*Version:[[:space:]]*"([0-9.]+)",.*/\1/p' "$its")"
     rm -rf "${ours:?}" && cp -R "$own" "$ours"
-    sed "s/^\([[:space:]]*Version: *\)\"\",.*/\1\"$version\",/" "$own/main.go" > "$ours/main.go"
+    sed -e "s/^\([[:space:]]*Version: *\)\"\",.*/\1\"$version\",/" -e "s/^\([[:space:]]*madeOf = \)\"unknown\"/\1\"$(made_of "$b")\"/" "$own/main.go" > "$ours/main.go"
     about() { grep -E '^[[:space:]]*(Name|URL|Description|Version|SemCalVer|DBOwner):' "$1" | tr -d ' \t'; }
     [[ "$(about "$ours/main.go")" == "$(about "$its")" ]] \
       || { echo "bridges/$b/main.go has to say the same about itself as cmd/$cmd/main.go of $tag." >&2; exit 1; }
+    # What else its own does, ours would leave out without a word.
+    was="$(sed '/Version: /d' "$its" | LC_ALL=C shasum -a 256 | cut -c1-40)"
+    grep -qF "$was" "$own/main.go" \
+      || { echo "cmd/$cmd/main.go of $tag is not the one bridges/$b/main.go was written after. If ours does all it does, put $was there." >&2; exit 1; }
     cmd="corvy-$b"
     (cd "$src" && go vet -tags goolm "./cmd/$cmd" && go test -tags goolm "./cmd/$cmd")
   fi

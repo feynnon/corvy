@@ -32,6 +32,17 @@ at_commit() {
   return 1
 }
 
+# A bridge with a folder in bridges/ is started by ours. Which state of that folder this is:
+# scripts/build-bridges.sh writes it into the program.
+made_of() { (export LC_ALL=C; cd "$here/bridges/$1" && cat ./* | shasum -a 256 | cut -c1-40); }
+
+# is_from_here PROGRAM BRIDGE: whether it is there, at the commit in versions.env and with
+# what is in bridges/ now. An older one works, but says nothing about what is missing.
+is_from_here() {
+  [[ -x "$1" ]] && /usr/bin/grep -qF "$(commit_for "$2")" "$1" || return 1
+  [[ ! -d "$here/bridges/$2" ]] || /usr/bin/grep -qF "$(made_of "$2")" "$1"
+}
+
 plist_path() { echo "${LOCAL_INBOX_AGENTS:-$HOME/Library/LaunchAgents}/$LABEL_PREFIX.$1.plist"; }
 
 restart_agent() { launchctl kickstart -k "gui/$(id -u)/$LABEL_PREFIX.$1"; }

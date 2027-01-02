@@ -2,12 +2,16 @@
 # Says whether Corvy.app is fit to be handed out: every program in it is for
 # the right processor and an old enough macOS, needs nothing that macOS
 # doesn't have, is signed the way Apple's notary wants it, and none names the
-# folders of the Mac it was built on.
+# folders of the Mac it was built on. And the bridges are the ones of this
+# checkout: an older one would only leave something out, and nobody would know.
 #
 #   scripts/check-app.sh Corvy.app
 #
 # BUILDER=NAME lets that one home folder pass, for an app that stays here.
 set -euo pipefail
+here="$(cd "$(dirname "$0")/.." && pwd)"
+source "$here/scripts/lib.sh"
+source "$here/versions.env"
 app="${1:?usage: scripts/check-app.sh Corvy.app}"
 bad=0
 builder="${BUILDER:-runner}"  # what GitHub's builders are called; nobody's name
@@ -44,7 +48,9 @@ for f in "${programs[@]}"; do
   fi
 done
 for p in tuwunel inbox corvy-speech inbox-login-window mautrix-whatsapp mautrix-signal mautrix-slack mautrix-facebook mautrix-instagram; do
-  [[ -x "$app/Contents/Helpers/$p" ]] || no "Helpers/$p is missing"
+  [[ -x "$app/Contents/Helpers/$p" ]] || { no "Helpers/$p is missing"; continue; }
+  [[ "$p" != mautrix-* ]] || is_from_here "$app/Contents/Helpers/$p" "${p#mautrix-}" \
+    || no "Helpers/$p isn't built from versions.env and bridges/ as they are here: scripts/build-bridges.sh ${p#mautrix-}"
 done
 # By this name macOS finds what it made ready for the graphics chip.
 otool -P "$app/Contents/Helpers/corvy-speech" | grep -q '<string>org.local-inbox.speech</string>' || no "corvy-speech has no name in it: every voice message would take eight seconds longer"
