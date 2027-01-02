@@ -347,6 +347,20 @@ who chose what. A vote is a message in your name, so only you can give one; agen
 the poll and its votes as `poll`. Asking one yourself needs your phone, and so does seeing
 who had voted before your chats were copied here.
 
+## Who is online and typing
+
+Below the name in an open chat you see who is typing and, on WhatsApp, who is online or
+when they last were. WhatsApp tells that only to somebody who is online too. So while you
+look at a WhatsApp chat in Corvy:
+
+- others there see you online, as with WhatsApp open on your phone,
+- your phone gets no WhatsApp notifications.
+
+It ends when you go to another app, when you touch neither key nor mouse for a minute, and
+when the screen goes dark. If you don't want it at all, turn off **Show who is online and
+typing on WhatsApp** in the [settings](#settings). Who is typing on the other networks you
+still see: that costs nothing.
+
 ## Groups
 
 A click on the people beside a group's name, or **Group info** in its menu (⌘I), shows what
