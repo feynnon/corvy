@@ -1127,6 +1127,30 @@ fn a_bridge_that_comes_back_meanwhile_gets_nothing_new() {
     goes_well("A.whatsapp=stuck", &[(Act::Open, &[]), (Act::Delete, &[("", Comes(Trouble::Ends(SIGNAL)))])]);
 }
 
+/// Somebody had stopped Signal's bridge by hand, or it had just ended by itself. An update
+/// waited until it ends, 20 seconds long, and no other bridge got anything meanwhile.
+#[test]
+fn a_bridge_that_does_not_run_holds_up_no_update() {
+    for by_hand in [true, false] {
+        let folder = Folder::new();
+        from_scripts(&folder.0);
+        mac::start(None, || go(Act::Open)).0.unwrap();
+        settle(false).unwrap();
+        let before = here(|m| {
+            if by_hand {
+                m.now.jobs.remove(SIGNAL);
+            } else {
+                m.ends(SIGNAL, true);
+            }
+            m.now.time
+        });
+        let ran = mac::start(None, start_the_next_app).1;
+        let took = here(|m| m.now.time).unwrap() - before.unwrap();
+        assert!(ran.steps.contains(&"end mautrix-whatsapp".into()) && ran.wrong.is_none(), "{:?}: {:?}", ran.steps, ran.wrong);
+        assert!(took < Duration::from_secs(6), "stopped by hand: {by_hand}, {took:?}");
+    }
+}
+
 /// The first versions of the app kept the configs as a whole, with the keys in them, and
 /// their bridges didn't say what became of a message. Of those configs only the lines
 /// stay, each bridge gets the new one, and there is a way back, whatever cuts that off.

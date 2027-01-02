@@ -1218,7 +1218,8 @@ fn start_the_next_app() {
     let waits = takeover::keep_server_from_launchd();
     let others: Vec<String> = services().into_iter().filter(|s| s != INDEX && !(waits && s == SERVER)).collect();
     let _held = last_words::let_finish(&others);
-    let before: Vec<_> = others.iter().map(|s| (s, takeover::process(s))).collect();
+    // What doesn't run has nothing to end.
+    let before: Vec<_> = others.iter().filter(|s| takeover::may_run(s)).map(|s| (s, takeover::process(s))).collect();
     others.iter().for_each(|s| ask_to_end(s));
     let _ = wait(20, || before.iter().all(|(s, was)| takeover::process(s) != *was));
 }
