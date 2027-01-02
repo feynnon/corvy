@@ -123,6 +123,10 @@ struct Record {
     asked: bool,
     /// What networks got that had nothing before. It goes if this fails.
     made: Vec<PathBuf>,
+    /// What ran from an app already, and has nothing else to go back to. If this fails it
+    /// runs on from there.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    with_app: Vec<String>,
     /// The server of this app (`version`) runs: it has answered, and went on.
     answered: bool,
     /// What was there before doesn't run any more. So it stays on the way to the
@@ -805,7 +809,7 @@ fn go_on(record: &mut Record, start: &[&str], say: &dyn Fn(Step)) -> Result<()> 
         // from the old one. The next start has that move once more, and looks.
         return Ok(());
     }
-    record.made = Vec::new();
+    (record.made, record.with_app) = (Vec::new(), Vec::new());
     (record.asked, record.only_on) = (false, false);
     record.note(Stage::Moved);
     Ok(())
@@ -875,7 +879,8 @@ fn begin() -> Result<Record> {
         }
     }
     let made = BRIDGES.into_iter().flat_map(parts).filter(|p| !p.exists()).collect();
-    let mut record = Record { version: this_app(), made, ..Record::default() };
+    let with_app = services().into_iter().filter(|s| !runs_from_source(s) && !kept_plist(s).exists()).collect();
+    let mut record = Record { version: this_app(), made, with_app, ..Record::default() };
     record.enter(Stage::Moving)?;
     Ok(record)
 }
@@ -989,11 +994,11 @@ fn back(record: &Record) -> (Vec<String>, Vec<anyhow::Error>) {
     }
     // Once more, right before it stops: see WAY_BACK.
     server_answers();
-    let mut trouble = put_back(false);
+    let mut trouble = put_back(record, false);
     let mut late = not_steady(&old, PATIENCE);
     if !late.is_empty() || !trouble.is_empty() {
         // Again for all: one may only have been slow to stop or to start.
-        trouble = put_back(true);
+        trouble = put_back(record, true);
         late = not_steady(&old, PATIENCE);
     }
     if !late.is_empty() {
@@ -1006,9 +1011,9 @@ fn back(record: &Record) -> (Vec<String>, Vec<anyhow::Error>) {
 }
 
 /// Has launchd run everything as `before-app` says. What wasn't there then
-/// stops; its data stays. Goes through all of them, whatever fails, and gives
+/// stops, unless it ran from an app; its data stays. Goes through all of them, whatever fails, and gives
 /// back what did. `again`: there was time enough for a server that has started.
-fn put_back(again: bool) -> Vec<anyhow::Error> {
+fn put_back(record: &Record, again: bool) -> Vec<anyhow::Error> {
     let mut trouble = Vec::new();
     let mut must = |r: Result<()>| trouble.extend(r.err());
     let (old, link) = (kept().join("inbox"), config::data_dir().join("bin/inbox"));
@@ -1018,7 +1023,7 @@ fn put_back(again: bool) -> Vec<anyhow::Error> {
     }
     for s in every_service() {
         put_back_config(&s);
-        let started = put_back_one(&s);
+        let started = put_back_one(&s, record.with_app.contains(&s));
         let waits = s == SERVER && (!again || matches!(started, Ok(true)));
         must(started.map(drop));
         if waits {
@@ -1134,11 +1139,15 @@ fn put_back_lines(conf: &Path, now: &str, changed: &Changed) -> Result<()> {
 }
 
 /// True if it was started (again).
-fn put_back_one(service: &str) -> Result<bool> {
+fn put_back_one(service: &str, with_app: bool) -> Result<bool> {
     let now = fs::read_to_string(plist_path(service)).ok();
     match fs::read_to_string(kept_plist(service)).ok() {
         Some(text) if now.as_ref() == Some(&text) && loaded(service)? => Ok(false),
         Some(text) => load(service, &text).map(|()| true),
+        None if with_app => match now {
+            Some(text) if !loaded(service)? => load(service, &text).map(|()| true),
+            _ => Ok(false),
+        },
         None if now.is_some() => {
             let _held = last_words::let_finish(&[service.to_string()]);
             unload(service)?;
@@ -1199,7 +1208,7 @@ pub fn undo() -> Result<()> {
             bail!("{} is gone; nothing was changed. scripts/install.sh builds it again.", program.display());
         }
     }
-    record.asked = true;
+    (record.asked, record.with_app) = (true, Vec::new());
     record.enter(Stage::GoingBack)?;
     undone(go_back(record, false))
 }

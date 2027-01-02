@@ -29,6 +29,9 @@ pub enum Act {
     /// It comes into the other Applications folder, beside the one that is there, and is
     /// the one that is opened from then on.
     Beside(&'static str),
+    /// `scripts/install.sh`, once more: it builds `inbox` and has Signal and WhatsApp run
+    /// from source again. It is never cut off: who ends it sees that in the terminal.
+    Scripts,
     /// Starts to connect one more network.
     Connect,
     /// More than two weeks go by.
@@ -81,8 +84,24 @@ pub fn go(act: Act) -> Result<(), String> {
         }
         Act::Undo => {
             let done = undo();
-            here(|m| m.now.truth.wants_back = done.is_ok());
+            here(|m| {
+                m.now.truth.wants_back = done.is_ok();
+                // That wasn't there before.
+                m.now.truth.slack_beside &= done.is_err();
+            });
             done
+        }
+        Act::Scripts => {
+            here(|m| {
+                let link = m.data("bin/inbox");
+                m.place(&link, None);
+                m.have(link, "old");
+                (m.run.from_app, m.run.from_terminal) = (false, true);
+                let over = record(m).is_some_and(|r| r["stage"] == "moved" || r["stage"] == "back");
+                m.now.truth.slack_beside = over && from(m, SLACK) == Some("app");
+                m.now.truth.before_scripts = m.text(&m.data("before-app/stage.json"));
+            });
+            run(&["signal", "whatsapp"], &|_| {})
         }
         Act::Connect => connecting().and_then(|_until_the_end| start_bridge("slack")),
         Act::Delete => {
@@ -225,7 +244,7 @@ fn wanted(m: &Mac) -> Vec<&'static str> {
     if is_deleted(m) {
         return Vec::new();
     }
-    let slack = m.now.tree.contains_key(m.data("bridges/slack/bridge.db").as_path()) && from(m, SERVER) != Some("old");
+    let slack = m.now.tree.contains_key(m.data("bridges/slack/bridge.db").as_path()) && (from(m, SERVER) != Some("old") || m.now.truth.slack_beside);
     [SERVER, SIGNAL, WHATSAPP].into_iter().chain(slack.then_some(SLACK)).chain([INDEX]).collect()
 }
 
@@ -243,7 +262,11 @@ fn runs(m: &Mac, service: &str) -> bool {
 /// Whether what `stage.json` says is so.
 fn stands(m: &Mac) -> Result<(), String> {
     let Some(r) = record(m) else { return Ok(()) };
-    let all = |side| wanted(m).iter().all(|s| from(m, s).is_none_or(|f| f == side));
+    if m.now.truth.before_scripts.is_some() && m.now.truth.before_scripts == m.text(&m.data("before-app/stage.json")) {
+        return Ok(());
+    }
+    let beside = m.now.truth.slack_beside;
+    let all = |side| wanted(m).iter().filter(|s| !beside || side == "app" || **s != SLACK).all(|s| from(m, s).is_none_or(|f| f == side));
     let version = r["version"].as_str().unwrap_or_default();
     match r["stage"].as_str().unwrap_or_default() {
         "moved" if !all("app") => return Err("stage.json says that all is with the app, and it isn't".into()),
@@ -319,7 +342,11 @@ fn is_fine(m: &Mac, said: &Result<(), String>, at_rest: bool) -> Result<(), Stri
     }
     let down: Vec<&str> = wanted.iter().filter(|s| !runs(m, s)).copied().collect();
     let more = [SLACK].into_iter().filter(|s| !wanted.contains(s) && from(m, s).is_some());
-    let sides: Vec<_> = wanted.iter().copied().chain(more).map(|s| from(m, s)).collect();
+    let mut sides: Vec<_> = wanted.iter().copied().chain(more).map(|s| from(m, s)).collect();
+    if m.now.truth.slack_beside && sides[0] == Some("old") && from(m, SLACK) == Some("app") {
+        // As it was.
+        sides.retain(|s| *s == Some("old"));
+    }
     if m.now.truth.wants_back && sides.contains(&Some("app")) {
         return Err("somebody has gone back for good, and it runs from the app".into());
     }
@@ -533,7 +560,7 @@ fn key(s: &State) -> u64 {
         };
         (service, &job.plist, &job.side, is).hash(&mut h);
     }
-    (s.app_in, rank(SERVER, s.truth.messages), &s.truth.answered, &s.truth.once, s.truth.deleted, s.truth.trouble, s.truth.cut, s.truth.unasked, s.truth.unseen, s.truth.wants_back).hash(&mut h);
+    (s.app_in, rank(SERVER, s.truth.messages), &s.truth.answered, &s.truth.once, s.truth.deleted, s.truth.trouble, s.truth.cut, s.truth.unasked, s.truth.unseen, s.truth.wants_back, s.truth.slack_beside, &s.truth.before_scripts).hash(&mut h);
     for (service, n) in &s.truth.logins {
         (service, rank(service, *n)).hash(&mut h);
     }
@@ -570,6 +597,7 @@ fn plan(words: &str) -> Plan {
             "B" => p.acts.push(Act::New("B")),
             "beside" => p.acts.push(Act::Beside("B")),
             "connect" => p.acts.push(Act::Connect),
+            "scripts" => p.acts.push(Act::Scripts),
             "days" => p.acts.push(Act::Days),
             "delete" => p.acts.push(Act::Delete),
             "gone" => p.acts.push(Act::Gone),
@@ -717,6 +745,7 @@ fn every_way(plan: &Plan) -> Result<Seen, String> {
                     if kind.is_none() {
                         calm = ran.steps.len();
                     }
+                    let cuts = if act == Act::Scripts { 0 } else { cuts };
                     let end = here(|m| m.now.clone()).unwrap();
                     let trouble = trouble - u32::from(kind.is_some());
                     let way = Way { act, trouble: with, end: End::Done, at_once: false };
@@ -838,7 +867,7 @@ fn case(dice: &mut Dice) -> Case {
         }
         moods.push(format!("{side}.{service}={does}"));
     }
-    let acts = [Act::Open, Act::Open, Act::Open, Act::Setup, Act::Undo, Act::Undo, Act::New("B"), Act::New("C"), Act::Beside("B"), Act::Connect, Act::Days, Act::Delete, Act::Gone];
+    let acts = [Act::Open, Act::Open, Act::Open, Act::Setup, Act::Undo, Act::Undo, Act::New("B"), Act::New("C"), Act::Beside("B"), Act::Connect, Act::Scripts, Act::Days, Act::Delete, Act::Gone];
     let mut ways = Vec::new();
     for _ in 0..1 + dice.below(6) {
         let act = dice.one(&acts);
@@ -854,6 +883,7 @@ fn case(dice: &mut Dice) -> Case {
         };
         let n = 1 + dice.below(85);
         let end = dice.one(&[End::Done, End::Done, End::Crash(n), End::Power(n)]);
+        let end = if act == Act::Scripts { End::Done } else { end };
         ways.push(Way { act, trouble: trouble.map(|t| (at, t)), end, at_once: dice.below(3) == 0 });
     }
     Case { moods, ways }
@@ -1195,6 +1225,17 @@ fn the_only_copy_stays_until_a_server_has_answered() {
         ("move agents/tuwunel.plist.new → agents/tuwunel.plist", Comes(Trouble::Unmoved)),
         ("make before-app/replaced", ThePowerGoes),
     ])]);
+}
+
+/// Slack was connected with the app, and then the scripts put the others back to their
+/// programs. The next app couldn't take them over, and everything was to go on as before. But
+/// Slack was stopped as well, and nobody said so.
+#[test]
+fn what_ran_from_an_app_before_goes_on() {
+    let before = [(Act::Open, &[][..]), (Act::Connect, &[]), (Act::Scripts, &[])];
+    goes_well("B.whatsapp=end", &[&before[..], &[(Act::New("B"), &[])]].concat());
+    // Whoever goes back for good wants nothing from the app.
+    goes_well("", &[&before[..], &[(Act::Open, &[("start mautrix-whatsapp", ThePowerGoes)]), (Act::Undo, &[])]].concat());
 }
 
 /// The app went to the Trash, and everything stopped after two minutes. When it was

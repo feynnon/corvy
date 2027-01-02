@@ -103,6 +103,11 @@ pub struct Truth {
     pub cut: bool,
     /// Somebody has gone back to the programs from before, and it worked.
     pub wants_back: bool,
+    /// What `stage.json` was when the scripts ran. They don't know of it: until an app writes
+    /// it anew, it says nothing.
+    pub before_scripts: Option<Arc<str>>,
+    /// The scripts have put the others back to their programs, and Slack ran on from the app.
+    pub slack_beside: bool,
 }
 
 /// All that there is while no Corvy works at it.
