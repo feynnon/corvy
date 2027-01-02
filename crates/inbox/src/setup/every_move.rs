@@ -1237,6 +1237,24 @@ fn what_moved_before_an_update_moves_once_more() {
     ]);
 }
 
+/// And it is said, whatever failed first because of that.
+#[test]
+fn an_app_that_is_gone_is_the_reason() {
+    let folder = Folder::new();
+    let first = from_scripts(&folder.0);
+    here(|m| m.put(first.clone()));
+    let steps = mac::start(None, || go(Act::Open)).1.steps.len();
+    let gone = "The app could not take over what runs on this Mac: Corvy isn't in the Applications folder any more. Everything goes on as before.";
+    for n in 0..=steps {
+        here(|m| m.put(first.clone()));
+        let (said, ran) = mac::start(Some((n, Trouble::Meanwhile(Act::Gone))), || go(Act::Open));
+        assert_eq!(ran.wrong, None);
+        // Before it began, and while it writes down that all has moved, nothing fails.
+        let none = n == 0 || n + 3 > steps;
+        assert_eq!(said, if none { Ok(()) } else { Err(gone.into()) }, "after step {n} of {steps}");
+    }
+}
+
 /// The app went to the Trash right before `bin/inbox` became a link to the one in it. It
 /// became one to itself, and agents and scripts that call `inbox` found nothing there.
 #[test]
