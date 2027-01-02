@@ -604,8 +604,17 @@ pub(crate) fn free_space(dir: &Path) -> Option<u64> {
 
 /// The process that launchd has for a service.
 pub(super) fn process(service: &str) -> Option<String> {
-    let said = launchctl(&["print", &address(service).ok()?]).ok()?;
+    process_in(&launchctl(&["print", &address(service).ok()?]).ok()?)
+}
+
+fn process_in(said: &Output) -> Option<String> {
     String::from_utf8_lossy(&said.stdout).lines().find_map(|l| l.trim().strip_prefix("pid = ").map(str::to_string))
+}
+
+/// Also if nobody can say.
+pub(super) fn may_run(service: &str) -> bool {
+    let said = address(service).and_then(|a| launchctl(&["print", &a]));
+    said.map_or(true, |said| !matches!(said.status.code(), Some(0 | 113)) || process_in(&said).is_some())
 }
 
 /// Whether a service answers itself. That something answers at its port isn't
