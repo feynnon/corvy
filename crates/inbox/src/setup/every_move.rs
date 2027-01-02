@@ -1417,6 +1417,12 @@ fn no_new_copy_from_before_is_made_after_two_weeks() {
         (Act::Open, &[("", ThePowerGoes)]),
         (Act::Days, &[]),
     ]);
+    // Nor when somebody wanted to go back then, and only the server did.
+    goes_well("", &[
+        (Act::Open, &[]),
+        (Act::Days, &[]),
+        (Act::Undo, &[("move agents/tuwunel.plist.new → agents/tuwunel.plist", Comes(Trouble::Deaf))]),
+    ]);
 }
 
 /// The power went while an old copy was deleted. What is left of it is none.
