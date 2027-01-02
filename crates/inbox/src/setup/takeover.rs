@@ -745,7 +745,11 @@ fn look_whether_copies_are_old(r: &Record) {
     if (first || is_copied_again()) && loaded(SERVER).unwrap_or(true) && answers() {
         clear(&copy_again());
         if first {
-            data_of(SERVER).iter().rev().for_each(|p| clear(&copy().join(p)));
+            // If the store can't go, the rest stays with it.
+            let gone = data_of(SERVER).iter().rev().try_for_each(|p| delete(&copy().join(p)));
+            if let Err(e) = gone {
+                eprintln!("{e:#}");
+            }
         }
     }
 }

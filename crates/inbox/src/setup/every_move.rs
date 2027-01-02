@@ -84,11 +84,7 @@ pub fn go(act: Act) -> Result<(), String> {
         }
         Act::Undo => {
             let done = undo();
-            here(|m| {
-                m.now.truth.wants_back = done.is_ok();
-                // That wasn't there before.
-                m.now.truth.slack_beside &= done.is_err();
-            });
+            here(|m| m.now.truth.wants_back = done.is_ok());
             done
         }
         Act::Scripts => {
@@ -101,7 +97,9 @@ pub fn go(act: Act) -> Result<(), String> {
                 m.now.truth.slack_beside = over && from(m, SLACK) == Some("app");
                 m.now.truth.before_scripts = m.text(&m.data("before-app/stage.json"));
             });
-            run(&["signal", "whatsapp"], &|_| {})
+            let done = run(&["signal", "whatsapp"], &|_| {});
+            here(|m| m.now.truth.scripts_failed |= done.is_err());
+            done
         }
         Act::Connect => connecting().and_then(|_until_the_end| start_bridge("slack")),
         Act::Delete => {
@@ -244,8 +242,16 @@ fn wanted(m: &Mac) -> Vec<&'static str> {
     if is_deleted(m) {
         return Vec::new();
     }
-    let slack = m.now.tree.contains_key(m.data("bridges/slack/bridge.db").as_path()) && (from(m, SERVER) != Some("old") || m.now.truth.slack_beside);
-    [SERVER, SIGNAL, WHATSAPP].into_iter().chain(slack.then_some(SLACK)).chain([INDEX]).collect()
+    let slack = m.now.tree.contains_key(m.data("bridges/slack/bridge.db").as_path()) && (from(m, SERVER) != Some("old") || slack_stays(m));
+    let all = [SERVER, SIGNAL, WHATSAPP].into_iter().chain(slack.then_some(SLACK)).chain([INDEX]);
+    // One that the scripts couldn't bring back after the app was gone: they have said so.
+    all.filter(|s| !m.now.truth.scripts_failed || from(m, s).is_some()).collect()
+}
+
+/// Slack runs from the app beside those from source, and stays. Who goes back for good
+/// wants nothing from the app.
+fn slack_stays(m: &Mac) -> bool {
+    m.now.truth.slack_beside && record(m).is_none_or(|r| r["asked"] != true)
 }
 
 /// From where launchd runs a service the next time: `old`, or the app.
@@ -265,7 +271,7 @@ fn stands(m: &Mac) -> Result<(), String> {
     if m.now.truth.before_scripts.is_some() && m.now.truth.before_scripts == m.text(&m.data("before-app/stage.json")) {
         return Ok(());
     }
-    let beside = m.now.truth.slack_beside;
+    let beside = slack_stays(m);
     let all = |side| wanted(m).iter().filter(|s| !beside || side == "app" || **s != SLACK).all(|s| from(m, s).is_none_or(|f| f == side));
     let version = r["version"].as_str().unwrap_or_default();
     match r["stage"].as_str().unwrap_or_default() {
@@ -292,7 +298,7 @@ fn is_old(m: &Mac, r: &serde_json::Value) -> bool {
 /// wants to go back by hand finds all of it, or the folder isn't there.
 fn copy_is_whole(m: &Mac) -> Result<(), String> {
     let copy = m.data("before-app/data");
-    if !m.now.tree.contains_key(&*copy) && m.now.days > 14 || m.now.truth.deleted {
+    if !m.now.tree.contains_key(&*copy) && m.now.days > 14 || m.now.truth.deleted || m.now.truth.scripts_failed {
         return Ok(());
     }
     let parts = ["appservices/signal.yaml", "appservices/whatsapp.yaml", "bridges/signal/bridge.db", "bridges/whatsapp/bridge.db", "index.sqlite"];
@@ -343,7 +349,7 @@ fn is_fine(m: &Mac, said: &Result<(), String>, at_rest: bool) -> Result<(), Stri
     let down: Vec<&str> = wanted.iter().filter(|s| !runs(m, s)).copied().collect();
     let more = [SLACK].into_iter().filter(|s| !wanted.contains(s) && from(m, s).is_some());
     let mut sides: Vec<_> = wanted.iter().copied().chain(more).map(|s| from(m, s)).collect();
-    if m.now.truth.slack_beside && sides[0] == Some("old") && from(m, SLACK) == Some("app") {
+    if slack_stays(m) && from(m, SERVER) == Some("old") && from(m, SLACK) == Some("app") {
         // As it was.
         sides.retain(|s| *s == Some("old"));
     }
@@ -560,7 +566,10 @@ fn key(s: &State) -> u64 {
         };
         (service, &job.plist, &job.side, is).hash(&mut h);
     }
-    (s.app_in, rank(SERVER, s.truth.messages), &s.truth.answered, &s.truth.once, s.truth.deleted, s.truth.trouble, s.truth.cut, s.truth.unasked, s.truth.unseen, s.truth.wants_back, s.truth.slack_beside, &s.truth.before_scripts).hash(&mut h);
+    let t = &s.truth;
+    (s.app_in, rank(SERVER, t.messages), &t.answered, &t.once).hash(&mut h);
+    (t.deleted, t.trouble, t.cut, t.unasked, t.unseen, t.wants_back).hash(&mut h);
+    (&t.before_scripts, t.scripts_failed, t.slack_beside).hash(&mut h);
     for (service, n) in &s.truth.logins {
         (service, rank(service, *n)).hash(&mut h);
     }
@@ -1413,6 +1422,11 @@ fn no_new_copy_from_before_is_made_after_two_weeks() {
 /// The power went while an old copy was deleted. What is left of it is none.
 #[test]
 fn half_a_copy_is_none() {
+    // The store couldn't go, and the list of the bridges went alone.
+    goes_well("", &[
+        (Act::Open, &[("move before-app/data/.half → before-app/data/tuwunel", ThePowerGoes)]),
+        (Act::Open, &[("", Comes(Trouble::Unmoved))]),
+    ]);
     for step in ["move before-app/data/tuwunel → before-app/.gone", "delete before-app/.gone/db/store-2"] {
         goes_well("", &[
             (Act::Open, &[("move before-app/data/.half → before-app/data/tuwunel", ThePowerGoes)]),
