@@ -232,6 +232,7 @@ function areThere(chat, all) {
     if (!m) return !o.went || !all.length || sentAt(all.at(-1)) < o.went + 60e3;
     arrived.add(o.id);
     inherit(asMessage(o), m);
+    if (since(o) >= LONG) ticks.stillWaits(m, chat);
     glide.became('out-' + o.id, m.id);
     return false;
   }));
@@ -370,6 +371,8 @@ const GUESS = { picture: 'image/jpeg', video: 'video/mp4' }; // until it is read
 function asMessage(o) {
   const f = o.file, m = { id: 'out-' + o.id, from: 'me', at: new Date(o.at).toISOString(), ts: o.at, text: o.text || '' };
   if (o.to) m.reply_to = { id: o.to.id, from: o.to.from, text: inShort(o.to), ...(o.to.kind ? { kind: o.to.kind } : {}) };
+  const got = o.failed ? (o.unsure ? 'unsure' : 'failed') : state.info?.ticks && 'waiting'; // ticks.js
+  if (got) m.got = got;
   if (f) Object.assign(m, { kind: KIND[f.looks] || 'file', attachment: { name: f.name, size: f.size, type: f.id ? f.type || GUESS[f.looks] : '', w: f.w, h: f.h, duration: f.duration, voice: f.looks === 'voice' } });
   m.stands = [o.failed || '', !!o.unsure, !!o.lost, !!o.cut, !!o.asks, !!o.waits, !!f?.ready, isSlow(o), prepares(o), o.cards?.length || 0];
   Object.defineProperty(m, 'out', { value: o }); // not part of what is compared
@@ -475,7 +478,7 @@ function listWithSent(chats) {
     const place = newest.at > (c.ts || 0) ? out.findIndex((x) => last(x) < at) : i;
     out.splice(place < 0 ? out.length : place, 0, { ...c, ts: at, unsent: unsent && (unsent.unsure ? 'Maybe not sent: ' : 'Not sent: '), woke_at: undefined,
       last_activity: new Date(at).toISOString(), state: c.settled_itself ? 'active' : c.state,
-      last_message: { from: 'me', at: m.at, text: inShort(m, 160) || (onlyFiles(newest) ? 'Files' : ''), ...(m.kind ? { kind: m.kind } : {}) } });
+      last_message: Object.defineProperty({ from: 'me', at: m.at, text: inShort(m, 160) || (onlyFiles(newest) ? 'Files' : ''), ...(m.kind ? { kind: m.kind } : {}), ...(c.ticks ? { got: 'waiting' } : {}) }, 'out', { value: newest }) });
   }
   return out;
 }

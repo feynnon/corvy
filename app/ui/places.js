@@ -158,10 +158,12 @@ function opens(open) {
     openedBy = e.currentTarget;
     try { open(e); } finally { openedBy = null; }
   };
+  // VoiceOver's press is all of it at once, and its click has no count, like one from the keyboard.
+  let pressed = false;
   return {
     'aria-haspopup': 'menu', 'aria-expanded': 'false',
-    onmousedown: (e) => { if (e.button || e.ctrlKey) return; e.preventDefault(); go(e); },
-    onclick: (e) => { if (!e.detail) go(e); },
+    onmousedown: (e) => { if (e.button || e.ctrlKey) return; e.preventDefault(); pressed = true; setTimeout(() => { pressed = false; }); go(e); },
+    onclick: (e) => { if (!e.detail && !pressed) go(e); },
   };
 }
 // Where a menu opens: below a button, or at the pointer, and the link that lies there.

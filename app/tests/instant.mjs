@@ -27,8 +27,8 @@ function app() {
   const text = (n) => Array.from({ length: 3 + (n * 7) % 22 }, (_, i) => words[(n * 5 + i * 3) % words.length]).join(' ');
   const people = ['Mira Sommer', 'Tom Berger', 'Nadia Vogt', 'Ben Weber'];
   const chats = Array.from({ length: 300 }, (_, i) => ({ chat_id: `!c${i}:x`, title: i ? `${people[i % 4]} ${i}` : 'The boat', network: ['whatsapp', 'signal', 'telegram'][i % 3], workspace: 'private', kind: i % 5 ? 'direct' : 'group',
-    unread: i % 9 ? 0 : 2, ts: now - i * 7 * MINUTE, last_activity: iso(now - i * 7 * MINUTE), last_message: { from: people[i % 4], text: text(i) }, state: i > 200 ? 'settled' : 'active', reactions: { each: 1, only: null }, files: true, voice: true }));
-  const messages = Array.from({ length: 3000 }, (_, i) => ({ id: `$${i}`, from: i % 3 ? people[i % 4] : 'me', at: iso(now - (3000 - i) * 9 * MINUTE), ts: now - (3000 - i) * 9 * MINUTE, text: text(i),
+    unread: i % 9 ? 0 : 2, ts: now - i * 7 * MINUTE, last_activity: iso(now - i * 7 * MINUTE), last_message: i % 7 ? { from: people[i % 4], text: text(i) } : { from: 'me', text: text(i), got: 'read' }, ticks: true, state: i > 200 ? 'settled' : 'active', reactions: { each: 1, only: null }, files: true, voice: true }));
+  const messages = Array.from({ length: 3000 }, (_, i) => ({ id: `$${i}`, from: i % 3 ? people[i % 4] : 'me', at: iso(now - (3000 - i) * 9 * MINUTE), ts: now - (3000 - i) * 9 * MINUTE, text: text(i), ...(i % 3 ? {} : { got: 'read', readers: 1 + i % 4 }),
     ...(i % 11 ? {} : { reply_to: { id: `$${i - 3}`, from: people[1], text: text(i - 3) } }), ...(i % 13 ? {} : { reactions: [{ emoji: '👍', from: people[2] }] }) }));
   const world = window.world = { silent: false, long: false, posts: [], messages, chats, n: 0, asked: {} };
   const boat = chats[0];
@@ -37,7 +37,7 @@ function app() {
     read_chat: () => [20, () => ({ chat: { ...boat, member_count: 5, members: people }, messages: world.messages.slice(world.long ? 0 : -80).map((m) => ({ ...m })), more_before: !world.long })],
     chat: () => [4, () => ({ ...boat, member_count: 5, members: people })],
     status: () => [4, () => ({ networks: [{ network: 'whatsapp', chats: 300, unread: 9, chats_still_loading_history: 3 }], workspaces: [], to_review: 0, last_sync: iso(Date.now()), agent_access: { networks: [], chats: [] }, notices: [], records_voice: true })],
-    reactions: () => [4, () => ({ reactions: {}, failed: [] })],
+    reactions: () => [4, () => ({ reactions: {}, failed: [], got: Object.fromEntries(world.messages.filter((m) => m.got).map(({ id, got, readers }) => [id, { got, readers }])) })],
     react: ({ emoji }) => [40, () => [{ emoji, from: 'me' }]],
     post: ({ chatId, parts }) => { world.posts.push(...parts); return [3, () => ({ chat_id: chatId, n: ++world.n, out: world.posts.map((p) => ({ ...p, event_id: null })) })]; },
     record: () => [120, () => `v${++world.n}`], recorded: ({ id }) => [80, () => ({ id, duration: 1000, size: 9000 })], write_down: () => [900, () => 'We still need bread'], recordings_left: () => [3, () => ({ waiting: [], lost: 0 })],
@@ -76,11 +76,14 @@ function app() {
     setTimeout(() => done({ seen: 'nothing', ms: 10e3 }), 10e3);
     heard['index-changed'].forEach((f) => f({}));
   });
-  // Someone else writes, or old messages arrive: the list and the chat are others.
+  // Someone else writes, or old messages arrive: the list and the chat are others. And somebody
+  // reads what you wrote.
   world.change = () => {
     const i = 1 + (world.n++ * 37) % 250, t = Date.now();
     world.chats.splice(1, 0, ...world.chats.splice(i, 1).map((c) => ({ ...c, ts: t, last_activity: iso(t), last_message: { from: people[1], text: text(world.n) } })));
     if (world.n % 5 === 0) world.messages.push({ id: `$new${world.n}`, from: people[1], at: iso(t), ts: t, text: text(world.n) });
+    const mine = world.messages.findLast((m) => m.from === 'me');
+    Object.assign(mine, { got: 'read', readers: 1 + world.n % 4 });
     heard['index-changed']?.forEach((f) => f({}));
   };
 }

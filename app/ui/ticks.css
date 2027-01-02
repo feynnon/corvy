@@ -1,0 +1,27 @@
+/* How far what you wrote got (ticks.js). Each sign has the same room, 16 wide, also while there
+   is none yet; the ticks are WhatsApp's, drawn for that. */
+.msg .meta.ticked { display: flex; align-items: center; gap: 4px; }
+.ticks { all: unset; flex-shrink: 0; display: flex; align-items: center; justify-content: flex-end; gap: 4px; min-width: 16px; height: 16px; }
+.ticks .n { margin-left: 3px; text-align: right; }
+.ticks .n:last-child { margin-right: 20px; } /* the sign isn't there yet */
+.ticks .kind:is([data-kind="sent"], [data-kind="read"]) { width: 16px; height: 16px; stroke-width: 1.5; }
+.ticks .kind[data-kind="failed"] { width: 14px; height: 14px; margin: 0 1px; stroke-width: 1.7; }
+.ticks .kind[data-kind="going"] { width: 12px; height: 12px; margin: 0 2px; }
+.ticks[data-got="read"] .kind { color: var(--read); stroke-width: 1.9; }
+/* On your own bubble, and on a picture, where the quiet ones are as white as the time. */
+.msg .ticks:is([data-got="sent"], [data-got="delivered"]) .kind { color: var(--me-quiet); }
+.msg .ticks[data-got="read"] .kind { color: var(--me-read); }
+.msg.alone .ticks:is([data-got="sent"], [data-got="delivered"]) .kind { color: inherit; }
+/* In a group a click says who has read it. It is 24 high to hit, its ground 20: as high as what
+   holds the time on a picture. */
+button.ticks { margin: -4px; padding: 2px; border: 2px solid transparent; border-radius: var(--r-in); background-clip: padding-box; pointer-events: auto; }
+.msg.alone button.ticks { border-radius: 999px; }
+button.ticks:is(:hover, [aria-expanded="true"]) { background: rgb(0 0 0 / .22); }
+.readby { width: 220px; user-select: text; }
+.readby .head { display: flex; align-items: center; gap: 6px; height: 28px; margin: 0 4px 4px; padding: 0 4px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: var(--size-small); }
+.readby .head .kind { stroke-width: 1.9; color: var(--read); }
+.readby .people { max-height: 289px; overflow-y: auto; } /* half a line says that it goes on */
+.menu .readby .people:focus-visible { outline: none !important; } /* it has the keyboard to scroll; the card is all there is */
+.readby .person { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 8px; }
+.readby .avatar { width: 24px; height: 24px; font-size: var(--size-tiny); }
+.readby .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -86,9 +86,12 @@ class Drawn {
 // next time something is read, they come as others.
 const signs = new WeakMap();
 function signOf(it) {
-  const { reactions, poll, ...rest } = it; // both are drawn where they stand when they change
-  if (!signs.has(it)) signs.set(it, JSON.stringify(rest));
-  return signs.get(it);
+  if (signs.has(it)) return signs.get(it);
+  const { reactions, poll, got, readers, last_message, ...rest } = it; // these are drawn where they stand when they change
+  if (last_message) Object.assign(rest, { last_message: { ...last_message, got: last_message.got === 'failed' || ticks.goesIn(it) && 'ticks', readers: 0 } });
+  const sign = JSON.stringify(rest);
+  signs.set(it, sign);
+  return sign;
 }
 
 // A time or a day in the way of this Mac. WebKit takes a millisecond to find out
@@ -150,6 +153,10 @@ const DRAWINGS = {
   phone: 'M5 1.8h6a1 1 0 0 1 1 1v10.4a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V2.8a1 1 0 0 1 1-1zM7.2 12h1.6',
   contact: 'M8 2.6a2.6 2.6 0 1 0 0 5.2 2.6 2.6 0 0 0 0-5.2zM3 13.6a5 5 0 0 1 10 0',
   people: 'M6 3a2.3 2.3 0 1 0 0 4.6A2.3 2.3 0 0 0 6 3zM1.8 13a4.2 4.2 0 0 1 8.4 0M10.4 3.2a2.3 2.3 0 0 1 0 4.2M11.8 9.3A4.2 4.2 0 0 1 14.2 13',
+  // How far a message got, see ticks.js.
+  sent: 'M2 8.3l3 3 5.8-6.6',
+  read: 'M2 8.3l3 3 5.8-6.6M7.8 10.6l.7.7 5.8-6.6',
+  failed: 'M8 1.6a6.4 6.4 0 1 0 0 12.8A6.4 6.4 0 0 0 8 1.6zM8 4.8v3.8M8 11v.2',
   // What can be done with a chat, see places.js.
   settle: 'M8 1.8a6.2 6.2 0 1 0 0 12.4A6.2 6.2 0 0 0 8 1.8zM5.3 8.2l1.9 1.9 3.6-4',
   going: 'M8 1.8a6.2 6.2 0 1 0 0 12.4A6.2 6.2 0 0 0 8 1.8zM8 4.4V8h2.6',
@@ -376,11 +383,12 @@ function notice(what, bad, more) {
 function chatRow(c, anywhere) {
   const last = c.last_message || {};
   const text = last.deleted ? 'Message deleted' : String((last.kind === 'notice' && fromBridge(last.text)) || last.text || '');
-  // In a group, who wrote it; the notices of a bridge have no author.
-  const from = c.unsent ? c.unsent : last.kind === 'notice' || !text ? '' : last.from === 'me' ? 'You: ' : c.kind === 'group' && last.from ? firstName(last.from) + ': ' : '';
+  // In a group, who wrote it; the notices of a bridge have no author. A tick says that it was you.
+  const unsent = c.unsent || (last.got === 'failed' && 'Not sent: '), tick = ticks.goesIn(c);
+  const from = unsent ? unsent : tick ? '' : last.kind === 'notice' || !text ? '' : last.from === 'me' ? 'You: ' : c.kind === 'group' && last.from ? firstName(last.from) + ': ' : '';
   const away = anywhere && { snoozed: 'snooze', muted: 'mute', settled: 'settle' }[c.state];
   const unread = c.unread && c.state !== 'muted', typed = !anywhere && typing.line(c);
-  return el('div', { class: 'row' + (unread ? ' unread' : ''), 'aria-current': state.chat === c.chat_id, 'data-id': c.chat_id, 'data-state': c.state || 'active', oncontextmenu: (e) => chatMenu(c, e) },
+  return ticks.inRow(el('div', { class: 'row' + (unread ? ' unread' : ''), 'aria-current': state.chat === c.chat_id, 'data-id': c.chat_id, 'data-state': c.state || 'active', oncontextmenu: (e) => chatMenu(c, e) },
     el('button', { class: 'main', type: 'button', onclick: () => openChat(c.chat_id) },
       el('div', { class: 'portrait' }, face('row ' + c.chat_id, c.title, c.picture), logo(c.network)),
       el('div', { class: 'body' },
@@ -389,9 +397,9 @@ function chatRow(c, anywhere) {
           !state.space && c.workspace !== 'private' ? el('span', { class: 'tag', text: spaceName(c.workspace) }) : null,
           away || c.state === 'pinned' ? drawing(away || 'pin') : null,
           el('span', { class: 'time', text: c.snoozed_until ? until(c.snoozed_until, true) : when(c.woke_at || c.last_activity) })),
-        el('div', { class: 'prev' }, ...(typed ? [el('span', { class: 'typed', text: typed })] : [from ? el('span', { class: c.unsent ? 'from bad' : 'from', text: from }) : null, drawing(last.kind), el('span', { class: 'text', text })]),
+        el('div', { class: 'prev' }, ...(typed ? [el('span', { class: 'typed', text: typed })] : [tick ? el('span', { class: 'ticks' }) : from ? el('span', { class: unsent ? 'from bad' : 'from', text: from }) : null, drawing(last.kind), el('span', { class: 'text', text })]),
           unread ? el('span', { class: 'fresh' }, el('span', { class: 'eye' }), `${c.unread} new`) : null))),
-    rowActs(c));
+    rowActs(c)), c);
 }
 
 // What the row of a chat was, if nothing on it is another.
@@ -399,7 +407,7 @@ function rowOf(c) {
   const id = 'row ' + c.chat_id, on = String(state.chat === c.chat_id);
   const row = chatRows.get(id, [signOf(c), when(c.woke_at || c.last_activity), state.space, spaceName(c.workspace), faceFailed(id), typing.line(c)].join(), () => chatRow(c));
   if (row.getAttribute('aria-current') !== on) row.setAttribute('aria-current', on);
-  return row;
+  return ticks.inRow(row, c);
 }
 const chatRows = new Drawn();
 
@@ -582,10 +590,11 @@ function frame(m, goesOn, named, answers) {
   if (answers) b.append(quote(answers));
   return b;
 }
-// What is on its way for longer than a moment has a clock there, in the same room.
+// What is on its way for longer than a moment has a clock: beside it, where the ticks come
+// (ticks.js), or if the chat has none, in the same room as the time.
 function timeOf(m) {
   const text = dated(new Date(m.at), CLOCK) + (m.edited ? ', edited' : '');
-  if (!m.out || !isSlow(m.out)) return el('span', { class: 'meta', text });
+  if (!m.out || state.info?.ticks || !isSlow(m.out)) return el('span', { class: 'meta', text });
   return el('span', { class: 'meta going', role: 'img', 'aria-label': 'On its way', title: 'On its way' }, el('span', { text }), drawing('going'));
 }
 
@@ -657,9 +666,10 @@ function withDays(msgs, from = START) {
     const sign = m.place ? null : [parts.map(signOf), goesOn, named, whose, !!reactable(m), parts.some(unplayable)].join();
     const b = bubbles.get(m.id, sign, () => drawnWith(parts.length > 1 && !absent(m) ? album(parts, goesOn, named) : bubble(m, goesOn, named, parts)));
     checkReactions(b);
+    if (m.from === 'me') ticks.check(b, parts, state.isGroup);
     out.push(b);
     if (m.poll) polls.check(m, b);
-    const below = parts.some((p) => p.out) && belowSent(parts);
+    const below = parts.some((p) => p.out) ? belowSent(parts) : ticks.below(parts);
     if (below) line(`below ${m.id} ${m.stands} ${below.textContent}`, () => below);
     for (const p of parts) { pictures.delete(p.id); if (shows(p)) pictures.set(p.id, p); }
     end.node = out[first];
@@ -834,7 +844,7 @@ async function refreshMessages() {
   areThere(id, data.messages);
   // What was loaded further up stays for now, if nothing is missing in between.
   const first = state.messages.length > data.messages.length ? state.messages.findIndex((m) => m.id === data.messages[0]?.id) : 0;
-  if (first > 0) state.messages = state.messages.slice(0, first).concat(data.messages);
+  if (first > 0) { state.messages = state.messages.slice(0, first).concat(data.messages); refreshReactions(); }
   else Object.assign(state, { messages: data.messages, more: data.more_before });
   drawMessages();
   notAbove(id);

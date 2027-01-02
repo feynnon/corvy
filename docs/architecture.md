@@ -437,7 +437,10 @@ What a bridge says about one message (`com.beeper.message_send_status`: sent, de
 failed) is in `arrivals`. Neither is a message: nothing in `events`, no chat's time, no
 count of unread ones and no place in the list changes for it. From both the window gets
 `got` with each message of yours, and in a group how many have read it, counting only who
-was in it by then (`members.since`). Where nobody said anything there is no `got`: a
+was in it by then (`members.since`); who it was it asks for when you click (`read_by`).
+`ticks` says whether a chat's network tells more than "sent", so that the window keeps room
+for the ticks; they change where they stand, and neither a bubble nor a row is drawn anew
+(`app/ui/ticks.js`). Where nobody said anything there is no `got`: a
 message from before, or a network that knows only "sent". Agents don't get it, and of a
 locked chat the window does only while the folder is open; before a bridge is ended it may
 still send what is on its way there. The marks of every chat are asked for, 40 chats a

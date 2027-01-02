@@ -42,7 +42,7 @@ function go(chat, o) {
 const KINDS = { picture: 'image', video: 'video', sound: 'audio', voice: 'audio' };
 function asIndexed(o) {
   const f = o.file, now = Date.now();
-  return { id: '$' + o.id, txn: o.id, from: 'me', at: new Date(now).toISOString(), ts: now, ...(o.text ? { text: o.text } : {}), ...(o.quote ? { reply_to: o.quote } : {}),
+  return { id: '$' + o.id, txn: o.id, from: 'me', at: new Date(now).toISOString(), ts: now, got: 'waiting', ...(o.text ? { text: o.text } : {}), ...(o.quote ? { reply_to: o.quote } : {}),
     ...(f ? { kind: KINDS[f.looks] || 'file', attachment: { name: f.name, size: f.size, type: f.type, w: f.w, h: f.h, duration: f.duration, voice: f.looks === 'voice' } } : {}) };
 }
 
@@ -113,6 +113,8 @@ export async function sending({ page, check, out, sent, chats, open, calls }) {
   const top = async () => plain(await page.locator('#chats .row').first().innerText());
   const news = async () => { await page.evaluate(() => refreshMessages()); await page.evaluate(() => renderList()); };
   await forget(page);
+  lea.ticks = true; // as on Signal (ticks.js)
+  await page.evaluate(() => renderList());
   await open('Lea');
 
   // Nothing answers, and still everything is there before the next picture.
@@ -125,21 +127,22 @@ export async function sending({ page, check, out, sent, chats, open, calls }) {
     document.getElementById('reply').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     const b = [...document.querySelectorAll('#msgs .msg')].at(-1), msgs = document.getElementById('msgs'), row = document.querySelector('#chats .row');
     return [b.textContent.includes('Is the kettle on?') && b.className.replace(' above', ''), b.querySelector('.quote').textContent.includes(said), document.getElementById('reply').value + document.getElementById('quoted').textContent, document.getElementById('reply').disabled,
-      msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 2, row.dataset.id, row.querySelector('.prev').textContent, document.querySelectorAll('.unsent, .meta.going').length].join();
+      msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 2, row.dataset.id, row.querySelector('.prev').textContent, document.querySelectorAll('.unsent, .ticks .kind').length, !!b.querySelector('.ticks')].join();
   });
-  check(at_once === 'msg me,true,,false,true,!lea:x,You: Is the kettle on?,0', '↩: the message stands in the chat, the field is empty and the chat on top, before anyone answers ' + at_once);
+  check(at_once === 'msg me,true,,false,true,!lea:x,Is the kettle on?,0,true', '↩: the message stands in the chat with room for its tick, the field is empty and the chat on top, before anyone answers ' + at_once);
   for (const t of ['One', 'Two', 'Three']) { await page.keyboard.type(t); await page.keyboard.press('Enter'); }
   check((await last(4)).endsWith('|One|Two|Three') && !(await below()), 'several in a row stand in their order');
   server.let_go();
   server.hold = null;
   check(await comes(() => sent.slice(-3).map((s) => s.text).join() === 'One,Two,Three') && new Set(sent.map((s) => s.id)).size === sent.length, 'and go in it, each once');
 
-  // It takes longer: a clock where the time is, and nothing moves for it.
+  // It takes longer: a clock where the tick will be, and nothing moves for it.
   const places = () => page.evaluate(() => JSON.stringify([...document.querySelectorAll('#msgs .msg')].map((b) => { const r = b.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round); })));
   await page.waitForFunction(() => !glide.isOn());
   const was = await places();
-  await page.locator('.meta.going').nth(3).waitFor();
-  check((await places()) === was && (await page.locator('.meta.going').count()) === 4 && (await page.locator('.meta.going').first().getAttribute('aria-label')) === 'On its way', 'if it takes longer, a clock says so, and nothing moves');
+  const clocks = page.locator('#msgs .ticks:has([data-kind=going])');
+  await clocks.nth(3).waitFor();
+  check((await places()) === was && (await clocks.count()) === 4 && (await clocks.first().getAttribute('aria-label')) === 'On its way', 'if it takes longer, a clock says so, and nothing moves');
   await shot('13-on-its-way.png');
 
   // It is there: the real one takes its place, and nobody sees it.
@@ -157,8 +160,14 @@ export async function sending({ page, check, out, sent, chats, open, calls }) {
     await news();
     await page.waitForTimeout(30);
   }
+  const still = await clocks.count();
+  for (const got of ['sent', 'delivered', 'read']) {
+    for (const m of server.there.get(LEA)) m.got = got;
+    await news();
+    await page.waitForTimeout(30);
+  }
   const seen = await page.evaluate(() => { window.looking = false; return [...new Set(window.seen)]; });
-  check(seen.length === 1 && !(await page.locator('.meta.going').count()) && (await page.evaluate(() => [...document.querySelectorAll('#msgs .msg')].slice(-4).every((b) => b.id.startsWith('m-$')))) && !(await page.evaluate(() => going.size)), `when it is there it takes the same place, and nothing twitches ${seen.length > 1 ? seen.join(' then ') : ''}`);
+  check(seen.length === 1 && still === 4 && !(await clocks.count()) && (await page.locator('#msgs .ticks[aria-label=Read]').count()) === 4 && (await page.evaluate(() => [...document.querySelectorAll('#msgs .msg')].slice(-4).every((b) => b.id.startsWith('m-$')))) && !(await page.evaluate(() => going.size)), `when it is there it takes the same place, its clock becomes the ticks, and nothing twitches ${seen.length > 1 ? seen.join(' then ') : ''}`);
   await page.locator('#msgs .msg').last().hover();
   check((await page.locator('#msgs .msg').last().locator('.answer, .react').count()) === 2, 'and now it can be answered');
   server.outs.clear();
@@ -440,5 +449,6 @@ export async function sending({ page, check, out, sent, chats, open, calls }) {
   // What didn't change is the same element as before: nothing is drawn anew.
   const same = await page.evaluate(async () => { const all = () => [...document.querySelectorAll('#chats .row, #msgs .msg, #msgs .day')]; const before = all(); await renderList(); const mid = all(); await refreshMessages(); return [mid.filter((x) => before.includes(x)).length, all().filter((x) => mid.includes(x)).length, mid.length, all().length]; });
   check(same[2] - same[0] <= 1 && same[3] - same[1] <= 2, 'what is as it was isn’t drawn anew ' + same);
+  delete lea.ticks;
   await forget(page);
 }

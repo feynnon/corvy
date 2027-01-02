@@ -84,7 +84,7 @@ function didNotGo(id, chat, e) {
   return words(['reaction-maybe-lost', 'reaction-may-stay'].includes(said.id) ? 'maybe-failed-in' : id, { chat: titleOf(chat), why: said });
 }
 
-// A chat that is scrolled up stays where it is. Its reactions still change, and
+// A chat that is scrolled up stays where it is. Its reactions and ticks still change, and
 // one that didn't arrive says so here, because the bridge's message about it is
 // further down.
 const toldAbout = new Set();
@@ -101,6 +101,8 @@ async function refreshReactions() {
     const before = JSON.stringify(m.reactions || []);
     m.reactions = now.reactions[m.id];
     if (JSON.stringify(m.reactions || []) !== before) drawReactions(m.id);
+    const { got, readers } = now.got?.[m.id] || {};
+    if (m.from === 'me' && (m.got !== got || m.readers !== readers)) { Object.assign(m, { got, readers }); ticks.again(m.id); }
   }
   for (const f of now.failed) {
     if (!toldAbout.has(f.id) && !state.messages.some((m) => m.id === f.id)) {

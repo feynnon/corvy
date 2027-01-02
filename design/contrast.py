@@ -19,6 +19,9 @@ PAIRS = [  # ink, grounds, needs
     ('me-text', ['edge'], 3),  # a switch that is off
     ('me-text', ['me', 'me-over'], 4.5),
     ('me-soft', ['me'], 4.5),
+    ('me-quiet', ['me'], 3),
+    ('me-read', ['me', 'shade'], 3),
+    ('read', ['side', 'hover', 'active', 'float'], 3),
     ('new-text', ['new'], 4.5),
     ('new-ink', ['side', 'hover', 'active'], 4.5),
     ('new-line', ['pane'], 3),

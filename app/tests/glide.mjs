@@ -32,7 +32,7 @@ export async function gliding({ page, say, start, pause }) {
       window.scrolledUp = (by) => { const m = $('msgs'); m.scrollTop = m.scrollHeight - m.clientHeight - by; };
       window.part = (p) => { for (const a of document.getAnimations()) a.currentTime = p * a.effect.getTiming().duration; };
       // The index has what you sent.
-      window.indexed = () => { for (const p of world.posts.splice(0)) world.messages.push({ id: `$of-${p.id}`, txn: p.id, from: 'me', at: new Date(p.at || Date.now()).toISOString(), ts: p.at || Date.now(), text: p.text }); return refreshMessages(); };
+      window.indexed = () => { for (const p of world.posts.splice(0)) world.messages.push({ id: `$of-${p.id}`, txn: p.id, from: 'me', at: new Date(p.at || Date.now()).toISOString(), ts: p.at || Date.now(), text: p.text, got: 'waiting' }); return refreshMessages(); };
       window.theirs = (n, age = 0) => { for (let i = 0; i < n; i++) { const ts = Date.now() - age; world.messages.push({ id: `$their${world.n++}`, from: 'Tom Berger', at: new Date(ts).toISOString(), ts, text: `Coming ${world.n}` }); } return refreshMessages(); };
       window.rests = () => ({ on: glide.isOn(), moves: document.getAnimations().filter((a) => a.effect.target?.closest?.('.chat')).length, lies: document.querySelectorAll('.lifted, .above').length, end: fromEnd($('msgs')) });
     });
@@ -93,6 +93,14 @@ export async function gliding({ page, say, start, pause }) {
   await run(() => indexed());
   const echo = (await times())[0], after = await left();
   say(echo?.on && echo.glides && echo.jump <= 1 && echo.kept === echo.seen && after >= before && (await run(() => !going.get('!c0:x')?.length)), `the index has them meanwhile: the same glide goes on (${echo?.jump} px)`);
+  // And then they are sent, delivered, read: a tick moves nothing, and no glide ends for it.
+  const sent = await run(async () => {
+    const all = [], mine = world.messages.slice(-3), widths = () => mine.map((m) => $(`m-${m.id}`).offsetWidth).join();
+    for (const got of ['sent', 'delivered', 'read']) { const was = widths(); for (const m of mine) Object.assign(m, { got, ...(got === 'read' ? { readers: 2 } : {}) }); await refreshMessages(); all.push([was === widths(), $(`m-${mine[2].id}`).querySelector('.ticks').ariaLabel]); }
+    return all;
+  });
+  const ticked = await times();
+  say(ticked.length === 3 && ticked.every((t) => t.on && t.glides && t.jump <= 1 && t.kept === t.seen) && sent.join() === 'true,Sent,true,Delivered,true,Read by 2', `so it does when they are sent, delivered and read: ${sent.join()} (${ticked.map((t) => t.jump)} px)`);
   // Someone writes meanwhile.
   await run(() => theirs(1));
   const both = (await times())[0];

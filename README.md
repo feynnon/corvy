@@ -34,6 +34,8 @@ chats yourself. Everything else is the same.
   place a photo was taken doesn't go with it.
 - **Forward anything, across networks** (⌘L): a picture from WhatsApp goes to a chat on
   Signal, and back.
+- **Sent, delivered, read:** ticks beside what you wrote, as far as the network says so.
+  In a group a click shows who has read it.
 - **Dictate instead of typing** (⌘D): your words are written down on this Mac, and you
   read them before you send them. Corvy can also record [voice
   messages](#recording-voice-messages), if you turn that on.

@@ -165,6 +165,26 @@ seconds for a message, the app moved each time. Whether one is lost depends on h
 An index that had the chats under the old name was set right when the new version started. With a name nobody knows, the
 bridge's bot told which one it is.
 
+## In the window
+
+2027-01-02. Four ways to show it were drawn side by side: ticks as in WhatsApp; a face beside the bubbles, up to where
+that person has read; a word below the last message read and the last delivered; a ring that fills with everybody who has
+read it. The owner took the first: everybody knows it, it needs no word, and nothing moves. Three things turned out
+differently from the drawing:
+
+- **The number in a group is always there,** also when everybody has read it. Left out then, it would say less the more
+  people have read it.
+- **A message the network doesn't take for two seconds gets a clock** where its tick will be, until it has it. Without it
+  there would be nothing at all to see, and that is also what a message from before looks like.
+- **A message the network refused without a reason has "Not sent." below it.** Somebody who saw only the picture nearly
+  missed the ring with "!". Where the bridge writes why, its line in the chat is enough.
+
+A tick that comes or changes draws no bubble and no row anew, so what somebody has selected, a card that is open and a
+glide go on (`app/tests/ticks.mjs`, `glide.mjs`).
+
+Tried in the real window with the server, index and bridge library of above and the made-up network: sent from the window,
+then delivered, read, refused with and without a reason, and sent while the bridge was away.
+
 ## Should agents see it?
 
 Not switched on; a proposal. **Yes, for the user's own messages in chats of two:** `got` answers "has she read it?" and

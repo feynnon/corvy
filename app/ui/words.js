@@ -116,7 +116,7 @@ const WORDS = {
   'too-far-back': ['you clicked a quote, and the message isn’t found', 'scroll up', 'That message is further up. Scroll up to find it.'],
 
   // --- you wrote something (outbox.js, reply.js) ---
-  'not-sent': ['a message wasn’t sent', 'click Try again or Delete below it', 'Not sent. {why}'],
+  'not-sent': ['a message wasn’t sent', 'click Try again or Delete below it; if the network refused it, write it again', 'Not sent. {why}'],
   'maybe-sent': ['nobody knows whether it was sent', 'look there, so it doesn’t go twice', 'This may not have been sent. Look in {net} before you try again.'],
   'not-sent-in': ['a message in another chat wasn’t sent', 'open that chat', '{chat}: Not sent. {why}'],
   'maybe-sent-in': ['the same, and nobody knows whether it was sent', 'open that chat', '{chat}: Your message may not have been sent. Open the chat to check.'],

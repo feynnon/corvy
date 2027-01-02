@@ -176,6 +176,12 @@ fn group(chat_id: String) -> Res {
     with_reader(|r| r.group(&chat_id))
 }
 
+/// Who has read one of your messages in a group.
+#[tauri::command(async)]
+fn read_by(chat_id: String, message_id: String) -> Res {
+    with_reader(|r| r.read_by(&chat_id, &message_id)).map(Value::from)
+}
+
 /// Settles, snoozes, mutes or pins chats, or takes that back. Returns where
 /// they were, for `put_back`.
 #[tauri::command(async)]
@@ -263,7 +269,7 @@ fn vote(chat_id: String, message_id: String, answers: Vec<String>) -> Res {
     with_reader(|r| r.poll_in(&chat_id, &message_id))
 }
 
-/// The reactions and votes in a chat that is scrolled up, and what wasn't sent.
+/// The reactions, votes and ticks in a chat that is scrolled up, and what wasn't sent.
 #[tauri::command(async)]
 fn reactions(chat_id: String, after: i64, said: i64) -> Res {
     with_reader(|r| r.reactions_since(&chat_id, after, said))
@@ -1004,6 +1010,7 @@ fn main() {
             reactions,
             vote,
             group,
+            read_by,
             set_agent_access,
             locked::open_locked,
             locked::close_locked,

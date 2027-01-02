@@ -70,6 +70,12 @@ fn tells_more(network: &str, direct: bool) -> bool {
     }
 }
 
+/// Whether your messages in such a chat say how far they got, so that the window keeps room
+/// for it from the start. Not before the network's bridge has told about a first one.
+pub(crate) fn shown(store: &Store, network: &str, direct: bool) -> Result<bool> {
+    Ok(tells_more(network, direct) && store.get_state(&since_key(network))?.is_some())
+}
+
 /// What a bridge hasn't spoken of for so many milliseconds hangs, and isn't waited for.
 pub(crate) const LONG: i64 = 600_000;
 
@@ -447,9 +453,15 @@ mod tests {
             Reader { store: &self.store, owner: ME.into(), blocked: Default::default(), pictures: window }
         }
 
-        /// How far each message got, in order; "-" if it isn't known.
+        /// How far each message got, in order; "-" if it isn't known. A chat that is scrolled
+        /// up hears the same.
         fn got(&self) -> String {
             let chat = self.reader(true).read_chat("!c:x", 50, None, None, None).unwrap();
+            let above = self.reader(true).reactions_since("!c:x", 0, 0).unwrap();
+            for m in chat["messages"].as_array().unwrap() {
+                let it = &above["got"][m["id"].as_str().unwrap()];
+                assert_eq!((&it["got"], &it["readers"]), (&m["got"], &m["readers"]));
+            }
             let one = |m: &Value| match (&m["got"], &m["readers"]) {
                 (Value::String(got), Value::Null) => got.clone(),
                 (Value::String(got), n) => format!("{got} {n}"),
@@ -464,6 +476,15 @@ mod tests {
             let got = self.got();
             let all: std::collections::HashMap<&str, &str> = chat["messages"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap()).zip(got.split(", ")).collect();
             ids.iter().map(|id| all[id]).collect::<Vec<_>>().join(", ")
+        }
+
+        /// Whether the window keeps room for it; the list and the chat say the same.
+        fn keeps_room(&self) -> bool {
+            let r = self.reader(true);
+            let on = r.chat_info("!c:x").unwrap()["ticks"].as_bool().unwrap();
+            assert_eq!(r.list_chats(&ChatFilter { limit: 9, ..Default::default() }).unwrap()[0]["ticks"], on);
+            assert!(self.reader(false).chat_info("!c:x").unwrap()["ticks"].is_null(), "agents have nothing of it");
+            on
         }
 
         /// What decides where a chat stands and whether it is new.
@@ -780,8 +801,9 @@ mod tests {
     fn a_network_that_only_knows_sent_says_only_what_failed() {
         for (network, direct, want) in [("slack", true, "-, failed, -"), ("telegram", false, "-, failed, -"), ("telegram", true, "sent, failed, waiting")] {
             let c = Chat::new(network, &["@ada:x"], direct);
+            assert!(!c.keeps_room(), "{network}: its bridge hasn't told about any yet");
             c.come(json!([says("$1", ME, 2000), status("$1", 2100, "SUCCESS", &[]), says("$2", ME, 3000), status("$2", 3100, "FAIL_PERMANENT", &[]), says("$3", ME, 4000)]));
-            assert_eq!(c.got(), want, "{network}");
+            assert_eq!((c.got().as_str(), c.keeps_room()), (want, want.starts_with("sent")), "{network}");
         }
     }
 

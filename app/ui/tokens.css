@@ -24,6 +24,8 @@
   --muted: light-dark(#595e78, #a0a5c2);     /* times, counts, hints */
   --me-text: #ffffff;                        /* your own messages */
   --me-soft: #e4e7ff;                        /* times and buttons in them */
+  --me-quiet: #ccd1f8;                       /* the ticks of one that was sent or delivered */
+  --me-read: #7cecff;                        /* and of one that was read */
 
   /* Lines. */
   --line: light-dark(#dfe1ec, #2b2f48);      /* between areas */
@@ -37,6 +39,7 @@
   --new-line: light-dark(#a87400, #ffd257);  /* the line above new messages */
   --new-text: #171a30;                       /* on it, and the ring around it */
   --now: light-dark(#19703f, #6fd39a);       /* right now: somebody is typing */
+  --read: light-dark(#08779f, #6fd6f7);      /* somebody has read what you wrote */
   --alert: light-dark(#b3372a, #ff9c8c);     /* something went wrong */
   --hit: light-dark(#d5dbff, #414c9c);       /* a word that was found */
   --shade: rgb(0 0 0 / .55);                 /* on a picture, below white */

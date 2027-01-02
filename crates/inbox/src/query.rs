@@ -14,7 +14,7 @@ use crate::files::Taken;
 use crate::kinds::file_name;
 use crate::links::{self, LINK_SQL};
 use crate::locks::locked_rooms;
-use crate::marks::Marks;
+use crate::marks::{self, Marks};
 use crate::place;
 use crate::polls::{takes_votes, Poll};
 use crate::store::{Space, Store, FAILED, NEWS_SQL, PRIVATE, WORK};
@@ -488,8 +488,18 @@ impl<'a> Reader<'a> {
                 Ok(chat)
             })?
             .collect::<Result<_, _>>()?;
+        let mut ticks = HashMap::new(); // (network, direct) → whether its chats say how far a message got
         for chat in &mut chats {
             chat["last_message"] = self.last_message(chat["chat_id"].as_str().unwrap_or(""))?;
+            if self.pictures {
+                let of = (chat["network"].as_str().unwrap_or("").to_string(), chat["kind"] == "direct");
+                let on = match ticks.get(&of) {
+                    Some(on) => *on,
+                    None => marks::shown(self.store, &of.0, of.1)?,
+                };
+                ticks.insert(of, on);
+                chat["ticks"] = json!(on);
+            }
         }
         Ok(json!(chats))
     }
@@ -591,6 +601,7 @@ impl<'a> Reader<'a> {
         if self.pictures {
             info["files"] = json!(Taken::of(self.store, room)?.is_some());
             info["voice"] = json!(Way::of(self.store, room)?.is_some());
+            info["ticks"] = json!(marks::shown(self.store, network.as_deref().unwrap_or(""), info["kind"] == "direct")?);
             info["votes"] = json!(network.is_some_and(|n| takes_votes(&n)));
         }
         Ok(info)
@@ -965,7 +976,7 @@ impl<'a> Reader<'a> {
     }
 
     /// The reactions to a chat's messages since `after` (epoch ms), by message, its polls,
-    /// and what the bridge said since `said` about things that weren't sent.
+    /// how far yours got, and what the bridge said since `said` about things that weren't sent.
     /// For a window that is scrolled up: it stays where it is.
     pub fn reactions_since(&self, room: &str, after: i64, said: i64) -> Result<Value> {
         if self.hides(room, None)? {
@@ -992,6 +1003,14 @@ impl<'a> Reader<'a> {
                 polls.insert(id.clone(), self.poll(&members, &id, &poll)?);
             }
         }
+        let (marks, mut got) = (Marks::of(self.store, &self.owner, room)?, serde_json::Map::new());
+        for (id, _) in list("SELECT e.event_id, '' FROM events e WHERE e.room_id = ?1 AND e.ts >= ?2 AND e.redacted = 0 AND e.sender = ?3 AND e.replaces IS NULL", after)? {
+            let mut m = json!({});
+            marks.add_to(&mut m, &id)?;
+            if m["got"].is_string() {
+                got.insert(id, m);
+            }
+        }
         let failed = list(
             "SELECT e.event_id, e.body FROM events e JOIN rooms r ON r.room_id = e.room_id
              WHERE e.room_id = ?1 AND e.ts > ?2 AND e.kind = 'notice' AND e.reply_to IS NOT NULL AND e.sender = r.bridge_bot",
@@ -1002,7 +1021,7 @@ impl<'a> Reader<'a> {
             .filter(|(_, body)| body.starts_with(FAILED))
             .map(|(id, body)| json!({ "id": id, "text": body }))
             .collect();
-        Ok(json!({ "reactions": by_message, "polls": polls, "failed": failed }))
+        Ok(json!({ "reactions": by_message, "polls": polls, "got": got, "failed": failed }))
     }
 
     /// One line of a message, as the list of chats has it. None if it isn't there, or
