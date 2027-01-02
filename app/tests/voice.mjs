@@ -399,7 +399,8 @@ export async function recording({ page, check, out, sent, open }) {
   mic.trouble = 'The recording can’t be read: No space left on device.';
   await record();
   await press();
-  check((await there(card)) && await until(async () => (await wrong()) === 'Your disk is full. Make some room, then try again.') && (await page.locator(card + ' .time').innerText()) === '0:03', 'one that can’t be sent can still be heard, with the reason');
+  const full = async () => [await page.locator(card).count(), await page.locator(card + ' .time').allInnerTexts(), await wrong()].join();
+  check(await until(async () => (await full()) === '1,0:03,Your disk is full. Make some room, then try again.'), 'one that can’t be sent can still be heard, with the reason: ' + (await full()));
   await page.locator(card + ' .away').click();
   check(!(await wrong()), 'which goes with it');
   mic.trouble = undefined;

@@ -143,6 +143,8 @@ export async function goesAllTheSame({ page, check, answers, family, open, calls
   await page.evaluate(() => { for (const t of ['First', 'Second']) { $('reply').value = t; $('reply').form.requestSubmit(); } }).catch(() => {});
   check(await comes(() => outbox.posts.length === before + 2), 'and what you write after that goes');
 
+  // The answer about them comes a moment later. After "forget" it would put them back into the chat.
+  await comes(() => page.evaluate(() => goingIn(here()).every((o) => o.posted)));
   await forget(page);
   outbox.mood = 'takes';
   for (const id of [LEA, family.chat_id]) answers.delete(id);
