@@ -58,10 +58,21 @@ moves, counts as unread or comes back, and the window isn't woken more often by 
 
 ## What we make of it
 
-- A read mark says "everything up to here", so one row per person and chat is enough. Time and row of the message it is
-  at decide, as they do for the order in the chat.
+- A read mark says "everything up to here", so the newest per person and chat is enough. Time and row of the message it
+  is at decide, as they do for the order in the chat. It only goes forward: a receipt for an older message may come late.
+- **But not that everything up to there arrived.** Nobody reads what never got to them. So a later mark makes a message
+  "read" only if that one went out: the bridge said so, it came from the network, or somebody's mark was once at this very
+  message (a bridge sets one only at a message that it has a number of the network for). Not if the bridge's line "Your
+  message was not bridged" is below it, and not if it was sent from here and the bridge, which already told of each
+  message, said nothing of it. For the time before the bridges told: WhatsApp's and Signal's write a line for every error
+  (`WithSendNotice(true)`), so no line means it went out. The others don't (see "A failure that nobody heard of"), so with
+  them a message from that time is read only if a mark was at it.
+- **"May not have been bridged"** is the line for a message of which the network said nothing in time. It may have arrived
+  or not: nothing is claimed, unless a mark is at it.
 - **In a group only those count who were in it when the message was written.** For an index from before that is known
   only from the time of their last change of name or picture on; until then the count may be too low, never too high.
+  Who leaves and comes back while this Mac is off: the server then hands over only how it ended, in a sync that says
+  `limited`, and the time of that event is when they came back.
 - **Delivered counts more than sent, and sent more than failed:** a bridge gives a message up after a while and the
   network may take it after all; then `SUCCESS` comes late.
 - **A failed message isn't read** because a later one was.
@@ -109,12 +120,14 @@ from agents. Whatever they get, they can't send anything.
 
 - mautrix-go v0.34.0: [`bridgev2/portal.go`](https://github.com/mautrix/go/blob/v0.34.0/bridgev2/portal.go)
   (`handleRemoteDeliveryReceipt`, `handleRemoteReadReceipt`),
-  [`bridgev2/messagestatus.go`](https://github.com/mautrix/go/blob/v0.34.0/bridgev2/messagestatus.go),
+  [`bridgev2/messagestatus.go`](https://github.com/mautrix/go/blob/v0.34.0/bridgev2/messagestatus.go) (the line in the chat: `ToNoticeEvent`),
   [`event/beeper.go`](https://github.com/mautrix/go/blob/v0.34.0/event/beeper.go) (the event `com.beeper.message_send_status`),
   [`bridgev2/matrix/connector.go`](https://github.com/mautrix/go/blob/v0.34.0/bridgev2/matrix/connector.go) (`SendMessageStatus`)
 - The bridges in the versions of `versions.env`, `pkg/connector`:
   [WhatsApp](https://github.com/mautrix/whatsapp/blob/v0.2612.0/pkg/connector/handlewhatsapp.go),
   [Signal](https://github.com/mautrix/signal/blob/v0.2612.0/pkg/connector/handlesignal.go),
+  their errors ([WhatsApp](https://github.com/mautrix/whatsapp/blob/v0.2612.0/pkg/connector/errors.go),
+  [Signal](https://github.com/mautrix/signal/blob/v0.2612.0/pkg/connector/handlematrix.go)),
   [Meta](https://github.com/mautrix/meta/blob/v0.2612.0/pkg/connector/handlemeta.go) and its
   [encrypted chats](https://github.com/mautrix/meta/blob/v0.2612.0/pkg/connector/handlewhatsapp.go),
   [LinkedIn](https://github.com/mautrix/linkedin/blob/v0.2611.0/pkg/connector/handlelinkedin.go),

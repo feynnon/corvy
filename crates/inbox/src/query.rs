@@ -260,6 +260,16 @@ impl<'a> Reader<'a> {
         members.get(user).map_or_else(|| user.to_string(), |m| m.name.clone())
     }
 
+    /// The same for one person, without all the others.
+    fn name(&self, room: &str, user: String) -> Result<String> {
+        if user == self.owner {
+            return Ok("me".into());
+        }
+        let sql = "SELECT display_name FROM members WHERE room_id = ?1 AND user_id = ?2";
+        let name: Option<Option<String>> = self.store.db.prepare_cached(sql)?.query_row([room, &user], |r| r.get(0)).optional()?;
+        Ok(name.flatten().unwrap_or(user))
+    }
+
     /// How many messages with words a chat has.
     pub(crate) fn with_words(&self, room: &str) -> Result<i64> {
         let sql = format!("SELECT {WITH_WORDS_SQL} FROM rooms r WHERE r.room_id = ?1");
@@ -459,24 +469,23 @@ impl<'a> Reader<'a> {
     }
 
     fn last_message(&self, room: &str) -> Result<Value> {
-        let row: Option<(String, i64, Option<String>, String, Option<String>, bool, String)> = self
+        let sql = format!(
+            "SELECT e.sender, e.ts, {BODY_SQL}, e.kind, e.file_name, e.redacted, e.event_id FROM events e
+             WHERE e.room_id = ?1 AND e.replaces IS NULL AND {} ORDER BY e.ts DESC LIMIT 1",
+            still_says("?2")
+        );
+        type Row = (String, i64, Option<String>, String, Option<String>, bool, String);
+        let row: Option<Row> = self
             .store
             .db
-            .query_row(
-                &format!(
-                    "SELECT e.sender, e.ts, {BODY_SQL}, e.kind, e.file_name, e.redacted, e.event_id FROM events e
-                     WHERE e.room_id = ?1 AND e.replaces IS NULL AND {} ORDER BY e.ts DESC LIMIT 1",
-                    still_says("?2")
-                ),
-                [room, &self.owner],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
-            )
+            .prepare_cached(&sql)?
+            .query_row([room, &self.owner], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))
             .optional()?;
         let Some((sender, ts, body, kind, file, redacted, id)) = row else {
             return Ok(Value::Null);
         };
         let mut last = json!({
-            "from": self.who(&self.members(room)?, &sender),
+            "from": self.name(room, sender.clone())?,
             "at": time(ts),
         });
         if redacted {
@@ -488,19 +497,14 @@ impl<'a> Reader<'a> {
         }
         last["text"] = json!(one_line(&kind, body, file, 160));
         if self.pictures && sender == self.owner {
-            Marks::of(self.store, &self.owner, room)?.add_to(&mut last, self.store, &self.owner, &id)?;
+            Marks::of(self.store, &self.owner, room)?.add_to(&mut last, &id)?;
         }
         Ok(last)
     }
 
     /// Who has read a message of the user's, by name.
     pub fn read_by(&self, room: &str, message: &str) -> Result<Vec<Value>> {
-        let at = self.store.db.query_row(
-            "SELECT ts, rowid FROM events WHERE event_id = ?1 AND room_id = ?2",
-            [message, room],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        Ok(Marks::of(self.store, &self.owner, room)?.read_by(at))
+        Marks::of(self.store, &self.owner, room)?.read_by(message)
     }
 
     pub fn chat_info(&self, room: &str) -> Result<Value> {
@@ -611,8 +615,8 @@ impl<'a> Reader<'a> {
         let mut messages = Vec::new();
         for id in &ids {
             let mut m = self.message(&members, id)?;
-            if let Some(marks) = &marks {
-                marks.add_to(&mut m, self.store, &self.owner, id)?;
+            if let Some(marks) = marks.as_ref().filter(|_| m["from"] == "me") {
+                marks.add_to(&mut m, id)?;
             }
             messages.push(m);
         }
@@ -681,7 +685,7 @@ impl<'a> Reader<'a> {
             Option<bool>,
             Option<bool>,
             (Option<String>, Option<String>, Option<String>, bool, Option<String>),
-        ) = self.store.db.query_row(
+        ) = self.store.db.prepare_cached(
             &format!(
                 "SELECT e.sender, e.ts, e.kind, {BODY_SQL}, e.file_name, e.mimetype, e.reply_to, e.redacted,
                    {EDITED_SQL},
@@ -691,14 +695,13 @@ impl<'a> Reader<'a> {
                    e.missing, e.info, e.media_url IS NOT NULL, e.txn
                  FROM events e WHERE e.event_id = ?1"
             ),
-            [id],
-            |r| {
-                Ok((
-                    r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?,
-                    r.get(9)?, r.get(10)?, (r.get(11)?, r.get(12)?, r.get(13)?, r.get(14)?, r.get(15)?),
-                ))
-            },
-        )?;
+        )?
+        .query_row([id], |r| {
+            Ok((
+                r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?,
+                r.get(9)?, r.get(10)?, (r.get(11)?, r.get(12)?, r.get(13)?, r.get(14)?, r.get(15)?),
+            ))
+        })?;
         let mut m = json!({
             "id": id,
             "from": self.who(members, &sender),

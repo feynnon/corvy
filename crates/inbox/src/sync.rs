@@ -180,7 +180,7 @@ impl<'a> Indexer<'a> {
                 self.store
                     .set_member(room, key, s(&c["displayname"]), s(&c["membership"]), picture)?;
                 if let Some(ts) = ev["origin_server_ts"].as_i64() {
-                    self.store.set_since(room, key, ts)?;
+                    self.store.set_since(room, key, ts, false)?;
                 }
             }
             "m.bridge" | "uk.half-shot.bridge" => {
@@ -247,8 +247,8 @@ impl<'a> Indexer<'a> {
             }
             _ => match message_from(room, ev) {
                 Some(e) => {
-                    self.note_elsewhere(ev)?;
                     let new = self.store.insert_event(&e)?;
+                    self.note_yours(room, ev)?;
                     if new && e.kind == "notice" {
                         self.store.reaction_failed(&e)?;
                     }
@@ -286,10 +286,14 @@ impl<'a> Indexer<'a> {
 
         for (room, r) in resp["rooms"]["join"].as_object().into_iter().flatten() {
             let new = self.store.ensure_room(room, "join")?;
+            let limited = r["timeline"]["limited"].as_bool().unwrap_or(false);
             // Newer servers send `state_after` instead of `state`.
             for key in ["state", "state_after"] {
                 for ev in r[key]["events"].as_array().into_iter().flatten() {
                     self.apply_state(room, ev)?;
+                    if let (true, Some("m.room.member"), Some(who), Some(ts)) = (limited && !new, s(&ev["type"]), s(&ev["state_key"]), ev["origin_server_ts"].as_i64()) {
+                        self.store.set_since(room, who, ts, true)?;
+                    }
                 }
             }
             let timeline = r["timeline"]["events"].as_array().cloned().unwrap_or_default();
@@ -301,7 +305,6 @@ impl<'a> Indexer<'a> {
                 }
             }
             self.apply_marks(room, r)?;
-            let limited = r["timeline"]["limited"].as_bool().unwrap_or(false);
             if let Some(prev) = s(&r["timeline"]["prev_batch"]) {
                 if new {
                     // Page back from here through the whole history later.

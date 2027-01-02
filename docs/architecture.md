@@ -283,7 +283,11 @@ from anyone else do nothing.
 Details and sources: [research](research/2026-12-29-reactions.md).
 
 How far a message of yours got comes in two ways (`marks.rs`). A read mark (`m.receipt`)
-says up to which message someone has read a chat; the newest of each person is in `marks`.
+says up to which message someone has read a chat; the newest of each person is in `marks`,
+beside one at a message that isn't here yet. It counts for an earlier message only if that
+one arrived: the bridge said so, somebody's mark was at that very message, or it came from
+the network. Not if the bridge wrote below it that it wasn't sent, and not if the bridge, or
+one that passes over errors, said nothing about it. A wrong "read" is worse than none.
 What a bridge says about one message (`com.beeper.message_send_status`: sent, delivered,
 failed) is in `arrivals`. Neither is a message: nothing in `events`, no chat's time, no
 count of unread ones and no place in the list changes for it. From both the window gets

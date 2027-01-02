@@ -55,12 +55,13 @@ CREATE TABLE IF NOT EXISTS members (
   PRIMARY KEY (room_id, user_id)
 );
 
--- Up to which message someone else has read a chat (marks.rs).
+-- Up to which message someone else has read a chat (marks.rs); a second row if one is
+-- at a message that isn't here.
 CREATE TABLE IF NOT EXISTS marks (
   room_id TEXT NOT NULL,
   user_id TEXT NOT NULL,
   event_id TEXT NOT NULL,
-  PRIMARY KEY (room_id, user_id)
+  PRIMARY KEY (room_id, user_id, event_id)
 ) WITHOUT ROWID;
 
 -- How far a message of yours got, as its bridge says (`Got` in marks.rs).
@@ -487,10 +488,7 @@ impl Store {
     }
 
     pub fn get_state(&self, key: &str) -> Result<Option<String>> {
-        Ok(self
-            .db
-            .query_row("SELECT value FROM state WHERE key = ?1", [key], |r| r.get(0))
-            .optional()?)
+        Ok(self.db.prepare_cached("SELECT value FROM state WHERE key = ?1")?.query_row([key], |r| r.get(0)).optional()?)
     }
 
     pub fn set_state(&self, key: &str, value: &str) -> Result<()> {
@@ -563,11 +561,12 @@ impl Store {
     }
 
     /// When someone who is in a room said so. They say it again with each new name or
-    /// picture; the first time counts, until they leave.
-    pub fn set_since(&self, room: &str, user: &str, ts: i64) -> Result<()> {
+    /// picture; the first time counts, until they leave. `gap`: not all they said came, so
+    /// they may have left in between, and the last time counts.
+    pub fn set_since(&self, room: &str, user: &str, ts: i64, gap: bool) -> Result<()> {
         self.db.execute(
-            "UPDATE members SET since = ?3 WHERE room_id = ?1 AND user_id = ?2 AND since IS NULL AND membership = 'join'",
-            params![room, user, ts],
+            "UPDATE members SET since = ?3 WHERE room_id = ?1 AND user_id = ?2 AND (since IS NULL OR ?4) AND membership = 'join'",
+            params![room, user, ts, gap],
         )?;
         Ok(())
     }

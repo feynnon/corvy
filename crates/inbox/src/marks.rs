@@ -41,6 +41,12 @@ fn read_marks(ev: &Value) -> Vec<(&str, &str)> {
     marks
 }
 
+/// Whether a network's bridge says in the chat what it couldn't send, and always has. The
+/// others passed over some errors before they told about each message.
+fn says_what_failed(network: &str) -> bool {
+    matches!(network, "whatsapp" | "signal")
+}
+
 /// Since when a network's bridge tells about messages (ms).
 fn since_key(network: &str) -> String {
     format!("status_since:{network}")
@@ -77,6 +83,33 @@ impl Store {
         Ok(())
     }
 
+    /// Up to where someone has read a chat. It only goes forward: a mark for an older
+    /// message may come late. One at a message that isn't here yet stays beside the newest
+    /// that is.
+    fn set_mark(&self, room: &str, user: &str, message: &str, owner: &str) -> Result<()> {
+        self.db.prepare_cached("INSERT OR IGNORE INTO marks (room_id, user_id, event_id) VALUES (?1, ?2, ?3)")?.execute([room, user, message])?;
+        self.got_its_own_mark(room, message, owner)?;
+        self.db.prepare_cached(
+            "DELETE FROM marks WHERE room_id = ?1 AND user_id = ?2
+               AND event_id != COALESCE((SELECT m.event_id FROM marks m JOIN events e ON e.event_id = m.event_id
+                 WHERE m.room_id = ?1 AND m.user_id = ?2 ORDER BY e.ts DESC, e.rowid DESC LIMIT 1), '')
+               AND (event_id != ?3 OR EXISTS (SELECT 1 FROM events WHERE event_id = ?3))",
+        )?
+        .execute([room, user, message])?;
+        Ok(())
+    }
+
+    /// Somebody's mark is at this very message of yours: a bridge sets one only at what the
+    /// network has. That stays known when the mark goes on.
+    fn got_its_own_mark(&self, room: &str, message: &str, owner: &str) -> Result<()> {
+        let marked = "SELECT 1 FROM events e JOIN rooms r ON r.room_id = e.room_id JOIN marks m ON m.room_id = e.room_id AND m.event_id = e.event_id
+            WHERE e.event_id = ?2 AND e.room_id = ?1 AND e.sender = ?3 AND m.user_id IS NOT r.bridge_bot";
+        if self.db.prepare_cached(marked)?.exists([room, message, owner])? {
+            self.set_got(message, Got::Sent)?;
+        }
+        Ok(())
+    }
+
     /// Before each round. A version that knows nothing of all this may have gone on with the
     /// index meanwhile, and passed it over. Then the marks are asked for again, and a
     /// message from before `now` counts as sent or on its way only if the bridge said so.
@@ -101,11 +134,7 @@ impl Indexer<'_> {
     pub(crate) fn apply_marks(&self, room: &str, r: &Value) -> Result<()> {
         for ev in r["ephemeral"]["events"].as_array().into_iter().flatten() {
             for (user, message) in read_marks(ev).into_iter().filter(|(user, _)| *user != self.owner) {
-                self.store.db.prepare_cached(
-                    "INSERT INTO marks (room_id, user_id, event_id) VALUES (?1, ?2, ?3)
-                     ON CONFLICT(room_id, user_id) DO UPDATE SET event_id = excluded.event_id",
-                )?
-                .execute([room, user, message])?;
+                self.store.set_mark(room, user, message, &self.owner)?;
             }
         }
         Ok(())
@@ -133,14 +162,14 @@ impl Indexer<'_> {
         Ok(())
     }
 
-    /// A message of yours that the network brought.
-    pub(crate) fn note_elsewhere(&self, ev: &Value) -> Result<()> {
-        match ev["event_id"].as_str() {
-            Some(id) if ev["sender"] == *self.owner && ev["content"]["fi.mau.double_puppet_source"].is_string() => {
-                self.store.set_got(id, Got::Elsewhere)
-            }
-            _ => Ok(()),
+    /// A message of yours is in: perhaps the network brought it, or a mark was there first.
+    pub(crate) fn note_yours(&self, room: &str, ev: &Value) -> Result<()> {
+        let Some(id) = ev["event_id"].as_str().filter(|_| ev["sender"] == *self.owner) else { return Ok(()) };
+        if ev["content"]["fi.mau.double_puppet_source"].is_string() {
+            self.store.set_got(id, Got::Elsewhere)?;
         }
+        self.store.got_its_own_mark(room, id, &self.owner)?;
+        Ok(())
     }
 
     /// The marks of all chats, once: an index from before it kept them only hears of new
@@ -170,7 +199,8 @@ impl Indexer<'_> {
         let now = client.sync(None, 0, &filter.to_string())?;
         let tx = self.store.db.unchecked_transaction()?;
         for (room, r) in now["rooms"]["join"].as_object().into_iter().flatten().filter(|(room, _)| some.contains(room)) {
-            for ev in ["state", "state_after"].iter().filter_map(|key| r[key]["events"].as_array()).flatten() {
+            // The state is the one before the last event, which may be a new name.
+            for ev in ["state", "state_after", "timeline"].iter().filter_map(|key| r[key]["events"].as_array()).flatten() {
                 if ev["type"] == "m.room.member" {
                     self.apply_state(room, ev)?;
                 }
@@ -190,106 +220,160 @@ impl Indexer<'_> {
 
 /// Someone's read mark in a chat.
 struct Mark {
-    name: String,
-    picture: Option<String>,
+    user: String,
     /// Where it is: the time, and the row among those of the same time.
     at: (i64, i64),
     /// When they came into the chat.
     since: Option<i64>,
 }
 
+/// A message of yours, and what was said about it alone.
+struct Yours {
+    at: (i64, i64),
+    got: Option<i64>,
+    from_here: bool,
+    /// The bridge wrote below it that it wasn't sent: whether it was sure of that.
+    given_up: Option<bool>,
+}
+
+impl Yours {
+    fn is(&self, got: Got) -> bool {
+        self.got == Some(got as i64)
+    }
+}
+
 /// What is known in a chat about how far your messages got.
-pub(crate) struct Marks {
+pub(crate) struct Marks<'a> {
+    store: &'a Store,
+    owner: &'a str,
+    room: &'a str,
     direct: bool,
-    tells_more: bool,
-    /// Since when the bridge tells about each message, as far as this has heard it all.
+    network: String,
+    bot: String,
+    /// Since when the bridge tells about each message.
     told_since: Option<i64>,
+    /// Since when this has heard it all.
+    heard_since: i64,
     now: i64,
     marks: Vec<Mark>,
 }
 
-impl Marks {
-    pub(crate) fn of(store: &Store, owner: &str, room: &str) -> Result<Marks> {
-        let (direct, network): (bool, Option<String>) = store
+impl<'a> Marks<'a> {
+    pub(crate) fn of(store: &'a Store, owner: &'a str, room: &'a str) -> Result<Marks<'a>> {
+        let (direct, network, bot): (bool, String, String) = store
             .db
-            .prepare_cached("SELECT is_dm, network FROM rooms WHERE room_id = ?1")?
-            .query_row([room], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        let network = network.unwrap_or_default();
+            .prepare_cached("SELECT is_dm, COALESCE(network, ''), COALESCE(bridge_bot, '') FROM rooms WHERE room_id = ?1")?
+            .query_row([room], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         let mut st = store.db.prepare_cached(
-            "SELECT COALESCE(u.display_name, m.user_id), u.avatar, e.ts, e.rowid, u.since
-             FROM marks m JOIN events e ON e.event_id = m.event_id JOIN rooms r ON r.room_id = m.room_id
+            "SELECT m.user_id, e.ts, e.rowid, u.since FROM marks m JOIN events e ON e.event_id = m.event_id
              LEFT JOIN members u ON u.room_id = m.room_id AND u.user_id = m.user_id
-             WHERE m.room_id = ?1 AND m.user_id NOT IN (?2, COALESCE(r.bridge_bot, '')) ORDER BY 1 COLLATE NOCASE",
+             WHERE m.room_id = ?1 AND m.user_id NOT IN (?2, ?3) ORDER BY m.user_id",
         )?;
-        let marks = st.query_map([room, owner], |r| {
-            Ok(Mark { name: r.get(0)?, picture: r.get(1)?, at: (r.get(2)?, r.get(3)?), since: r.get(4)? })
-        })?;
+        let all = st.query_map([room, owner, &bot], |r| Ok(Mark { user: r.get(0)?, at: (r.get(1)?, r.get(2)?), since: r.get(3)? }))?;
+        let mut marks: Vec<Mark> = Vec::new();
+        for m in all {
+            let m = m?;
+            match marks.last_mut().filter(|last| last.user == m.user) {
+                Some(last) => last.at = last.at.max(m.at),
+                None => marks.push(m),
+            }
+        }
         let time = |key: &str| Ok::<_, anyhow::Error>(store.get_state(key)?.and_then(|t| t.parse::<i64>().ok()));
-        let complete = time(COMPLETE_SINCE)?.unwrap_or_default();
         Ok(Marks {
             direct,
-            tells_more: tells_more(&network, direct),
-            told_since: time(&since_key(&network))?.map(|t| t.max(complete)),
+            told_since: time(&since_key(&network))?,
+            heard_since: time(COMPLETE_SINCE)?.unwrap_or_default(),
             now: jiff::Timestamp::now().as_millisecond(),
-            marks: marks.collect::<Result<_, _>>()?,
+            store, owner, room, network, bot, marks,
         })
     }
 
-    /// Who has read what was written there. In a group only those who were in it by then:
-    /// a mark says nothing about what somebody never got to see.
-    fn readers(&self, at: (i64, i64)) -> impl Iterator<Item = &Mark> {
-        self.marks.iter().filter(move |m| m.at >= at && (self.direct || m.since.is_some_and(|since| since <= at.0)))
+    fn yours(&self, id: &str) -> Result<Option<Yours>> {
+        // What the bridge wrote: "⚠️ Your message was not bridged: …", or "may not have
+        // been" if nothing came back in time.
+        let sql = "SELECT e.ts, e.rowid, a.got, e.txn IS NOT NULL,
+               (SELECT max(n.body LIKE '⚠️ Your message was not %') FROM events n WHERE n.reply_to = e.event_id AND n.kind = 'notice'
+                 AND n.sender = ?3 AND n.body LIKE '⚠️ Your message % bridged%')
+             FROM events e LEFT JOIN arrivals a ON a.event_id = e.event_id
+             WHERE e.event_id = ?1 AND e.sender = ?2 AND e.redacted = 0";
+        let one = self.store.db.prepare_cached(sql)?.query_row([id, self.owner, &self.bot], |r| {
+            Ok(Yours { at: (r.get(0)?, r.get(1)?), got: r.get(2)?, from_here: r.get(3)?, given_up: r.get(4)? })
+        });
+        Ok(one.optional()?)
+    }
+
+    /// Whether the bridge told about each message when this one was written.
+    fn was_told(&self, m: &Yours) -> bool {
+        self.told_since.is_some_and(|since| since <= m.at.0)
+    }
+
+    /// Whether the network has it: somebody said so, or nobody said that it failed who
+    /// would have. A mark doesn't say it, except for the one message it is at.
+    fn arrived(&self, m: &Yours) -> bool {
+        match m.got {
+            Some(got) => got != Got::Failed as i64,
+            None => m.given_up.is_none() && (!m.from_here || !self.was_told(m) && says_what_failed(&self.network)),
+        }
+    }
+
+    /// Who has read a message. In a group only those who were in it by then: a mark says
+    /// nothing about what somebody never got to see.
+    fn readers(&self, m: &Yours) -> impl Iterator<Item = &Mark> {
+        let (at, arrived) = (m.at, self.arrived(m));
+        self.marks.iter().filter(move |m| arrived && m.at >= at && (self.direct || m.since.is_some_and(|since| since <= at.0)))
     }
 
     /// Adds to a message of yours how far it got, as far as somebody said so: `got` is
     /// waiting, sent, delivered, read or failed, and `readers` says in a group how many
     /// have read it. Without `got` it isn't known: the message is from before the bridge
     /// told, or the network doesn't.
-    pub(crate) fn add_to(&self, m: &mut Value, store: &Store, owner: &str, id: &str) -> Result<()> {
-        let row: Option<(i64, i64, Option<i64>, bool)> = store
-            .db
-            .prepare_cached(
-                "SELECT e.ts, e.rowid, a.got, e.txn IS NOT NULL FROM events e LEFT JOIN arrivals a ON a.event_id = e.event_id
-                 WHERE e.event_id = ?1 AND e.sender = ?2 AND e.redacted = 0",
-            )?
-            .query_row([id, owner], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
-            .optional()?;
-        let Some((ts, row, got, from_here)) = row else { return Ok(()) };
-        let is = |one: Got| got == Some(one as i64);
-        let told = self.told_since.is_some_and(|since| since <= ts);
-        let readers = self.readers((ts, row)).count();
-        let word = if is(Got::Failed) {
+    pub(crate) fn add_to(&self, message: &mut Value, id: &str) -> Result<()> {
+        let Some(m) = self.yours(id)? else { return Ok(()) };
+        let heard = self.was_told(&m) && self.heard_since <= m.at.0;
+        let readers = self.readers(&m).count();
+        let word = if !self.arrived(&m) && m.given_up == Some(false) {
+            return Ok(());
+        } else if !self.arrived(&m) && (m.is(Got::Failed) || m.given_up == Some(true)) {
             "failed"
         } else if readers > 0 {
             "read"
-        } else if !self.tells_more {
+        } else if !tells_more(&self.network, self.direct) {
             return Ok(());
-        } else if is(Got::Delivered) {
+        } else if m.is(Got::Delivered) {
             "delivered"
-        } else if is(Got::Sent) || told && is(Got::Elsewhere) {
+        } else if m.is(Got::Sent) || heard && m.is(Got::Elsewhere) {
             "sent"
-        } else if told && from_here && self.now - ts < ON_ITS_WAY {
+        } else if heard && m.from_here && m.got.is_none() && self.now - m.at.0 < ON_ITS_WAY {
             "waiting"
         } else {
             return Ok(());
         };
-        m["got"] = json!(word);
+        message["got"] = json!(word);
         if word == "read" && !self.direct {
-            m["readers"] = json!(readers);
+            message["readers"] = json!(readers);
         }
         Ok(())
     }
 
     /// Who has read a message: name and picture.
-    pub(crate) fn read_by(&self, at: (i64, i64)) -> Vec<Value> {
-        let one = |m: &Mark| {
-            let mut who = json!({ "name": m.name });
-            if let Some(p) = &m.picture {
+    pub(crate) fn read_by(&self, id: &str) -> Result<Vec<Value>> {
+        let Some(m) = self.yours(id)? else { return Ok(Vec::new()) };
+        let mut who = self.store.db.prepare_cached("SELECT display_name, avatar FROM members WHERE room_id = ?1 AND user_id = ?2")?;
+        let mut all = Vec::new();
+        for reader in self.readers(&m) {
+            let (name, picture): (Option<String>, Option<String>) =
+                who.query_row([self.room, &reader.user], |r| Ok((r.get(0)?, r.get(1)?))).optional()?.unwrap_or_default();
+            all.push((name.unwrap_or_else(|| reader.user.clone()), picture));
+        }
+        all.sort_by_cached_key(|(name, _)| name.to_lowercase());
+        let one = |(name, picture)| {
+            let mut who = json!({ "name": name });
+            if let Some(p) = picture {
                 who["picture"] = json!(p);
             }
             who
         };
-        self.readers(at).map(one).collect()
+        Ok(all.into_iter().map(one).collect())
     }
 }
 
@@ -354,6 +438,14 @@ mod tests {
                 _ => "-".into(),
             };
             chat["messages"].as_array().unwrap().iter().map(one).collect::<Vec<_>>().join(", ")
+        }
+
+        /// The same for some of them.
+        fn shown(&self, ids: &[&str]) -> String {
+            let chat = self.reader(true).read_chat("!c:x", 50, None, None, None).unwrap();
+            let got = self.got();
+            let all: std::collections::HashMap<&str, &str> = chat["messages"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap()).zip(got.split(", ")).collect();
+            ids.iter().map(|id| all[id]).collect::<Vec<_>>().join(", ")
         }
 
         /// What decides where a chat stands and whether it is new.
@@ -515,6 +607,126 @@ mod tests {
         assert_eq!(c.got(), "read, read");
         c.come(json!([status("$1", 4100, "FAIL_PERMANENT", &[])]));
         assert_eq!(c.got(), "read, read", "what got there stays there");
+    }
+
+    /// The bridge's own line about a message that it couldn't send. Before it told about
+    /// each message, and while an older version went on with the index, only this is known.
+    #[test]
+    fn a_message_the_bridge_has_given_up_in_the_chat_is_not_read_by_a_later_mark() {
+        let line = |about: &str, ts: i64, says: &str| {
+            json!({"type":"m.room.message","event_id":format!("line about {about}"),"sender":BOT,"origin_server_ts":at(ts),
+                "content":{"msgtype":"m.notice","body":format!("⚠️ Your {says} bridged: no answer"),"m.relates_to":{"m.in_reply_to":{"event_id":about}}}})
+        };
+        let c = Chat::new("whatsapp", &["@ada:x"], true);
+        c.come(json!([says("$1", ME, 2000), says("$2", ME, 2100), line("$2", 2200, "message was not"), says("$3", ME, 2300), line("$3", 2400, "message may not have been"), says("$4", ME, 3000)]));
+        assert_eq!(c.shown(&["$1", "$2", "$3", "$4"]), "-, failed, -, -");
+        c.reads("@ada:x", "$4");
+        assert_eq!(c.shown(&["$1", "$2", "$3", "$4"]), "read, failed, -, read", "nobody knows what became of the third");
+        // The bridge says both, and its event alone doesn't say how sure it is.
+        c.come(json!([says("$5", ME, 4000), status("$5", 4100, "FAIL_RETRIABLE", &[]), line("$5", 4200, "message may not have been"), says("$6", ME, 4300), status("$6", 4400, "SUCCESS", &[])]));
+        c.reads("@ada:x", "$6");
+        assert_eq!(c.shown(&["$5", "$6"]), "-, read");
+        // It got there after all.
+        c.come(json!([status("$3", 5000, "SUCCESS", &[]), status("$5", 5000, "SUCCESS", &[])]));
+        assert_eq!(c.shown(&["$2", "$3", "$5"]), "failed, read, read");
+
+        // Not what the bridge says about a reaction to it, nor what anybody else writes.
+        let c = Chat::new("whatsapp", &["@ada:x"], true);
+        let mut hers = line("$1", 2200, "message was not");
+        hers["sender"] = json!("@ada:x");
+        c.come(json!([says("$1", ME, 2000), hers, line("$2", 2100, "👍 didn’t arrive, and was not"), says("$2", ME, 3000)]));
+        c.reads("@ada:x", "$2");
+        assert_eq!(c.shown(&["$1", "$2"]), "read, read");
+    }
+
+    /// The bridge speaks of each message. Of one it didn't speak of, a later mark says
+    /// nothing either: perhaps it hangs, or an older version heard that it failed.
+    #[test]
+    fn a_later_mark_says_nothing_of_a_message_the_bridge_is_silent_about() {
+        let c = Chat::new("whatsapp", &["@ada:x"], true);
+        c.come(json!([says("$0", ME, 1000), status("$0", 1100, "SUCCESS", &["@ada:x"]), says("$1", ME, 2000), from_the_phone("$2", 3000)]));
+        c.reads("@ada:x", "$2");
+        assert_eq!(c.got(), "read, waiting, read");
+        c.come(json!([status("$1", 4000, "FAIL_RETRIABLE", &[])]));
+        assert_eq!(c.got(), "read, failed, read");
+
+        // An older version went on meanwhile, and passed over what the bridge said of $3.
+        c.come(json!([says("$3", ME, 5000)]));
+        c.store.set_state("next_batch", "from the older one").unwrap();
+        c.store.after_a_gap(at(6000)).unwrap();
+        c.come(json!([says("$4", ME, 7000), status("$4", 7100, "SUCCESS", &["@ada:x"])]));
+        c.reads("@ada:x", "$4");
+        assert_eq!(c.got(), "read, failed, read, -, read");
+        // Who reads this very message has got it, and that stays known.
+        c.reads("@ada:x", "$3");
+        assert_eq!(c.got(), "read, failed, read, read, read");
+        let c = Chat::new("whatsapp", &["@ada:x"], true);
+        c.come(json!([status("$0", 1100, "SUCCESS", &[]), says("$1", ME, 2000)]));
+        c.reads("@ada:x", "$1");
+        c.reads("@ada:x", "$2");
+        c.come(json!([says("$2", ME, 3000), says("$3", ME, 4000), status("$3", 4100, "SUCCESS", &[])]));
+        c.reads("@ada:x", "$3");
+        assert_eq!(c.got(), "read, read, read", "also if the mark was there before its message");
+    }
+
+    /// Some bridges passed over an error before they told about each message: then it looks
+    /// as if it had been sent.
+    #[test]
+    fn where_a_failure_may_have_gone_unsaid_only_its_own_mark_counts() {
+        for (network, want) in [("whatsapp", "read, read, read"), ("signal", "read, read, read"), ("telegram", "-, read, read"), ("instagram", "-, read, read")] {
+            let c = Chat::new(network, &["@ada:x"], true);
+            c.come(json!([says("$1", ME, 2000), from_the_phone("$2", 2100), says("$3", ME, 3000)]));
+            c.reads("@ada:x", "$3");
+            assert_eq!(c.got(), want, "{network}");
+        }
+    }
+
+    #[test]
+    fn a_mark_only_goes_forward() {
+        let c = Chat::new("signal", &["@ada:x"], true);
+        let sent = |id: &str, ts: i64| [says(id, ME, ts), status(id, ts + 1, "SUCCESS", &[])];
+        c.come(json!([sent("$1", 2000), sent("$2", 3000), sent("$3", 4000)].concat()));
+        c.reads("@ada:x", "$2");
+        assert_eq!(c.got(), "read, read, sent");
+        for late in ["$1", "$not here", "$1", "$nor this", "$2"] {
+            c.reads("@ada:x", late);
+            assert_eq!(c.got(), "read, read, sent", "after one at {late}");
+        }
+        // One of them comes, whichever way the history goes.
+        c.reads("@ada:x", "$4");
+        c.come(json!([says("$4", ME, 5000), status("$4", 5001, "SUCCESS", &[])]));
+        assert_eq!(c.got(), "read, read, read, read");
+        c.reads("@ada:x", "$old");
+        c.come(json!([says("$old", ME, 1000)]));
+        assert_eq!(c.got(), "read, read, read, read, read");
+        let marks: i64 = c.store.db.query_row("SELECT count(*) FROM marks", [], |r| r.get(0)).unwrap();
+        assert!(marks <= 2, "{marks}");
+        // A later one, of several messages with the same time.
+        c.come(json!([sent("$5", 6000), sent("$6", 6000)].concat()));
+        c.reads("@ada:x", "$5");
+        assert_eq!(c.shown(&["$5", "$6"]), "read, sent");
+        c.reads("@ada:x", "$6");
+        c.reads("@ada:x", "$5");
+        assert_eq!(c.shown(&["$5", "$6"]), "read, read");
+    }
+
+    /// More has come than a sync holds. Ben left and came back in what it leaves out: only
+    /// that he came is in the state.
+    #[test]
+    fn who_left_and_came_back_within_a_gap_was_not_there_in_between() {
+        let c = Chat::new("whatsapp", &["@ada:x", "@ben:x"], false);
+        c.come(json!([says("$1", ME, 2000)]));
+        c.sync(json!({"rooms":{"join":{"!c:x":{"state":{"events":[joined("@ben:x", 8000)]},
+            "timeline":{"limited":true,"prev_batch":"p","events":[says("$2", ME, 3000), says("$3", ME, 9000)]}}}}}));
+        c.reads("@ben:x", "$3");
+        c.reads("@ada:x", "$3");
+        assert_eq!(c.got(), "read 1, read 1, read 2");
+        // Without a gap nobody can have left unseen: that is a new name.
+        c.sync(json!({"rooms":{"join":{"!c:x":{"state":{"events":[joined("@ada:x", 9500)]},"timeline":{"limited":false,"events":[]}}}}}));
+        assert_eq!(c.got(), "read 1, read 1, read 2");
+        // And a room that is new here brings all who are in it.
+        let since: i64 = c.store.db.query_row("SELECT since FROM members WHERE user_id = '@ada:x'", [], |r| r.get(0)).unwrap();
+        assert_eq!(since, at(1000));
     }
 
     /// Where a network never says more than "sent", it isn't shown: it would look as if
@@ -681,6 +893,20 @@ mod tests {
         assert_eq!(marks, 1);
     }
 
+    /// The state is the one before the last event, and that may be a new name.
+    #[test]
+    fn asking_for_the_marks_brings_no_old_name_back() {
+        let c = Chat::new("signal", &["@ada:x"], true);
+        let mut newer = joined("@ada:x", 4000);
+        newer["content"] = json!({"membership":"join","displayname":"Ada Newname","avatar_url":"mxc://x/new"});
+        c.come(json!([says("$1", ME, 2000), newer.clone()]));
+        let (client, _) = server_with(vec![json!({"rooms":{"join":{"!c:x":{"state":{"events":[joined("@ada:x", 1000)]},"timeline":{"limited":true,"events":[newer]}}}}})]);
+        let ix = Indexer { store: &c.store, owner: ME.into() };
+        while ix.fill_marks(&client, 40).unwrap() {}
+        let who: (String, String) = c.store.db.query_row("SELECT display_name, avatar FROM members WHERE user_id = '@ada:x'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(who, ("Ada Newname".into(), "mxc://x/new".into()));
+    }
+
     #[test]
     fn an_index_from_before_gets_the_column_and_asks_for_the_marks() {
         let dir = tempfile::tempdir().unwrap();
@@ -695,7 +921,7 @@ mod tests {
         assert_eq!(since(), None, "then nobody in a group counts as a reader");
         for (ts, want) in [(5000, 5000), (6000, 5000)] {
             st.set_member("!c:x", "@ada:x", Some("Ada"), Some("join"), None).unwrap();
-            st.set_since("!c:x", "@ada:x", ts).unwrap();
+            st.set_since("!c:x", "@ada:x", ts, false).unwrap();
             assert_eq!(since(), Some(want));
         }
     }
