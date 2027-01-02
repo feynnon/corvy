@@ -17,6 +17,7 @@ use tauri::{Emitter, Manager};
 
 mod settings;
 mod updates;
+mod person;
 mod viewing;
 
 use inbox::config::{self, AgentAccess, Owner};
@@ -1064,7 +1065,7 @@ fn main() {
             outbox::start(app.handle());
             programs::watch(app.handle());
             typing::watch(app.handle());
-            viewing::watch();
+            viewing::watch(app.handle());
             // After Corvy was moved, or deleted and installed again, its services
             // have to be started from where it is now.
             // The services built from source move to the app the same way.

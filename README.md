@@ -55,6 +55,7 @@ It is a thin layer on top of well-maintained open-source parts, run unchanged:
 | Matrix server | stores every chat locally | [Tuwunel](https://github.com/matrix-construct/tuwunel) (Rust) |
 | Bridges | connect each network to Matrix | [mautrix](https://github.com/mautrix) whatsapp, signal, slack, meta (Go) |
 | **Ours:** `inbox` | indexer + MCP server | `crates/` (Rust) |
+| **Ours:** a start for the WhatsApp bridge | runs the bridge and listens beside it: who is online, which chats you locked | `bridges/` (Go) |
 | **Ours:** app | the inbox window | `app/` (Rust/Tauri) |
 | **Ours:** connectors | ELSTER, BA, Gmail as bridges (planned) | `connectors/` (Go, mautrix-go `bridgev2`) |
 
@@ -421,7 +422,7 @@ corvy settings --json               # for programs
 | `picture-text` | Read the text in pictures | on |
 | `sort-chats` | Sort new chats into Work and Private | on |
 | `maps` | Show places on a map; OpenFreeMap then learns their area | on |
-| `whatsapp-online` | Show who is typing on WhatsApp; while you look at a chat there, others see you online and your phone gets no WhatsApp notifications | off |
+| `whatsapp-online` | Show who is online, when they last were and who is typing on WhatsApp; while you look at a chat there, others see you online and your phone gets no WhatsApp notifications | off |
 | `updates` | Look for a new version every day | on |
 | `agents.NETWORK` | Agents may read this network, for example `agents.signal` | on |
 
@@ -536,7 +537,9 @@ Signal doesn't ring for notes to yourself: they come from your own account
 - **Upstream unchanged.** Tuwunel and the bridges are pinned to release tags in
   [`versions.env`](versions.env) and built from those tags as they are.
   `scripts/update.sh` moves the pins. Fixes go upstream as pull requests; this
-  repo carries no patches.
+  repo carries no patches. The WhatsApp bridge is started by a program of ours
+  ([`bridges/whatsapp`](bridges/whatsapp/main.go)) that uses it as a library and
+  listens to two things it lets go by. Login and database stay the bridge's own.
 - **Native, no Docker.** Everything runs as plain macOS processes under
   `launchd`.
 - **Agents can't write to other people.** They read, they may put chats into

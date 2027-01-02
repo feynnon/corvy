@@ -104,6 +104,15 @@ impl<T: FnMut(&str, bool) -> Heard> Viewing<T> {
         (!over).then_some(Open { sure: heard != Heard::Maybe, ..o })
     }
 
+    /// The bridge has a new connection and has said there that the user is offline. It
+    /// says they are online only when a chat is opened, so that is done anew.
+    pub fn again(&mut self, now: Instant) {
+        if let Some(o) = self.open.take() {
+            let heard = self.anew(&o.chat);
+            self.open = Some(Open { told: now, sure: heard != Heard::Maybe, ..o });
+        }
+    }
+
     /// Nobody will look again: Corvy quits, or the Mac goes to sleep.
     pub fn end(&mut self, now: Instant) {
         self.looks_at(None, now);
@@ -176,6 +185,24 @@ mod tests {
         // Another chat replaces the one before, and the one that is closed is the last one.
         assert_eq!(heard(&[(0, Some("a")), (3, Some("b")), (9, None)], &[], &[]), ["0 +a", "3 +b", "9 -b"]);
         assert!(heard(&[(0, None), (5, None)], &[], &[]).is_empty());
+    }
+
+    #[test]
+    fn after_a_new_connection_it_is_opened_anew() {
+        let (said, from) = (RefCell::new(String::new()), Instant::now());
+        let mut v = Viewing::new(|_: &str, open| {
+            said.borrow_mut().push(if open { '+' } else { '-' });
+            Heard::Yes
+        });
+        v.again(from);
+        v.looks_at(Some("a"), from);
+        v.again(from + 30 * S);
+        v.looks_at(Some("a"), from + 45 * S); // told 15 seconds ago
+        v.looks_at(None, from + 50 * S);
+        v.again(from + 55 * S);
+        v.looks_at(None, from + 60 * S);
+        drop(v);
+        assert_eq!(said.into_inner(), "+-+-");
     }
 
     #[test]

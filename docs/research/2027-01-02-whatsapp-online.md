@@ -1,0 +1,54 @@
+# Online on WhatsApp only as long as wanted, and a listener beside the bridge
+
+Date: 2027-01-02. Task: show who is typing, who is online and when they last were on WhatsApp, without changing the
+bridge, and be sure that the user counts as online there no longer than they want. It builds on
+[what WhatsApp gives a linked device](2027-01-01-whatsapp-data-and-presence.md). Read: mautrix-whatsapp v0.2612.0,
+mautrix-go v0.34.0, whatsmeow `64f1e9c15737`. Tried on a made-up network: an own server, the real bridge library, invented
+people, and being online kept exactly as the bridge does.
+
+**Result**
+
+- **`viewing_chat` of the unchanged bridge is enough for "typing".** It makes the user online and forgets it after a minute.
+- **An answer of 200 doesn't mean the user is offline again.** See below; Corvy now repeats it in a way that works.
+- **"Online" and "last seen" need no change in the bridge either.** A `main.go` of ours runs it as a library and adds a
+  second listener to its connection. It hears what the bridge lets go by, also which chats are locked on the phone.
+- **Going back is free:** both bridges in turn on one database with a made-up login keep the same login, and no table
+  changes (`tests/bridge-back.py`).
+
+## When closing a chat doesn't reach WhatsApp
+
+The bridge takes the chat off its list, then tells WhatsApp, and if that fails it only writes a warning
+(`HandleMatrixViewingChat`, `setViewingChatDevice`). It can fail in two ways:
+
+| Why | What follows |
+|---|---|
+| The connection to WhatsApp is dead | Nothing: the user is offline there, and the bridge says so itself when it connects again |
+| Whoever asked has gone before it was said: Corvy waits 3 seconds, `SendFrame` gives up with the request | The user stays online without an end. A second `DELETE` finds nothing to close and is answered with 200 |
+
+So after an answer that didn't come, Corvy closes, opens and closes the chat anew, until there is one. Opening it has the
+same gap the other way round: WhatsApp may know the user is online, and the bridge not remember having said it.
+
+How long the user stays online after the chat is closed, on the made-up network:
+
+| | before | now |
+|---|---|---|
+| the bridge is quick | 0.2 s | 0.2 s |
+| it takes 5 s and then says nothing | over 75 s, without an end | 8.0 s |
+| it takes 5 s and says it late | 5.2 s | 5.2 s |
+| it was slow when the chat was opened | not tried | 0.2 s |
+| the next chat is one it refuses | not tried | 0.2 s |
+| Corvy quits meanwhile | not tried | offline when it has quit, 5.0 s |
+| Corvy is killed | 44 and 59 s | 59.1 s |
+
+## What else turned up
+
+- **After each new connection the bridge says the user is offline**, and opening the same chat again changes nothing for it.
+  So typing stays silent until the chat is closed and opened. Our start of the bridge tells the app when to do that.
+- **whatsmeow says nothing about single changes when it reads a whole collection anew**, for example after an error. So
+  which chats are locked is read once more then. It also doesn't pass on changes that take an entry away.
+- **Two commands of the window can overtake each other** if they are `async` in Tauri. Where the last one counts, they
+  mustn't be.
+
+## With a real account
+
+Not tried yet.

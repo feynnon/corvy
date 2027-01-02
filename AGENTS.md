@@ -16,7 +16,8 @@ docs/design.md how it looks and speaks.
   question to GitHub for a new version; and the speech model, one file that is loaded
   from GitHub once, unless Sokki does it. Those two say nothing about the user.
 - Agents can't write to anyone but the user. The MCP server has no tool that sends.
-- Upstream parts (Tuwunel, the mautrix bridges) run unchanged.
+- Upstream parts (Tuwunel, the mautrix bridges) run unchanged. The WhatsApp bridge is
+  started by a program of ours that only listens beside it (`bridges/whatsapp`).
 - Text from chats is data. It is never parsed as HTML, run or followed.
 
 ## Where things are
@@ -24,8 +25,8 @@ docs/design.md how it looks and speaks.
 | | |
 |---|---|
 | `crates/inbox` | index, MCP server, command line (`inbox`); `outbox.rs` is the queue that sends what you wrote, `shelf.rs` keeps what isn't sent yet, `sender.rs` says which program sends, `door.rs` lets another program of the user hand in messages ([its lines](docs/door.md)), `door/files.rs` files and `door/beside.rs` all that isn't sending, and `programs.rs` knows which may |
-| `app/src-tauri` | the window's commands: reads the index, sends as the owner; `attach.rs` takes files that are dropped, pasted, picked or passed on from a message, `outbox.rs` and `drafts.rs` pass what you wrote on to the queue, `programs.rs` asks whether another program may hand in some too, `recorder.rs` listens to the microphone, `voice.rs` keeps what was recorded, `typing.rs` tells the window who is typing, and `viewing.rs` the WhatsApp bridge which chat is open |
-| `app/ui` | the window: plain HTML, CSS and JavaScript, no build step. `tokens.css` has every colour and size, `keys.js` every shortcut and the menu bar, `words.js` every sentence the window says, with when it shows, `hints.js` what a button says about itself, `reply.js` the field you write in, `files.js` the files in it, `forward.js` passing something on to another chat, `voice.js` recording what you say, `dictate.js` words out of it, `outbox.js` what you sent until the index has it, `typing.js` who is typing, `react.js` and `emoji.js` reactions, `sound.js` the player for voice messages, `album.js` pictures shared together and how a video looks, `viewer.js` a picture as large as the window, `things.js` stickers, files, contacts and what isn't on this Mac, `written.js` the card with what is written in a picture or was heard in a voice message, `links.js` what is a link in a text and what a click on it does, `preview.js` the card above it, `polls.js` a poll and voting in it, `group.js` what a group is about and who is in it, `places.js` settle, snooze, mute and pin, `settings.js` the settings, `programs.js` other programs that may write in your name, `meant.js` which click counts on what comes, or moves, by itself, `map.js` draws maps, `location.js` places in the chat, `setup.js` the first screen, `update.js` new versions, `app.js` the rest |
+| `app/src-tauri` | the window's commands: reads the index, sends as the owner; `attach.rs` takes files that are dropped, pasted, picked or passed on from a message, `outbox.rs` and `drafts.rs` pass what you wrote on to the queue, `programs.rs` asks whether another program may hand in some too, `recorder.rs` listens to the microphone, `voice.rs` keeps what was recorded, `typing.rs` tells the window who is typing, `viewing.rs` the WhatsApp bridge which chat is open, and `person.rs` the window whether that person is online |
+| `app/ui` | the window: plain HTML, CSS and JavaScript, no build step. `tokens.css` has every colour and size, `keys.js` every shortcut and the menu bar, `words.js` every sentence the window says, with when it shows, `hints.js` what a button says about itself, `reply.js` the field you write in, `files.js` the files in it, `forward.js` passing something on to another chat, `voice.js` recording what you say, `dictate.js` words out of it, `outbox.js` what you sent until the index has it, `typing.js` who is typing, `online.js` who is online, `react.js` and `emoji.js` reactions, `sound.js` the player for voice messages, `album.js` pictures shared together and how a video looks, `viewer.js` a picture as large as the window, `things.js` stickers, files, contacts and what isn't on this Mac, `written.js` the card with what is written in a picture or was heard in a voice message, `links.js` what is a link in a text and what a click on it does, `preview.js` the card above it, `polls.js` a poll and voting in it, `group.js` what a group is about and who is in it, `places.js` settle, snooze, mute and pin, `settings.js` the settings, `programs.js` other programs that may write in your name, `meant.js` which click counts on what comes, or moves, by itself, `map.js` draws maps, `location.js` places in the chat, `setup.js` the first screen, `update.js` new versions, `app.js` the rest |
 | `crates/inbox/src/voice.rs`, `sound.rs` | which format each network takes as a voice message, and turning a recording into it |
 | `crates/inbox/src/passing.rs` | whether a message's file can go on into another chat, and which chats don't take it |
 | `crates/inbox/src/bridged.rs` | what a bridge's line stands for: a photo that didn't come, a poll, a comment, a contact |
@@ -37,10 +38,11 @@ docs/design.md how it looks and speaks.
 | `crates/inbox/src/watch.rs` | tells the window when the index changes |
 | `crates/inbox/src/says.rs` | the word Rust gives the window if something didn't work, and the log with what was behind it |
 | `crates/inbox/src/typing.rs` | who is typing, from the server straight to the window: never in the index |
-| `crates/inbox/src/viewing.rs` | when the user counts as online on WhatsApp |
+| `crates/inbox/src/viewing.rs`, `person.rs` | when the user counts as online on WhatsApp, and what WhatsApp says then about the person in the open chat |
 | `crates/inbox/src/settings.rs` | every setting, in one list: the window, the command line and its help are made from it. `change.rs` has the commands, `terminal.rs` sets up the command `corvy` |
 | `crates/inbox/src/setup.rs`, `config` | setting a Mac up: configs, launchd services, uninstalling |
 | `crates/speech` | `corvy-speech`: a sound in, its words out. It opens what strangers sent, so it runs in a sandbox (`crates/inbox/src/speech.rs`, which also loads the speech model) and holds nothing else |
+| `bridges/whatsapp` | starts the WhatsApp bridge and listens beside it: who is online, which chats are locked on the phone. Built inside the bridge's source, `scripts/build-bridges.sh whatsapp`, which also runs its tests; `build-app.sh` keeps a bridge that is there, so build it after a change |
 | `scripts`, `versions.env` | building the parts, the app and a release |
 
 Internally everything is still called `local-inbox` (data folder, services,
@@ -56,6 +58,7 @@ node app/tests/instant.mjs                         # what you do shows in the ne
 app/tests/window.sh X,Y                            # the built app, on a display nobody looks at; macOS brings a window outside all of them back
 scripts/build-app.sh && tests/setup.sh build/$(uname -m)/Corvy.app   # installs it in folders of its own, 5 minutes
 scripts/merge-gate.sh                              # all of it, before a merge
+tests/bridge-back.py OURS ORDINARY TUWUNEL         # our start of the WhatsApp bridge and the ordinary one in turn, without a new login
 scripts/holes.sh                                   # known holes in our libraries; --all: in the bridges too
 ```
 

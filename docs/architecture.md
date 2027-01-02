@@ -211,18 +211,42 @@ themselves, WhatsApp only while the user counts as online there. The bridges tak
 after 15 seconds at the latest, but the server passes that on only with the next thing
 that happens, so the window forgets it by itself after 18.
 
-**WhatsApp** tells who is typing only to somebody who is online. So there is a switch for
-it (`whatsapp-online`), off at first, because of what it costs: others see the user online,
-and their phone gets no notifications meanwhile. `viewing.rs` has the bridge told
-(`viewing_chat`) only while a WhatsApp chat is open in a window with the keyboard, and
-somebody is there: no key and no mouse for a minute, a locked or dark screen, and sleep end
-it. It is said again every 40 seconds; if Corvy is gone all at once, the bridge ends it a
-minute after the last time it answered. If the bridge takes longer than 3 seconds to close
-the chat, it may break off and not tell WhatsApp, and it ignores being told the same again.
-So then the chat is opened and closed anew until there is an answer, also while Corvy
-quits. A chat that is open for less than a second isn't told at all, because the bridge
-asks WhatsApp for the picture and the members of each one. After a new connection to
-WhatsApp, the bridge has the user offline until another chat is opened, or this one anew.
+**Who is online on WhatsApp**, when they last were, and who is typing there, WhatsApp tells
+only to somebody who is online too. So there is a switch for it (`whatsapp-online`), off at
+first, because of what it costs: others see the user online, and their phone gets no
+notifications meanwhile. `viewing.rs` has the bridge told (`viewing_chat`) only while a
+WhatsApp chat is open in a window with the keyboard, and somebody is there: no key and no
+mouse for a minute, a locked or dark screen and sleep end it. It is said again every 40
+seconds; if Corvy is gone all at once, the bridge ends it a minute after the last time it
+answered. If the bridge takes longer than 3 seconds to close the chat, it may break off and
+not tell WhatsApp, and it ignores being told the same again. So then the chat is opened and
+closed anew until there is an answer, also while Corvy quits. For a chat that is open for
+less than a second it isn't told, because the bridge asks WhatsApp for the picture and the
+members of each one.
+
+The bridge drops what WhatsApp says about who is online, and about chats the user locks on
+their phone. So `bridges/whatsapp` starts it: a `main.go` of ours that runs the unchanged
+bridge as a library and adds a listener of its own to its connection. It is built inside
+the bridge's source and checks that it says the same about itself as the bridge's own
+`main.go`, so config, login and database are the same, and the ordinary bridge can take
+over at any time (`tests/bridge-back.py`).
+
+- **Online** (`person.go`): `GET /_matrix/provision/corvy/person/{room}?after=N` waits up
+  to 25 seconds for something newer than N; -1 is for a chat that was just opened.
+  WhatsApp is asked only about the person in the open chat, never about a group, and it
+  is kept only in memory, until the connection is gone. `person.rs` asks as long as the
+  bridge has the chat open. After a new connection the bridge says that the user is
+  offline; `connection` changes then, and the app opens the chat anew before it asks
+  again. From the ordinary bridge comes a 404, and the window shows nothing.
+- **Locked chats** (`locks.go`): a state event `org.local_inbox.locked` from the bridge's
+  bot in the chat's room, `{"locked": true}` or `false`, with each change. What was
+  locked before is read once per login, from the collection in which WhatsApp keeps it,
+  with the login's keys, but without touching how far the bridge has read it; if that
+  fails, it isn't tried again. It is read once more when the bridge itself has to read
+  that collection anew. `corvy-locks.json` beside the bridge's database has what is known
+  and which rooms have been told; a room that doesn't exist yet is looked for every 5
+  minutes. What changes while the ordinary bridge runs isn't heard: empty `asked` in that
+  file before ours takes over again, then all of it is read once more.
 
 **Contacts** (`contacts.rs`) are worked out when asked for, from the members and
 messages in the index and from the address books in the WhatsApp and Signal bridges'

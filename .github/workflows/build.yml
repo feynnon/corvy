@@ -63,7 +63,7 @@ jobs:
             build/${{ matrix.arch }}/bin/mautrix-*
             build/${{ matrix.arch }}/licenses/mautrix-*.json
             build/${{ matrix.arch }}/licenses/libsignal.json
-          key: bridges-${{ matrix.arch }}-go${{ env.GO }}-${{ hashFiles('versions.env', 'scripts/build-bridges.sh', 'scripts/licenses.py') }}
+          key: bridges-${{ matrix.arch }}-go${{ env.GO }}-${{ hashFiles('versions.env', 'bridges/**', 'scripts/build-bridges.sh', 'scripts/licenses.py') }}
       - run: scripts/build-app.sh bridges
       - if: steps.bridges.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

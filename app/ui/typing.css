@@ -1,7 +1,8 @@
-/* Who is typing (typing.js). The line below the name takes no room of its own, so the
+/* Who is typing (typing.js) and who is online (online.js). The line below the name takes no room of its own, so the
    name stays where it is when it comes and goes. */
 .crumb .named { position: relative; display: flex; min-width: 0; }
 .crumb #now { position: absolute; top: calc(100% - 2px); left: 0; max-width: max(100%, 100cqi - 240px); overflow: hidden; text-overflow: ellipsis; color: var(--now); font-size: var(--size-tiny); line-height: 14px; }
+.crumb #now.still { color: var(--muted); }
 .crumb #now:empty { display: none; }
 @container chat (max-width: 480px) { .crumb #now { max-width: calc(100cqi - 112px); } }
 .row .prev .typed { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--now); }

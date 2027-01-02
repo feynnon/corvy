@@ -26,6 +26,7 @@ pub mod matrix;
 mod moving;
 mod network;
 pub mod passing;
+pub mod person;
 pub mod mcp;
 pub mod moment;
 pub mod note;

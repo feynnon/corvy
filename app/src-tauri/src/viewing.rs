@@ -4,6 +4,7 @@
 use inbox::config::{self, Owner, Settings};
 use inbox::store::Store;
 use inbox::viewing::{tell_bridge, Heard, Now, Viewing, NETWORK};
+use crate::person;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -21,7 +22,7 @@ static CHANGED: Condvar = Condvar::new();
 type Tell = fn(&str, bool) -> Heard;
 static VIEWING: Mutex<Option<Viewing<Tell>>> = Mutex::new(None);
 
-fn held<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
+pub fn held<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
     of.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -36,13 +37,14 @@ pub fn shows(chat: Option<String>) {
 }
 
 /// Not in a test: others would see it.
-pub fn watch() {
+pub fn watch(app: &tauri::AppHandle) {
     if std::env::var_os("LOCAL_INBOX_SELFTEST").is_some() {
         return;
     }
     *held(&VIEWING) = Some(Viewing::new(tell));
-    mac::before_sleep(end);
-    std::thread::spawn(|| {
+    let (app, sleeping) = (app.clone(), app.clone());
+    mac::before_sleep(move || end(&sleeping));
+    std::thread::spawn(move || {
         let (mut before, mut there) = (None, None);
         loop {
             let chat = held(&SHOWN).clone();
@@ -53,7 +55,7 @@ pub fn watch() {
                 }
             }
             there = chat.clone().filter(|c| there.as_ref() == Some(c) || is_there(c));
-            let more = look(there.as_deref());
+            let more = look(&app, there.as_deref());
             before.clone_from(&chat);
             let shown = held(&SHOWN);
             if *shown == chat {
@@ -67,12 +69,13 @@ pub fn watch() {
 }
 
 /// True if it has to look again although the window says nothing. `chat`: one on WhatsApp.
-fn look(chat: Option<&str>) -> bool {
+fn look(app: &tauri::AppHandle, chat: Option<&str>) -> bool {
     // Held from the start: if the Mac goes to sleep now, that comes before or after all of it.
     let mut viewing = held(&VIEWING);
     let Some(viewing) = viewing.as_mut() else { return false };
     let now = Now { wanted: chat.is_some() && Settings::load().whatsapp_online, chat, untouched: mac::untouched(), dark: mac::is_dark() };
     viewing.looks_at(now.looks_at(), Instant::now());
+    person::in_chat(app, now.looks_at());
     chat.is_some() || viewing.is_open()
 }
 
@@ -82,10 +85,19 @@ fn is_there(chat: &str) -> bool {
     matches!(network, Ok(Some(n)) if n == NETWORK)
 }
 
+/// The bridge has a new connection. When this is over, the user is online there again, as
+/// far as they were.
+pub fn again() {
+    if let Some(viewing) = held(&VIEWING).as_mut() {
+        viewing.again(Instant::now());
+    }
+}
+
 /// The Mac goes to sleep.
-fn end() {
+fn end(app: &tauri::AppHandle) {
     if let Some(viewing) = held(&VIEWING).as_mut() {
         viewing.end(Instant::now());
+        person::in_chat(app, None);
     }
 }
 
@@ -109,7 +121,7 @@ mod mac {
     pub fn is_dark() -> bool {
         true
     }
-    pub fn before_sleep(_end: fn()) {}
+    pub fn before_sleep(_end: impl Fn() + Send + 'static) {}
 }
 
 #[cfg(target_os = "macos")]
@@ -146,7 +158,7 @@ mod mac {
     }
 
     /// macOS waits for this before it sleeps, also when the lid is closed.
-    pub fn before_sleep(end: fn()) {
+    pub fn before_sleep(end: impl Fn() + Send + 'static) {
         let sleeps = block2::RcBlock::new(move |_: NonNull<NSNotification>| {
             SLEEPS.store(true, Ordering::Relaxed);
             end();

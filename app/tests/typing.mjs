@@ -102,6 +102,41 @@ export async function typed({ page, check, out, calls, latest, answers, chats, o
   check((await page.evaluate(() => { asItWas(); return window.forgets; })) > 15e3, 'if nobody ever says it is over, the window forgets it by itself, after the bridge’s 15 seconds');
   await page.locator('#reply').fill('');
 
+  // --- online, or since when not (WhatsApp, if you want it)
+  const is = (chat, online, last_seen = 0) => page.evaluate((payload) => window.__heard.person({ payload }), { chat_id: chat?.chat_id ?? null, online, last_seen });
+  const clock = '\\d\\d:\\d\\d( [AP]M)?';
+  const ago = (days) => new Date(new Date().setHours(12, 0, 0, 0) - days * 864e5).getTime();
+  const lastSeen = async (pattern, text) => { const now = await line(); check(new RegExp(`^${pattern}$`).test(now), `${text}: ${now || '(nothing)'}`); };
+  const calm = await stands();
+  await is(lea, true);
+  check((await line()) === 'online' && (await stands()) === calm && !(await dots()), 'who is online: only below the name, and nothing moves');
+  check((await inRow('Lea')) === 'See you there', 'the list says nothing about it');
+  const colour = () => page.evaluate(() => getComputedStyle($('now')).color), quiet = await colour();
+  await page.screenshot({ path: join(out, 't4-online.png') });
+  await tell(lea, 'Lea Krause');
+  await frames();
+  check((await line()) === 'typing…' && (await colour()) !== quiet, 'who is typing is online, so only that is said');
+  await tell(lea);
+  await page.waitForFunction(() => $('now').textContent === 'online');
+  check(!(await dots()) && (await colour()) === quiet, 'and then that they still are');
+  await is(lea, false, ago(0));
+  await lastSeen(`last seen today at ${clock}`, 'gone since today');
+  await is(lea, false, ago(1));
+  await lastSeen(`last seen yesterday at ${clock}`, 'yesterday');
+  await is(lea, false, ago(3));
+  await lastSeen(`last seen [A-Z][a-z]+day at ${clock}`, 'this week');
+  await is(lea, false, ago(40));
+  await lastSeen(`last seen .*\\d.* at ${clock}`, 'long ago');
+  check((await stands()) === calm, 'still nothing has moved');
+  await is(lea, false);
+  check((await line()) === '', 'who hides it: nothing is shown');
+  await is(lea, true);
+  await open('Family');
+  check((await line()) === '', 'in another chat that is over');
+  await open('Lea');
+  await is(null, false);
+  check((await line()) === '', 'and when WhatsApp isn’t asked any more');
+
   // --- a group
   await open('Family');
   const wide = await stands();

@@ -117,14 +117,14 @@ pub const SWITCHES: [Switch; 8] = [
     Switch {
         name: "whatsapp-online",
         part: CHATS,
-        title: "Show who is typing on WhatsApp",
-        about: "While you look at a WhatsApp chat here, others see you online and your phone gets no WhatsApp notifications.",
+        title: "Show who is online and typing on WhatsApp",
+        about: "While you look at a WhatsApp chat in Corvy, others see you online and your phone gets no WhatsApp notifications.",
         field: |s| &mut s.whatsapp_online,
         guard: Some(Guard {
             tag: "Others see you online",
-            now: "Corvy now shows who is typing on WhatsApp",
-            then: "Corvy showed who was typing on WhatsApp",
-            means: "While you look at a WhatsApp chat here, others see you online and your phone gets no WhatsApp notifications.",
+            now: "Corvy now shows who is online on WhatsApp",
+            then: "Corvy showed who was online on WhatsApp",
+            means: "While you look at a WhatsApp chat in Corvy, others see you online and your phone gets no WhatsApp notifications.",
         }),
     },
     Switch {

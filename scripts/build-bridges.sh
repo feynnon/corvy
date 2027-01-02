@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Build the pinned mautrix bridges from their upstream release tags, unchanged.
 #
+# A bridge with a folder in bridges/ is started by the program there instead of its own
+# main.go: it runs the same bridge and listens beside it. The folder is put into the
+# bridge's source, so the libraries are the ones the bridge names. PLAIN=1 builds the
+# ordinary bridge; either can take over from the other at any time.
+#
 # Why from source: upstream does publish macOS arm64 binaries, but they link
 # libolm dynamically, and Homebrew no longer ships libolm (deprecated upstream).
 # Building with the `goolm` tag uses mautrix-go's pure-Go Olm instead, so the
@@ -46,6 +51,19 @@ for b in "${bridges[@]}"; do
     lib="$src/pkg/libsignalgo/libsignal"
     (cd "$lib" && CARGO_TARGET_DIR="$lib/target" RUSTFLAGS="-Ctarget-feature=-crt-static ${RUSTFLAGS:-}" cargo build --locked -p libsignal-ffi --profile=release)
     cp -f "$lib/target/release/libsignal_ffi.a" "$src/"
+  fi
+  own="$here/bridges/$b"
+  if [[ -d "$own" && -z "${PLAIN:-}" ]]; then
+    # It says about itself what upstream's own says: the database belongs to that name.
+    its="$src/cmd/$cmd/main.go" ours="$src/cmd/corvy-$b"
+    version="$(sed -nE 's/^[[:space:]]*Version:[[:space:]]*"([0-9.]+)",.*/\1/p' "$its")"
+    rm -rf "${ours:?}" && cp -R "$own" "$ours"
+    sed "s/^\([[:space:]]*Version: *\)\"\",.*/\1\"$version\",/" "$own/main.go" > "$ours/main.go"
+    about() { grep -E '^[[:space:]]*(Name|URL|Description|Version|SemCalVer|DBOwner):' "$1" | tr -d ' \t'; }
+    [[ "$(about "$ours/main.go")" == "$(about "$its")" ]] \
+      || { echo "bridges/$b/main.go has to say the same about itself as cmd/$cmd/main.go of $tag." >&2; exit 1; }
+    cmd="corvy-$b"
+    (cd "$src" && go vet -tags goolm "./cmd/$cmd" && go test -tags goolm "./cmd/$cmd")
   fi
   (cd "$src" && LIBRARY_PATH="$src:${LIBRARY_PATH:-}" BINARY_NAME="$cmd" go tool maubuild -tags goolm -trimpath)
   install -m 755 "$src/$cmd" "$bin_dir/$name"

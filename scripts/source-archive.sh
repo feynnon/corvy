@@ -33,7 +33,8 @@ cat "$work/vendored.toml" >> "$lib/.cargo/config.toml"
 cat > "$top/README.txt" <<TXT
 The source code of the programs in Corvy.app.
 
-corvy              the window, inbox, and the scripts that build everything
+corvy              the window, inbox, the program that starts the WhatsApp bridge
+                   (bridges/whatsapp), and the scripts that build everything
 tuwunel            the Matrix server, $TUWUNEL_VERSION
 mautrix-whatsapp   $MAUTRIX_WHATSAPP_VERSION, with its libraries in vendor
 mautrix-signal     $MAUTRIX_SIGNAL_VERSION, the same; libsignal is in pkg/libsignalgo/libsignal

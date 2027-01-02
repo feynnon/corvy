@@ -950,6 +950,7 @@ function rested() {
 document.addEventListener('visibilitychange', () => { if (!document.hidden) rested(); });
 listen('index-changed', changed);
 listen('typing', ({ payload }) => typing.told(payload));
+listen('person', ({ payload }) => online.told(payload));
 typing.watch();
 listen('locked-shut', locks.shut);
 listen('programs', programs.load);

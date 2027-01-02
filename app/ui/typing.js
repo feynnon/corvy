@@ -32,11 +32,18 @@ const typing = (() => {
   // For the row of a chat in the list.
   const line = (c) => inWords(inList(c), c.kind === 'group');
 
+  // The line below the name in the open chat. Who is typing is online, so it says only that.
+  function head(people = inChat()) {
+    const line = $('now'), typed = inWords(people, state.isGroup), text = typed || online.line(state.shown);
+    if (!line) return;
+    if (line.textContent !== text) line.textContent = text;
+    line.classList.toggle('still', !typed);
+  }
+
   // The dots, as the last thing in the chat, and with them the line below its name.
   function dots() {
-    const people = inChat(), head = $('now'), text = inWords(people, state.isGroup);
-    if (head && head.textContent !== text) head.textContent = text;
-    const [p] = people;
+    const people = inChat(), text = inWords(people, state.isGroup), [p] = people;
+    head(people);
     if (!p) return [];
     const last = withSent(state.messages).at(-1), goesOn = !!last && last.from === p.name && new Date(sentAt(last)).toDateString() === new Date().toDateString();
     return [bubbles.get('typing', [p.name, p.picture, goesOn, state.isGroup].join(), () => el('div', { class: 'typing' + (goesOn ? ' again' : ''), role: 'img', 'aria-label': text },
@@ -82,5 +89,5 @@ const typing = (() => {
   function forget(chats) {
     for (const id of chats) { clearTimeout(now.get(id)?.timer); now.delete(id); }
   }
-  return { line, dots, told, watch, forget };
+  return { line, head, dots, told, watch, forget };
 })();

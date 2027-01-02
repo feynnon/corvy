@@ -484,11 +484,26 @@ pub fn bridge_viewing(port: u16, secret: &str, owner: &str, chat: &str, open: bo
     }
 }
 
+/// What bridges/whatsapp knows of the person in the open chat that is newer than `after`;
+/// it waits up to 25 seconds for that. None if the bridge doesn't know the question, as
+/// the ordinary one, or not this chat.
+pub fn bridge_person(port: u16, secret: &str, owner: &str, chat: &str, after: i64) -> Result<Option<Value>> {
+    match bridge_asked(35, port, secret, owner, "GET", &format!("corvy/person/{}?after={after}", encode(chat))) {
+        Ok(r) => Ok(Some(r.into_json()?)),
+        Err(ureq::Error::Status(404, _)) => Ok(None),
+        Err(e) => Err(unanswered(e)),
+    }
+}
+
 fn bridge(port: u16, secret: &str, owner: &str, method: &str, path: &str) -> Result<Value> {
-    match bridge_asked(8, port, secret, owner, method, &format!("v3/{path}")) {
-        Ok(r) => Ok(r.into_json()?),
-        Err(ureq::Error::Status(code, _)) => Err(anyhow!("bridge answered {code}")),
-        Err(_) => Err(anyhow!("bridge not answering")),
+    let r = bridge_asked(8, port, secret, owner, method, &format!("v3/{path}")).map_err(unanswered)?;
+    Ok(r.into_json()?)
+}
+
+fn unanswered(e: ureq::Error) -> anyhow::Error {
+    match e {
+        ureq::Error::Status(code, _) => anyhow!("bridge answered {code}"),
+        _ => anyhow!("bridge not answering"),
     }
 }
 
