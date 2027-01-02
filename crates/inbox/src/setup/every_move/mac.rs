@@ -106,6 +106,7 @@ pub struct Truth {
     /// What `stage.json` was when the scripts ran. They don't know of it: until an app writes
     /// it anew, it says nothing.
     pub before_scripts: Option<Arc<str>>,
+    pub scripts_ran: bool,
     /// They got only some of them, and said so. The next copy from before has only those.
     pub scripts_failed: bool,
     /// The scripts have put the others back to their programs, and Slack ran on from the app.
@@ -137,6 +138,24 @@ pub struct Mood {
     pub leaves: u32,
     /// What it says that it is.
     pub version: u32,
+    /// So many seconds a bridge takes to send a message. None: it never does.
+    pub sends: Option<u64>,
+}
+
+impl Mood {
+    pub fn usual(side: &str) -> Mood {
+        Mood { does: Does::Answer { after: 1 }, opens: BROKEN - 1, leaves: 0, version: u32::from(side != "old"), sends: Some(2) }
+    }
+}
+
+/// Somebody has written to a network in the very moment when its bridge is to be ended.
+struct Letter {
+    /// When the server has it, and the bridge. None: it hangs there.
+    given: Option<Duration>,
+    /// When the bridge has sent it.
+    sent: Option<Duration>,
+    /// It was waited for for so long that nobody will say what became of it.
+    given_up: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -165,6 +184,14 @@ pub struct Mac {
     /// How long the last sleep took: longer and longer while nothing happens.
     lull: Duration,
     login: Option<(Duration, fs::File)>,
+    /// What has just been written, by network.
+    letters: BTreeMap<String, Letter>,
+    /// The networks that get nothing new, because Corvy is ending their bridge.
+    held: BTreeSet<String>,
+    /// Services that were asked to end, and as which process.
+    asked: BTreeMap<String, u32>,
+    /// Each config as the versions before the app have left it.
+    pub confs: Rc<BTreeMap<PathBuf, Arc<str>>>,
     pub run: Run,
 }
 
@@ -186,6 +213,10 @@ pub struct Run {
     /// One inside another: a second Corvy at the same time.
     depth: usize,
     seen: HashSet<(usize, usize)>,
+    /// It waits for a lock that the start it is inside of has. That one stands still
+    /// meanwhile, so only its own clock goes on.
+    waits: bool,
+    waited: Duration,
     full: For,
     nearly_full: bool,
     unmoved: For,
@@ -250,7 +281,7 @@ pub fn this_program() -> Option<PathBuf> {
 impl Mac {
     pub fn new(root: PathBuf, moods: BTreeMap<(String, String), Mood>) -> Mac {
         let now = State { tree: Tree::new(), jobs: BTreeMap::new(), truth: Truth::default(), time: Duration::ZERO, days: 0, app_in: 0 };
-        let mut mac = Mac { root, now, moods: Rc::new(moods), on_disk: Tree::new(), live: false, pids: 0, lull: Duration::ZERO, login: None, run: Run::default() };
+        let mut mac = Mac { root, now, moods: Rc::new(moods), on_disk: Tree::new(), live: false, pids: 0, lull: Duration::ZERO, login: None, letters: BTreeMap::new(), held: BTreeSet::new(), asked: BTreeMap::new(), confs: Rc::default(), run: Run::default() };
         // The folder itself is there.
         mac.now.tree.insert(mac.root.as_path().into(), Node::Folder);
         mac.on_disk = mac.now.tree.clone();
@@ -431,6 +462,7 @@ fn troubles(n: usize) {
             let depth = m.run.depth;
             m.run.seen.retain(|(_, d)| *d < depth);
             m.run.depth -= 1;
+            (m.run.waits, m.run.waited) = (false, Duration::ZERO);
             m.run.from_app = before.unwrap();
         });
         return note(format!("… {act:?} says {said:?}"));
@@ -484,8 +516,7 @@ pub fn numbers_in(text: &str) -> (u32, u32) {
 
 impl Mac {
     pub fn mood(&self, service: &str, side: &str) -> Mood {
-        let usual = Mood { does: Does::Answer { after: 1 }, opens: BROKEN - 1, leaves: 0, version: u32::from(side != "old") };
-        *self.moods.get(&(service.to_string(), side.to_string())).unwrap_or(&usual)
+        self.moods.get(&(service.to_string(), side.to_string())).copied().unwrap_or_else(|| Mood::usual(side))
     }
 
     pub fn app_in(&self, place: usize) -> PathBuf {
@@ -749,7 +780,9 @@ pub mod fs {
             if none_here() {
                 return self.0.try_lock();
             }
-            self.takes(-1).then_some(()).ok_or(std::fs::TryLockError::WouldBlock)
+            let has = self.takes(-1);
+            here(|m| m.run.waits = !has && m.run.depth > 0 && self.1.ends_with("setup.lock"));
+            has.then_some(()).ok_or(std::fs::TryLockError::WouldBlock)
         }
 
         /// Whoever would wait here comes later.
@@ -893,7 +926,10 @@ impl Mac {
             self.now.time = self.now.time.max(at);
             self.lull = Duration::ZERO;
             match self.now.jobs[&service].is {
-                Is::Running { ends_at: Some(at), .. } if at <= self.now.time => self.ends(&service, true),
+                Is::Running { ends_at: Some(at), pid, .. } if at <= self.now.time => {
+                    let asked = self.asked.remove(&service) == Some(pid);
+                    self.ends(&service, !asked);
+                }
                 Is::Running { .. } => self.answers(&service),
                 Is::Ended { by_itself, .. } => self.starts(&service, by_itself),
                 Is::Stopping { .. } => drop(self.now.jobs.remove(&service)),
@@ -1071,6 +1107,7 @@ impl Mac {
                 (said_with(code, &pid), None)
             }
             "bootout" => {
+                self.must_be_done(&service);
                 let now = self.now.time;
                 // Who opens an app in the other folder ends what belongs to this one.
                 let elsewhere = self.now.jobs.get(&service).and_then(|j| self.place_of(&j.plist)).is_some_and(|p| p != self.now.app_in);
@@ -1092,6 +1129,7 @@ impl Mac {
                 (said(fine, "Bootstrap failed: 5: Input/output error"), fine.then(|| format!("start {service}")))
             }
             "kickstart" => {
+                self.must_be_done(&service);
                 if is_there {
                     self.ends(&service, false);
                     self.starts(&service, false);
@@ -1099,7 +1137,13 @@ impl Mac {
                 (said(is_there, "Could not find service"), done("start again"))
             }
             "kill" => {
-                self.ends(&service, false);
+                self.must_be_done(&service);
+                // It closes its database first.
+                let soon = self.now.time + Duration::from_millis(700);
+                if let Some(Job { is: Is::Running { pid, answers_at, ends_at, .. }, .. }) = self.now.jobs.get_mut(&service) {
+                    (*answers_at, *ends_at) = (None, Some(soon));
+                    self.asked.insert(service.clone(), *pid);
+                }
                 (said(is_there, "Could not find service"), done("end"))
             }
             other => panic!("launchctl {other}"),
@@ -1264,7 +1308,7 @@ pub struct Instant(Duration);
 impl Instant {
     pub fn now() -> Instant {
         static FIRST: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
-        Instant(here(|m| m.now.time).unwrap_or_else(|| FIRST.elapsed()))
+        Instant(here(|m| m.now.time + m.run.waited).unwrap_or_else(|| FIRST.elapsed()))
     }
 
     pub fn elapsed(&self) -> Duration {
@@ -1286,20 +1330,100 @@ impl std::ops::Add<Duration> for Instant {
     }
 }
 
-/// Nobody hands anything over here, and the bridges have nothing that they haven't sent.
+/// As long as it is there, a bridge gets nothing new.
+struct Held(String);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        here(|m| {
+            (m.held.remove(&self.0), m.letters.remove(&self.0));
+            let service = bridge_service(&self.0);
+            let ends = match m.now.jobs.get(&service).map(|j| &j.is) {
+                Some(Is::Running { pid, .. }) => m.asked.get(&service) == Some(pid),
+                Some(Is::Stopping { .. }) => true,
+                _ => false,
+            };
+            if ends && m.does_answer(SERVER) {
+                m.wrong(format!("{service} gets something new while it ends"));
+            }
+        });
+    }
+}
+
+/// For whoever ends a bridge. Somebody is always just handing something over.
 pub fn at_the_bridge(data: &Path, network: &str, how: How) -> io::Result<Option<Box<dyn Any + Send>>> {
     if none_here() {
         return Ok(sender::at_the_bridge(data, network, how)?.map(|lock| Box::new(lock) as Box<dyn Any + Send>));
     }
-    Ok(Some(Box::new(())))
+    here(|m| {
+        if !m.now.tree.contains_key(data.join("bridges").join(network).as_path()) {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        let now = m.now.time;
+        if !m.letters.contains_key(network)
+            && let Some(Is::Running { answers, .. }) = m.now.jobs.get(SERVER).map(|j| &j.is)
+            && let Some(Job { side, is: Is::Running { .. }, .. }) = m.now.jobs.get(&bridge_service(network))
+        {
+            let given = answers.then_some(now + Duration::from_secs(1));
+            let sends = m.mood(&bridge_service(network), side).sends;
+            let sent = given.and_then(|at| Some(at + Duration::from_secs(sends?)));
+            m.letters.insert(network.into(), Letter { given, sent, given_up: false });
+        }
+        let goes = m.letters.get(network).is_some_and(|l| l.given.is_none_or(|at| at > now));
+        Ok((!goes && m.held.insert(network.into())).then(|| Box::new(Held(network.into())) as Box<dyn Any + Send>))
+    })
+    .unwrap()
 }
 
+/// As the index has it: only while it runs.
 pub fn on_its_way(index: &Path, network: &str, owner: &str) -> Result<Vec<String>> {
-    if none_here() { this_mac::on_its_way(index, network, owner) } else { Ok(Vec::new()) }
+    if none_here() {
+        return this_mac::on_its_way(index, network, owner);
+    }
+    Ok(here(|m| {
+        let now = m.now.time;
+        let given = m.letters.get(network).and_then(|l| l.given).filter(|at| *at <= now && m.hears());
+        // One that hasn't said anything yet gets five seconds.
+        let waits = given.is_some_and(|at| if m.speaks(network) { m.letters[network].sent.is_none_or(|sent| sent > now) } else { now < at + Duration::from_secs(5) });
+        waits.then(|| network.to_string()).into_iter().collect()
+    })
+    .unwrap())
 }
 
-pub fn nobody_will_say(index: &Path, messages: &[String]) -> Result<()> {
-    if none_here() { this_mac::nobody_will_say(index, messages) } else { Ok(()) }
+pub fn nobody_will_say(index: &Path, networks: &[String]) -> Result<()> {
+    if none_here() {
+        return this_mac::nobody_will_say(index, networks);
+    }
+    here(|m| networks.iter().for_each(|n| m.letters.get_mut(n).unwrap().given_up = true));
+    Ok(())
+}
+
+impl Mac {
+    /// Whether the indexer gets to know what comes.
+    fn hears(&self) -> bool {
+        self.does_answer(SERVER) && matches!(self.now.jobs.get(INDEX), Some(Job { is: Is::Running { .. }, .. }))
+    }
+
+    /// Whether a network's bridge says what became of a message.
+    fn speaks(&self, network: &str) -> bool {
+        self.text(&self.data(&format!("bridges/{network}/status-events.json"))).is_some_and(|t| *t == *"\"runs\"")
+    }
+
+    /// Corvy ends a service. A bridge has to have sent what it has, if it ever does, and
+    /// nobody may be handing something over to it.
+    fn must_be_done(&mut self, service: &str) {
+        let Some(network) = service.strip_prefix("mautrix-") else { return };
+        let app_is_gone = self.run.indexer_in.is_some_and(|place| self.version_in(place).is_none());
+        if app_is_gone || !matches!(self.now.jobs.get(service), Some(Job { is: Is::Running { .. }, .. })) {
+            return;
+        }
+        let letter = self.letters.get(network);
+        if !self.held.contains(network) && letter.is_none_or(|l| l.given.is_some()) {
+            self.wrong(format!("{service} is ended, and may just be getting a message"));
+        } else if letter.is_some_and(|l| !l.given_up && l.given.is_some() && l.sent.is_none_or(|at| at > self.now.time)) && self.hears() && self.speaks(network) {
+            self.wrong(format!("{service} is ended, and still has a message to send"));
+        }
+    }
 }
 
 /// One after the other: here nobody has to wait for an answer.
@@ -1329,8 +1453,13 @@ pub mod thread {
     /// seconds, so that ten minutes of waiting are soon over.
     pub fn sleep(time: Duration) {
         here(|m| {
+            if m.run.waits {
+                m.run.waited += time.max(Duration::from_secs(5));
+                return;
+            }
             m.lull = (m.lull * 3).clamp(time, time.max(Duration::from_secs(5)));
-            let next = m.next().map_or(m.lull, |(at, _)| at.saturating_sub(m.now.time));
+            let letters = m.letters.values().flat_map(|l| [l.given, l.sent]).flatten().filter(|at| *at > m.now.time);
+            let next = m.next().map(|(at, _)| at).into_iter().chain(letters).min().map_or(m.lull, |at| at.saturating_sub(m.now.time));
             m.pass(m.lull.min(next).max(time));
         })
         .unwrap_or_else(|| std::thread::sleep(time))
